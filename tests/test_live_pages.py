@@ -90,7 +90,7 @@ class LivePagesTests(unittest.TestCase):
         for marker in ('new Worker(', 'worker.terminate()', 'formatDiagnostics',
                        'generated_c_sha256', 'sourceState', 'textContent'):
             self.assertIn(marker, browser_compiler)
-        for marker in ('loadPyodide', 'compile_html(_htmlk_source',
+        for marker in ('loadPyodide', 'check_with_c(_htmlk_source',
                        'compiler-source-verifying', 'await digest(bytes)',
                        'generated_c_sha256'):
             self.assertIn(marker, wasm_worker)

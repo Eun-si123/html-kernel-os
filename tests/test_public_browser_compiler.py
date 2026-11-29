@@ -11,8 +11,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from compiler.diagnostics import check
+from compiler.diagnostics import check, check_with_c
 from compiler.htmlk import compile_html
 from scripts.build_public_browser_compiler import COMPILER_FILES, ROOT, build
 
@@ -51,6 +52,21 @@ class BrowserCompilerTests(unittest.TestCase):
             bad_dir.symlink_to(output)
             with self.assertRaises(ValueError):
                 build(bad_dir)
+
+    def test_single_pass_validated_c_preserves_diagnostics_and_bytes(self):
+        fixture = (ROOT / 'examples' / 'human-agent-program.html').read_text()
+        for source in (fixture, fixture.replace('<halt/>', '<prnit/>')):
+            with self.subTest(source=source):
+                expected = check(source, target='user', file='editor://htmlk-program.html')
+                with patch('compiler.diagnostics.compile_html', wraps=compile_html) as compiler:
+                    result, c = check_with_c(source, target='user', file='editor://htmlk-program.html')
+                    self.assertEqual(compiler.call_count, 1)
+                self.assertEqual(expected, result)
+                if expected['ok']:
+                    self.assertEqual(c, compile_html(source, target='user'))
+                    self.assertEqual(hashlib.sha256(c.encode()).hexdigest(), result['generated_c_sha256'])
+                else:
+                    self.assertIsNone(c)
 
     def test_user_program_differential_code_hash_and_errors(self):
         template=subprocess.check_output(['node','--input-type=module','-e',

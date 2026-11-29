@@ -76,19 +76,16 @@ async function actualCompiler(py, requestId) {
   // This is fixed Python glue code; user-provided input is passed via globals
   // as a DATA STRING. Never interpolate visitor HTML into executed Python.
   py.runPython("import sys; sys.path.insert(0, '/htmlk')\n"
-      + 'from compiler.diagnostics import check\n'
-      + 'from compiler.htmlk import compile_html\n'
+      + 'from compiler.diagnostics import check_with_c\n'
       + 'import json\n');
   report(requestId,'authoritative-compiler-loaded');
 }
 
 const PYTHON_COMPILE = `
-checked = check(_htmlk_source, target='user', file='editor://htmlk-program.html')
+checked, generated_c = check_with_c(_htmlk_source, target='user', file='editor://htmlk-program.html')
 result = {'schema_version': 1, 'target':'user', 'source_sha256': checked['source_sha256'],
           'generated_c_sha256': checked['generated_c_sha256'],
-          'ok': checked['ok'], 'diagnostics': checked['diagnostics'], 'c': None}
-if checked['ok']:
-    result['c'] = compile_html(_htmlk_source, target='user')
+          'ok': checked['ok'], 'diagnostics': checked['diagnostics'], 'c': generated_c}
 json.dumps(result, ensure_ascii=False, separators=(',', ':'))
 `;
 

@@ -86,6 +86,15 @@ def diagnostic_from(error: Exception) -> Diagnostic:
 
 
 def check(source: str, *, target: str, file: str) -> dict[str, Any]:
+    result, _ = check_with_c(source, target=target, file=file)
+    return result
+
+
+def check_with_c(source: str, *, target: str, file: str) -> tuple[dict[str, Any], str | None]:
+    """Return diagnostics and the exact validated C from one compiler invocation.
+
+    Keep the existing check() schema unchanged for CLI and LSP clients.
+    """
     data = source.encode("utf-8")
     result: dict[str, Any] = {
         "schema_version": 1, "ok": False, "file": file,
@@ -98,10 +107,10 @@ def check(source: str, *, target: str, file: str) -> dict[str, Any]:
         c = compile_html(source, target=target)
     except (CompileError, UnicodeError, ValueError) as error:
         result["diagnostics"] = [asdict(diagnostic_from(error))]
-        return result
+        return result, None
     result["ok"] = True
     result["generated_c_sha256"] = sha256(c.encode("utf-8")).hexdigest()
-    return result
+    return result, c
 
 
 def describe() -> dict[str, Any]:
