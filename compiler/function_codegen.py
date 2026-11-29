@@ -162,6 +162,17 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
                                 f" {loop} < UINT64_C({count}); ++{loop}) {{")
                     scopes.append({})
                     type_scopes.append({})
+                    if node.source_tag == "for":
+                        body_steps += weight * count
+                        if body_steps > MAX_RUNTIME_STEPS:
+                            fail(node, "function statement work budget exceeded")
+                        name = node.attrs["name"]
+                        symbol = f"htmlk_local_{fn.name}_{bindings}"
+                        bindings += 1
+                        scopes[-1][name] = symbol
+                        type_scopes[-1][name] = "u64"
+                        code.extend((f"{pad}  uint64_t {symbol} = UINT64_C({node.attrs['from']}) + {loop};",
+                                     f"{pad}  (void){symbol};"))
                     emit(node.children, indent + 1, weight * count)
                     scopes.pop()
                     type_scopes.pop()

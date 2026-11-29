@@ -255,3 +255,7 @@ Pre-fix QEMU exits 45 on real user #PF4 with bad RSP at the adjacent unmapped st
 ## M5-F6 signed native HTMLK user numeric reports (development branch)
 
 Shared typed compiler accepts signed i32/i64 on Ring3 using opt-in register-only syscall ID4; unsigned ID2 remains unchanged. Real native Linux and QEMU signed extrema, mixed eight-call cap/ninth rejection, source mutation, timeout/reclaim and legacy denial evidence: [M5-F6](M5_HTML_I64_OUTPUT.md). Public browser and hardware not verified; exact CI pending.
+
+### M2-UX11 — bounded language ergonomics (development branch)
+
+Inclusive literal for, checked array literal initialization and simple app implicit main are implemented without raising the existing limits. Local Linux GCC O0/O2 UBSan, source-mutated kernel and guarded Ring3 QEMU, and actual Chromium Pyodide parity (16/16) passed. Six fixed examples shrink from 1,074 to 731 UTF-8 bytes and all 18 reference programs (legacy/current/Python) execute correctly; this is not a human or LLM usability study. PR CI, merge and public deployment are separate gates. [Exact contract and reproduction](M2_LANGUAGE_ERGONOMICS.md).

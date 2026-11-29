@@ -104,3 +104,7 @@ Before choosing, compare the five already-verified [native learner exercises](..
 ## M2-UX1 development interface (merged PR #103)
 
 A practical implementation of the existing *better diagnostics* goal is underway: the checked compiler remains **the single grammar**; a separate `scripts/htmlk_check.py` interface provides human caret/hint diagnostics and a versioned JSON result for agents, plus `--describe --json` metadata assembled directly from current tag/attribute/parent tables. A single tested beginner source compiles to the existing kernel/Linux/user C backends and runs as a native Linux process and QEMU Ring3 HKEX. This does **not** add a new general-purpose grammar or prove superiority to Python. See [Human/Agent UX scope and working example](LANGUAGE_HUMAN_AGENT.md).
+
+## 2026-11-29 ergonomics decision
+
+Keep the verified bounded core and explicit tag scopes; prioritize measured convenience rather than removing limits or immediately pursuing general-purpose coverage. Inclusive literal for, checked array values and optional simple app main now have a development implementation and fixed executable comparison corpus. See [M2-UX11](M2_LANGUAGE_ERGONOMICS.md) for exact semantics, evidence and real human/agent evaluation gates.

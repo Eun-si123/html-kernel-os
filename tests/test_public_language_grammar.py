@@ -25,7 +25,7 @@ class PublicGrammarTests(unittest.TestCase):
                                         capture_output=True,timeout=6)
                 self.assertEqual(result.returncode,0,result.stderr)
                 metadata=json.loads(source.read_text())
-                self.assertEqual(len(metadata['tags']),18)
+                self.assertEqual(len(metadata['tags']),19)
                 self.assertEqual({k:metadata[k] for k in describe()},describe())
                 self.assertEqual(set(metadata['tags']),set(CHILDREN))
                 for tag in CHILDREN:

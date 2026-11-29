@@ -37,6 +37,8 @@ def bundle(source: str, libraries: list[str], *, target: str) -> str:
     app.feed(source)
     app.close()
     app.finish()
+    if app.implicit_main:
+        raise CompileError("library bundles require explicit <program><main> entrypoint")
     assert app.root_end is not None
     for index, library in enumerate(libraries, 1):
         # A synthetic entrypoint permits canonical parsing of pure function
