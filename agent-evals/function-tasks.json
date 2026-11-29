@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {"id":"clamp","function":"clamp","params":["x","lo","hi"],"description":"Return x clamped to the inclusive interval lo through hi. Inputs are unsigned integers 0..1000, with lo <= hi."},
+    {"id":"sum_to","function":"sum_to","params":["n"],"description":"Return the sum of integers from 1 through n inclusive. Return 0 for n=0. Inputs are 0..32."},
+    {"id":"digit_sum","function":"digit_sum","params":["n"],"description":"Return the sum of the decimal digits of n. Return 0 for n=0. Inputs are 0..999999."},
+    {"id":"gcd","function":"gcd","params":["a","b"],"description":"Return the greatest common divisor of a and b, including gcd(0,0)=0. Inputs are 0..1000."},
+    {"id":"lookup_scaled","function":"lookup_scaled","params":["index","factor"],"description":"Use a fixed collection containing 3, 7, 2, 11 in that order. Return the element at zero-based index multiplied by factor. Index is 0..3, factor is 0..32."}
+  ]
+}

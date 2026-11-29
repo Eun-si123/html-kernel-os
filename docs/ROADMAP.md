@@ -201,3 +201,10 @@ See [PROJECT_RISKS.md](PROJECT_RISKS.md) for severity, prevention and observable
 
 **M5-E3 EOF syscall boundary follow-on (PR #89, local proof):** real x86-64 `INT 0x80` at the final user instruction saves RIP exactly at the end of its checked HKEX image; a legitimate terminal syscall can be honored without returning to unverified bytes, while a report or other nonterminating syscall at the same boundary now retires only the identified Ring3 process. Tested with genuine no-timer/x2APIC QEMU plus legacy fail-stop controls; PR #89 exact-head QEMU CI/Gitleaks PASS and merged `9bcf037`. [Contract](M5_USER_SYSCALL_EOF.md). M5 production security/M6 remain OPEN.
 **M5-E3-D local CPU timer IRQ containment:** after an actual independent QEMU proof that one Ring3 program can corrupt its own RSP and cause the timer to fail-stop the entire shell, the opt-in E2 IRQ handler now uses a separate CPU/TSS/owner check to retire only that verified offending user task, preserving normal IRQ frame checks. Three actual QEMU boots each reclaim 4 malformed infinite-loop tasks and run 5 HTML-compiled text apps successfully; masked-timer negatives remain. PR #90 exact-head CI/Gitleaks PASS and merged `16d4291`; other exception vectors and physical hardware remain OPEN ([full proof](M5_USER_BAD_IRQ.md)).
+
+**M2-UX12 input-dependent language evaluation (development branch):** five
+matched pure-integer HTMLK/Python tasks with independent seeded oracle,
+bounded isolated Linux execution, documented/plain prompts, and trial
+summary preserving failures/missingness. Local reference and negative tests
+passed; real model trials, human trials, held-out generalization and model
+token/latency measurements remain open. [Evaluation contract](M2_FUNCTION_EVAL.md).
