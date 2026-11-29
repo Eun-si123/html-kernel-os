@@ -97,6 +97,8 @@ Specify changed files, intended effect, exact tests/CI that ran, evidence that w
 <!-- standards:begin -->
 When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
 If `.agents/check_standards.py` fails, do not edit `.agents/standards-lock.json` or managed standards files to make it pass. Restore them by re-syncing the pinned central revision or reverting the change, then report what failed and how it was recovered.
+
+LLMs, including you and other agents, can err. Verify consequential claims with independent evidence, not confidence or consensus; correct and recheck mistakes. For substantial work, check overlooked assumptions, risks and waste (including CI); act within scope.
 <!-- standards:end -->
 
 ## Optional shared engineering skills
