@@ -1,5 +1,5 @@
 {
-  "block_sha256": "5e0e98d91d1ea63b70dd6a5ef89ceead2d55577fb4b253ef8209c304fc0dbef9",
+  "block_sha256": "5b740f1a37bb5788ab4330f09d9d3611db6c310e57619399f099c3f39aaa15a0",
   "files": {
     ".agents/check_standards.py": "0911d04a8512f426bd2bd7b26079c7b36adace574802ac8bf5c1a600f2d43a8e",
     ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
@@ -13,6 +13,6 @@
   },
   "max_agents_chars": 16000,
   "max_skills": 8,
-  "revision": "80476c573222f243f6b605198d4580a8b4f6d054",
+  "revision": "16d160f8c7109552adc9eb29bcc9d3d34a34ebb0",
   "schema": 1
 }
