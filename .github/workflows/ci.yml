@@ -243,19 +243,39 @@ jobs:
         run: python scripts/test_m5_html_u64_output.py
       - name: M5-F6 signed native Ring3 reports and shared syscall budget
         run: python scripts/test_m5_html_i64_output.py
-      - name: M5-E3-E genuine CPL3 UD2 with poisoned user RSP, owner-safe fault and UART recovery
-        run: python scripts/test_m5_user_bad_ud_stack.py
-      - name: M5-E3-F genuine owned CPL3 divide error with corrupted RSP and live UART shell
-        run: python scripts/test_m5_user_bad_de_stack.py
+      - name: M5-E3-E/F genuine CPL3 UD2 and divide-error bad RSP recovery (two independent checks)
+        shell: bash
+        run: |
+          # Earlier boot checks initialize the shared pinned Limine cache.
+          # Each test uses its own TemporaryDirectory; keep separate logs and fail if either fails.
+          checks=(scripts/test_m5_user_bad_ud_stack.py scripts/test_m5_user_bad_de_stack.py)
+          status=0
+          printf '%s\n' "${checks[@]}" | xargs -P 2 -I '{}' bash -c 'python3 "$1" > "$RUNNER_TEMP/htmlk-$(basename "$1").log" 2>&1' _ '{}' || status=$?
+          for check in "${checks[@]}"; do
+            echo "::group::$check"
+            cat "$RUNNER_TEMP/htmlk-$(basename "$check").log"
+            echo "::endgroup::"
+          done
+          exit "$status"
       - name: Verify Pages live HTML user program ISO and actual QEMU serial commands
         run: |
           python scripts/build_live_site.py --out-dir build/ci-live
           python scripts/test_live_site.py --out-dir build/ci-live
           python scripts/test_live_source_mutation.py --baseline-dir build/ci-live
-      - name: M5-E3-G true CPU general-protection error-code frame and owned bad user RSP recovery
-        run: python scripts/test_m5_user_bad_gp_stack.py
-      - name: M5-E3-H genuine CPL3 PF on TSS IST2 after poisoned user RSP, safe owner isolation
-        run: python scripts/test_m5_user_bad_pf_stack.py
+      - name: M5-E3-G/H genuine CPL3 GP and PF bad RSP recovery (two independent checks)
+        shell: bash
+        run: |
+          # Earlier boot checks initialize the shared pinned Limine cache.
+          # Each test uses its own TemporaryDirectory; keep separate logs and fail if either fails.
+          checks=(scripts/test_m5_user_bad_gp_stack.py scripts/test_m5_user_bad_pf_stack.py)
+          status=0
+          printf '%s\n' "${checks[@]}" | xargs -P 2 -I '{}' bash -c 'python3 "$1" > "$RUNNER_TEMP/htmlk-$(basename "$1").log" 2>&1' _ '{}' || status=$?
+          for check in "${checks[@]}"; do
+            echo "::group::$check"
+            cat "$RUNNER_TEMP/htmlk-$(basename "$check").log"
+            echo "::endgroup::"
+          done
+          exit "$status"
       - name: M5-E3-J genuine unmapped user guard-page fault and bad RSP isolation
         run: python scripts/test_m5_user_guard_page.py
       - name: M5-E3-K fresh CPL3 integer context after exit, fault and timeout
