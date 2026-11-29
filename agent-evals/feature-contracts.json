@@ -64,7 +64,8 @@
         "tests/test_arrays.py",
         "tests/test_inferred_let.py",
         "tests/test_entry_block_locals.py",
-        "tests/test_branch_bounds.py"
+        "tests/test_branch_bounds.py",
+        "tests/test_constant_indices.py"
       ],
       "fieldEvidence": [
         "docs/VALIDATION.md",

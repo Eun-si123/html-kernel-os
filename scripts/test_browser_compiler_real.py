@@ -60,6 +60,8 @@ def fixtures():
         ('original', base, True),
         ('branch-bound', (examples/'branch-budget.html').read_text(), True),
         ('branch-over-budget', (examples/'branch-budget.html').read_text().replace('choose(0)', 'choose(0)+choose(1)'), False),
+        ('constant-index', '<program><array name="a" values="10,20"/><print value="a[u32(4294967295)+1]"/><halt/></program>', True),
+        ('constant-index-oob', '<program><array name="a" values="10,20"/><print value="a[1+1]"/><halt/></program>', False),
         ('array-cast', '<program><array name="a" values="10,20"/><print value="a[u32(4294967297)]"/><halt/></program>', True),
         ('array-cast-oob', '<program><array name="a" values="10,20"/><print value="a[u32(4294967298)]"/><halt/></program>', False),
         ('ergonomic', (examples/'ergonomic-program.html').read_text(), True),
