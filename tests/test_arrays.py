@@ -1,5 +1,8 @@
 """M2 bounded native arrays: scoped, typed and safe indexed access."""
 import unittest
+from pathlib import Path
+import subprocess
+import tempfile
 
 from compiler.htmlk import CompileError, compile_html
 
@@ -57,6 +60,42 @@ class ArrayTests(unittest.TestCase):
                     '<store name="a" index="3" value="1"/>', "out of bounds")
         self.reject('<array name="a" type="u64" length="2"/>'
                     '<print value="a[-1]"/>', "array index must")
+
+    def test_literal_cast_indices_agree_with_native_integer_conversions(self):
+        values = {
+            "u32(4294967296)": 0,
+            "u64(u32(4294967297))": 1,
+            "u32(-4294967296)": 0,
+            "u32(i32(4294967297))": 1,
+            "u32(i64(18446744069414584321))": 1,
+            "+u32(18446744069414584320)": 0,
+        }
+        body = '<array name="a" values="10,20"/>'
+        expected = b"arrays\n"
+        for expr, idx in values.items():
+            body += f'<print value="a[{expr}]"/>'
+            expected += f"{10 + idx * 10}\n".encode()
+        body += '<store name="a" index="u32(4294967297)" value="99"/>'
+        body += '<print value="a[1]"/>'
+        expected += b"99\n"
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory)
+            generated = compile_html(wrap(body), target="linux")
+            self.assertIn("htmlk_checked_index", generated)
+            (p / "a.c").write_text(generated)
+            for opt in ("-O0", "-O2"):
+                subprocess.run(["gcc", "-std=c11", opt, "-Wall", "-Wextra", "-Werror",
+                                "-fsanitize=undefined", "-fno-sanitize-recover=all",
+                                p / "a.c", "-o", p / "a"], check=True, capture_output=True, timeout=15)
+                result = subprocess.run([p / "a"], capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected, b""))
+        for expr in ("u32(4294967298)", "u32(-1)", "u64(i32(4294967295))",
+                     "u64(i64(18446744073709551615))", "u64(4294967296)"):
+            with self.subTest(expr=expr):
+                self.reject(f'<array name="a" values="10,20"/><print value="a[{expr}]"/>',
+                            "out of bounds")
+                self.reject(f'<array name="a" values="10,20"/><store name="a" index="{expr}" value="1"/>',
+                            "out of bounds")
 
     def test_reject_unchecked_array_escape_and_unsupported_index_syntax(self):
         self.reject('<array name="a" type="u64" length="2"/>'

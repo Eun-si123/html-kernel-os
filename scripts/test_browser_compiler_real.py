@@ -58,6 +58,10 @@ def fixtures():
     base = '<program><main><print value="2026"/><halt/></main></program>'
     cases = [
         ('original', base, True),
+        ('branch-bound', (examples/'branch-budget.html').read_text(), True),
+        ('branch-over-budget', (examples/'branch-budget.html').read_text().replace('choose(0)', 'choose(0)+choose(1)'), False),
+        ('array-cast', '<program><array name="a" values="10,20"/><print value="a[u32(4294967297)]"/><halt/></program>', True),
+        ('array-cast-oob', '<program><array name="a" values="10,20"/><print value="a[u32(4294967298)]"/><halt/></program>', False),
         ('ergonomic', (examples/'ergonomic-program.html').read_text(), True),
         ('for-over-limit', '<program><for name="i" from="0" to="64"/><print value="1"/><halt/></program>', False),
         ('mixed-entry', '<program><print value="1"/><main><print value="2"/><halt/></main></program>', False),

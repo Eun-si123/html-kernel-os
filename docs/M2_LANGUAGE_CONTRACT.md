@@ -98,3 +98,7 @@ The versioned fixture [`examples/m2-exercises-kernel.html`](../examples/m2-exerc
 ## M2-UX11 bounded syntax conveniences
 
 See [bounded ergonomics](M2_LANGUAGE_ERGONOMICS.md) for inclusive literal `for` ranges, literal array initializers, and optional app main. Existing bounds and target ABI remain in force.
+
+## M2-UX14 static bound precision
+
+Mutually exclusive branches use separate worst-case maxima for work and output; sequential work remains additive, loops remain bounded, all branches are validated and all call-graph edges are retained. Literal array-index conversions use their actual modulo-width values; every generated array access still has a runtime guard. See [static bound contract](M2_STATIC_BOUNDS.md).

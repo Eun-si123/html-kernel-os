@@ -10,21 +10,21 @@ from collections import Counter
 if __package__:
     from .language import (
         FunctionDef, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS,
-        expression, fail, validate_name, array_code, array_details,
+        expression, fail, validate_name, array_code, array_details, estimate_bounds,
     )
     from .numeric_types import c_type
 else:
     from language import (
         FunctionDef, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS,
-        expression, fail, validate_name, array_code, array_details,
+        expression, fail, validate_name, array_code, array_details, estimate_bounds,
     )
     from numeric_types import c_type
 
 
 def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dict[str, int]]:
     lines: list[str] = []
-    own_steps: dict[str, int] = {}
-    edges: dict[str, Counter[str]] = {}
+    calls_by_function: dict[str, dict[int, Counter[str]]] = {}
+    edges: dict[str, set[str]] = {}
 
     for fn in functions.values():
         params = ", ".join(
@@ -50,7 +50,7 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
         type_scopes: list[dict[str, str]] = [
             {arg: fn.param_types.get(arg, "u64") for arg in fn.params}
         ]
-        counts: Counter[str] = Counter()
+        calls_by_node: dict[int, Counter[str]] = {}
         referenced: set[str] = set()
         bindings = 0
         loops = 0
@@ -78,16 +78,14 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
 
                 def checked(expr: str, *, boolean: bool = False,
                             expected_type: str | None = None,
-                            type_out: list[str] | None = None,
-                            evaluations: int = 1) -> str:
+                            type_out: list[str] | None = None) -> str:
                     called: list[str] = []
                     value = expression(expr, node, resolve(), boolean=boolean,
                                        functions=functions, calls=called,
                                        variable_types=resolve_types(),
                                        expected_type=expected_type, type_out=type_out)
-                    for callee in called:
-                        counts[callee] += weight * evaluations
-                        referenced.add(callee)
+                    calls_by_node.setdefault(id(node), Counter()).update(called)
+                    referenced.update(called)
                     return value
 
                 if node.tag == "let":
@@ -143,16 +141,20 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
                     code.append(f"{pad}if ({condition}) {{")
                     scopes.append({})
                     type_scopes.append({})
+                    before_branch = body_steps
                     emit(true_body, indent + 1, weight)
+                    true_end = body_steps
                     scopes.pop()
                     type_scopes.pop()
                     if alternate is not None:
+                        body_steps = before_branch
                         code.append(f"{pad}}} else {{")
                         scopes.append({})
                         type_scopes.append({})
                         emit(alternate.children, indent + 1, weight)
                         scopes.pop()
                         type_scopes.pop()
+                        body_steps = max(true_end, body_steps)
                     code.append(f"{pad}}}")
                 elif node.tag == "repeat":
                     count = int(node.attrs["times"])
@@ -179,8 +181,7 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
                     code.append(f"{pad}}}")
                 elif node.tag == "while":
                     count = int(node.attrs["max"])
-                    condition = checked(node.attrs["test"], boolean=True,
-                                        evaluations=count)
+                    condition = checked(node.attrs["test"], boolean=True)
                     body_steps += weight * count  # guard evaluations
                     if body_steps > MAX_RUNTIME_STEPS:
                         fail(node, "function statement work budget exceeded")
@@ -206,11 +207,9 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
         emit(fn.body, 1, 1)
         code.append("}")
         lines.extend(code)
-        own_steps[fn.name] = body_steps
-        # Keep zero-trip loop references for static cycle/depth analysis.
-        for call in referenced:
-            counts.setdefault(call, 0)
-        edges[fn.name] = counts
+        calls_by_function[fn.name] = calls_by_node
+        # Include even unreachable/zero-trip references for cycle/depth checks.
+        edges[fn.name] = referenced
 
     costs: dict[str, tuple[int, int]] = {}
 
@@ -219,11 +218,12 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
             fail(functions[name].source_node,
                  "recursive function calls: " + " -> ".join((*chain, name)))
         if name not in costs:
-            children = {child: visit(child, (*chain, name)) for child in edges[name]}
+            children = {child: visit(child, (*chain, name)) for child in sorted(edges[name])}
             depth = 1 + max((height for _, height in children.values()), default=0)
-            steps = own_steps[name] + sum(
-                edges[name][child] * children[child][0] for child in children
-            )
+            def call_cost(node):
+                return sum(count * children[callee][0] for callee, count in
+                           calls_by_function[name].get(id(node), {}).items())
+            _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
             if steps > MAX_RUNTIME_STEPS:
                 fail(functions[name].source_node, "function invocation work limit exceeded")
             costs[name] = (steps, depth)
