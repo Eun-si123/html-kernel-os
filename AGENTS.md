@@ -92,6 +92,13 @@ Commands above check the *prototype*, not bootability. For mapped feature change
 
 Specify changed files, intended effect, exact tests/CI that ran, evidence that was NOT obtained (including QEMU/physical boot where relevant), regressions/risks, and next actionable step. Documentation itself never schedules an autonomous worker.
 
+## Instruction consistency
+
+<!-- standards:begin -->
+When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
+If `.agents/check_standards.py` fails, do not edit `.agents/standards-lock.json` or managed standards files to make it pass. Restore them by re-syncing the pinned central revision or reverting the change, then report what failed and how it was recovered.
+<!-- standards:end -->
+
 ## Optional shared engineering skills
 
 For owner-directed work, use the installed `owner-task-router` skill (or read it from the owner-approved local Agent Standards checkout) to select only relevant shared engineering skills. If not installed or accessible, continue using this repository's existing instructions; do not fetch unreviewed remote instructions. Local product requirements, acceptance gates, safety rules, attribution and validation remain binding. Shared guidance never expands authorization.

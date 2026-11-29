@@ -1,0 +1,16 @@
+---
+name: owner-handoff
+description: Resume interrupted work or coordinate concurrent agents without overwriting work.
+---
+
+# owner-handoff
+
+Inspect live branch, HEAD, worktree, PRs and ownership before resuming. Use isolated branches/worktrees when practical. Never reset, clean, stash or overwrite another worker's state. Record a compact checkpoint for substantial tasks: target, branch/HEAD, changed files, committed/uncommitted state, tests actually run, failures, blockers and next safe step. Revalidate checkpoints against live state. Avoid PR churn or idle work just to meet a schedule.
+
+When context grows, retain compact pointers to current acceptance gate, canonical spec, commits, exact test evidence and open decisions; drop stale exploration from the active context. Start a fresh context when supported and re-read live facts, not all prior transcripts.
+
+For concurrent work keep one accountable owner per overlapping write surface; use existing claims/leases and reconcile live ownership. Separate session continuity from experiment receipts (hypothesis, baseline, failed alternatives, measured outcome, next discriminating test). Keep protected evidence and raw secrets out of shared notes.
+
+For cross-client overlap checks, use the project preflight with an existing authorized environment token or authenticated GitHub CLI when supported; public repositories may use complete anonymous API reads. Never create or broaden credentials just to run a check. If live branch/PR/file/claim data cannot be verified, report the check as incomplete, use an authorized read-only connector for independent observation when available, and do not automatically claim overlapping or high-risk work. A manually observed PR list is not a complete preflight or an exclusive lock.
+
+For a multi-session coding loop, preserve acceptance evidence and compact progress checkpoints in the existing tracker/git history; re-read the actual state at session start. Do not accept a completion flag without a matching observable check. For event-triggered work, deduplicate by stable event identity, revalidate ownership and resume from durable state rather than starting duplicate side effects. These are design checks, not authority to create workers, webhooks or new tracking files.

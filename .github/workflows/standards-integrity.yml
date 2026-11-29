@@ -1,0 +1,28 @@
+name: Agent standards integrity
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  integrity:
+    name: Agent standards integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify managed policy and skills offline
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -eu
+          if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA:.agents/check_standards.py" 2>/dev/null; then
+            git show "$BASE_SHA:.agents/check_standards.py" > "$RUNNER_TEMP/check_standards.py"
+            python3 "$RUNNER_TEMP/check_standards.py" .
+          else
+            python3 .agents/check_standards.py .
+          fi

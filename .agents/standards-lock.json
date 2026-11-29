@@ -1,0 +1,18 @@
+{
+  "block_sha256": "5b740f1a37bb5788ab4330f09d9d3611db6c310e57619399f099c3f39aaa15a0",
+  "files": {
+    ".agents/check_standards.py": "0911d04a8512f426bd2bd7b26079c7b36adace574802ac8bf5c1a600f2d43a8e",
+    ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
+    ".agents/skills/owner-diagnose/SKILL.md": "6c5f730fdde716b3db786078116cb03821ba00acd2ee367657c5424e8a5d9258",
+    ".agents/skills/owner-handoff/SKILL.md": "02979874ddd99829603f3c6f06d891088cb42c9d3592422513e9a9fda03de9b8",
+    ".agents/skills/owner-implement/SKILL.md": "ead816f380bbd27b7a9e01a5b54aeebdf18c0b11caff35cb4915cbcf2647e5b6",
+    ".agents/skills/owner-review/SKILL.md": "564e6df95dee1192341f490c56c0452999a4490b3a9e81979db1225d65cf6862",
+    ".agents/skills/owner-spec-drift/SKILL.md": "87fd4347da3d7ab8206e48154a08e69e56f4e68c2d02eec2dd17ac13d65543d8",
+    ".agents/skills/owner-testing/SKILL.md": "3f222a9e02598854fcff5956ce7dc7fbd0ff46d42a0af983ad46cbd742548726",
+    ".agents/skills/reserve-low-level/SKILL.md": "e3c4b69e7f412dfe32839d88f48646732be279aeae7bb47ec677ac50be5bfcca"
+  },
+  "max_agents_chars": 16000,
+  "max_skills": 8,
+  "revision": "16d160f8c7109552adc9eb29bcc9d3d34a34ebb0",
+  "schema": 1
+}
