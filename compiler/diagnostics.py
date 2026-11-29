@@ -60,7 +60,7 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if "source exceeds" in message or "too many" in message or "exceeds" in message:
         return "HK301_BOUNDS", "Reduce input size, nesting, loop count, or static output budget."
     if "invalid expression" in message:
-        return "HK201_EXPR", ('Use a typed expression in quotes; write HTML &lt; for "<" '
+        return "HK201_EXPR", ('Use a typed expression in quotes; raw < or HTML &lt; are supported '
                               'inside an attribute.')
     if "name" in message or "type" in message:
         return "HK202_TYPE", "Use declared ASCII names with explicit u32/u64/i32/i64 types."
@@ -128,7 +128,7 @@ def describe() -> dict[str, Any]:
             tag: {
                 "parents": sorted(
                     {"(document)" if parent is None else parent for parent in parents}
-                    | ({"main"} if "onboot" in parents else set())
+                    | ({"main", "program"} if "onboot" in parents else set())
                 ),  # actual validated <main> alias uses the same onboot AST
                 "attributes": sorted(ALLOWED[tag]),
                 "required_attributes": sorted(REQUIRED.get(tag, set())),
@@ -146,9 +146,12 @@ def describe() -> dict[str, Any]:
             "function_depth": MAX_FUNCTION_DEPTH,
         },
         "notes": [
-            "Use quoted attribute expressions and HTML &lt; for < in conditions.",
+            "Use quoted attribute expressions; raw < and > or &lt; and &gt; are equivalent. Escape literal ampersands when needed.",
             "A let type is optional: infer from the initializer; literal-only expressions default to u64 or i64 when a negative literal is present. Assignments do not change the inferred type.",
             "In main/onboot and functions, if/else/repeat/while bodies have separate local scopes; initializers see earlier bindings and local names do not escape.",
+            "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
+            "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
+            "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",
             "For native Linux/Ring3 apps, <program><main> aliases <kernel><onboot> with identical typed semantics; kernel target requires <kernel>.",

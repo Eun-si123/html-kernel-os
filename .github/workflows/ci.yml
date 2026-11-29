@@ -76,6 +76,8 @@ jobs:
           python scripts/htmlk_check.py examples/human-agent-hello.html --target kernel
           python scripts/htmlk_check.py examples/human-agent-hello.html --target linux
           python scripts/htmlk_check.py examples/human-agent-hello.html --target user --json
+      - name: Fixed trusted language usability baseline (not a human or model study)
+        run: python scripts/eval_language_usability.py
       - name: M2-UX5 real bounded stdio Language Server Protocol and canonical diagnostics
         run: python -m unittest tests.test_htmlk_lsp -v
       - name: M2-UX6 compiler-derived public language schema and browser read-only reference
@@ -219,6 +221,8 @@ jobs:
         run: python scripts/test_inferred_let_qemu.py
       - name: Entry block scopes and hygienic identifiers execute on native kernel and Ring3
         run: python scripts/test_entry_block_qemu.py
+      - name: Bounded for, array values and implicit main execute on native kernel and Ring3
+        run: python scripts/test_ergonomic_qemu.py
       - name: M5-F1 native HTML-derived HKEX from shared compiler, real CPL3 UART run and source provenance
         run: python scripts/test_m5_html_user.py
       - name: M5-E3-C syscall origin/owner frame guard UBSan O0 O3

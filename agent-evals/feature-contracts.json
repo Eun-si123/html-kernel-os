@@ -767,6 +767,28 @@
         "scripts/test_tcc_user_proof.py",
         "docs/M2_TCC_NATIVE_PROOF.md"
       ]
+    },
+    {
+      "id": "m2-bounded-ergonomics",
+      "source": [
+        "compiler/language.py",
+        "compiler/htmlk.py",
+        "compiler/function_codegen.py",
+        "compiler/diagnostics.py",
+        "scripts/htmlk_bundle.py"
+      ],
+      "regressions": [
+        "tests/test_ergonomic_language.py",
+        "tests/test_htmlk_bundle.py",
+        "tests/test_public_language_grammar.py"
+      ],
+      "fieldEvidence": [
+        "scripts/test_ergonomic_qemu.py",
+        "scripts/test_browser_compiler_real.py",
+        "scripts/eval_language_usability.py",
+        "agent-evals/language-usability.json",
+        "docs/M2_LANGUAGE_ERGONOMICS.md"
+      ]
     }
   ]
 }

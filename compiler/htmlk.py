@@ -239,10 +239,15 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         type_scopes[-1][name] = typ
         return symbol
 
-    def block(nodes: list[Node], indent: int, multiplier: int) -> None:
+    def block(nodes: list[Node], indent: int, multiplier: int,
+              index: tuple[str, str] | None = None) -> None:
         scopes.append({})
         type_scopes.append({})
         try:
+            if index is not None:
+                symbol = bind(index[0], "u64")
+                pad = "  " * indent
+                lines.extend((f"{pad}uint64_t {symbol} = {index[1]};", f"{pad}(void){symbol};"))
             statements(nodes, indent, multiplier)
         finally:
             scopes.pop()
@@ -364,7 +369,13 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 loop_id += 1
                 lines.append(f"{pad}for (uint64_t {temp} = 0;"
                              f" {temp} < UINT64_C({count}); ++{temp}) {{")
-                block(node.children, indent + 1, multiplier * count)
+                index = None
+                if node.source_tag == "for":
+                    work_done += multiplier * count
+                    if work_done > MAX_RUNTIME_STEPS:
+                        fail(node, "runtime statement budget exceeded")
+                    index = (node.attrs["name"], f"UINT64_C({node.attrs['from']}) + {temp}")
+                block(node.children, indent + 1, multiplier * count, index)
                 lines.append(f"{pad}}}")
             elif tag == "while":
                 count = int(node.attrs["max"])

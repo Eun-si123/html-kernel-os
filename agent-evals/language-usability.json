@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "target": "linux",
+  "tasks": [
+    {
+      "id": "hello",
+      "prompt": "Print Hello! and nothing else.",
+      "expected": "Hello!\n",
+      "legacy": "<program>\n  <main>\n    <print>Hello!</print>\n  </main>\n</program>\n",
+      "current": "<program>\n  <print>Hello!</print>\n</program>\n",
+      "python": "print(\"Hello!\")\n"
+    },
+    {
+      "id": "assignment",
+      "prompt": "Declare a variable n initialized to 3, add 2 to it, and print it.",
+      "expected": "5\n",
+      "legacy": "<program>\n  <main>\n    <let name=\"n\" value=\"3\"/>\n    <set name=\"n\" value=\"n + 2\"/>\n    <print value=\"n\"/>\n  </main>\n</program>\n",
+      "current": "<program>\n  <let name=\"n\" value=\"3\"/>\n  <set name=\"n\" value=\"n + 2\"/>\n  <print value=\"n\"/>\n</program>\n",
+      "python": "n = 3\nn += 2\nprint(n)\n"
+    },
+    {
+      "id": "branch",
+      "prompt": "Declare n=3; if n is less than 5 print small; otherwise print large.",
+      "expected": "small\n",
+      "legacy": "<program>\n  <main>\n    <let name=\"n\" value=\"3\"/>\n    <if test=\"n &lt; 5\">\n      <print>small</print>\n      <else><print>large</print></else>\n    </if>\n  </main>\n</program>\n",
+      "current": "<program>\n  <let name=\"n\" value=\"3\"/>\n  <if test=\"n < 5\">\n    <print>small</print>\n    <else><print>large</print></else>\n  </if>\n</program>\n",
+      "python": "n = 3\nif n < 5:\n    print(\"small\")\nelse:\n    print(\"large\")\n"
+    },
+    {
+      "id": "sum_range",
+      "prompt": "Use a loop to sum the integers 1 through 5, inclusive, and print the result.",
+      "expected": "15\n",
+      "legacy": "<program>\n  <main>\n    <let name=\"total\" value=\"0\"/>\n    <let name=\"n\" value=\"1\"/>\n    <while test=\"n &lt;= 5\" max=\"5\">\n      <set name=\"total\" value=\"total + n\"/>\n      <set name=\"n\" value=\"n + 1\"/>\n    </while>\n    <print value=\"total\"/>\n  </main>\n</program>\n",
+      "current": "<program>\n  <let name=\"total\" value=\"0\"/>\n  <for name=\"n\" from=\"1\" to=\"5\">\n    <set name=\"total\" value=\"total + n\"/>\n  </for>\n  <print value=\"total\"/>\n</program>\n",
+      "python": "total = 0\nfor n in range(1, 6):\n    total += n\nprint(total)\n"
+    },
+    {
+      "id": "array_sum",
+      "prompt": "Create an array containing 3, 7, 2; print the sum of its three elements.",
+      "expected": "12\n",
+      "legacy": "<program>\n  <main>\n    <array name=\"items\" type=\"u64\" length=\"3\"/>\n    <store name=\"items\" index=\"0\" value=\"3\"/>\n    <store name=\"items\" index=\"1\" value=\"7\"/>\n    <store name=\"items\" index=\"2\" value=\"2\"/>\n    <print value=\"items[0] + items[1] + items[2]\"/>\n  </main>\n</program>\n",
+      "current": "<program>\n  <array name=\"items\" values=\"3, 7, 2\"/>\n  <print value=\"items[0] + items[1] + items[2]\"/>\n</program>\n",
+      "python": "items = [3, 7, 2]\nprint(sum(items))\n"
+    },
+    {
+      "id": "function",
+      "prompt": "Define a function double(x) returning twice x, then print double(21).",
+      "expected": "42\n",
+      "legacy": "<program>\n  <function name=\"double\" params=\"x:u64\" returns=\"u64\">\n    <return value=\"x * 2\"/>\n  </function>\n  <main>\n    <print value=\"double(21)\"/>\n  </main>\n</program>\n",
+      "current": "<program>\n  <function name=\"double\" params=\"x:u64\" returns=\"u64\">\n    <return value=\"x * 2\"/>\n  </function>\n  <main>\n    <print value=\"double(21)\"/>\n  </main>\n</program>\n",
+      "python": "def double(x):\n    return x * 2\n\nprint(double(21))\n"
+    }
+  ]
+}

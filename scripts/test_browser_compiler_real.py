@@ -58,6 +58,9 @@ def fixtures():
     base = '<program><main><print value="2026"/><halt/></main></program>'
     cases = [
         ('original', base, True),
+        ('ergonomic', (examples/'ergonomic-program.html').read_text(), True),
+        ('for-over-limit', '<program><for name="i" from="0" to="64"/><print value="1"/><halt/></program>', False),
+        ('mixed-entry', '<program><print value="1"/><main><print value="2"/><halt/></main></program>', False),
         ('mutated', base.replace('2026', '2031'), True),
         ('functions-repeat', (examples/'human-agent-program.html').read_text(), True),
         ('array-while-division', (examples/'user-programs/html-tcc-stress.html').read_text(), True),

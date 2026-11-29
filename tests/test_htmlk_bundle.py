@@ -47,6 +47,8 @@ class BundleTests(unittest.TestCase):
                           [lib+"<!--"],["<print>bad</print>"],["x"*MAX_SOURCE_BYTES]):
             with self.subTest(fragment=str(fragments)[:80]),self.assertRaises(CompileError):
                 bundle(source,fragments,target="user")
+        with self.assertRaisesRegex(CompileError,"explicit <program><main>"):
+            bundle(source.replace("<main>","").replace("</main>",""),[lib],target="user")
         with self.assertRaises(CompileError):
             bundle(source,[lib],target="kernel")
         with self.assertRaisesRegex(CompileError,"recursive"):

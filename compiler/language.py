@@ -48,16 +48,20 @@ CHILDREN = {"kernel": {None}, "onboot": {"kernel"},
             "else": {"if"},
             "break": {"repeat", "while", "if", "else"},
             "continue": {"repeat", "while", "if", "else"}}
+CHILDREN["for"] = set(CHILDREN["repeat"])
+for parents in CHILDREN.values():
+    if "repeat" in parents:
+        parents.add("for")
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "program": {"arch"}, "main": set(), "print": {"value"},
            "let": {"name", "type", "value"}, "set": {"name", "value"},
-           "array": {"name", "type", "length"}, "store": {"name", "index", "value"},
-           "if": {"test"}, "repeat": {"times"}, "while": {"test", "max"}, "halt": {"code"},
+           "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
+           "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
            "function": {"name", "params", "returns"}, "return": {"value"},
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name", "value"}, "set": {"name", "value"},
-            "array": {"name", "type", "length"}, "store": {"name", "index", "value"},
-            "if": {"test"}, "repeat": {"times"}, "while": {"test", "max"},
+            "array": {"name"}, "store": {"name", "index", "value"},
+            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"},
             "function": {"name", "params", "returns"}, "return": {"value"}}
 
 
@@ -131,16 +135,30 @@ class KernelParser(HTMLParser):
         self.array_declarations = 0
         self.source_lines: list[str] = []
         self.root_form = "kernel"
+        self.implicit_main = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         line, col = self.getpos()
         pairs = {k: v for k, v in attrs}
-        # Only the two OUTER syntax tags are aliases. Every inner statement
-        # continues through the original typed parser and code generator.
-        canonical = {"program": "kernel", "main": "onboot"}.get(tag, tag)
+        # Normalize surface aliases into the original checked statement tree.
+        # The for node retains its source tag for the local index binding.
+        canonical = {"program": "kernel", "main": "onboot", "for": "repeat"}.get(tag, tag)
         node = Node(canonical, pairs, line, col, source_tag=tag)
         parent = self.stack[-1].tag if self.stack else None
         source_parent = self.stack[-1].source_tag if self.stack else None
+        # Direct program statements are an implicit entrypoint, never a kernel
+        # entrypoint. Do not permit mixing direct statements with explicit main
+        # or functions (keep the short form deliberately unambiguous).
+        direct = source_parent == "program" and tag in CHILDREN and "onboot" in CHILDREN[tag]
+        if direct:
+            if (self.boot_seen and not self.implicit_main) or self.functions:
+                fail(node, "implicit program statements cannot mix with <main> or <function>")
+            if not self.implicit_main:
+                self.nodes += 1  # count the implicit entrypoint too
+            self.implicit_main = self.boot_seen = True
+            parent = "onboot"
+        if source_parent == "program" and self.implicit_main and tag in {"main", "function"}:
+            fail(node, "implicit program statements cannot mix with <main> or <function>")
         if tag in {"program", "main"}:
             if not ((tag == "program" and source_parent is None) or
                     (tag == "main" and source_parent == "program")):
@@ -149,7 +167,7 @@ class KernelParser(HTMLParser):
                 tag not in CHILDREN or parent not in CHILDREN[tag]):
             fail(node, f"<{tag}> is not allowed under <{source_parent}>")
         inside_function = any(item.tag == "function" for item in self.stack)
-        if self.halted and any(item.tag == "onboot" for item in self.stack):
+        if self.halted and (direct or any(item.tag == "onboot" for item in self.stack)):
             fail(node, "no statements are allowed after <halt/>")
         if tag == "return" and not inside_function:
             fail(node, "<return> is only allowed inside a <function>")
@@ -181,6 +199,20 @@ class KernelParser(HTMLParser):
                 fail(node, "only type=u32/u64/i32/i64 is implemented")
         elif tag == "array":
             validate_name(node)
+            if "values" in pairs:
+                if "length" in pairs:
+                    fail(node, "array values and length are mutually exclusive")
+                values = [v.strip() for v in pairs["values"].split(",")]
+                if not 1 <= len(values) <= MAX_ARRAY_LENGTH or any(
+                    not re.fullmatch(r"-?[0-9]{1,20}", v) for v in values
+                ):
+                    fail(node, "array values require 1..64 decimal integer literals")
+                pairs["type"] = pairs.get("type", "i64" if any(v.startswith("-") for v in values) else "u64")
+                pairs["length"] = str(len(values))
+                # Store canonical decimal spelling; Python AST rejects leading zeros.
+                pairs["values"] = ",".join(str(int(v)) for v in values)
+            elif not {"type", "length"} <= pairs.keys():
+                fail(node, "array requires type and length, or values with optional type")
             if pairs["type"] not in INT_TYPES:
                 fail(node, "array type must be u32/u64/i32/i64")
             size = pairs["length"]
@@ -198,6 +230,18 @@ class KernelParser(HTMLParser):
             if not (value.isascii() and value.isdecimal() and
                     len(value) <= 3 and 0 <= int(value) <= 255):
                 fail(node, "halt code must be a decimal integer between 0 and 255")
+        elif tag == "for":
+            validate_name(node)
+            start, end = pairs["from"], pairs["to"]
+            if any(not re.fullmatch(r"[0-9]{1,20}", v) for v in (start, end)):
+                fail(node, "for from/to must be unsigned decimal integer literals")
+            first, last = int(start), int(end)
+            if not 0 <= first <= last <= UINT64_MAX or last - first + 1 > MAX_LOOP_TIMES:
+                fail(node, "for requires ascending inclusive u64 bounds and at most 64 iterations")
+            # Reuse every existing repeat analysis; internal fields are not
+            # accepted in source repeat attributes.
+            pairs["from"] = str(first)
+            pairs["times"] = str(last - first + 1)
         elif tag in {"repeat", "while"}:
             limit_attr = "times" if tag == "repeat" else "max"
             count = pairs[limit_attr]
@@ -206,7 +250,7 @@ class KernelParser(HTMLParser):
             if int(count) > MAX_LOOP_TIMES:
                 fail(node, f"{tag} {limit_attr} must be between 0 and 64")
         self.nodes += 1
-        if self.nodes > MAX_NODES or len(self.stack) >= 16:
+        if self.nodes > MAX_NODES or len(self.stack) + int(self.implicit_main) >= 16:
             fail(node, "source contains too many nodes or deeply nested elements")
         self.stack.append(node)
 
@@ -236,7 +280,9 @@ class KernelParser(HTMLParser):
                 fail(node, "<if> may contain at most one <else>")
             if else_positions and else_positions[0] != len(node.children) - 1:
                 fail(node, "<else> must be the final child of <if>")
-        if node.tag == "onboot":
+        if tag == "program" and self.implicit_main:
+            self.program = node.children
+        elif node.tag == "onboot":
             self.program = node.children
         elif tag == "function":
             if not node.children or node.children[-1].tag != "return":
@@ -248,6 +294,16 @@ class KernelParser(HTMLParser):
             self.halted = True
         if self.stack:
             self.stack[-1].children.append(node)
+            if tag == "array" and "values" in node.attrs:
+                values = node.attrs.pop("values").split(",")
+                self.nodes += len(values)
+                if self.nodes > MAX_NODES:
+                    fail(node, "source contains too many nodes after array initialization")
+                self.stack[-1].children.extend(
+                    Node("store", {"name": node.attrs["name"], "index": str(i), "value": value},
+                         node.line, node.col, source_tag="store")
+                    for i, value in enumerate(values)
+                )
 
     def handle_data(self, data: str) -> None:
         if self.stack and self.stack[-1].tag == "print":
@@ -293,7 +349,7 @@ class KernelParser(HTMLParser):
                     scale = (int(node.attrs["times"]) if node.tag == "repeat" else
                              int(node.attrs["max"]) if node.tag == "while" else 1)
                     nout = scale * nested_out
-                    nsteps += scale * nested_steps
+                    nsteps += scale * (nested_steps + (1 if node.source_tag == "for" else 0))
                     if node.tag == "while":
                         # At most max condition evaluations, including early exits.
                         nsteps += scale
