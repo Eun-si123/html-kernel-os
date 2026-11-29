@@ -278,3 +278,14 @@ matched model/condition trials. Local synthetic HTTP integration exercised
 These are transport/grader checks, not real-model results. Actual model
 access remains blocked; no compiler/kernel/Pages changes in this slice.
 [Exact scope and reproduction](M2_MODEL_TRIALS.md).
+
+### M2-UX14 — branch-sensitive static bounds (development branch)
+
+The compiler now takes independent work/output maxima across mutually
+exclusive branches, including expanded typed function costs, without
+changing the existing resource limits or validating fewer paths. Literal
+cast array indices follow the existing integer conversion contract; runtime
+guards are retained. Local 311 Python and 44 script tests passed, actual
+Chromium parity 20/20, 54 previously accepted example-target C outputs
+byte-identical, and actual kernel/Ring3 QEMU fixtures passed. CI/merge
+and physical hardware are separate gates. [Contract](M2_STATIC_BOUNDS.md).

@@ -63,7 +63,8 @@
         "tests/test_division.py",
         "tests/test_arrays.py",
         "tests/test_inferred_let.py",
-        "tests/test_entry_block_locals.py"
+        "tests/test_entry_block_locals.py",
+        "tests/test_branch_bounds.py"
       ],
       "fieldEvidence": [
         "docs/VALIDATION.md",
@@ -82,7 +83,9 @@
         "scripts/test_arrays.py",
         "scripts/test_m2_gate.py",
         "scripts/test_inferred_let_qemu.py",
-        "scripts/test_entry_block_qemu.py"
+        "scripts/test_entry_block_qemu.py",
+        "scripts/test_branch_bounds_qemu.py",
+        "docs/M2_STATIC_BOUNDS.md"
       ]
     },
     {

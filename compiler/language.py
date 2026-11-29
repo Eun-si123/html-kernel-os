@@ -336,31 +336,14 @@ class KernelParser(HTMLParser):
             raise CompileError("expected closed <kernel><onboot>...</onboot></kernel>")
         if not self.saw_print:
             raise CompileError("at least one <print> is required")
-        # Conservative bounds across nested repeats, including non-output work.
-        def estimate(nodes: list[Node]) -> tuple[int, int]:
-            output, steps = 0, 0
-            for node in nodes:
-                nout, nsteps = 0, 1
-                if node.tag == "print":
-                    nout = (21 if "value" in node.attrs
-                            else len("".join(node.text).encode("utf-8")) + 1)
-                elif node.tag in {"if", "repeat", "while", "else"}:
-                    nested_out, nested_steps = estimate(node.children)
-                    scale = (int(node.attrs["times"]) if node.tag == "repeat" else
-                             int(node.attrs["max"]) if node.tag == "while" else 1)
-                    nout = scale * nested_out
-                    nsteps += scale * (nested_steps + (1 if node.source_tag == "for" else 0))
-                    if node.tag == "while":
-                        # At most max condition evaluations, including early exits.
-                        nsteps += scale
-                output += nout
-                steps += nsteps
-                if output > MAX_OUTPUT_BYTES:
-                    fail(node, f"estimated output exceeds {MAX_OUTPUT_BYTES} bytes")
-                if steps > MAX_RUNTIME_STEPS:
-                    fail(node, f"estimated work exceeds {MAX_RUNTIME_STEPS} steps")
-            return output, steps
-        estimate(self.program)
+        # Both branches are still parsed and type-checked. The bound counts
+        # the largest possible path, not the sum of mutually exclusive paths.
+        def enforce(node: Node, output: int, steps: int) -> None:
+            if output > MAX_OUTPUT_BYTES:
+                fail(node, f"estimated output exceeds {MAX_OUTPUT_BYTES} bytes")
+            if steps > MAX_RUNTIME_STEPS:
+                fail(node, f"estimated work exceeds {MAX_RUNTIME_STEPS} steps")
+        estimate_bounds(self.program, enforce=enforce)
         funcs: dict[str, FunctionDef] = {}
         for fn in self.functions:
             name = validate_name(fn)
@@ -399,6 +382,47 @@ class KernelParser(HTMLParser):
             funcs[name] = FunctionDef(name, tuple(params), fn.children[-1], fn,
                                       fn.children, types, fn.attrs["returns"])
         return Program(self.program, funcs, self.root_form)
+
+
+def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple[int, int]:
+    """Conservative path bound for output bytes and source-level work.
+
+    The optional call_cost(node) is the sum of already type-checked direct
+    callee costs in that statement's expressions, not its children.
+    No constant condition, early return, break or short circuit is assumed.
+    """
+    output = steps = 0
+    for node in nodes:
+        tag = node.tag
+        direct = call_cost(node) if call_cost is not None else 0
+        nout, nsteps = 0, 1 + direct
+        if tag == "print":
+            nout = (21 if "value" in node.attrs
+                    else len("".join(node.text).encode("utf-8")) + 1)
+        elif tag == "if":
+            alternate = (node.children[-1] if node.children and
+                         node.children[-1].tag == "else" else None)
+            positive = node.children[:-1] if alternate else node.children
+            aout, asteps = estimate_bounds(positive, call_cost=call_cost, enforce=enforce)
+            bout, bsteps = (estimate_bounds(alternate.children, call_cost=call_cost, enforce=enforce)
+                            if alternate else (0, 0))
+            nout = max(aout, bout)
+            nsteps += max(asteps, bsteps)
+        elif tag in {"repeat", "while"}:
+            nested_out, nested_steps = estimate_bounds(
+                node.children, call_cost=call_cost, enforce=enforce)
+            count = int(node.attrs["times" if tag == "repeat" else "max"])
+            nout = count * nested_out
+            if tag == "while":
+                # The guard, including calls, may execute count times.
+                nsteps = 1 + count * (1 + direct + nested_steps)
+            else:
+                nsteps += count * (nested_steps + (1 if node.source_tag == "for" else 0))
+        output += nout
+        steps += nsteps
+        if enforce is not None:
+            enforce(node, output, steps)
+    return output, steps
 
 
 def parse(source: str) -> Program:
@@ -473,17 +497,30 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             index_type = kind(item.slice)
             if index_type not in unsigned | {"literal"}:
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
-            # Reject immediate out-of-range indices during compilation, including
-            # explicit width conversions and a redundant unary plus.
+            # Fold only literal/sign/cast forms whose exact value is known.
+            # Explicit conversions retain low bits; signed intermediate casts
+            # must be interpreted before widening. Never drop runtime guards.
             def static_index(expr: ast.AST) -> int | None:
                 if isinstance(expr, ast.Constant) and type(expr.value) is int:
                     return expr.value
                 if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.UAdd):
                     return static_index(expr.operand)
+                if (isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub)
+                        and isinstance(expr.operand, ast.Constant)
+                        and type(expr.operand.value) is int
+                        and expr.operand.value <= 1 << 63):
+                    return -expr.operand.value
                 if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
-                        and expr.func.id in unsigned and len(expr.args) == 1
+                        and expr.func.id in INT_TYPES and len(expr.args) == 1
                         and not expr.keywords):
-                    return static_index(expr.args[0])
+                    value = static_index(expr.args[0])
+                    if value is None:
+                        return None
+                    bits = width(expr.func.id)
+                    value %= 1 << bits
+                    if expr.func.id in signed and value >= 1 << (bits - 1):
+                        value -= 1 << bits
+                    return value
                 return None
             constant = static_index(item.slice)
             if constant is not None and constant >= length:

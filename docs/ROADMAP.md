@@ -215,3 +215,5 @@ independent grading, generic repair, private local evidence, failure/missing
 denominators. Local synthetic HTTP + actual native grading integration passed.
 Actual model provider access and model/human evaluation remain open.
 [Contract](M2_MODEL_TRIALS.md).
+
+**M2-UX14 branch-sensitive static bounds (development branch):** preserve existing numerical limits while bounding mutually exclusive paths by their maximum rather than sum, including expanded function calls. Correct literal cast array indices without removing runtime guards. Native Linux/QEMU evidence; [contract](M2_STATIC_BOUNDS.md).

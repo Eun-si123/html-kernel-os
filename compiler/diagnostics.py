@@ -152,6 +152,7 @@ def describe() -> dict[str, Any]:
             "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
+            "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",
             "For native Linux/Ring3 apps, <program><main> aliases <kernel><onboot> with identical typed semantics; kernel target requires <kernel>.",

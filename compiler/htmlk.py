@@ -358,10 +358,14 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                              node.children[-1].tag == "else" else None)
                 true_body = node.children[:-1] if alternate else node.children
                 lines.append(f"{pad}if ({test}) {{")
+                before_branch = work_done
                 block(true_body, indent + 1, multiplier)
+                true_end = work_done
                 if alternate is not None:
+                    work_done = before_branch
                     lines.append(f"{pad}}} else {{")
                     block(alternate.children, indent + 1, multiplier)
+                    work_done = max(true_end, work_done)
                 lines.append(f"{pad}}}")
             elif tag == "repeat":
                 count = int(node.attrs["times"])

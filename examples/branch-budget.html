@@ -1,0 +1,24 @@
+<program>
+  <function name="bump" params="n:u64" returns="u64">
+    <repeat times="64">
+      <set name="n" value="n + 1"/>
+    </repeat>
+    <return value="n"/>
+  </function>
+  <function name="choose" params="mode:u64" returns="u64">
+    <let name="n" value="0"/>
+    <repeat times="64">
+      <if test="mode == 0">
+        <set name="n" value="bump(bump(bump(n)))"/>
+        <else>
+          <set name="n" value="bump(bump(bump(n))) + 1"/>
+        </else>
+      </if>
+    </repeat>
+    <return value="n"/>
+  </function>
+  <main>
+    <print value="choose(0)"/>
+    <halt/>
+  </main>
+</program>

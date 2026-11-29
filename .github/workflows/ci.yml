@@ -223,6 +223,8 @@ jobs:
         run: python scripts/test_entry_block_qemu.py
       - name: Bounded for, array values and implicit main execute on native kernel and Ring3
         run: python scripts/test_ergonomic_qemu.py
+      - name: Branch-sensitive work bounds and converted array indices execute on native kernel and Ring3
+        run: python scripts/test_branch_bounds_qemu.py
       - name: M5-F1 native HTML-derived HKEX from shared compiler, real CPL3 UART run and source provenance
         run: python scripts/test_m5_html_user.py
       - name: M5-E3-C syscall origin/owner frame guard UBSan O0 O3
