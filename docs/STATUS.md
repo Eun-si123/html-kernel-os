@@ -269,3 +269,12 @@ failed, and actual namespace/resource controls were exercised. Trial-summary
 tests preserve missing, provider and infrastructure failures. No model
 provider call, paid usage, human usability result, or token measurement is
 claimed. [Reproduction and boundaries](M2_FUNCTION_EVAL.md).
+
+### M2-UX13 — bounded model trial execution (development branch)
+
+Dry-run plan and opt-in loopback API client connect the existing grader to
+matched model/condition trials. Local synthetic HTTP integration exercised
+21 requests with one deliberate failure/repair, and a 429 stop control.
+These are transport/grader checks, not real-model results. Actual model
+access remains blocked; no compiler/kernel/Pages changes in this slice.
+[Exact scope and reproduction](M2_MODEL_TRIALS.md).
