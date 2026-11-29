@@ -24,3 +24,12 @@ and grades bounded candidate functions in an opt-in Linux namespace.
 `scripts/summarize_function_trials.py` retains missing trials and failure
 counts against a frozen plan. See [contract, commands and limitations](../docs/M2_FUNCTION_EVAL.md).
 Reference tests are not measured LLM outcomes.
+
+## Model trial execution (M2-UX13)
+
+`scripts/run_function_trials.py` creates a dry-run plan or, only with
+`--execute`, uses an explicitly selected model through a trusted loopback
+chat-completions gateway. It integrates independent function grading and
+failure-preserving summaries with bounded repairs and local evidence files.
+See [runner contract](../docs/M2_MODEL_TRIALS.md). The HTTP fixture is not an
+actual model benchmark.

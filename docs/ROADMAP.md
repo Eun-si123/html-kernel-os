@@ -208,3 +208,10 @@ bounded isolated Linux execution, documented/plain prompts, and trial
 summary preserving failures/missingness. Local reference and negative tests
 passed; real model trials, human trials, held-out generalization and model
 token/latency measurements remain open. [Evaluation contract](M2_FUNCTION_EVAL.md).
+
+**M2-UX13 bounded model trial runner (development branch):** opt-in loopback
+chat-completions client, frozen paired trial plan, explicit request caps,
+independent grading, generic repair, private local evidence, failure/missing
+denominators. Local synthetic HTTP + actual native grading integration passed.
+Actual model provider access and model/human evaluation remain open.
+[Contract](M2_MODEL_TRIALS.md).
