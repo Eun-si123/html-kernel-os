@@ -259,3 +259,13 @@ Shared typed compiler accepts signed i32/i64 on Ring3 using opt-in register-only
 ### M2-UX11 — bounded language ergonomics (development branch)
 
 Inclusive literal for, checked array literal initialization and simple app implicit main are implemented without raising the existing limits. Local Linux GCC O0/O2 UBSan, source-mutated kernel and guarded Ring3 QEMU, and actual Chromium Pyodide parity (16/16) passed. Six fixed examples shrink from 1,074 to 731 UTF-8 bytes and all 18 reference programs (legacy/current/Python) execute correctly; this is not a human or LLM usability study. PR CI, merge and public deployment are separate gates. [Exact contract and reproduction](M2_LANGUAGE_ERGONOMICS.md).
+
+### M2-UX12 — candidate function evaluation (development branch)
+
+A local opt-in Linux evaluator tests actual native HTMLK and restricted Python
+functions on independent inputs rather than accepting a constant printout.
+Ten reference functions passed 328 input checks; two constant-answer controls
+failed, and actual namespace/resource controls were exercised. Trial-summary
+tests preserve missing, provider and infrastructure failures. No model
+provider call, paid usage, human usability result, or token measurement is
+claimed. [Reproduction and boundaries](M2_FUNCTION_EVAL.md).

@@ -15,3 +15,12 @@ For changes to HTML parser semantics, use [tests/test_compiler.py](../tests/test
 ## Language usability baseline
 
 Run `python3 scripts/eval_language_usability.py` for the six fixed, trusted equivalent legacy/current HTMLK and Python examples. This is an executable baseline, not an LLM evaluation or arbitrary code sandbox. See [evaluation gates](../docs/M2_LANGUAGE_ERGONOMICS.md) for real model and novice trials.
+
+## Input-dependent function evaluation (M2-UX12)
+
+The five public tasks in `function-tasks.json` have an independent
+multi-input oracle. `scripts/eval_function_candidate.py` emits model prompts
+and grades bounded candidate functions in an opt-in Linux namespace.
+`scripts/summarize_function_trials.py` retains missing trials and failure
+counts against a frozen plan. See [contract, commands and limitations](../docs/M2_FUNCTION_EVAL.md).
+Reference tests are not measured LLM outcomes.
