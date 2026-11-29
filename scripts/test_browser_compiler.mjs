@@ -12,7 +12,8 @@ test('HTMLK worker CLI is opt-in real Python WebAssembly compiler with clear lim
   assert.equal(WORKER_URL.pathname.endsWith('/site/live/compiler-worker.mjs'),true);
   assert.ok(worker.includes("const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/'"));
   assert.ok(worker.includes("py.globals.set('_htmlk_source',source)"));
-  assert.ok(worker.includes("compile_html(_htmlk_source, target='user')"));
+  assert.ok(worker.includes("check_with_c(_htmlk_source, target='user'"));
+  assert.ok(!worker.includes('compile_html(_htmlk_source'), 'do not recompile validated C');
   assert.ok(worker.includes('await digest(bytes) !== info.sha256'));
   assert.ok(worker.includes('outcome.generated_c_sha256'));
   assert.ok(controller.includes("new Worker(WORKER_URL, {type:'module'"));

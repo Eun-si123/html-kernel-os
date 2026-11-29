@@ -4,7 +4,7 @@
 
 ## Why this is a real compiler rather than a demonstration
 
-A visitor to the static Live page can edit an HTML Kernel Language user program and expand **실제 Python 컴파일러로 브라우저에서 C 생성 (실험)**. Only after the visitor deliberately clicks **실제 HTMLK → C 컴파일**, the page starts a fresh module Web Worker. The Worker loads Pyodide 0.29.5 (Python 3.13.2 WebAssembly) and the **exact six unchanged Python compiler modules** exported from the repository into a private virtual filesystem. It calls the same `compiler.diagnostics.check` and `compiler.htmlk.compile_html(target='user')` as native development. No parallel JavaScript parser or simulated UART print output exists.
+A visitor to the static Live page can edit an HTML Kernel Language user program and expand **실제 Python 컴파일러로 브라우저에서 C 생성 (실험)**. Only after the visitor deliberately clicks **실제 HTMLK → C 컴파일**, the page starts a fresh module Web Worker. The Worker loads Pyodide 0.29.5 (Python 3.13.2 WebAssembly) and the **exact six unchanged Python compiler modules** exported from the repository into a private virtual filesystem. It calls `compiler.diagnostics.check_with_c`, sharing the same canonical compiler as native CLI and LSP checks. The validated C and its hash are obtained from one compiler invocation rather than compiling valid inputs twice. No parallel JavaScript parser or simulated UART print output exists.
 
 The real generated C is returned to a read-only display and can be downloaded as `htmlk-generated-user.c`, with an actual compiler-generated SHA-256 and source hash. Invalid source returns the compiler's true error code, line/column and hint, with no C download. The browser's normal source editor still saves the original HTML file. **Neither action generates a native x86-64 binary or ISO, and clicking the existing virtual CPU button runs only an already-built ISO.**
 
@@ -40,6 +40,59 @@ python3 -m unittest tests.test_live_pages -v
 ```
 
 CI and Pages run these checks, export exact compiler files and manifest to `/html-kernel-os/compiler/`, and require these artifacts exist in the deployed bundle.
+
+## Expanded actual Chromium parity (2026-11-29)
+
+The opt-in `scripts/test_browser_compiler_real.py` fixture runner compares
+the actual deployed-style module Worker (pinned Pyodide and manifest-verified
+canonical Python files) with native CPython. It checks the exact generated C,
+source/C SHA-256, diagnostic records and success/failure. Seven valid cases
+cover source mutation, functions/repeat, arrays/while/division, signed and
+unsigned integer limits and text; six invalid cases cover tag/attribute,
+nesting, overflow, unknown variable and output budget. A real Chromium
+session in the existing Playwright container passed all 13 cases against
+CPython 3.14.4. Each case starts a fresh worker. The host's standalone
+Chromium could not start with its normal sandbox, so the same test page and
+fixtures were served on container loopback instead; the existing browser
+configuration was reused without changing host sandbox settings. This is compiler parity, not a native browser CPU test,
+or a measured mobile performance improvement. A local CPython microbenchmark
+(7 valid fixtures, 7 repetitions of 50 batches, alternating old/new order)
+measured median 2.819 ms before and 1.427 ms after per batch. This isolates
+compiler work; it does not measure CDN/Worker initialization. The existing
+`scripts/test_htmlk_human_agent_boot.py` also passed both actual QEMU Ring3
+source variants and frame-reclamation checks.
+
+To reproduce on a machine with a working sandboxed Chromium and CDN access:
+
+```sh
+python3 scripts/test_browser_compiler_real.py --chrome /path/to/chromium
+# or open the printed loopback URL in an existing local browser:
+python3 scripts/test_browser_compiler_real.py --manual-browser
+```
+
+This is a deliberately opt-in browser test, not a new CDN-dependent CI gate.
+The existing offline source/unit tests still verify the compiler contract.
+
+### Research follow-on (Issues #112 and #137)
+
+- [Unkernel](https://github.com/pithings/unkernel) demonstrates a separate
+  worker-based Wasm Linux kernel and persistent browser disk. Its Linux/ARM64
+  execution architecture is not a replacement for the project's HTMLK/x86-64
+  language and kernel. Retain the existing separate compiler Worker and v86
+  execution path; persistent disks and VM scheduling require separate evidence.
+- [LLVM Explorer](https://github.com/afshin/llvm-explorer) advertises an
+  x86-64 backend inside a browser toolchain. Test actual ELF relocatable bytes,
+  linking and HKEX compatibility before adoption; a wasm32 output alone
+  cannot satisfy the existing native gate.
+- [WasmMC](https://github.com/WasmMC/wasmmc.github.io) uses browser machine-code
+  generation and native comparison tests; this is a useful reference for a
+  future direct emitter (#118), not a complete HTMLK backend.
+- [MDN Web Workers](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Using_web_workers)
+  describes transferable buffers for later binary artifacts; no new shared
+  memory or cross-origin isolation dependency is needed for this text-only
+  parity slice.
+
+No external code or toolchain dependency was added.
 
 ## Outstanding M2-UX7 work (Issue #112)
 
