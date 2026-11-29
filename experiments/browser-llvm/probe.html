@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HTMLK experimental browser-native HKEX parity</title>
+<pre id="status">Loading pinned experimental compilers…</pre>
+<script type="module">
+const status = document.querySelector('#status');
+const base = new URL('./', location.href);
+const bytes = async name => {
+  const response = await fetch(new URL(name, base));
+  if (!response.ok) throw Error('missing '+name);
+  return new Uint8Array(await response.arrayBuffer());
+};
+const hash = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), b=>b.toString(16).padStart(2,'0')).join('');
+const text = data => new TextDecoder('utf-8',{fatal:true}).decode(data);
+const CDN='https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
+try {
+  const manifest=JSON.parse(text(await bytes('manifest.json')));
+  const assets={};
+  for(const name of ['Compiler.js','Compiler.wasm','Compiler.data']){
+    const raw=await bytes(name);
+    if(raw.length!==manifest.files[name].bytes||await hash(raw)!==manifest.files[name].sha256)throw Error('LLVM hash mismatch '+name);
+    assets[name]=raw;
+  }
+  // Import the verified loader bytes, not a second network fetch.
+  const loaderUrl=URL.createObjectURL(new Blob([assets['Compiler.js']],{type:'text/javascript'}));
+  const {default:factory}=await import(loaderUrl);
+  URL.revokeObjectURL(loaderUrl);
+  const {loadPyodide}=await import(CDN+'pyodide.mjs');
+  const py=await loadPyodide({indexURL:CDN});
+  py.FS.mkdirTree('/htmlk/compiler');
+  py.FS.mkdirTree('/htmlk/scripts');
+  const canonical=JSON.parse(text(await bytes('compiler/manifest.json')));
+  for(const [name,info] of Object.entries(canonical.files)){
+    const raw=await bytes('compiler/'+name);
+    if(raw.length!==info.bytes||await hash(raw)!==info.sha256)throw Error('HTMLK hash mismatch '+name);
+    py.FS.writeFile('/htmlk/compiler/'+name,raw);
+  }
+  for(const name of ['link_browser_elf.py','build_user_image.py']){
+    py.FS.writeFile('/htmlk/scripts/'+name,await bytes(name));
+  }
+  py.runPython("import sys; sys.path.insert(0, '/htmlk'); from compiler.diagnostics import check_with_c; from scripts.link_browser_elf import link_object");
+  let errors=[];
+  const llvm=await factory({
+    locateFile:name=>new URL(name,base).href,
+    wasmBinary:assets['Compiler.wasm'],
+    getPreloadedPackage:(name,size)=>{
+      if(!name.endsWith('Compiler.data')||size!==assets['Compiler.data'].byteLength)throw Error('LLVM data mismatch');
+      return assets['Compiler.data'].buffer;
+    },
+    stdout:b=>errors.push(b),stderr:b=>errors.push(b)
+  });
+  llvm.FS.mkdirTree('/htmlk/include');
+  llvm.FS.writeFile('/htmlk/include/stdint.h',await bytes('stdint.h'));
+  const version=llvm.ccall('wasmbolt_version','string',[],[]);
+  if(version!=='LLVM '+manifest.version)throw Error('LLVM version mismatch');
+  const targets=llvm.ccall('available_targets','string',[],[]);
+  const cases=JSON.parse(text(await bytes('sources.json')));
+  const results=[];
+  for(const [name,source] of Object.entries(cases)){
+    py.globals.set('_source',source);
+    const compiled=py.runPython("import json; checked, c = check_with_c(_source, target='user', file='fixture.html'); json.dumps({'checked':checked,'c':c})");
+    const {checked,c}=JSON.parse(compiled);
+    if(!checked.ok){
+      results.push({name,rejected:true,diagnostics:checked.diagnostics});
+      continue;
+    }
+    llvm.FS.writeFile('/htmlk/user.c',c);
+    errors=[];
+    const command='clang -target x86_64-unknown-linux-gnu -std=c11 -Os -ffreestanding -nostdinc -I/htmlk/include -fpie -fno-plt -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables -fno-jump-tables -mno-red-zone -mgeneral-regs-only -ffunction-sections -fdata-sections -c /htmlk/user.c -o /htmlk/'+name+'.o';
+    if(llvm.ccall('run_command','number',['string'],[command])!==0)throw Error(text(Uint8Array.from(errors)));
+    const object=llvm.FS.readFile('/htmlk/'+name+'.o');
+    py.FS.writeFile('/htmlk/object.o',object);
+    py.runPython("from pathlib import Path; Path('/htmlk/image.hke').write_bytes(link_object(Path('/htmlk/object.o').read_bytes()))");
+    const image=py.FS.readFile('/htmlk/image.hke');
+    const result={name,source_sha256:checked.source_sha256,c_sha256:checked.generated_c_sha256,object_sha256:await hash(object),hkex_sha256:await hash(image),object_bytes:object.length,hkex_bytes:image.length,
+      object_base64:btoa(String.fromCharCode(...object)),hkex_base64:btoa(String.fromCharCode(...image))};
+    results.push(result);
+    status.textContent=JSON.stringify({version,targets,results},null,2);
+  }
+  // Local synthetic fixture results only. The page works with a static server.
+  const result={version,targets,results};
+  status.textContent=JSON.stringify(result,null,2);
+  document.documentElement.dataset.done='true';
+}catch(error){
+  status.textContent=String(error.stack||error);
+  document.documentElement.dataset.done='error';
+}
+</script>
