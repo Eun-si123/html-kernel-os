@@ -1,18 +1,18 @@
 {
-  "block_sha256": "917bff02a6bf822e63c6add1dcd136e36787de89f65f33b8212661802406535f",
+  "block_sha256": "9e724280a75a4396e850573e70dae7a5aef72e6a51880b4cb90fe78483808b52",
   "files": {
     ".agents/check_standards.py": "0911d04a8512f426bd2bd7b26079c7b36adace574802ac8bf5c1a600f2d43a8e",
     ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
     ".agents/skills/owner-diagnose/SKILL.md": "6c5f730fdde716b3db786078116cb03821ba00acd2ee367657c5424e8a5d9258",
     ".agents/skills/owner-handoff/SKILL.md": "02979874ddd99829603f3c6f06d891088cb42c9d3592422513e9a9fda03de9b8",
     ".agents/skills/owner-implement/SKILL.md": "09e9b7ed3cd8c3578478cfe394e05ff9a1985e23c5244d4f6f4c1f3f41553df3",
-    ".agents/skills/owner-review/SKILL.md": "3ff56a726bbab6f8cf7dd00f923f2d3acb6acadc3f5e332b565864b29e06852e",
+    ".agents/skills/owner-review/SKILL.md": "dd2390c95172d1d300317ad826ed04e9e8938af056cfabdac2c13f74c2f60dba",
     ".agents/skills/owner-spec-drift/SKILL.md": "87fd4347da3d7ab8206e48154a08e69e56f4e68c2d02eec2dd17ac13d65543d8",
     ".agents/skills/owner-testing/SKILL.md": "318d372228048714220ae5161ef26e3a23c3dfaa41d0bab08bb141b799e8d5c5",
     ".agents/skills/reserve-low-level/SKILL.md": "e3c4b69e7f412dfe32839d88f48646732be279aeae7bb47ec677ac50be5bfcca"
   },
   "max_agents_chars": 16000,
   "max_skills": 8,
-  "revision": "d1ff5b66c663aaf720f509a5fff20f1a21bf35c7",
+  "revision": "b464fe80b86d994efccd70a4e64b8c0ade8b85bb",
   "schema": 1
 }
