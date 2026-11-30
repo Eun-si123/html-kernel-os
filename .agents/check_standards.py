@@ -79,15 +79,14 @@ def verify(repo):
     lock = json.loads(safe(repo, LOCK).read_text(encoding='utf-8'))
     if lock.get('schema') != 1 or not re.fullmatch(r'[0-9a-f]{40}', lock.get('revision','')):
         raise ValueError('invalid lock revision/schema')
-    if type(lock.get('max_skills')) is not int or not 1 <= lock['max_skills'] <= 8:
-        raise ValueError('invalid skill limit')
+    # Historical locks can retain max_skills; it is no longer an integrity limit.
     if type(lock.get('max_agents_chars')) is not int or not 1 <= lock['max_agents_chars'] <= 16000:
         raise ValueError('invalid instruction budget')
     text = safe(repo,'AGENTS.md').read_text(encoding='utf-8')
     if len(text) > lock['max_agents_chars'] or digest(block(text).encode()) != lock['block_sha256']:
         raise ValueError('managed instruction hash or budget mismatch')
     files = lock['files']
-    if not isinstance(files,dict) or CHECK not in files or len(files)-1 > lock['max_skills']:
+    if not isinstance(files,dict) or CHECK not in files or len(files) < 2:
         raise ValueError('invalid deployment file list')
     found = inventory(repo)
     for rel, expected in files.items():

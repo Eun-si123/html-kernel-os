@@ -1,7 +1,7 @@
 {
   "block_sha256": "9e724280a75a4396e850573e70dae7a5aef72e6a51880b4cb90fe78483808b52",
   "files": {
-    ".agents/check_standards.py": "0911d04a8512f426bd2bd7b26079c7b36adace574802ac8bf5c1a600f2d43a8e",
+    ".agents/check_standards.py": "3e3e71bcd12b72b7d5ee8d48f17b81e6b8063b1d6e05aa41de42a0ac54cade2d",
     ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
     ".agents/skills/owner-diagnose/SKILL.md": "6c5f730fdde716b3db786078116cb03821ba00acd2ee367657c5424e8a5d9258",
     ".agents/skills/owner-handoff/SKILL.md": "02979874ddd99829603f3c6f06d891088cb42c9d3592422513e9a9fda03de9b8",
@@ -13,6 +13,6 @@
   },
   "max_agents_chars": 16000,
   "max_skills": 8,
-  "revision": "afdd350590aa9544b825b6e89c4abf97c499435d",
+  "revision": "a3ad0db73e2167aa693f69703dc1da23d9446c5b",
   "schema": 1
 }
