@@ -5,7 +5,7 @@
     ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
     ".agents/skills/owner-diagnose/SKILL.md": "6c5f730fdde716b3db786078116cb03821ba00acd2ee367657c5424e8a5d9258",
     ".agents/skills/owner-handoff/SKILL.md": "02979874ddd99829603f3c6f06d891088cb42c9d3592422513e9a9fda03de9b8",
-    ".agents/skills/owner-implement/SKILL.md": "09e9b7ed3cd8c3578478cfe394e05ff9a1985e23c5244d4f6f4c1f3f41553df3",
+    ".agents/skills/owner-implement/SKILL.md": "d9c435399a250ca5f968a727cd351ce34173bf7e314bd53dccf47fea46bf23cb",
     ".agents/skills/owner-review/SKILL.md": "dd2390c95172d1d300317ad826ed04e9e8938af056cfabdac2c13f74c2f60dba",
     ".agents/skills/owner-spec-drift/SKILL.md": "87fd4347da3d7ab8206e48154a08e69e56f4e68c2d02eec2dd17ac13d65543d8",
     ".agents/skills/owner-testing/SKILL.md": "318d372228048714220ae5161ef26e3a23c3dfaa41d0bab08bb141b799e8d5c5",
@@ -13,6 +13,6 @@
   },
   "max_agents_chars": 16000,
   "max_skills": 8,
-  "revision": "b464fe80b86d994efccd70a4e64b8c0ade8b85bb",
+  "revision": "afdd350590aa9544b825b6e89c4abf97c499435d",
   "schema": 1
 }
