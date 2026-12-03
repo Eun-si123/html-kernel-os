@@ -16,6 +16,9 @@ def main():
         fixtures=[
             ("then", source, 12288),
             ("else", source.replace("choose(0)","choose(1)"), 12352),
+            ("constant-index", '<program><main><array name="a" values="10,20"/>'
+             '<store name="a" index="(2*3)%5" value="99"/>'
+             '<print value="a[u32(4294967295)+2]"/><halt/></main></program>', 99),
             ("cast", '<program><main><array name="a" values="10,20"/>'
              '<store name="a" index="u32(4294967297)" value="99"/>'
              '<print value="a[u64(u32(4294967297))]"/><halt/></main></program>', 99),

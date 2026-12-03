@@ -289,3 +289,15 @@ guards are retained. Local 311 Python and 44 script tests passed, actual
 Chromium parity 20/20, 54 previously accepted example-target C outputs
 byte-identical, and actual kernel/Ring3 QEMU fixtures passed. CI/merge
 and physical hardware are separate gates. [Contract](M2_STATIC_BOUNDS.md).
+
+### M2-UX15 — literal arithmetic index validation (development branch)
+
+Constant integer index arithmetic uses native width/wrap semantics after
+type validation, rejecting provably out-of-range accesses without removing
+runtime guards. Actual native arithmetic agrees on 201 deterministic
+expressions, 56 existing example/target generated-C outputs are unchanged,
+and the new real kernel/Ring3 fixture reports 99 with two Ring3 runs and
+frame reclamation. Local Python 316/316, scripts 44/44 and Node 8/8 passed.
+No general range inference, model usability trial, physical hardware or
+public deployment claim. [Contract](M2_STATIC_BOUNDS.md).
+Actual Chromium/Pyodide compiler parity: 22/22 fixtures.

@@ -102,3 +102,8 @@ See [bounded ergonomics](M2_LANGUAGE_ERGONOMICS.md) for inclusive literal `for` 
 ## M2-UX14 static bound precision
 
 Mutually exclusive branches use separate worst-case maxima for work and output; sequential work remains additive, loops remain bounded, all branches are validated and all call-graph edges are retained. Literal array-index conversions use their actual modulo-width values; every generated array access still has a runtime guard. See [static bound contract](M2_STATIC_BOUNDS.md).
+
+M2-UX15 extends static array-index validation to literal-only arithmetic
+using the actual integer width and signedness rules. Computed zero
+divisors still fault at runtime; unknown/dynamic indices and every
+generated access retain runtime guards. See [static bounds](M2_STATIC_BOUNDS.md#m2-ux15--literal-only-arithmetic-index-checks).
