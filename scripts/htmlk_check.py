@@ -22,6 +22,7 @@ from compiler.language import MAX_SOURCE_BYTES  # noqa: E402
 
 
 def read_source(path: str) -> str:
+    too_big = f"line 1, column 1: source exceeds {MAX_SOURCE_BYTES} bytes"
     if path == "-":
         data = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
     else:
@@ -31,10 +32,10 @@ def read_source(path: str) -> str:
         if not file.is_file():
             raise OSError("source is not an existing regular file")
         if file.stat().st_size > MAX_SOURCE_BYTES:
-            raise ValueError(f"source exceeds {MAX_SOURCE_BYTES} bytes")
+            raise ValueError(too_big)
         data = file.read_bytes()
     if len(data) > MAX_SOURCE_BYTES:
-        raise ValueError(f"source exceeds {MAX_SOURCE_BYTES} bytes")
+        raise ValueError(too_big)
     return data.decode("utf-8", errors="strict")
 
 

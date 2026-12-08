@@ -13,6 +13,7 @@ silently accepted, and none may produce C.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -36,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "kernel.html"
 DOC = ROOT / "docs" / "M2_SYNTAX_BOUNDARY.md"
 CLI = ROOT / "compiler" / "htmlk.py"
-POSITION = re.compile(r"line \d+, column \d+:")
+POSITION = re.compile(r"line (\d+), column (\d+):")
 PROGRAM_FOR_USER = ("<program><main><let name=\"x\" value=\"3\"/>"
                     "<print value=\"x\"/><halt/></main></program>")
 
@@ -98,8 +99,13 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
      "<kernel><onboot><repeat times=\"1\"><print>x</print></if></onboot></kernel>",
      "kernel", r"unexpected closing tag </if>", True),
     ("unclosed root", "<kernel><onboot><print>x</print>",
-     "kernel", r"expected closed <kernel><onboot>", False),
-    ("empty source", "", "kernel", r"expected closed <kernel><onboot>", False),
+     "kernel", r"expected closed <kernel><onboot>\.\.\.</onboot></kernel>; <onboot> is not closed", True),
+    ("unclosed program root", "<program><main><print value=\"1\"/>",
+     "kernel", r"expected closed <program><main>\.\.\.</main></program>; <main> is not closed", True),
+    ("empty source", "", "kernel",
+     r"expected a <kernel> or <program> root element with <onboot> or <main>", True),
+    ("no output statement", "<kernel><onboot><halt/></onboot></kernel>",
+     "kernel", r"at least one <print> is required", False),
     ("entrypoint without root", "<onboot><print>x</print></onboot>",
      "kernel", r"<onboot> is not allowed under <None>", True),
     ("two roots",
@@ -154,7 +160,13 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
     ("missing required attribute", '<kernel><onboot><repeat><print>x</print></repeat></onboot></kernel>',
      "kernel", r"invalid attributes on <repeat>", True),
     ("attribute without a value", "<kernel><onboot><print value>x</print></onboot></kernel>",
-     "kernel", r"invalid attributes on <print>", True),
+     "kernel", r"missing value for attribute 'value' on <print>; write value=\"\.\.\.\"", True),
+    ("required attribute without a value",
+     '<kernel><onboot><repeat times><print>x</print></repeat></onboot></kernel>',
+     "kernel", r"missing value for attribute 'times' on <repeat>", True),
+    ("two attributes without values",
+     '<kernel><onboot><while test max><print>x</print></while></onboot></kernel>',
+     "kernel", r"missing values for attributes 'max', 'test' on <while>", True),
     ("empty value expression", kernel('<print value=""/>'),
      "kernel", r"expression must contain 1\.\.256 UTF-8 bytes", True),
     ("value and text together", kernel('<print value="1">text</print>'),
@@ -195,16 +207,16 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
     ("too many nodes or too deep nesting",
      kernel('<repeat times="1">' * 14 + "<print>x</print>" + "</repeat>" * 14),
      "kernel", r"source contains too many nodes or deeply nested elements", True),
-    ("source above 128 KiB", None, "kernel", r"source exceeds 131072 bytes", False),
+    ("source above 128 KiB", None, "kernel", r"source exceeds 131072 bytes", True),
     # Unsupported syntax.
     ("DOCTYPE declaration",
      "<!DOCTYPE html><kernel><onboot><print>x</print></onboot></kernel>",
-     "kernel", r"declarations / DOCTYPE are not valid kernel source", False),
+     "kernel", r"declarations / DOCTYPE are not valid kernel source", True),
     ("processing instruction",
      "<?php echo 1; ?><kernel><onboot><print>x</print></onboot></kernel>",
-     "kernel", r"processing instructions are not valid kernel source", False),
+     "kernel", r"processing instructions are not valid kernel source", True),
     ("unterminated comment", kernel("<print>x</print><!-- oops"),
-     "kernel", r"only complete <!-- \.\.\. --> comments are supported", False),
+     "kernel", r"only complete <!-- \.\.\. --> comments are supported", True),
     ("comment inside print", kernel("<print>x<!--bad--></print>"),
      "kernel", r"comments within <print> are not supported", True),
     ("unknown tag", kernel("<div/><print>x</print>"),
@@ -436,6 +448,94 @@ class RejectionTests(unittest.TestCase):
         self.assertEqual(set(tags), set(CHILDREN))
         self.assertEqual(describe()["limits"]["estimated_output_bytes"], MAX_OUTPUT_BYTES)
         self.assertEqual(describe()["limits"]["source_bytes"], MAX_SOURCE_BYTES)
+
+
+class StructuralPositionTests(unittest.TestCase):
+    """Structural failures name the exact line and column, not just the problem.
+
+    Positions are 1-based. Source size and a missing root have no element of
+    their own, so they point at line 1, column 1; a declaration, a processing
+    instruction or a comment points at its own opening character, and an
+    unclosed element points at the element whose closing tag is missing.
+    """
+
+    def position(self, source: str) -> tuple[int, int, str]:
+        with self.assertRaises(CompileError) as caught:
+            compile_html(source)
+        message = str(caught.exception)
+        matched = POSITION.match(message)
+        self.assertIsNotNone(matched, message)
+        return int(matched.group(1)), int(matched.group(2)), message
+
+    def test_doctype_points_at_the_declaration(self):
+        line, column, message = self.position("\n  <!DOCTYPE html>")
+        self.assertEqual((line, column), (2, 3))
+        self.assertIn("declarations / DOCTYPE", message)
+
+    def test_processing_instruction_points_at_its_start(self):
+        line, column, message = self.position(
+            "<kernel><onboot>\n<print>x</print>\n<?php echo 1; ?>\n</onboot></kernel>")
+        self.assertEqual((line, column), (3, 1))
+        self.assertIn("processing instructions", message)
+
+    def test_unterminated_comment_points_at_the_comment(self):
+        line, column, message = self.position(
+            "<kernel><onboot>\n<print>x</print>\n  <!-- oops")
+        self.assertEqual((line, column), (3, 3))
+        self.assertIn("only complete", message)
+
+    def test_unclosed_element_is_located_where_its_closing_tag_is_missing(self):
+        line, column, message = self.position("<kernel>\n  <onboot>\n<print>x</print>")
+        self.assertEqual((line, column), (2, 3))
+        self.assertIn("<onboot> is not closed", message)
+        line, column, message = self.position("<kernel>\n  <onboot>\n<print>x</print>\n</onboot>")
+        self.assertEqual((line, column), (1, 1))
+        self.assertIn("<kernel> is not closed", message)
+
+    def test_missing_root_and_source_size_point_at_line_one(self):
+        self.assertEqual(self.position("")[:2], (1, 1))
+        self.assertEqual(self.position(oversized_source())[:2], (1, 1))
+
+    def test_valueless_attribute_points_at_its_element(self):
+        line, column, message = self.position(
+            "<kernel>\n  <onboot>\n<print value>x</print>\n  </onboot></kernel>")
+        self.assertEqual((line, column), (3, 1))
+        self.assertIn("missing value for attribute 'value'", message)
+
+    def test_cli_json_reports_the_same_position_and_hint(self):
+        source = "\n  <!DOCTYPE html>\n"
+        with tempfile.TemporaryDirectory() as directory:
+            html = Path(directory) / "bad.html"
+            html.write_text(source, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "htmlk_check.py"),
+                 str(html), "--json"],
+                cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            diagnostic, = json.loads(result.stdout)["diagnostics"]
+            self.assertEqual((diagnostic["line"], diagnostic["column"]), (2, 3))
+            self.assertEqual(diagnostic["code"], "HK106_DOCUMENT")
+            self.assertIn("start with <kernel> or <program>", diagnostic["hint"])
+            self.assertIn("declarations / DOCTYPE", diagnostic["message"])
+            human = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "htmlk_check.py"), str(html)],
+                cwd=ROOT, capture_output=True, text=True, timeout=60)
+            self.assertEqual(human.returncode, 1)
+            self.assertIn(":2:3:", human.stderr)
+
+    def test_valueless_attribute_hint_names_allowed_attributes(self):
+        source = kernel("<print value>x</print>")
+        with tempfile.TemporaryDirectory() as directory:
+            html = Path(directory) / "bad.html"
+            html.write_text(source, encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "htmlk_check.py"),
+                 str(html), "--json"],
+                cwd=ROOT, capture_output=True, text=True, timeout=60)
+            diagnostic, = json.loads(result.stdout)["diagnostics"]
+            self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+            self.assertIn("Allowed attributes: value", diagnostic["hint"])
+            self.assertIn("bare name has no value", diagnostic["hint"])
 
 
 class DiagnosticCliTests(unittest.TestCase):

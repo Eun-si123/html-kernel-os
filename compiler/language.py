@@ -84,6 +84,16 @@ def fail(node: Node, message: str) -> None:
     raise CompileError(f"line {node.line}, column {node.col + 1}: {message}")
 
 
+def fail_at(line: int, column: int, message: str) -> None:
+    """Raise a positioned whole-document error (line and column are 1-based)."""
+    raise CompileError(f"line {line}, column {column}: {message}")
+
+
+def source_size_error() -> CompileError:
+    """The one source-size diagnostic, shared by every caller."""
+    return CompileError(f"line 1, column 1: source exceeds {MAX_SOURCE_BYTES} bytes")
+
+
 def validate_name(node: Node) -> str:
     name = node.attrs["name"]
     if not NAME.fullmatch(name) or keyword.iskeyword(name):
@@ -175,9 +185,20 @@ class KernelParser(HTMLParser):
             fail(node, f"<{tag}> requires an enclosing <repeat> or <while>")
         if len(pairs) != len(attrs):
             fail(node, f"duplicate attributes on <{tag}>")
+        # A bare allowed name such as <print value> carries no value at all;
+        # name it instead of a generic summary with empty unknown/missing lists.
+        valueless = sorted(name for name, value in pairs.items()
+                           if value is None and name in ALLOWED[tag])
+        if len(valueless) == 1:
+            name = valueless[0]
+            fail(node, f"missing value for attribute {name!r} on <{tag}>; "
+                       f'write {name}="..."')
+        if valueless:
+            fail(node, "missing values for attributes "
+                       + ", ".join(repr(name) for name in valueless) + f" on <{tag}>")
         unknown = set(pairs) - ALLOWED[tag]
         missing = REQUIRED.get(tag, set()) - set(pairs)
-        if unknown or missing or any(value is None for value in pairs.values()):
+        if unknown or missing:
             fail(node, f"invalid attributes on <{tag}>; unknown={sorted(unknown)}, missing={sorted(missing)}")
         if canonical == "kernel":
             if self.root_seen or pairs.get("arch", "x86_64") != "x86_64":
@@ -318,22 +339,34 @@ class KernelParser(HTMLParser):
         offset = sum(len(part) + 1 for part in self.source_lines[:line - 1]) + col
         tail = "\n".join(self.source_lines)[offset:]
         if not tail.startswith("<!--") or "-->" not in tail:
-            raise CompileError("only complete <!-- ... --> comments are supported")
+            fail_at(line, col + 1, "only complete <!-- ... --> comments are supported")
         if self.stack and self.stack[-1].tag == "print":
             fail(self.stack[-1], "comments within <print> are not supported")
 
     def handle_decl(self, decl: str) -> None:
-        raise CompileError("declarations / DOCTYPE are not valid kernel source")
+        line, col = self.getpos()
+        fail_at(line, col + 1, "declarations / DOCTYPE are not valid kernel source")
 
     def handle_pi(self, data: str) -> None:
-        raise CompileError("processing instructions are not valid kernel source")
+        line, col = self.getpos()
+        fail_at(line, col + 1, "processing instructions are not valid kernel source")
 
     def unknown_decl(self, data: str) -> None:
-        raise CompileError("unknown declarations are not valid kernel source")
+        line, col = self.getpos()
+        fail_at(line, col + 1, "unknown declarations are not valid kernel source")
 
     def finish(self) -> Program:
-        if self.stack or not (self.root_seen and self.boot_seen):
-            raise CompileError("expected closed <kernel><onboot>...</onboot></kernel>")
+        if self.stack:
+            # Report the innermost still-open element, which is where the
+            # missing closing tag was expected.
+            unclosed = self.stack[-1]
+            root = "program" if self.root_form == "program" else "kernel"
+            entry = "main" if root == "program" else "onboot"
+            fail(unclosed, f"expected closed <{root}><{entry}>...</{entry}></{root}>; "
+                           f"<{unclosed.source_tag}> is not closed")
+        if not (self.root_seen and self.boot_seen):
+            fail_at(1, 1, "expected a <kernel> or <program> root element with "
+                          "<onboot> or <main>, e.g. <kernel><onboot>...</onboot></kernel>")
         if not self.saw_print:
             raise CompileError("at least one <print> is required")
         # Both branches are still parsed and type-checked. The bound counts
@@ -427,7 +460,7 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
 
 def parse(source: str) -> Program:
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
-        raise CompileError(f"source exceeds {MAX_SOURCE_BYTES} bytes")
+        raise source_size_error()
     parser = KernelParser()
     parser.source_lines = source.split("\n")
     parser.feed(source)
