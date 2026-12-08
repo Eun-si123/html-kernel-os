@@ -497,34 +497,6 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             index_type = kind(item.slice)
             if index_type not in unsigned | {"literal"}:
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
-            # Fold only literal/sign/cast forms whose exact value is known.
-            # Explicit conversions retain low bits; signed intermediate casts
-            # must be interpreted before widening. Never drop runtime guards.
-            def static_index(expr: ast.AST) -> int | None:
-                if isinstance(expr, ast.Constant) and type(expr.value) is int:
-                    return expr.value
-                if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.UAdd):
-                    return static_index(expr.operand)
-                if (isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.USub)
-                        and isinstance(expr.operand, ast.Constant)
-                        and type(expr.operand.value) is int
-                        and expr.operand.value <= 1 << 63):
-                    return -expr.operand.value
-                if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
-                        and expr.func.id in INT_TYPES and len(expr.args) == 1
-                        and not expr.keywords):
-                    value = static_index(expr.args[0])
-                    if value is None:
-                        return None
-                    bits = width(expr.func.id)
-                    value %= 1 << bits
-                    if expr.func.id in signed and value >= 1 << (bits - 1):
-                        value -= 1 << bits
-                    return value
-                return None
-            constant = static_index(item.slice)
-            if constant is not None and constant >= length:
-                fail(node, f"array index {constant} out of bounds for length {length}")
             return element
         if isinstance(item, ast.Constant) and type(item.value) is int:
             if not 0 <= item.value <= UINT64_MAX:
@@ -616,6 +588,66 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
     elif expected_type is not None and root_kind not in literals and root_kind != expected_type:
         fail(node, f"expected {expected_type} expression but got {root_kind}; use explicit {expected_type}(...) conversion")
 
+    def constant_integer(item: ast.AST, preferred: str | None = None) -> int | None:
+        """Evaluate validated, literal-only integer expressions for index checks.
+
+        Unknown values and runtime faults stay unknown; this is not an optimizer.
+        Match emit's contextual widths and native wrapping, never Python floor
+        division or unbounded shift semantics.
+        """
+        inferred = kind(item)
+        if inferred == "boolean":
+            return None
+        typ = inferred if inferred not in literals else (
+            preferred or ("i64" if inferred == "negative_literal" else "u64"))
+        bits = width(typ)
+
+        def wrap(value: int) -> int:
+            value %= 1 << bits
+            return value - (1 << bits) if typ in signed and value >= 1 << (bits - 1) else value
+
+        if isinstance(item, ast.Constant) and type(item.value) is int:
+            return item.value
+        if isinstance(item, ast.UnaryOp):
+            if isinstance(item.op, ast.USub) and isinstance(item.operand, ast.Constant):
+                return wrap(-item.operand.value)
+            if isinstance(item.op, ast.UAdd):
+                # Unary plus passes the original contextual preference through.
+                return constant_integer(item.operand, preferred)
+            value = constant_integer(item.operand, typ)
+            if value is None:
+                return None
+            if isinstance(item.op, ast.USub):
+                return wrap(-value)
+            if isinstance(item.op, ast.Invert):
+                return wrap(~value)
+        if isinstance(item, ast.Call) and isinstance(item.func, ast.Name) and item.func.id in INT_TYPES:
+            value = constant_integer(item.args[0])
+            return None if value is None else wrap(value)
+        if isinstance(item, ast.BinOp):
+            left = constant_integer(item.left, typ)
+            right = constant_integer(item.right, typ)
+            if left is None or right is None:
+                return None
+            op = type(item.op)
+            if op in (ast.Div, ast.Mod):
+                if right == 0:
+                    return None
+                quotient = abs(left) // abs(right)
+                if (left < 0) != (right < 0):
+                    quotient = -quotient
+                return wrap(quotient if op is ast.Div else left - quotient * right)
+            if op in (ast.LShift, ast.RShift):
+                if right >= bits:
+                    return 0
+                return wrap(left << right if op is ast.LShift else left >> right)
+            operations = {ast.Add: lambda: left + right, ast.Sub: lambda: left - right,
+                          ast.Mult: lambda: left * right, ast.BitAnd: lambda: left & right,
+                          ast.BitOr: lambda: left | right, ast.BitXor: lambda: left ^ right}
+            if op in operations:
+                return wrap(operations[op]())
+        return None
+
     def emit(item: ast.AST, preferred: str | None = None) -> str:
         inferred = kind(item)
         if inferred not in literals | {"boolean"} and preferred not in (None, inferred):
@@ -631,7 +663,11 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             _, length = array_details(types[name])
             symbol = variables[name] if isinstance(variables, dict) else "htmlk_" + name
             index_type = kind(item.slice)
-            index = emit(item.slice, "u64" if index_type == "literal" else None)
+            preferred_index = "u64" if index_type == "literal" else None
+            index = emit(item.slice, preferred_index)
+            constant = constant_integer(item.slice, preferred_index)
+            if constant is not None and not 0 <= constant < length:
+                fail(node, f"array index {constant} out of bounds for length {length}")
             return f"{symbol}[htmlk_checked_index((uint64_t)({index}), UINT64_C({length}))]"
         if isinstance(item, ast.Name):
             return variables[item.id] if isinstance(variables, dict) else "htmlk_" + item.id

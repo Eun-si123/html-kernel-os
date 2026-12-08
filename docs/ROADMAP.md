@@ -217,3 +217,10 @@ Actual model provider access and model/human evaluation remain open.
 [Contract](M2_MODEL_TRIALS.md).
 
 **M2-UX14 branch-sensitive static bounds (development branch):** preserve existing numerical limits while bounding mutually exclusive paths by their maximum rather than sum, including expanded function calls. Correct literal cast array indices without removing runtime guards. Native Linux/QEMU evidence; [contract](M2_STATIC_BOUNDS.md).
+
+**M2-UX15 literal arithmetic index validation (development branch):** detect
+constant out-of-range indices before execution, using canonical integer
+width, cast, division and shift semantics. Preserve dynamic faults and all
+runtime guards. Native arithmetic comparison, Linux/QEMU regression and
+existing generated-C parity; variable range propagation remains separate.
+[Contract](M2_STATIC_BOUNDS.md#m2-ux15--literal-only-arithmetic-index-checks).
