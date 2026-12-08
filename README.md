@@ -290,15 +290,24 @@ The native Linux executable prints the same 14, 16, 18, condition PASS and u64 w
 
 ## Website / GitHub Pages
 
-The user requested a **project-specific static GitHub Pages browser boot lab**, separate from the existing personal github.io homepage. The Pages workflow is deployed: visit https://eun-si123.github.io/html-kernel-os/play.html to boot the generated ISO in a WebAssembly x86-64 emulator (verified in one Chromium browser). The host is static: JavaScript runs the emulator on the visitor's machine, not on GitHub's servers. The browser boot was independently verified via Playwright with exact COM1 output; mobile and other browser engines remain untested. The workflow builds and uploads the ISO and checksum-pinned v64 x86-64 WebAssembly emulator assets; the pinned emulator's ~4 MB of browser binaries are versioned in `site/vendor/` so GitHub Actions does not depend on third-party downloads. Browser emulator license in `site/v86-LICENSE.txt`.
+The user requested a **project-specific static GitHub Pages browser boot lab**, separate from the existing personal github.io homepage. The Pages workflow is deployed: visit https://eun-si123.github.io/html-kernel-os/play.html to boot the generated ISO in a WebAssembly x86-64 emulator (verified in one Chromium browser). The host is static: JavaScript runs the emulator on the visitor's machine, not on GitHub's servers. The browser boot was independently verified via Playwright with exact COM1 output; mobile and other browser engines remain untested. The public Boot Lab now offers 8 demos, and selects the real M3 framebuffer `video` image by default; the other seven are the earlier M1/M2 kernels. The workflow builds and uploads those eight ISOs plus the checksum-pinned v64 x86-64 WebAssembly emulator assets. The pinned emulator files (`libv86.mjs`, `v86.wasm`, `seabios.bin`, `vgabios.bin`, `v86-bochs-vga.js`; about 4 MB in total) are versioned in `site/vendor/` together with their SHA-256 pins, and the Pages build runs `python3 scripts/fetch_browser_assets.py --cache-dir site/vendor --dest public/vendor`, which re-verifies every pin and copies the checked-in files into `public/vendor`, so the build does not depend on a third-party download. The script reads `https://v64-2ys.pages.dev/` (the pinned v64 build) only when one of the pinned files is missing from `site/vendor/`. Browser emulator license in `site/v86-LICENSE.txt`.
 
 Local preview:
 
 ~~~bash
-python3 -m http.server 8000 --directory site
+# Publish the same static layout the Pages workflow assembles.
+mkdir -p build/preview
+cp -a site/. build/preview/
+# Re-verify the five pinned emulator files against their SHA-256 pins and copy them.
+# They are already checked in under site/vendor/, so this needs no network unless one is missing.
+python3 scripts/fetch_browser_assets.py --cache-dir site/vendor --dest build/preview/vendor
+# No ISO is checked in, so build the demo image(s) you want to boot next to play.html.
+python3 scripts/build_boot.py --out build/preview/html-kernel.iso
+python3 scripts/build_boot.py --source examples/framebuffer-kernel.html --video-console --out build/preview/html-kernel-video.iso
+python3 -m http.server 8000 --directory build/preview
 ~~~
 
-Then open http://127.0.0.1:8000 in your browser.
+Then open http://127.0.0.1:8000 in your browser. The demo picker offers eight images defined in `site/play.js`; each selection needs its own ISO built into `build/preview/` with the same `--source examples/... --out ...` arguments the Pages workflow uses. Without that image the emulator's CD-ROM load fails instead of showing a boot screen.
 
 ## Scope and naming
 
@@ -326,7 +335,7 @@ python3 scripts/test_video_console.py
 python3 scripts/test_video_screen.py
 ```
 
-The original five-by-seven bitmap renderer is implemented in `boot/console_fb.c`, with safe mode validation, bounded dimensions, line wrapping and a dark display palette. GCC/QEMU's x86-64 ISA is pinned explicitly; previously an unsupported BMI2 `SHLX` instruction caused a real QEMU #UD/triple fault before screen output, now fixed with `-march=x86-64 -mno-bmi2`. Tests distinguish actual Limine pixel readback from serial text, and a separate QEMU VGA screenshot oracle checks visible pixels. This is an **opt-in native ISO and GitHub Actions artifact**, not yet wired to the public browser Boot Lab. There is no keyboard interaction, Unicode font, window manager, general graphics driver or verified physical PC display. See [M3 framebuffer contract](docs/M3_FRAMEBUFFER_CONSOLE.md).
+The original five-by-seven bitmap renderer is implemented in `boot/console_fb.c`, with safe mode validation, bounded dimensions, line wrapping and a dark display palette. GCC/QEMU's x86-64 ISA is pinned explicitly; previously an unsupported BMI2 `SHLX` instruction caused a real QEMU #UD/triple fault before screen output, now fixed with `-march=x86-64 -mno-bmi2`. Tests distinguish actual Limine pixel readback from serial text, and a separate QEMU VGA screenshot oracle checks visible pixels. The ISO is still an **opt-in build** (`--video-console`), but it is now wired into the public browser Boot Lab as its eighth and default selected demo, and the browser run was checked in Chromium/v86 on the scaled 4:3 canvas with RGB glyph pixels (recorded in [STATUS](docs/STATUS.md)). There is no keyboard interaction, Unicode font, window manager, general graphics driver or verified physical PC display. See [M3 framebuffer contract](docs/M3_FRAMEBUFFER_CONSOLE.md).
 
 ## M3 native CPU exception IDT (fail-stop prototype)
 
@@ -337,7 +346,7 @@ python3 scripts/test_exception_idt.py
 python3 scripts/build_boot.py --exception-idt --out build/html-kernel-m3-exceptions.iso
 ```
 
-See [M3_EXCEPTION_IDT.md](docs/M3_EXCEPTION_IDT.md). Real hardware/UEFI and browser testing for this new feature are NOT RUN; the public Boot Lab remains on its existing seven older demos.
+See [M3_EXCEPTION_IDT.md](docs/M3_EXCEPTION_IDT.md). Real hardware/UEFI and browser testing for this exception-IDT image are NOT RUN, and it is not one of the public Boot Lab demo images; the public Boot Lab now has 8 demos and defaults to the M3 framebuffer `video` image.
 
 ## M3 isolated virtual mapping proof (not a general VM manager)
 

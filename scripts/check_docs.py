@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check local Markdown links in canonical public documentation (no network)."""
+"""Check local Markdown links and the documented Boot Lab demo count (no network)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -22,6 +22,16 @@ DOCS = [
 LINK = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\n]+)\)")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 REMOTE = ("http:", "https:", "mailto:", "tel:", "data:")
+
+PLAY_HTML = "site/play.html"
+DEMO_SELECT = re.compile(r'<select[^>]*\bid="kernel-demo"[^>]*>(.*?)</select>', re.DOTALL)
+DEMO_OPTION = re.compile(r'<option\b[^>]*\bvalue="[^"]+"')
+# Public documents that state how many demos the browser Boot Lab offers.
+# Each pattern must capture that number, so a stale count fails instead of drifting.
+DEMO_COUNT_CLAIMS = {
+    "README.md": re.compile(r"\bBoot Lab[^.\n]{0,80}?(\d+) demos"),
+    "docs/STATUS.md": re.compile(r"public Boot Lab now has (\d+) demos"),
+}
 
 
 def local_links(markdown: str) -> list[str]:
@@ -63,16 +73,52 @@ def validate_file(root: Path, rel: str) -> list[str]:
     return errors
 
 
+def boot_lab_demo_count(root: Path) -> int:
+    """Count the demo options the browser Boot Lab demo picker actually offers."""
+    page = root / PLAY_HTML
+    if not page.is_file():
+        raise ValueError(f"{PLAY_HTML}: missing browser Boot Lab page")
+    match = DEMO_SELECT.search(page.read_text(encoding="utf-8"))
+    if not match:
+        raise ValueError(f"{PLAY_HTML}: no demo picker select#kernel-demo")
+    return len(DEMO_OPTION.findall(match.group(1)))
+
+
+def validate_boot_lab_demo_counts(root: Path) -> list[str]:
+    """Compare each documented Boot Lab demo count with site/play.html."""
+    try:
+        actual = boot_lab_demo_count(root)
+    except ValueError as error:
+        return [str(error)]
+    errors = []
+    for rel, pattern in DEMO_COUNT_CLAIMS.items():
+        doc = root / rel
+        if not doc.is_file():
+            errors.append(f"{rel}: missing documentation file")
+            continue
+        claims = [int(value) for value in pattern.findall(doc.read_text(encoding="utf-8"))]
+        if not claims:
+            errors.append(f"{rel}: no Boot Lab demo count matched {pattern.pattern}")
+        for claim in claims:
+            if claim != actual:
+                errors.append(
+                    f"{rel}: public Boot Lab claimed {claim} demos, but "
+                    f"{PLAY_HTML} offers {actual}")
+    return errors
+
+
 def main() -> int:
     errors = []
     for name in DOCS:
         errors.extend(validate_file(ROOT, name))
+    errors.extend(validate_boot_lab_demo_counts(ROOT))
     if errors:
         for error in errors:
             print(error, file=sys.stderr)
-        print(f"Documentation links FAILED: {len(errors)} errors", file=sys.stderr)
+        print(f"Documentation checks FAILED: {len(errors)} errors", file=sys.stderr)
         return 1
     print(f"Documentation links OK: {len(DOCS)} documents")
+    print(f"Boot Lab demo count OK: {boot_lab_demo_count(ROOT)} demos in {PLAY_HTML}")
     return 0
 
 

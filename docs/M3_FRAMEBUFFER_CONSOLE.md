@@ -4,7 +4,7 @@
 
 The old Boot Lab showed serial text beside a black virtual PC monitor. A real OS kernel should also be able to draw pixels in its own bootloader-supplied display. This feature adds a **native x86-64 Limine framebuffer text path**, not a JavaScript overlay or an HTML/CSS screen simulation.
 
-It remains deliberately opt-in even though **real QEMU BIOS framebuffer-pixel readback and the independently captured QEMU VGA monitor screenshot both passed** (final PR CI `45096047162`, source `9df6e93`; an actual QEMU screenshot PNG is in the CI ISO artifact). The actual v86 browser monitor is not verified yet. The ordinary ISO, COM1 output, existing site/Pages workflow, and Linux target are not changed.
+The `--video-console` build stays deliberately opt-in even though **real QEMU BIOS framebuffer-pixel readback, the independently captured QEMU VGA monitor screenshot and the public browser/v86 monitor all passed**. QEMU evidence is final PR CI `45096047162` at source `9df6e93`, with an actual QEMU screenshot PNG in the CI ISO artifact; browser evidence is merged PR #43, recorded in [STATUS.md](STATUS.md) as a Chromium/v86 run on the scaled 4:3 canvas with RGB glyph pixels checked. The ordinary ISO, COM1 output and Linux target are not changed.
 
 ## Runtime path
 
@@ -36,8 +36,8 @@ Rendering the serial log in a CSS canvas beside v86 would improve appearances bu
 
 ## Scope, tradeoffs and follow-up
 
-1. Require a reproducible **real BIOS QEMU** framebuffer readback and a source mutation negative control.
-2. Verify the actual **visible v86 monitor pixels** under Chromium/Playwright before wiring an ISO to the public Boot Lab. No GitHub Pages deployment in this PR.
+1. **Done:** reproducible **real BIOS QEMU** framebuffer readback with a source-mutation negative control (`scripts/test_video_console.py`, `scripts/test_video_screen.py`).
+2. **Done in PR #43:** the actual **visible v86 monitor pixels** were verified under Chromium and this ISO was wired into the public Boot Lab, which now has 8 demos and selects the `video` image by default (see [STATUS.md](STATUS.md)). Keyboard/input on that demo is still unimplemented.
 3. Test framebuffer modes (including 24-bit/unavailable) and avoid touching unsupported layouts; implement a bounded scrolling text buffer, UTF-8 font pipeline and keyboard/input as separate milestones.
 4. Keep M3 page tables and exception handlers as distinct work. Requesting a framebuffer does not complete M3.
 
