@@ -11,7 +11,9 @@ from urllib.request import urlopen
 
 BASE = "https://v64-2ys.pages.dev/"
 # v64 by speedyHKjournalist (BSD-2-Clause), build 6448e1f3e6140684d1294aba67e91f46e924b3f3,
-# reviewed 2026-11-22. Browser binaries are not checked into source control.
+# reviewed 2026-11-22. The pinned copies are versioned in site/vendor/, so the Pages build
+# (--cache-dir site/vendor) verifies and reuses them without downloading; BASE is contacted
+# only when a pinned file is missing from the cache directory.
 ASSETS = {
     "libv86.mjs": ("build/libv86.mjs", "bcdae0093f81470a041039cedbc57704d32b88dc07561b6900b5dfd0444d0c97"),
     "v86-bochs-vga.js": ("build/v86-bochs-vga.js", "ce8415006ca38dc53bd807323fc01fcfc47e9d3c31b7aad3934636e4408d1984"),
