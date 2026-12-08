@@ -1,0 +1,460 @@
+# Native backend research (Issue #118 N1) and the N0 typed IR prototype
+
+Status: **research only plus a front-half IR prototype**. No backend is chosen,
+no native artifact is produced by this work, and N2–N5 remain open. The
+generated-C path (GCC/TinyCC) is still the only path with verified Linux,
+QEMU and Ring3 evidence. Nothing here replaces it.
+
+Tracking: [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118)
+(`[Native backend] Compile HTMLK directly to native object/machine code without
+C transpilation`). Milestone definitions quoted in [§1](#1-what-n1-has-to-decide).
+
+Evidence classes used below are the same as [VALIDATION.md](VALIDATION.md):
+a cited upstream document, an in-repository fact, or an *unverified expectation
+for our own spike*. No timing number in this document was measured on this
+repository, and none may be quoted as an HTMLK benchmark.
+
+---
+
+## 1. What N1 has to decide
+
+From the issue:
+
+| Milestone | Required result |
+| --- | --- |
+| N0 | Separate semantic checking from C emission into a canonical typed IR (types, scopes, conversions, integer wrap, evaluation order, array guards, budgets, target privileges). Keep C as differential oracle. No duplicate parser. |
+| N1 | Compare a direct x86-64 emitter, LLVM IR/object emission and Cranelift on target support, artifact size, compilation time, performance, licensing and browser portability. **No commitment to a backend before evidence.** |
+| N2 | Experimental direct backend for small integer programs; native Linux ELF without invoking a C compiler, verified machine code, ABI, source mutation, negative inputs, reproducibility. Never fake native output with an interpreter. |
+| N3 | Full subset and Ring3 HKEX: source/backend attestation, relocations, memory checks, bounded output, x2APIC timeout, reclaim; differential tests at width/sign/overflow/control flow/functions/arrays/faults. |
+| N4 | Direct kernel object and real BIOS QEMU boot with source mutation. |
+| N5 | Browser-hosted direct backend with real x86 guest execution (#112), benchmarks, optional self-hosting. |
+
+So the question is not "which compiler is best" but "which way of producing
+x86-64 machine code satisfies HTMLK's very small language, its one-page Ring3
+image, its byte-identical source attestation, and a phone-first browser path,
+for the least risk and the least new supply chain".
+
+---
+
+## 2. The constraints that actually bind
+
+These are facts of this repository today (paths are the source of record), not
+aspirations.
+
+### 2.1 Language surface a backend must implement
+
+`compiler/language.py` defines a deliberately small typed subset:
+
+* Four integer widths `u32`, `u64`, `i32`, `i64` plus `bool`; no floats, no
+  structs, no pointers, no strings beyond bounded `<print>` text.
+* Signed arithmetic wraps on the two's-complement bit pattern without C
+  undefined behaviour; `INT_MIN / -1` is defined (`INT_MIN` for division, `0`
+  for remainder); division/remainder by zero faults.
+* Bitwise and shift operators are unsigned-only; a shift count `>= width`
+  yields `0` instead of x86's masked shift count.
+* Bounded arrays: 1..64 elements, ≤16 declarations, literal out-of-range index
+  rejected at compile time, dynamic index guarded at runtime.
+* Pure functions: ≤32 functions, ≤4 parameters, call depth ≤8, no recursion, no
+  global state, no I/O inside a function.
+* Bounded control flow: `repeat times`, `while max`, `for from/to`, each ≤64
+  iterations; `break`/`continue`; `if`/single final `else`.
+* Budgets: 128 KiB source, 1024 nodes, 16 KiB estimated output, 20 000
+  estimated steps, 4 KiB per literal print.
+
+A native backend therefore needs *no* calling-convention edge cases beyond
+small integer parameters and returns, no varargs, no aggregates, no stack
+objects beyond arrays. This is the single most important fact in this
+comparison: the compiler problem is small.
+
+### 2.2 Targets and their packaging
+
+| Target | Entry | I/O | Packaging evidence |
+| --- | --- | --- | --- |
+| `kernel` (ring 0) | `kernel_main(void)` | `outb` to COM1 `0x3f8` and QEMU debugcon `0xe9`, optional mapped framebuffer | Limine ISO through `scripts/build_boot.py`; QEMU BIOS boot is a required gate ([STATUS.md](STATUS.md)) |
+| `linux` (host user) | `int main(void)` | `stdout` bytes only | differential host runs in `scripts/test_*.py` |
+| `user` (ring 3 HKEX) | `htmlk_user_main` | register `int 0x80` ABI: bounded numeric report, bounded text report, exit status | one-page HKEX image built by `scripts/build_html_user_image.py`; loaded from ROMFS and run at CPL3 under x2APIC timeout and guarded fault recovery |
+
+Ring3 imposes the hardest artifact constraint: a **single 4 KiB page** image
+with no absolute relocations, byte-identical proof of the exact source
+(`--user-app-html-proof`), at most 8 report events, printable-ASCII text ≤95
+bytes, and a final unconditional `<print>` before `<halt/>`. Any backend that
+emits "reasonable" code with a normal runtime prologue and literal pools can
+miss that budget; code size is a first-class acceptance criterion here, not an
+optimization afterthought.
+
+### 2.3 The differential oracle that must be satisfied
+
+Today's evidence chain is:
+
+* `compiler/htmlk.py` + `compiler/function_codegen.py` emit C; GCC and TinyCC
+  build it; UBSan runs at `-O0`/`-O3`.
+* Real BIOS QEMU boots verify kernel and CPL3 behaviour, including fault
+  markers `HTMLK_DIVIDE_BY_ZERO` (Linux exit 65, QEMU test exit 35) and
+  `HTMLK_ARRAY_BOUNDS` (66 / 37).
+* Independent Python arithmetic oracles check **464** signed/unsigned bit
+  patterns and **512** division/remainder cases (see STATUS.md entries for
+  PR #29/#36).
+* `tests/test_typed_ir.py` (added with this change) additionally shows the IR
+  lowering preserves the C checker's type at every expression site and
+  reproduces the recorded native stdout for 17 example programs.
+
+A direct backend must match those outputs bit-for-bit, including trap
+behaviour, before any boot claim. The C path is therefore not just a
+convenience: it defines the language's observable semantics.
+
+### 2.4 Reproducibility and attestation
+
+Existing builds demand more than "it runs": the Ring3 path proves that the
+image was produced from the exact HTML source used for the proof, and CI
+rebuilds artifacts. A new backend must be deterministic (same input → same
+bytes), embed enough attestation (source digest/backend identity) for N3, and
+must fail closed on anything outside the supported subset rather than emitting
+a guessed instruction.
+
+### 2.5 Browser path
+
+`site/live/compiler-worker.mjs` runs the **unmodified Python compiler** in the
+browser through Pyodide and produces C only; it explicitly does not produce a
+native executable (M2-UX7-A). N5 asks for a browser-hosted direct backend that
+produces real x86 code for the in-page guest (#112). That path must download
+and run in a phone browser with a Pyodide-class runtime already loaded, so the
+backend's own weight matters more than a desktop compiler's.
+
+---
+
+## 3. Candidate A — direct x86-64 emitter
+
+Write our own machine-code emitter over the typed IR: instruction encoding, a
+trivial register/stack allocator, the System V AMD64 subset we need
+(`RDI, RSI, RDX, RCX, R8, R9` for arguments, `RAX` for return, 16-byte stack
+alignment at calls, callee-saved `RBX/RBP/R12–R15`), ELF relocations for the
+kernel object, and a flat one-page layout for HKEX.
+
+### What has to be built
+
+| Area | Work |
+| --- | --- |
+| Encoder | ModRM/SIB/REX, ~40 opcodes: `mov r/m,imm`, `mov r,r`, `add/sub/imul`, `idiv/div`, `and/or/xor/shl/shr/sar`, `cmp/test`, `jcc/jmp`, `call/ret`, `lea`, `movzx/movsx`, `push/pop`, `leave`, `ud2`, `int3` |
+| Semantics | `idiv` traps on `INT_MIN/-1` and on zero → explicit compare-and-branch to the same fault path the C helpers use; x86 masks shift counts → explicit `cmp`/`jae zero` |
+| Guards | array index compare against length before load/store; branch to the existing bounds-fault exit |
+| ABI | small integer args/returns only; stack slots for arrays and spilled locals; no red zone in kernel |
+| Objects | ELF64 relocatable: sections `.text/.rodata/.data/.bss`, `R_X86_64_PLT32`/`PC32` for helper calls, symbol table |
+| HKEX | single-page flat image, no absolute relocations, bounded text in `.rodata`, entry at page start |
+| Attestation | embed source SHA-256 and backend version in a read-only note/section |
+| Tests | encode/decode round-trip against an independent disassembler, differential output vs C, fault-path tests, byte-identical rebuild, size gate |
+
+### Assessment
+
+* **Target support**: x86-64 only at first; aarch64 would be a second emitter,
+  not a flag.
+* **Artifact size**: best case. We control every byte, so a 4 KiB page remains
+  feasible and dead helpers can be omitted per program.
+* **Compilation time**: best case. In-process Python, no process spawn, no
+  optimization passes; dominated by parsing and IR lowering. Compiling the
+  whole example corpus is already milliseconds in unit tests.
+* **Runtime performance**: the real weakness. There is no optimizer, no
+  register allocation beyond a simple scheme, and no instruction scheduling;
+  a naive stack-machine-style lowering could be several times slower than
+  `gcc -O2` output. [PERFORMANCE.md](PERFORMANCE.md) forbids speed claims
+  without matched benchmarks, so this must be measured, not assumed. A
+  peephole pass over the IR (constant folding, branch folding, local value
+  reuse) is cheap insurance for the bounded programs this language allows.
+* **Licensing**: no third-party code; the emitter is ours.
+* **Browser portability**: best case. Pure Python runs under the Pyodide
+  worker that already exists; no new download. If the emitter is later written
+  in JavaScript/WASM, it stays small.
+* **Risk**: the correctness burden is entirely ours. An encoder bug produces
+  wrong machine code silently. This is mitigated, not eliminated, by
+  differential tests and disassembler round-trips.
+* **Existing prior art for the pattern**: the M2-UX7-B1 TinyCC backend already
+  shows the project is willing to own an experimental second backend end to
+  end (`scripts/build_tcc_html_user_image.py`, `docs/M2_TCC_NATIVE_PROOF.md`).
+
+---
+
+## 4. Candidate B — LLVM IR / object emission
+
+Build LLVM IR from the typed IR (or re-lower the AST), then ask a
+`TargetMachine` to emit an object file with
+`addPassesToEmitFile(..., CodeGenFileType::ObjectFile, ...)`, exactly as the
+Kaleidoscope "Compiling to Object Code" chapter does
+([LLVM tutorial ch. 8](https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html)).
+Alternatively run an in-process JIT (ORC/LLJIT) for host-side tests.
+
+### Assessment
+
+* **Target support**: strongest. x86-64, AArch64, RISC-V, WebAssembly and more,
+  with mature instruction selection, scheduling and register allocation.
+* **Artifact size**: usually good with size-oriented optimization and section
+  GC, but LLVM emits its own metadata/prologue conventions; hitting a single
+  4 KiB page for a small program needs explicit size gating and `-Oz`-class
+  settings. Not guaranteed by construction.
+* **Compilation time**: heaviest. For small modules the fixed cost of target
+  initialization, passes and MC emission dominates; the Wasmer benchmark of
+  wasm runtimes measured an LLVM-based engine compiling roughly **154× slower**
+  than a single-pass baseline and about **7× slower than Cranelift**
+  ([Wasmer benchmark](https://blog.wasmer.io/benchmarking-webassembly-runtimes-18497ce0d76e)).
+  Those are wasm-module numbers, not HTMLK numbers, but the order of magnitude
+  is the relevant signal.
+* **Runtime performance**: best code quality of the three, which is exactly why
+  it is useful as an *oracle/baseline* even if it is not the shipped backend.
+* **Licensing**: Apache-2.0 **with LLVM exceptions**, including the object-code
+  embedding exception ([LLVM LICENSE](https://llvm.org/LICENSE.txt)). Compatible
+  with this repository; notice obligations are simple.
+* **Browser portability**: technically possible but heavy. Clang/LLD compiled
+  to WebAssembly is tens of megabytes: `clang.wasm` ≈ 43 MB and `lld.wasm` ≈
+  23 MB in one published package, ~23 MB compressed for YoWASP, and a
+  production runtime reports "74 MB → 20 MB gzipped"
+  ([browsercc](https://cdn.jsdelivr.net/npm/browsercc@0.1.1/README.md),
+  [YoWASP/clang](https://www.npmjs.com/package/@live-codes/clang-wasm),
+  [wasm-clang-runtime](https://github.com/cppstudio-io/wasm-clang-runtime)).
+  That is a poor fit for a phone browser that already loads Pyodide.
+* **Integration cost**: binding to libLLVM (C++ API) or its C API; the textual
+  IR is explicitly **not** a stable interface across releases, and bitcode only
+  guarantees reading versions since 3.0
+  ([LLVM Developer Policy](https://llvm.org/docs/DeveloperPolicy.html#ir-backwards-compatibility)).
+  Practically: pin one LLVM version, regenerate, and expect churn on upgrade.
+  Build footprint is significant: a distro `libLLVM-18` is ~25 MB compressed
+  and ~118 MiB installed on amd64
+  ([Debian package data](https://openfactory.tech/packages/debian-13/libllvm18));
+  building LLVM from source wants ~3.5 GB disk and installs ~964 MB
+  ([BLFS LLVM-18](https://www.linuxfromscratch.org/blfs/view/12.2/general/llvm.html)).
+* **Determinism**: controllable but must be engineered (file-prefix maps,
+  fixed CPU/features, fixed pass pipeline, no embedder paths). Any upgrade can
+  change output bytes, which collides with byte-identical attestation unless
+  the toolchain version is pinned in the proof.
+
+**Verdict**: the right tool if HTMLK needed an optimizer or many ISAs today. It
+does not; and it is the worst fit for the one-page Ring3 image and the browser
+path.
+
+---
+
+## 5. Candidate C — Cranelift
+
+Cranelift is a retargetable code generator written in Rust, used by Wasmtime
+for JIT and AOT ([cranelift.dev](https://cranelift.dev/)). A frontend builds
+Cranelift IR with `cranelift-frontend`, compiles with `cranelift-codegen`
+(instruction selection + `regalloc2`), and `cranelift-object` writes native
+object files through the `object` crate
+([cranelift-object](https://docs.rs/cranelift-object/latest/cranelift_object/struct.ObjectModule.html)).
+
+### Assessment
+
+* **Target support**: x86-64, AArch64, s390x, riscv64; the x86-64 backend
+  supports the System V AMD64 ABI. No 32-bit targets
+  ([Cranelift README](https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/README.md)).
+* **Artifact size**: comparable to LLVM on small functions, with less metadata
+  to strip (unwind info can be disabled). Still no by-construction 4 KiB
+  guarantee.
+* **Compilation time**: its main selling point — measured "about an order of
+  magnitude faster than an equivalent LLVM-based system"
+  ([cranelift.dev](https://cranelift.dev/)). For HTMLK's tiny modules the
+  absolute gain over a direct emitter is small, and over LLVM it is real but
+  not the deciding factor.
+* **Runtime performance**: no aggressive optimizer; the same Cranelift page
+  reports generated code "~2% slower than V8 (TurboFan) and ~14% slower than an
+  LLVM-based system" on third-party benchmarks. That is likely acceptable for
+  this language, but it must be measured against `gcc -O2` output before any
+  claim.
+* **Licensing**: Apache-2.0 with LLVM exception
+  ([cranelift/codegen/LICENSE](https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/codegen/LICENSE)).
+* **Browser portability**: possible but less proven than a pure-Python emitter.
+  Wasmtime documents that its `cranelift`/`winch` features (not the runtime)
+  can be compiled to WebAssembly, on `wasm32-wasip1` as a tier-3 target
+  "supported but not tested"
+  ([Wasmtime tiers](https://docs.wasmtime.dev/stability-tiers.html)), and
+  `cranelift-codegen` has since gained `no_std` support
+  ([PR #9007](https://github.com/bytecodealliance/wasmtime/pull/9007)). A
+  several-megabyte wasm bundle is the realistic outcome.
+* **Integration cost**: adds a Rust toolchain to the build and to CI for a
+  repo whose compiler is Python today; `cargo` dependency and supply-chain
+  surface; no linker included, so the existing packer/linker steps stay.
+* **Determinism**: deterministic for a pinned crate version and settings, but
+  the crate version becomes part of the attestation.
+
+**Verdict**: a credible middle path if the project decides that the backend
+should be Rust. It buys compile speed (which HTMLK does not lack) and one ISA
+of headroom (which HTMLK does not use yet) at the price of a new toolchain.
+
+---
+
+## 6. Comparison
+
+Legend: ✅ strong, ◐ workable, ✗ weak. "Evidence" says how solid the cell is.
+
+| Criterion | Direct x86-64 emitter | LLVM IR → object | Cranelift |
+| --- | --- | --- | --- |
+| x86-64 support | ✅ ours | ✅ mature | ✅ mature |
+| Extra ISAs | ✗ second emitter needed | ✅ many | ✅ aarch64/s390x/riscv64 |
+| 4 KiB HKEX feasibility | ✅ by construction | ◐ needs size gating | ◐ needs size gating |
+| Artifact size | ✅ smallest | ◐ | ◐ |
+| Compile time (tiny modules) | ✅ in-process, no passes | ✗ fixed overhead | ✅ |
+| Runtime performance vs `gcc -O2` | ✗ without an optimizer | ✅ best | ◐ within ~14% of LLVM-class (upstream claim) |
+| New toolchain dependency | ✅ none | ✗ libLLVM + pinned version | ◐ Rust toolchain + crates |
+| License | ✅ ours | ✅ Apache-2.0 + LLVM exception | ✅ Apache-2.0 + LLVM exception |
+| Browser/WASM portability | ✅ pure Python in existing Pyodide worker | ✗ 20–74 MB wasm toolchain | ◐ possible, tier-3, several MB |
+| Determinism / attestation | ✅ under our control | ◐ pin version, remove paths | ◐ pin crate version |
+| Failure containment | ◐ bugs are ours | ✅ widely exercised | ✅ widely exercised |
+| Effort to first real ELF | ✗ highest | ◐ lowest | ◐ medium |
+| Fit to N2 (small integer subset) | ✅ language is tiny | ✅ | ✅ |
+
+All percentages and multipliers above are upstream claims for other workloads
+or expectations for our spike. None is an HTMLK measurement.
+
+### Where the evidence is thin
+
+* No HTMLK workload has been compiled by any of the three. Code-size and
+  performance differences for *our* programs are unknown until N2 runs.
+* The direct-emitter effort estimate is an engineering judgement, not a
+  measurement. The honest lower bound is "encoder + ABI + two target packagings
+  + differential suite", which is the largest single item in this table.
+* Cranelift's browser story is documented as tier-3 "supported but not tested";
+  a phone-browser build has not been attempted here.
+
+---
+
+## 7. Proposed N2 evaluation plan (no backend commitment)
+
+This is a proposal for the next issue step, not a decision taken here.
+
+1. **Direct-emitter spike, time-boxed, integer subset first.** Lower the typed
+   IR to x86-64 for `linux` only: `let/set/print`, arithmetic, comparisons,
+   `if`, `repeat`, `while`, one function call, one array. Emit a real ELF that
+   runs without GCC/TinyCC in the pipeline. Acceptance:
+   * byte-identical stdout to the C path on the existing corpus, plus the same
+     fault exits/markers for zero division and bounds;
+   * `INT_MIN/-1` and `shift >= width` behaviour reproduced explicitly;
+   * two builds byte-identical; source SHA-256 embedded;
+   * an independent disassembler (`objdump -d`, iced-x86) round-trips every
+     encoded instruction in a property test;
+   * unsupported IR nodes fail closed with a diagnostic, never a guess.
+2. **Size gate before Ring3.** Only after (1) passes, measure the HKEX page
+   budget for the same subset; if a program cannot fit one page, record it and
+   stop rather than relaxing the page layout.
+3. **Cranelift spike only if Rust becomes acceptable.** Same corpus, same
+   acceptance, measure compile time, object size and runtime against the direct
+   emitter and GCC `-O2`. Keep it behind a build flag; it must not replace the
+   C path.
+4. **LLVM as oracle, not as first backend.** Use LLVM `-O2` object output as a
+   performance ceiling for matched benchmarks (PERFORMANCE.md), and revisit
+   LLVM only if multi-ISA or optimization becomes a product requirement.
+5. **Browser path last (N5).** A pure-Python emitter keeps the existing
+   Pyodide worker usable; any wasm-toolchain option must justify its download
+   size on a phone before it is considered.
+
+Decision thresholds to record when the spike finishes: total source lines of
+the emitter, corpus differential failures, max HKEX page usage, compile time
+per program, runtime ratio vs GCC `-O2` on matched workloads, and rebuild
+determinism. Until those exist, the honest status is "no backend chosen".
+
+---
+
+## 8. N0 delivered in this change
+
+`compiler/ir.py` lowers the **one** canonical parser output
+(`compiler.language.parse`) into an immutable typed IR. It does not parse HTML,
+does not emit C, and does not modify any existing compiler file, so it cannot
+conflict with diagnostic or boot work.
+
+| IR element | What it makes explicit |
+| --- | --- |
+| `ProgramIR` | target (`kernel`/`linux`/`user`), root form, entry statements, functions, `Privilege`, `Budget`, source SHA-256 |
+| `FunctionIR` | name, typed parameters, return type, body, estimated steps |
+| `Binding` | unique id, name, `TypeRef` (`u32/u64/i32/i64/bool` or `ArrayType(element, length)`), declaring scope, kind, position |
+| `StmtIR` subclasses | `let`, `set`, `array`, `store`, `print` (text/value), `if/else`, `repeat`/`for` with index binding and first value, `while` with max, `break`, `continue`, `return`, `halt` code; each carries its enclosing scope chain and static work weight |
+| `ExprIR` subclasses | literals, variable references (to a `Binding`), array loads (bounds rule + fault), calls (callee name, argument types), conversions (identity/zero-extend/sign-extend/truncate/bit reinterpret/unsigned wrap), unary, binary (wrap/fault/shift rules), comparisons, boolean ops (short-circuit), `not` |
+| `Budget` | estimated output bytes/steps from the canonical estimator, plus the hard limits |
+
+Semantics that the IR *records* rather than re-derives at emission time:
+
+* unsigned arithmetic wraps modulo 2^width; signed arithmetic wraps on the
+  two's-complement bit pattern (never C UB);
+* `INT_MIN / -1 → INT_MIN`, `INT_MIN % -1 → 0`, any zero divisor faults;
+* `shift >= width → 0`;
+* literal constant indices are proven in range, dynamic indices are guarded,
+  and both carry `FaultRule.ARRAY_BOUNDS`;
+* no implicit conversion: every width/sign change is a `ConvertIR` with a rule;
+* entry and function scopes are separate; a `<let>` initializer cannot see its
+  own new binding; shadowing produces distinct bindings referenced by identity;
+* target privileges (ring, ABI, allowed I/O, Ring3 report budget and text
+  limit) are data on the program, not comments in an emitter.
+
+Parity evidence in `tests/test_typed_ir.py`:
+
+* every checked expression site in 24 example files is compared against the C
+  checker's own `expression()` verdict (types must be equal);
+* scope invariants: every reference resolves to the nearest enclosing
+  declaration, entry/function scopes never mix;
+* a test-only reference evaluator reproduces the stdout that the repository's
+  Linux/QEMU acceptance scripts recorded for 17 example programs, plus the two
+  fault markers and signed division wrap;
+* if a host `gcc` exists (CI), the same 17 programs are additionally compiled
+  by the unchanged C backend and executed, and stdout is compared to both the
+  recorded expectation and the IR evaluator;
+* invalid sources are rejected by both front ends; target rules (program root
+  vs kernel, halt code placement, final Ring3 print) agree.
+
+Not delivered, deliberately: budget *enforcement* (still in the C backend),
+object emission, calling conventions, any native artifact, any boot.
+
+---
+
+## 9. Open questions for the owner
+
+1. Is a Rust toolchain acceptable in the build and CI (Cranelift path), or
+   should the compiler stay Python-only until N3?
+2. Is a second ISA (AArch64) a near-term goal? If not, an x86-64-only emitter
+   is not a limitation.
+3. Is the browser-hosted direct backend (N5) a product requirement or an
+   experiment? It changes the weight given to browser portability in §6.
+4. When N2 measures the direct emitter, which ratio against `gcc -O2` output is
+   acceptable for shipping, and does the 4 KiB Ring3 page remain fixed?
+5. Given limited CI minutes (QEMU jobs are expensive), should the direct
+   backend's differential suite run on every PR or on a label/dispatch?
+
+---
+
+## 10. Sources
+
+Repository facts: `compiler/language.py`, `compiler/htmlk.py`,
+`compiler/function_codegen.py`, `compiler/numeric_types.py`,
+`scripts/build_html_user_image.py`, `scripts/build_boot.py`,
+`docs/STATUS.md`, `docs/VALIDATION.md`, `docs/PERFORMANCE.md`,
+`docs/M2_TCC_NATIVE_PROOF.md`, `docs/M2_BROWSER_COMPILER_C.md`,
+`docs/LANGUAGE_HUMAN_AGENT.md`, `CODEMAP.md`.
+
+Upstream references:
+
+* LLVM — compiling to object code:
+  <https://llvm.org/docs/tutorial/MyFirstLanguageFrontend/LangImpl08.html>
+* LLVM — IR backwards compatibility:
+  <https://llvm.org/docs/DeveloperPolicy.html#ir-backwards-compatibility>
+* LLVM license (Apache-2.0 with LLVM exceptions): <https://llvm.org/LICENSE.txt>
+* LLVM build footprint: <https://www.linuxfromscratch.org/blfs/view/12.2/general/llvm.html>
+* libLLVM package size (Debian 13 amd64): <https://openfactory.tech/packages/debian-13/libllvm18>
+* Cranelift overview and targets: <https://cranelift.dev/>
+* Cranelift README (ABIs, targets, benchmark summary):
+  <https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/README.md>
+* Cranelift object emission: <https://docs.rs/cranelift-object/latest/cranelift_object/struct.ObjectModule.html>
+* Cranelift license:
+  <https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/codegen/LICENSE>
+* Wasmtime platform/tier support (cranelift/winch compiled to wasm):
+  <https://docs.wasmtime.dev/stability-tiers.html>
+* `cranelift-codegen` `no_std` support:
+  <https://github.com/bytecodealliance/wasmtime/pull/9007>
+* Wasmer wasm-runtime compile-time benchmark (LLVM vs Cranelift vs Dynasm):
+  <https://blog.wasmer.io/benchmarking-webassembly-runtimes-18497ce0d76e>
+* System V AMD64 psABI: <https://gitlab.com/x86-psABIs/x86-64-ABI>
+* x86 instruction set reference (Intel SDM):
+  <https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html>
+* x86 encoder/decoder libraries usable as test oracles:
+  iced-x86 (MIT) <https://github.com/icedland/iced>,
+  asmjit (zlib) <https://github.com/asmjit/asmjit>,
+  Capstone (BSD) <https://github.com/capstone-engine/capstone>,
+  Keystone (GPLv2 — not suitable to embed in this repository)
+  <https://github.com/keystone-engine/keystone>
+* LLVM-in-browser sizes:
+  <https://cdn.jsdelivr.net/npm/browsercc@0.1.1/README.md>,
+  <https://www.npmjs.com/package/@live-codes/clang-wasm>,
+  <https://github.com/cppstudio-io/wasm-clang-runtime>
