@@ -1,41 +1,115 @@
-# HTML Kernel OS website — editorial redesign (2026-11-23)
+# HTML Kernel OS website — unified site system (2026-12-09)
 
-## Brief
+## Why this revision exists
 
-Replace generic gradients, floating terminal effects and decorative cards with a credible, readable technical project website. Visitors should see the difference between a **real HTML-derived x86-64 kernel** and a simulated browser desktop or a finished operating system. Preserve all seven boot choices and interactive source/boot behavior.
+The 2026-11-23 redesign replaced gradients and floating terminals with an editorial
+look, but it did it **page by page**. By December the three public routes had drifted
+apart: `live/index.html` carried its own green palette, its own brand mark, its own
+two-item English navigation and a footer with no links, while `index.html` and
+`play.html` shared tokens but numbered their sections differently and each invented
+its own small link lists. The eight boot images were only reachable through a
+`<select>`, and documentation links were scattered through prose on every page.
 
-## Public references visited in the mini-PC browser (inspiration only)
+This revision treats the site as **one product**: one design system, one navigation,
+one footer, one numbering scheme, and visible lists for things that used to be
+implicit (the image catalog, the document index).
 
-- [Zed](https://zed.dev/) — focused real-product demonstration and strong content hierarchy.
-- [Linux Kernel Archives](https://www.kernel.org/) — factual, easily accessible project state rather than vague marketing.
-- [Ink & Switch](https://www.inkandswitch.com/) — research publication, editorial rhythm and restrained typography.
+## Information architecture
 
-No graphics, font files, screenshots, proprietary code, trademarks or licensed visuals are copied from these references.
+Three numbered routes, one primary navigation, one footer.
+
+| # | Route | Owns |
+| --- | --- | --- |
+| 01 | `site/index.html` | What the project is, how it works, how far it gets (M0–M6), and the document index |
+| 02 | `site/play.html` | Boot Lab: run one of the eight published kernel images and read BIOS/COM1 evidence |
+| 03 | `site/live/index.html` | M5 Live: write HTMLK source, boot the Ring 3 ISO, send COM1 commands |
+
+- **Masthead** — identical brand, five identical navigation labels in the same order
+  (프로젝트 · 부팅 체험실 · M5 실행실 · 소스 코드 · 로드맵), and the GitHub link. The
+  current route carries `aria-current="page"`. Below 860px the navigation becomes a
+  second row that scrolls sideways, so **no destination is ever hidden** (the previous
+  rule hid every link except the last on narrow screens).
+- **Page identity** — each hero states its place in the site as `PAGE 0N · <route>`.
+  In-page sections restart at `01 /` on every page, so section numbers never collide
+  with page numbers.
+- **Footer** — one footer with four groups (identity, 사이트, 문서, 저장소) on all three
+  pages. Ad-hoc per-page clusters (`.lab-links`, page-local footers) were folded in.
+- **Image catalog** — `play.html#catalog` lists all eight published ISOs with the
+  milestone, the source file and a download link. The rows drive the existing
+  `<select id="kernel-demo">`, so there is still exactly one demo table in `play.js`.
+- **Document index** — `index.html#docs` groups the canonical documents into 검증 /
+  언어 / 구조·계획 / 웹·실행, replacing documentation links that were spread across
+  three pages and two footers.
+
+`tests/test_site.py::test_every_page_shares_one_navigation_and_one_footer` compares
+the resolved targets of the masthead and the footer of all three pages, so the pages
+cannot drift apart again.
 
 ## Site system
 
-Warm paper background, ink-colored text, one terracotta accent, and a dark code/boot surface. Plain borders and typographic spacing replace glossy gradients and fake app windows. System sans for Korean, local serif for headline emphasis, and system mono for code. No remote fonts, trackers or framework.
+One stylesheet, `site/styles.css`, owns every token and every shared component.
+`play.css` and `live/live.css` are page layers that may only reference the tokens —
+no page stylesheet hard-codes a light or dark surface any more.
 
-Structure: goal, genuine HTML-to-ISO process, observed evidence, readable approach, source code, roadmap and honest limitations. Boot Lab becomes a practical session console with image selection, boot/stop/download actions, VGA screen, COM1 output and accurate statuses.
+- **Surfaces** — warm paper, `--surface` panels, `--sunken` inset strips, and
+  `--code-*` surfaces that stay dark in both themes.
+- **One accent** (terracotta, `--accent` / `--accent-dark`), used only for labels,
+  status and the current navigation item.
+- **Type** — system sans for prose, one monospace family for every label, index,
+  path, badge and piece of evidence. The decorative serif display face was removed;
+  hierarchy now comes from scale, weight and mono/sans contrast.
+- **Layout** — a single `--page-width`/`--page-gutter` frame and one `--section-gap`
+  rhythm. Section headings share one pattern: hairline, mono index line, title, lede.
+- **Components** — `.topbar`/`.nav`, `.section-head`, `.steps`, `.badge`, `.note`,
+  `.lab-status-bar` (now shared by Boot Lab and M5 Live), `.doc-index`, `.footer`.
+- Plain borders, no radius, no gradients, no remote font, no tracking pixel.
+
+### Light and dark
+
+Both themes are token sets under `@media (prefers-color-scheme: dark)`. Because page
+layers no longer hard-code light surfaces, the 2026-11-23 late-loading dark override
+in `play.css` is gone: the cascade problem it worked around cannot occur when only
+tokens carry colour.
+
+### CSS deployment cache
+
+Every stylesheet URL is pinned with the same release stamp
+(`?v=20261209-unified1`) so a cached pre-redesign file cannot style newly deployed
+HTML. Update the stamp in all three pages and in `tests/test_site.py` on the next
+release.
+
+## Preserved contracts
+
+- Every JavaScript hook: `app.js` tabs/copy, all `play.js` ids and listeners, and the
+  `live/` modules (`live.js`, `editor.mjs`, `grammar.mjs`, `compile.mjs`,
+  `journal.mjs`, `compiler-worker.mjs`) keep their ids, `data-command` buttons and
+  behaviour.
+- All eight boot choices, `video` selected by default, ISO/COM1 replay, fullscreen,
+  pace and pause controls.
+- `AGENTS.md` honesty rules: no simulated compiler, no JS-computed boot output, no
+  replayed log presented as live CPU execution, real-vs-claimed status kept distinct.
 
 ## Validation gates
 
-- Existing compiler and browser static tests, docs checks and JavaScript syntax pass.
-- Desktop and 390px mobile layouts are visually inspected; no horizontal overflow; keyboard focus visible.
-- Home tabs/copy and all seven boot values behave as before.
-- Real Chromium boot of a newly deployed ISO produces exact expected COM1 bytes.
-- Physical PC, memory management and interrupts remain unverified / unimplemented.
+- `python3 -m unittest discover -s tests` — the site tests pass; the remaining
+  failures in this sandbox are the pre-existing `gcc`/`node`/`qemu`-dependent tests,
+  identical to `main`.
+- `python3 -m unittest discover -s scripts -p 'test_*.py'`, `agent_feature_map.py
+  validate`, `roadmap.py --check`, `check_docs.py` — pass.
+- Desktop (1440px) and mobile (390px), light and dark, rendered in headless Chromium:
+  no horizontal overflow, no console errors other than the CI-only ISO/manifest that
+  is not built locally.
+- Home tabs and copy button, all eight boot values, and the catalog selection behave
+  as before.
 
-Do not confuse a visual preview with execution evidence.
+Do not confuse a visual preview with execution evidence. A browser boot of a
+deployed ISO is still the only web evidence of native execution, and physical PC,
+memory management and interrupts remain unverified / unimplemented.
 
-## CSS deployment cache
+## History
 
-Both pages pin a versioned CSS URL to prevent previously cached pre-redesign assets from styling newly deployed HTML. Update the version string when changing the CSS on subsequent releases. Tests resolve the local asset path before the query.
-
-## Automatic device light/dark theme (2026-11-23)
-
-Both routes follow the browser/OS prefers-color-scheme setting with CSS, including form controls and toolbar color. The existing warm paper palette remains light; dark uses charcoal and ink-friendly contrast. No local storage, JavaScript, tracking, or manual toggle. Cache-versioned shared CSS URL is incremented to avoid stale styles during Pages deployment.
-
-### Boot lab cascade follow-up
-
-Public Chromium verification found the dark theme shared stylesheet originally loaded before play.css, allowing the unversioned light status-bar rule to win. The page-level dark rule now lives in play.css, loaded last, and the page-specific stylesheet URL has a separate cache version. This was observed in a real browser and is tracked separately from compiler/boot proof.
+- 2026-11-23 — editorial redesign, automatic device light/dark theme, page-pinned CSS
+  versions, Boot Lab cascade follow-up.
+- 2026-12-09 — one design system and one information architecture across all three
+  routes: shared masthead/footer/tokens, page + section numbering, visible image
+  catalog, document index, page layers reduced to token-only rules.

@@ -320,6 +320,32 @@ import V86 from './vendor/libv86.mjs';
 
   selection.addEventListener('change', useDemo);
   useDemo();
+
+  // Visible image catalog: the eight published ISOs are also listed as rows in
+  // the page. Those rows drive the same <select>, so the dropdown stays the
+  // single source of truth and no second copy of the demo table exists.
+  const catalogPicks = Array.from(document.querySelectorAll('[data-demo]'));
+  const catalogRows = catalogPicks.map(button => button.closest('.catalog-item'));
+  function syncCatalog() {
+    catalogPicks.forEach((button, index) => {
+      const active = button.dataset.demo === selection.value;
+      button.setAttribute('aria-pressed', String(active));
+      button.disabled = selection.disabled;
+      button.textContent = active ? '선택됨' : '선택';
+      const row = catalogRows[index];
+      if (row) row.setAttribute('aria-current', String(active));
+    });
+  }
+  for (const button of catalogPicks) {
+    button.addEventListener('click', () => {
+      if (selection.disabled || button.dataset.demo === selection.value) return;
+      selection.value = button.dataset.demo;
+      selection.dispatchEvent(new Event('change'));
+      syncCatalog();
+    });
+  }
+  selection.addEventListener('change', syncCatalog);
+  syncCatalog();
   replay.addEventListener('click', playRecordedSerial);
   fullscreen.addEventListener('click', async () => {
     try {
@@ -353,6 +379,7 @@ import V86 from './vendor/libv86.mjs';
     replay.disabled = true;
     start.disabled = true;
     selection.disabled = true;
+    syncCatalog();
     paceChoice.disabled = true;
     pauseButton.disabled = true;
     pauseButton.textContent = '일시 정지';
@@ -428,6 +455,7 @@ import V86 from './vendor/libv86.mjs';
       machine = null;
       start.disabled = false;
       selection.disabled = false;
+      syncCatalog();
       paceChoice.disabled = false;
       setStatus('가상 PC 생성 실패: ' + String(error?.message || error));
       logEvent('시작 실패', String(error?.message || error));

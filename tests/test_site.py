@@ -3,6 +3,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 import re
 import unittest
+from urllib.parse import urljoin, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
@@ -16,7 +17,6 @@ class PageParser(HTMLParser):
         self.anchors = []
         self.scripts = []
         self.stylesheets = []
-
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if "id" in a:
@@ -29,6 +29,53 @@ class PageParser(HTMLParser):
             self.scripts.append(a["src"])
         if tag == "link" and a.get("rel") == "stylesheet":
             self.stylesheets.append(a.get("href"))
+
+
+class PageChrome(HTMLParser):
+    """Collect the shared masthead and footer of one page.
+
+    The site keeps one navigation and one footer on every page, written by hand
+    (there is no site build step), so the tests have to guard against drift.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.stack = []
+        self.nav = []
+        self.footer = []
+        self._link = None
+        self._text = []
+
+    def _inside(self, kind):
+        return any(flag == kind for _, flag in self.stack)
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        classes = (a.get('class') or '').split()
+        flag = 'nav' if tag == 'nav' and 'nav' in classes else (
+            'footer' if tag == 'footer' and 'footer' in classes else '')
+        self.stack.append((tag, flag))
+        if tag == 'a' and (self._inside('nav') or self._inside('footer')):
+            self._link = {'href': a.get('href'), 'current': a.get('aria-current')}
+            self._text = []
+
+    def handle_data(self, data):
+        if self._link is not None:
+            self._text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == 'a' and self._link is not None:
+            label = ' '.join(''.join(self._text).split())
+            if self._inside('nav'):
+                self.nav.append({'label': label, 'href': self._link['href'],
+                                 'current': self._link['current']})
+            elif self._inside('footer'):
+                self.footer.append(self._link['href'])
+            self._link = None
+        while self.stack:
+            name, _ = self.stack.pop()
+            if name == tag:
+                break
 
 
 class SiteTests(unittest.TestCase):
@@ -49,7 +96,7 @@ class SiteTests(unittest.TestCase):
 
     def test_assets_exist_and_js_syntax_can_be_checked(self):
         self.assertIn("./app.js", self.parser.scripts)
-        self.assertIn("./styles.css?v=20261123-auto-theme2", self.parser.stylesheets)
+        self.assertIn("./styles.css?v=20261209-unified1", self.parser.stylesheets)
         for asset in self.parser.scripts + self.parser.stylesheets:
             asset_path = asset.split("?", 1)[0]
             self.assertTrue((SITE / asset_path).is_file(), asset)
@@ -152,9 +199,9 @@ class SiteTests(unittest.TestCase):
             self.assertIn(f'value="{key}"', lab)
         for text in ("--paper:", "--ink:", "focus-visible", "prefers-reduced-motion:reduce"):
             self.assertIn(text, css)
-        self.assertIn('href="./styles.css?v=20261123-auto-theme2"', home)
-        self.assertIn('href="./styles.css?v=20261123-auto-theme2"', lab)
-        self.assertIn('href="./play.css?v=20261123-live-source6"', lab)
+        self.assertIn('href="./styles.css?v=20261209-unified1"', home)
+        self.assertIn('href="./styles.css?v=20261209-unified1"', lab)
+        self.assertIn('href="./play.css?v=20261209-unified1"', lab)
         self.assertIn("@media(max-width:480px)", lab_css)
         self.assertIn("aspect-ratio: 4/3", lab_css)
         self.assertIn("object-fit: contain", lab_css)
@@ -179,15 +226,78 @@ class SiteTests(unittest.TestCase):
         self.assertIn('--paper: #151a17;', css)
         self.assertIn('.lab-status-bar', css)
         boot_css = (SITE / "play.css").read_text(encoding="utf-8")
-        self.assertIn('@media (prefers-color-scheme: dark)', boot_css)
-        self.assertIn('.lab-status-bar { background:#222b25;', boot_css)
-        self.assertIn('play.css?v=20261123-live-source6', lab)
+        # The lab chrome (status bar, panes) now takes its dark surfaces from the
+        # shared tokens in styles.css, so the page-level dark override that was
+        # added for the 2026-11-23 cascade is gone on purpose. Page CSS must not
+        # reintroduce a hard-coded light surface that would beat the tokens.
+        self.assertNotIn('background:#efede5', boot_css)
+        self.assertIn('var(--sunken)', boot_css)
+        self.assertIn('play.css?v=20261209-unified1', lab)
 
     def test_copy_button_and_tabs_have_handlers(self):
         js = (SITE / "app.js").read_text(encoding="utf-8")
         self.assertIn("navigator.clipboard.writeText", js)
         self.assertIn("aria-selected", js)
         self.assertIn("keydown", js)
+
+    def test_every_page_shares_one_navigation_and_one_footer(self):
+        """One site, not three: identical masthead targets and footer links.
+
+        Targets are compared after resolving them against each page's own
+        directory, so live/index.html legitimately writes ../index.html.
+        """
+        pages = {
+            "index.html": SITE / "index.html",
+            "play.html": SITE / "play.html",
+            "live/index.html": SITE / "live" / "index.html",
+        }
+        navs = {}
+        footers = {}
+        for name, path in pages.items():
+            chrome = PageChrome()
+            chrome.feed(path.read_text(encoding="utf-8"))
+            base = "https://site.test/" + name
+            navs[name] = [
+                (link["label"], urljoin(base, link["href"] or ""), link["current"])
+                for link in chrome.nav
+            ]
+            footers[name] = sorted(urljoin(base, href or "") for href in chrome.footer)
+
+        reference = navs["index.html"]
+        self.assertGreaterEqual(len(reference), 5, "primary nav is incomplete")
+        own_path = {
+            "index.html": "/index.html",
+            "play.html": "/play.html",
+            "live/index.html": "/live/",
+        }
+        for name in pages:
+            self.assertEqual(
+                [(label, href) for label, href, _ in navs[name]],
+                [(label, href) for label, href, _ in reference],
+                f"{name} navigation differs from index.html",
+            )
+            current = [href for _, href, flag in navs[name] if flag == "page"]
+            self.assertEqual(len(current), 1, f"{name} must mark exactly one current page")
+            self.assertEqual(urlsplit(current[0]).path, own_path[name],
+                             f"{name} marks the wrong navigation item as current")
+
+        self.assertEqual(footers["index.html"], footers["play.html"])
+        self.assertEqual(footers["index.html"], footers["live/index.html"])
+
+    def test_boot_image_catalog_lists_the_eight_published_images(self):
+        """The eight demos are visible as one list and still drive the select."""
+        lab = (SITE / "play.html").read_text(encoding="utf-8")
+        script = (SITE / "play.js").read_text(encoding="utf-8")
+        demos = ["video", "basic", "math", "functions", "scoped",
+                 "branches", "u32", "signed"]
+        self.assertEqual(lab.count('data-demo="'), len(demos))
+        for demo in demos:
+            self.assertIn(f'data-demo="{demo}"', lab)
+        self.assertIn('id="catalog"', lab)
+        self.assertIn("querySelectorAll('[data-demo]')", script)
+        self.assertIn("selection.dispatchEvent(new Event('change'))", script)
+        # Catalog rows must not become a second copy of the demo table.
+        self.assertEqual(script.count("iso: '"), len(demos))
 
 
 if __name__ == "__main__":
