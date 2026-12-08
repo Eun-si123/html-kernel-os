@@ -137,14 +137,23 @@ byte, element or step beyond it is rejected.
 ## Rejection boundary
 
 Every row below is a real, tested rejection. "Positioned" means the message
-starts with `line N, column M:`; the others are whole-document errors raised
-before or after element parsing. No invalid input is accepted silently — each
-case raises `CompileError` and the CLI exits non-zero without writing C.
+starts with `line N, column M:` (1-based) and `scripts/htmlk_check.py --json`
+reports the same `line`/`column`. A structural failure points at a real place:
+a declaration, processing instruction or comment at its own first character,
+an unclosed element at the element whose closing tag is missing, and a
+document-wide rule with no element of its own (source size, a missing root) at
+line 1, column 1. Only target-level rules raised after a successful parse
+(`<program>` on the `kernel` target, the Ring3 user output contract) and
+`at least one <print> is required` are still reported for the document as a
+whole. No invalid input is accepted silently — each case raises
+`CompileError` and the CLI exits non-zero without writing C.
 
 | Category | Example input | Actual diagnostic |
 | --- | --- | --- |
 | Mismatched / stray closing tag | `<repeat ...></onboot>` | positioned `unexpected closing tag </onboot>` |
-| Unclosed element or root | `<kernel><onboot><print>x</print>` | `expected closed <kernel><onboot>...</onboot></kernel>` |
+| Unclosed element or root | `<kernel><onboot><print>x</print>` | positioned at the still-open element `line 1, column 9:` `expected closed <kernel><onboot>...</onboot></kernel>; <onboot> is not closed` (or `<program><main>...` for the alias form) |
+| Missing root | empty document | positioned at `line 1, column 1:` `expected a <kernel> or <program> root element with <onboot> or <main>` |
+| No output statement | `<kernel><onboot><halt/></onboot></kernel>` | `at least one <print> is required` |
 | Entry point without root | `<onboot>...</onboot>` | positioned `<onboot> is not allowed under <None>` |
 | Two roots / two entrypoints | two `<kernel>` elements | positioned `only one x86_64 <kernel> or <program> root is supported` / `only one <onboot> is allowed` |
 | Element inside `<print>` | `<print>x<if ...>` | positioned `<if> is not allowed under <print>` |
@@ -155,7 +164,8 @@ case raises `CompileError` and the CLI exits non-zero without writing C.
 | `<return>` outside a function | `<return value="1"/>` under `<onboot>` | positioned `<return> is not allowed under <onboot>` |
 | Function without final return | body not ending in `<return>` | positioned `<function> must end with a top-level <return value="..."/>` |
 | Duplicate attribute | `<let name="x" name="y" .../>` | positioned `duplicate attributes on <let>` |
-| Unknown / missing / valueless attribute | `extra="1"`, `<repeat>`, `<print value>` | positioned `invalid attributes on <print>; unknown=['extra'], missing=[]` |
+| Unknown or missing attribute | `extra="1"`, `<repeat>` | positioned `invalid attributes on <print>; unknown=['extra'], missing=[]` |
+| Attribute without a value | `<print value>`, `<repeat times>`, `<while test max>` | positioned `missing value for attribute 'value' on <print>; write value="..."` / `missing values for attributes 'max', 'test' on <while>` |
 | Empty expression | `value=""` | positioned `expression must contain 1..256 UTF-8 bytes` |
 | Text and `value` together | `<print value="1">text</print>` | positioned `<print value="..."/> cannot contain text` |
 | Unsupported type | `type="i16"` | positioned `only type=u32/u64/i32/i64 is implemented` |
@@ -167,9 +177,9 @@ case raises `CompileError` and the CLI exits non-zero without writing C.
 | Text limit | `<print>` with 4097 bytes | positioned `<print> must contain 1..4096 UTF-8 bytes` |
 | Expression size / complexity | 401-byte expression, 83-node expression | positioned `expression must contain 1..256 UTF-8 bytes` / `expression too complex (over 64 AST nodes)` |
 | Structural size | 14 nested repeats, 1030 elements | positioned `source contains too many nodes or deeply nested elements` |
-| Source size | 131,073 bytes | `source exceeds 131072 bytes` |
-| DOCTYPE / processing instruction | `<!DOCTYPE html>`, `<?php ... ?>` | `declarations / DOCTYPE are not valid kernel source` / `processing instructions are not valid kernel source` |
-| Unterminated or misplaced comment | `<!-- oops`, `<!--x-->` inside `<print>` | `only complete <!-- ... --> comments are supported` / positioned `comments within <print> are not supported` |
+| Source size | 131,073 bytes | positioned at `line 1, column 1:` `source exceeds 131072 bytes` |
+| DOCTYPE / processing instruction | `<!DOCTYPE html>`, `<?php ... ?>` | positioned at the declaration's first character: `declarations / DOCTYPE are not valid kernel source` / `processing instructions are not valid kernel source` |
+| Unterminated or misplaced comment | `<!-- oops`, `<!--x-->` inside `<print>` | positioned at the comment start `only complete <!-- ... --> comments are supported` / positioned `comments within <print> are not supported` |
 | Unknown tag | `<div/>`, `<script>` | positioned `<div> is not allowed under <onboot>` |
 | Unsupported expression syntax | `'a'`, `[1, 2]`, `1.5`, `x.real`, `2 ** 3`, `1 if 2 else 3`, `1 < 2 < 3` | positioned `unsupported expression syntax: <node>` or `invalid expression ...` |
 | Unsafe / unknown call | `__import__('os')`, `nope(1)` | positioned `undefined function '__import__'` / `undefined function 'nope'` |
@@ -181,16 +191,26 @@ case raises `CompileError` and the CLI exits non-zero without writing C.
 
 ### Known diagnostic limitations
 
-- An attribute written without a value (`<print value>`) is reported through
-  the generic attributes message, so it reads
-  `unknown=[], missing=[]` while still naming the tag and position.
-- A few structural failures are reported without a line/column: source size,
-  a missing root/entrypoint, DOCTYPE, processing instructions and an
-  unterminated comment. They still fail closed and name the problem.
+- Target-level rules raised after a successful parse (`<program>` on the
+  `kernel` target, the Ring3 user output contract) and
+  `at least one <print> is required` carry no line/column: they are decisions
+  about the whole document, not about one element. They still fail closed and
+  name the rule, and the editor layer labels them as document-level instead of
+  inventing a position.
+- A position is the 1-based line and column of the opening `<` of the element,
+  declaration, comment or processing instruction. It does not descend into an
+  attribute value, so a bad expression is reported at its element, not at the
+  offending token inside the quoted string.
+- One attribute problem is reported per element. A source with several bad
+  attributes needs several compile passes to reveal them all.
 - `<repeat times="0"/>` and zero-length loop bodies are accepted; an empty loop
   is legal source that does nothing, not a diagnostic.
 - The compiler rejects unknown attribute names, so future HTML-like attributes
   cannot be passed through unnoticed.
+
+`python3 scripts/htmlk_check.py --json` reports the same `line`, `column`,
+`code`, `message` and `hint` for every case above; the text view prints
+`file:line:column` with the source line and a caret.
 
 ## Deterministic C generation
 
