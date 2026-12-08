@@ -368,6 +368,16 @@ Canonical language semantics: [M2 language contract](M2_LANGUAGE_CONTRACT.md);
 design trade-offs: [LANGUAGE_DESIGN.md](LANGUAGE_DESIGN.md);
 observable milestone gates: [ROADMAP.md](ROADMAP.md).
 
+## Complete tag/attribute surface and rejection boundary (Issue #11)
+
+The full supported tag/attribute table, character-reference behavior, nesting
+rules, limits and the diagnostic for every tested rejection category are in
+[syntax surface and rejection boundary](M2_SYNTAX_BOUNDARY.md). That page is
+derived from the compiler tables and is checked against
+`python3 scripts/htmlk_check.py --describe --json` by
+`tests/test_compiler_semantics.py`, so a new tag or attribute that is not
+documented and exercised fails the test suite.
+
 ## M2-UX5 editor LSP integration (merged PR #109; actual subprocess protocol + CI PASS)
 
 `scripts/htmlk_lsp.py` exposes bounded standard stdio LSP diagnostics using the existing typed compiler and real grammar tables. Editors receive UTF-16-safe positions, typo hints, attribute/tag completion, hover and the `htmlk.describe` schema for agents. It never builds or runs executable code and does not include a packaged IDE plugin. [Protocol/setup/evidence](M2_LANGUAGE_LSP.md).

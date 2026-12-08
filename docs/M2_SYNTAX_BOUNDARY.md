@@ -1,0 +1,213 @@
+# M2 compiler syntax surface and rejection boundary
+
+**Status:** descriptive contract for the current shared compiler, pinned by
+[`tests/test_compiler_semantics.py`](../tests/test_compiler_semantics.py)
+(Issue #11). Everything below is taken from actual `compiler/language.py` /
+`compiler/htmlk.py` behavior, not from ambition or from standard HTML. The
+machine-readable form of the tag/attribute tables is
+`python3 scripts/htmlk_check.py --describe --json`; when this page and that
+JSON differ, the compiler wins and this page is wrong.
+
+This page documents **what source forms compile and which inputs are rejected,
+with which diagnostic**. Language *semantics* (arithmetic width rules,
+inferred `let` types, static bounds, user-target ABI) stay owned by
+[M2_LANGUAGE_CONTRACT.md](M2_LANGUAGE_CONTRACT.md); this page does not restate
+or extend them.
+
+## What this page does not claim
+
+These are build-time source checks that produce x86-64 **C**. Passing them, and
+the tests that back them, says nothing about a QEMU boot, a Linux run, a
+physical machine, or a security sandbox. See [VALIDATION.md](VALIDATION.md) for
+which evidence class answers which claim.
+
+## Document shape
+
+| Entrypoint form | Root | Entrypoint | Accepted target |
+| --- | --- | --- | --- |
+| Kernel form | `<kernel arch="x86_64">` | `<onboot>` | `kernel`, `linux`, `user` |
+| Application aliases (M2-UX3) | `<program>` | `<main>` | `linux`, `user` (**rejected for `kernel`**) |
+| Short alias form (M2-UX11) | `<program>` | direct statements, no `<main>` | `linux`, `user` |
+
+- Exactly one root element and exactly one entrypoint. `arch` may be omitted
+  and defaults to `x86_64`; any other value is rejected.
+- `<function>` elements are siblings of the root's entrypoint, never inside
+  `<onboot>`/`<main>`.
+- Short alias form statements are an implicit entrypoint. Mixing them with an
+  explicit `<main>` or a `<function>` is rejected instead of guessing.
+- `<program>` on the `kernel` target fails **before code generation**, so an
+  application source cannot silently become privileged kernel code.
+
+## Supported tags and attributes
+
+Attributes are decoded like HTML attributes, so a character reference such as
+`&lt;` may stand for `<` inside a quoted expression.
+
+| Tag | Allowed attributes | Required attributes | Allowed parents |
+| --- | --- | --- | --- |
+| `<array>` | `length`, `name`, `type`, `values` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<break>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
+| `<continue>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
+| `<else>` | — | — | `if` |
+| `<for>` | `from`, `name`, `to` | `from`, `name`, `to` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<function>` | `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
+| `<halt>` | `code` | — | `onboot` |
+| `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<kernel>` | `arch` | — | document root |
+| `<let>` | `name`, `type`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<main>` | — | — | `program` |
+| `<onboot>` | — | — | `kernel` |
+| `<print>` | `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while` |
+| `<program>` | `arch` | — | document root |
+| `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<return>` | `value` | `value` | `else`, `for`, `function`, `if`, `repeat`, `while` |
+| `<set>` | `name`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<store>` | `index`, `name`, `value` | `index`, `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<while>` | `max`, `test` | `max`, `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+
+`<for>` is an inclusive ascending literal range that reuses the `<repeat>`
+analysis. `<main>`/`<program>` are aliases of `<onboot>`/`<kernel>`; both
+spellings share one typed AST, so equivalent sources generate identical C.
+
+## Character references (entities)
+
+Text nodes and quoted attribute values are decoded by Python's
+`html.parser`, so the dialect accepts what HTML accepts there and nothing more:
+
+| Input | Result | Note |
+| --- | --- | --- |
+| `&amp;` `&lt;` `&gt;` `&quot;` `&apos;` | `&` `<` `>` `"` `'` | Named references, case-insensitive (`&AMP;` works) |
+| `&#65;` `&#x42;` | `A` `B` | Decimal and hexadecimal numeric references |
+| `&nbsp;` `&#233;` | U+00A0, `é` | Encoded as UTF-8 in the emitted byte array |
+| `&bogus;` | literal `&bogus;` | Unknown references are not rejected; they stay text |
+| `&amp` (no `;`) | `&` | Missing semicolons are tolerated by the HTML parser |
+| raw `&` | `&` | Raw ampersands are literal text |
+
+Two consequences matter for safety: a reference can never *create* structure
+(`&lt;script&gt;` prints the six characters, it does not open a `<script>`
+element), and entity decoding is not a validation or escaping layer for
+arithmetic — quoted expressions are parsed by the compiler's own expression
+parser after decoding.
+
+## Nesting and scope rules
+
+- Text is allowed only inside `<print>`, and `<print>` has no child elements.
+  Whitespace-only text between elements is ignored; any other stray text is
+  rejected.
+- `<if>` may contain at most one `<else>`, and `<else>` must be its final child.
+- `<break>`/`<continue>` require an enclosing `<repeat>`, `<for>` or `<while>`.
+- `<return>` requires an enclosing `<function>`; a function must end with a
+  top-level `<return value="..."/>`.
+- `<halt>` is final: no statement may follow it anywhere in the entrypoint.
+- Every element must be closed with the same tag name it was opened with, in
+  the right order; `<x/>` self-closing form is accepted for any element, so an
+  empty `<repeat times="2"/>` is legal and simply does nothing.
+- Comments `<!-- ... -->` are allowed between statements, never inside
+  `<print>` and never unterminated.
+- Each `if`/`else` branch and each loop body opens a lexical scope; inner
+  declarations shadow outer names and do not escape. Redeclaring a name in the
+  same scope is rejected.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| `source_bytes` | 131072 |
+| `ast_nodes` | 1024 |
+| `open_elements` | 16 |
+| `print_text_bytes` | 4096 |
+| `expression_bytes` | 256 |
+| `expression_ast_nodes` | 64 |
+| `estimated_output_bytes` | 16384 |
+| `estimated_steps` | 20000 |
+| `loop_max` | 64 |
+| `array_declarations` | 16 |
+| `array_length` | 64 |
+| `functions` | 32 |
+| `function_parameters` | 4 |
+| `function_depth` | 8 |
+
+`open_elements` (16 simultaneously open elements) is a structural limit of the
+parser, not part of the JSON limit table: under `<kernel><onboot>` this allows
+13 nested loop/branch levels around a statement. `ast_nodes` counts parsed
+elements, including the implicit entrypoint and each element produced by an
+`<array values="...">` initializer. Values exactly at a limit are accepted; one
+byte, element or step beyond it is rejected.
+
+## Rejection boundary
+
+Every row below is a real, tested rejection. "Positioned" means the message
+starts with `line N, column M:`; the others are whole-document errors raised
+before or after element parsing. No invalid input is accepted silently — each
+case raises `CompileError` and the CLI exits non-zero without writing C.
+
+| Category | Example input | Actual diagnostic |
+| --- | --- | --- |
+| Mismatched / stray closing tag | `<repeat ...></onboot>` | positioned `unexpected closing tag </onboot>` |
+| Unclosed element or root | `<kernel><onboot><print>x</print>` | `expected closed <kernel><onboot>...</onboot></kernel>` |
+| Entry point without root | `<onboot>...</onboot>` | positioned `<onboot> is not allowed under <None>` |
+| Two roots / two entrypoints | two `<kernel>` elements | positioned `only one x86_64 <kernel> or <program> root is supported` / `only one <onboot> is allowed` |
+| Element inside `<print>` | `<print>x<if ...>` | positioned `<if> is not allowed under <print>` |
+| Loose text | `loose text` inside `<onboot>` | positioned `text is only allowed inside <print>` |
+| Statement after `<halt/>` | `<halt/><print>y</print>` | positioned `no statements are allowed after <halt/>` |
+| Misplaced `<else>` | `<else>` under `<onboot>`, two `<else>`, `<else>` before a sibling | positioned `<else> is not allowed under <onboot>` / `<if> may contain at most one <else>` / `<else> must be the final child of <if>` |
+| Loop control outside a loop | `<break/>` under `<onboot>` | positioned `<break> is not allowed under <onboot>` |
+| `<return>` outside a function | `<return value="1"/>` under `<onboot>` | positioned `<return> is not allowed under <onboot>` |
+| Function without final return | body not ending in `<return>` | positioned `<function> must end with a top-level <return value="..."/>` |
+| Duplicate attribute | `<let name="x" name="y" .../>` | positioned `duplicate attributes on <let>` |
+| Unknown / missing / valueless attribute | `extra="1"`, `<repeat>`, `<print value>` | positioned `invalid attributes on <print>; unknown=['extra'], missing=[]` |
+| Empty expression | `value=""` | positioned `expression must contain 1..256 UTF-8 bytes` |
+| Text and `value` together | `<print value="1">text</print>` | positioned `<print value="..."/> cannot contain text` |
+| Unsupported type | `type="i16"` | positioned `only type=u32/u64/i32/i64 is implemented` |
+| Array attribute conflict | `values` with `length` | positioned `array values and length are mutually exclusive` |
+| Array literal / length problems | `values="1, 2.5"`, `length="65"` | positioned `array values require 1..64 decimal integer literals` / `array length must be a decimal integer between 1 and 64` |
+| Bad literal range | `from="3" to="1"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations` / `while max must be between 0 and 64` / `repeat times must be between 0 and 64` |
+| Bad `halt code` | `code="256"`, or `code` on `kernel`/`linux` | positioned `halt code must be a decimal integer between 0 and 255` / `halt code is only valid for native Ring3 user programs` |
+| Output limit | 16,385 estimated bytes | positioned `estimated output exceeds 16384 bytes` |
+| Text limit | `<print>` with 4097 bytes | positioned `<print> must contain 1..4096 UTF-8 bytes` |
+| Expression size / complexity | 401-byte expression, 83-node expression | positioned `expression must contain 1..256 UTF-8 bytes` / `expression too complex (over 64 AST nodes)` |
+| Structural size | 14 nested repeats, 1030 elements | positioned `source contains too many nodes or deeply nested elements` |
+| Source size | 131,073 bytes | `source exceeds 131072 bytes` |
+| DOCTYPE / processing instruction | `<!DOCTYPE html>`, `<?php ... ?>` | `declarations / DOCTYPE are not valid kernel source` / `processing instructions are not valid kernel source` |
+| Unterminated or misplaced comment | `<!-- oops`, `<!--x-->` inside `<print>` | `only complete <!-- ... --> comments are supported` / positioned `comments within <print> are not supported` |
+| Unknown tag | `<div/>`, `<script>` | positioned `<div> is not allowed under <onboot>` |
+| Unsupported expression syntax | `'a'`, `[1, 2]`, `1.5`, `x.real`, `2 ** 3`, `1 if 2 else 3`, `1 < 2 < 3` | positioned `unsupported expression syntax: <node>` or `invalid expression ...` |
+| Unsafe / unknown call | `__import__('os')`, `nope(1)` | positioned `undefined function '__import__'` / `undefined function 'nope'` |
+| Literal division by zero | `1 / 0` | positioned `division or remainder by zero literal` |
+| Array index | `a[5]` on `length="2"`, signed index | positioned `array index 5 out of bounds for length 2` / `array index must be u32/u64 or a non-negative integer literal` |
+| Non-boolean condition | `<if test="42">` | positioned `expected boolean expression, got number` |
+| Names | `hello-world`, `for`, redeclaration, duplicate function/parameter | positioned `invalid variable name ...` / `variable 'x' is already declared in this scope` / `function 'f' already defined` / `duplicate parameter 'a'` |
+| Argument arity | `f(1, 2)` for `params="a:u64"` | positioned `function 'f' expects 1 arguments; got 2` |
+
+### Known diagnostic limitations
+
+- An attribute written without a value (`<print value>`) is reported through
+  the generic attributes message, so it reads
+  `unknown=[], missing=[]` while still naming the tag and position.
+- A few structural failures are reported without a line/column: source size,
+  a missing root/entrypoint, DOCTYPE, processing instructions and an
+  unterminated comment. They still fail closed and name the problem.
+- `<repeat times="0"/>` and zero-length loop bodies are accepted; an empty loop
+  is legal source that does nothing, not a diagnostic.
+- The compiler rejects unknown attribute names, so future HTML-like attributes
+  cannot be passed through unnoticed.
+
+## Deterministic C generation
+
+`compile_html(source, target=...)` is a pure function of the source string and
+target name: it has no timestamps, no random values, no absolute paths and no
+hash-order-dependent output. The same source therefore yields byte-identical C
+across repeated calls, separate processes and different `PYTHONHASHSEED`
+values, and the `compiler/htmlk.py` CLI writes exactly those bytes. The M0
+example `examples/kernel.html` still compiles with the documented flags to a
+real x86-64 relocatable object; that object build is a source-to-object check,
+**not** a boot.
+
+## Reproducing this boundary
+
+~~~sh
+python3 -m unittest tests.test_compiler_semantics -v
+python3 scripts/htmlk_check.py --describe --json
+python3 compiler/htmlk.py examples/kernel.html --out build/kernel.c
+gcc -std=c11 -ffreestanding -fno-stack-protector -fno-pie -Wall -Wextra -Werror -c build/kernel.c -o build/kernel.o
+~~~
