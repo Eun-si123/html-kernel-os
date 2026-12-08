@@ -3,15 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#f5f3ec" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#f4f4ef" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151a17" media="(prefers-color-scheme: dark)">
-<meta name="description" content="HTML Kernel OS의 실제 x86-64 커널 ISO를 브라우저 안의 가상 PC에서 부팅하는 공개 실험실.">
-<title>Boot Lab — HTML Kernel OS</title>
-<link rel="stylesheet" href="./styles.css?v=20261123-auto-theme2">
-<link rel="stylesheet" href="./play.css?v=20261123-live-source6">
-<script type="module" src="./play.js?v=20261123-live-source6"></script>
+<meta name="description" content="HTML Kernel OS의 실제 x86-64 커널 ISO를 브라우저 안의 가상 PC에서 부팅하는 공개 실험실. 공개된 8개 커널 이미지의 소스와 내려받기를 한 목록에서 고를 수 있습니다.">
+<title>부팅 체험실 — HTML Kernel OS</title>
+<link rel="stylesheet" href="./styles.css?v=20261209-unified1">
+<link rel="stylesheet" href="./play.css?v=20261209-unified1">
+<script type="module" src="./play.js?v=20261209-unified1"></script>
 </head>
-<body>
+<body id="top">
 <a class="skip-link" href="#main">본문으로 이동</a>
 <div class="shell">
   <header class="topbar">
@@ -19,102 +19,213 @@
       <span class="brand-mark" aria-hidden="true">H<span>/</span>K</span>
       <span class="brand-name">HTML Kernel OS<small>Open systems experiment</small></span>
     </a>
-    <nav aria-label="주 메뉴">
-      <a href="./index.html#about">프로젝트</a>
-      <a href="./index.html#code">소스 코드</a>
-      <a href="./index.html#roadmap">진행 상황</a>
+    <nav class="nav" aria-label="주 메뉴">
+      <a href="./index.html">프로젝트</a>
       <a href="./play.html" aria-current="page">부팅 체험실</a>
+      <a href="./live/">M5 실행실</a>
+      <a href="./index.html#code">소스 코드</a>
+      <a href="./index.html#roadmap">로드맵</a>
     </nav>
     <a class="top-cta" href="https://github.com/Eun-si123/html-kernel-os" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
   </header>
-  <main class="boot-lab" id="main">
-    <div class="lab-intro">
-      <div>
-        <p class="eyebrow"><span class="eyebrow-rule" aria-hidden="true"></span> 08 NATIVE KERNEL IMAGES / BOOT LAB</p>
-        <h1>커널을<br><span class="display-serif">직접</span> 부팅해 보자.</h1>
-      </div>
-      <div class="lab-intro-side">
-        <p class="lede">준비된 HTML 소스에서 생성한 <strong>실제 x86-64 커널 ISO</strong>를 브라우저의 가상 PC에서 부팅해. 단순한 웹 OS 화면이 아니라, 네이티브 부팅 메시지를 직접 확인하는 실험이야.</p>
-        <p class="lab-context"><span>ENVIRONMENT</span> x86-64 / WASM v86 / BIOS / COM1</p>
-      </div>
-    </div>
 
-    <section class="workbench" aria-labelledby="workbench-title">
-      <div class="workbench-head"><h2 id="workbench-title">Boot session <span> / 001</span></h2><span>LOCAL EMULATION · NO SERVER EXECUTION</span></div>
-      <div class="session-controls">
-        <div class="demo-choice">
-          <label for="kernel-demo">01 / 커널 이미지 선택</label>
-          <select id="kernel-demo">
-            <option value="video" selected>실제 VGA 화면에 글자 출력 (M3 프레임버퍼)</option>
-            <option value="basic">기본 부팅 메시지 (M1)</option>
-            <option value="math">변수·계산·반복·조건 (M2 부분 구현)</option>
-            <option value="functions">사용자 정의 함수·매개변수·중첩 호출 (M2 확장)</option>
-            <option value="scoped">함수 내부 지역변수·반복·조건부 반환 (M2 확장)</option>
-            <option value="branches">참·거짓 분기·중첩 조건문 (M2 if/else)</option>
-            <option value="u32">u32·u64 자료형·32비트 순환 계산 (M2 타입)</option>
-            <option value="signed">i32·i64 음수·비트연산·break/continue (M2 확장)</option>
-          </select>
-        </div>
-        <div class="lab-controls">
-          <button type="button" id="boot-start" class="btn primary">부팅 시작 <span aria-hidden="true">↗</span></button>
-          <button type="button" id="boot-stop" class="btn secondary" disabled>정지</button>
-          <a id="iso-download" class="btn secondary" href="./html-kernel.iso" download>ISO 내려받기 ↓</a>
-        </div>
+  <main id="main">
+    <section class="page-head hero" aria-labelledby="lab-title">
+      <div class="hero-copy">
+        <p class="eyebrow">PAGE 02 · 부팅 체험실 / Boot lab</p>
+        <h1 id="lab-title">커널을 <em>직접</em> 부팅해 보자.</h1>
       </div>
-      <div class="replay-controls">
-        <div class="replay-context"><strong>실제 부팅을 처음부터 관찰</strong><span>BIOS VGA 이벤트와 COM1은 처음부터 실시간 기록. 관찰 모드는 CPU 실행/정지를 번갈아 진행하고, 다시 보기는 기록만 재생해.</span></div>
-        <label for="vm-pace">VM 속도</label>
-        <select id="vm-pace" aria-label="가상 CPU 실행 방식">
-          <option value="normal">원래 속도</option>
-          <option value="slow" selected>느린 관찰 (실제 VM)</option>
-        </select>
-        <button type="button" class="btn secondary" id="vm-pause" disabled>일시 정지</button>
-        <label for="replay-speed">기록 재생</label>
-        <select id="replay-speed" aria-label="시리얼 기록 재생 속도">
-          <option value="100">느리게</option>
-          <option value="55" selected>보통</option>
-          <option value="20">빠르게</option>
-        </select>
-        <button type="button" class="btn secondary" id="boot-replay" disabled>기록 다시 보기</button>
+      <div>
+        <p class="lede">준비된 HTML 소스에서 생성한 <strong>실제 x86-64 커널 ISO</strong>를 브라우저의 가상 PC에서 부팅해. 단순한 웹 OS 화면이 아니라, 네이티브 부팅 메시지를 직접 확인하는 실험이야.</p>
+        <p class="meta-line"><b>ENVIRONMENT</b> x86-64 <span class="sep">/</span> WASM v86 <span class="sep">/</span> BIOS <span class="sep">/</span> COM1 <span class="sep">/</span> 서버 실행 없음</p>
       </div>
-      <div class="lab-status-bar"><span class="lab-status-label">SESSION STATUS</span><p id="boot-status" class="lab-status" role="status" aria-live="polite">준비됨 · 아직 가상머신을 시작하지 않았어.</p><output id="boot-latest" class="boot-latest" aria-label="가장 최근 실제 부팅 이벤트">부팅을 시작하면 가장 최근 BIOS·커널 이벤트가 이곳에 보여.</output></div>
-      <div class="lab-grid">
-        <section class="lab-pane" aria-label="가상 PC 화면">
-          <h3><span class="lab-pane-index">01 / DISPLAY</span>가상 PC 화면<small>실제 VGA · 4:3</small><button type="button" class="display-fullscreen" id="display-fullscreen">화면 크게 보기</button></h3>
-          <div id="screen_container" class="emulator-screen" aria-label="가상 PC VGA 화면"><div style="white-space:pre;font:14px monospace;line-height:14px"></div><canvas style="display:none"></canvas></div>
-        </section>
-        <section class="lab-pane" aria-label="커널 시리얼 출력">
-          <h3><span class="lab-pane-index">02 / SERIAL</span>커널 출력<small>COM1 · 0x3F8 · <span id="live-tag">WAITING / COM1</span></small></h3>
-          <pre id="boot-output" class="boot-output" role="log" aria-live="polite">부팅이 시작되면 실제 CPU가 COM1으로 보내는 문자를 한 바이트씩 실시간 표시해.</pre>
-        </section>
-      </div>
-      <div class="trace-grid">
-        <section class="trace-panel" aria-label="실제 부팅 이벤트 기록">
-          <h3><span class="lab-pane-index">03 / BOOT EVENTS</span>처음부터 부팅 관찰<small>실제 VM 이벤트 · BIOS VGA</small></h3>
-          <ol id="boot-events" class="boot-events" aria-label="실제 가상머신 부팅 단계와 BIOS 화면 로그"></ol>
-          <p class="trace-explainer">여기에는 브라우저 VM 이벤트와 BIOS가 실제 VGA 문자 화면에 쓴 내용만 기록해. 부트로더의 내부 함수 호출을 추측해서 로그로 만들지는 않아.</p>
-        </section>
-        <section class="trace-panel" aria-label="선택한 ISO의 실제 HTML 소스 코드">
-          <h3><span class="lab-pane-index">04 / HTML SOURCE</span>커널을 작성한 HTML<small id="boot-source-path">examples/</small></h3>
-          <p id="boot-source-note" class="source-note">원본 소스를 불러오는 중...</p>
-          <div id="boot-source" class="source-view" tabindex="0" aria-label="커널 HTML 소스와 줄 번호"></div>
-        </section>
-      </div>
-      <p class="lab-footnote"><span class="footnote-mark" aria-hidden="true">i</span> VGA 예제는 실제 CPU가 화면을 그려. 관찰 모드는 v86.run()/stop()으로 VM 실행 시간을 나눠 부팅 자체를 늦추지만 CPU 클럭을 낮추는 것은 아니야. BIOS 화면 문자, VM 이벤트, 커널 COM1은 출처가 달라 구분해 표시해. COM1 기록 다시 보기는 실제 부팅을 재실행하지 않아.</p>
     </section>
 
-    <section class="lab-explainer">
-      <div><p class="section-id">ABOUT THIS EXPERIMENT</p><h2>무엇을 검증하는가?</h2></div>
-      <div>
-        <p>이 페이지는 HTML 형태의 언어로 작성된 커널을 미리 컴파일한 ISO를 내려받아, 브라우저 내부의 x86-64 에뮬레이터로 실행해. <strong>부팅 처음부터 실제 BIOS의 VGA 문자 기록과 커널의 COM1을 분리해서 보여주고</strong>, 선택한 ISO를 빌드할 때 사용한 HTML 소스를 함께 표시해. <strong>ISO 자체는 전부 HTML이 아니고</strong>, Limine 부트로더·설정 파일과 HTML에서 컴파일한 네이티브 ELF 커널 등으로 이루어져 있어. COM1에 일치한 일반 &lt;print&gt; 텍스트만 원본 소스에서 강조하며, 임의의 함수나 명령어 실행 위치까지 추적한다고 주장하지 않아.</p>
-        <p class="notice"><strong>정확한 범위</strong> — 현재는 M2의 정수 자료형·함수·조건·반복·배열 등 핵심 부분과 M3의 선택적 물리·가상 메모리 및 CPU 예외 실험이 구현됐어. 범용 메모리 관리, 파일 저장, 키보드 드라이버, 스케줄러, 그래픽 데스크톱은 아직 구현되지 않았어. 브라우저 가상머신 부팅이 물리적 PC 지원을 증명하지는 않아.</p>
-        <div class="lab-links"><a href="https://github.com/Eun-si123/html-kernel-os">GitHub 소스 ↗</a><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/VALIDATION.md">검증 방법 ↗</a><a href="./v86-LICENSE.txt">에뮬레이터 라이선스 ↗</a></div>
+    <section class="section" id="session" aria-labelledby="workbench-title">
+      <div class="section-head">
+        <p class="section-id">01 / 세션 <span>live session</span></p>
+        <h2 id="workbench-title">부팅 세션</h2>
+        <p class="lede">이미지를 고르고 부팅을 시작하면, 실제 BIOS 화면과 커널 COM1 출력을 나눠서 기록해.</p>
+      </div>
+
+      <div class="workbench">
+        <div class="workbench-head"><h2>Boot session <span>/ 001</span></h2><span>LOCAL EMULATION · NO SERVER EXECUTION</span></div>
+        <div class="session-controls">
+          <div class="demo-choice">
+            <label for="kernel-demo">01 / 커널 이미지 선택</label>
+            <select id="kernel-demo">
+              <option value="video" selected>실제 VGA 화면에 글자 출력 (M3 프레임버퍼)</option>
+              <option value="basic">기본 부팅 메시지 (M1)</option>
+              <option value="math">변수·계산·반복·조건 (M2 부분 구현)</option>
+              <option value="functions">사용자 정의 함수·매개변수·중첩 호출 (M2 확장)</option>
+              <option value="scoped">함수 내부 지역변수·반복·조건부 반환 (M2 확장)</option>
+              <option value="branches">참·거짓 분기·중첩 조건문 (M2 if/else)</option>
+              <option value="u32">u32·u64 자료형·32비트 순환 계산 (M2 타입)</option>
+              <option value="signed">i32·i64 음수·비트연산·break/continue (M2 확장)</option>
+            </select>
+          </div>
+          <div class="lab-controls">
+            <button type="button" id="boot-start" class="btn primary">부팅 시작 <span aria-hidden="true">↗</span></button>
+            <button type="button" id="boot-stop" class="btn secondary" disabled>정지</button>
+            <a id="iso-download" class="btn secondary" href="./html-kernel-video.iso" download>ISO 내려받기 ↓</a>
+          </div>
+        </div>
+        <div class="replay-controls">
+          <div class="replay-context"><strong>실제 부팅을 처음부터 관찰</strong><span>BIOS VGA 이벤트와 COM1은 처음부터 실시간 기록. 관찰 모드는 CPU 실행/정지를 번갈아 진행하고, 다시 보기는 기록만 재생해.</span></div>
+          <label for="vm-pace">VM 속도</label>
+          <select id="vm-pace" aria-label="가상 CPU 실행 방식">
+            <option value="normal">원래 속도</option>
+            <option value="slow" selected>느린 관찰 (실제 VM)</option>
+          </select>
+          <button type="button" class="btn secondary" id="vm-pause" disabled>일시 정지</button>
+          <label for="replay-speed">기록 재생</label>
+          <select id="replay-speed" aria-label="시리얼 기록 재생 속도">
+            <option value="100">느리게</option>
+            <option value="55" selected>보통</option>
+            <option value="20">빠르게</option>
+          </select>
+          <button type="button" class="btn secondary" id="boot-replay" disabled>기록 다시 보기</button>
+        </div>
+        <div class="lab-status-bar">
+          <span class="lab-status-label">SESSION STATUS</span>
+          <p id="boot-status" class="lab-status" role="status" aria-live="polite">준비됨 · 아직 가상머신을 시작하지 않았어.</p>
+          <output id="boot-latest" class="boot-latest" aria-label="가장 최근 실제 부팅 이벤트">부팅을 시작하면 가장 최근 BIOS·커널 이벤트가 이곳에 보여.</output>
+        </div>
+        <div class="lab-grid">
+          <section class="lab-pane" aria-label="가상 PC 화면">
+            <h3><span class="lab-pane-index">01 / DISPLAY</span>가상 PC 화면<small>실제 VGA · 4:3</small><button type="button" class="display-fullscreen" id="display-fullscreen">화면 크게 보기</button></h3>
+            <div id="screen_container" class="emulator-screen" aria-label="가상 PC VGA 화면"><div style="white-space:pre;font:14px monospace;line-height:14px"></div><canvas style="display:none"></canvas></div>
+          </section>
+          <section class="lab-pane" aria-label="커널 시리얼 출력">
+            <h3><span class="lab-pane-index">02 / SERIAL</span>커널 출력<small>COM1 · 0x3F8 · <span id="live-tag">WAITING / COM1</span></small></h3>
+            <pre id="boot-output" class="boot-output" role="log" aria-live="polite">부팅이 시작되면 실제 CPU가 COM1으로 보내는 문자를 한 바이트씩 실시간 표시해.</pre>
+          </section>
+        </div>
+        <div class="trace-grid">
+          <section class="trace-panel" aria-label="실제 부팅 이벤트 기록">
+            <h3><span class="lab-pane-index">03 / BOOT EVENTS</span>처음부터 부팅 관찰<small>실제 VM 이벤트 · BIOS VGA</small></h3>
+            <ol id="boot-events" class="boot-events" aria-label="실제 가상머신 부팅 단계와 BIOS 화면 로그"></ol>
+            <p class="trace-explainer">여기에는 브라우저 VM 이벤트와 BIOS가 실제 VGA 문자 화면에 쓴 내용만 기록해. 부트로더의 내부 함수 호출을 추측해서 로그로 만들지는 않아.</p>
+          </section>
+          <section class="trace-panel" aria-label="선택한 ISO의 실제 HTML 소스 코드">
+            <h3><span class="lab-pane-index">04 / HTML SOURCE</span>커널을 작성한 HTML<small id="boot-source-path">examples/</small></h3>
+            <p id="boot-source-note" class="source-note">원본 소스를 불러오는 중...</p>
+            <div id="boot-source" class="source-view" tabindex="0" aria-label="커널 HTML 소스와 줄 번호"></div>
+          </section>
+        </div>
+        <p class="lab-footnote"><span class="footnote-mark" aria-hidden="true">i</span> VGA 예제는 실제 CPU가 화면을 그려. 관찰 모드는 v86.run()/stop()으로 VM 실행 시간을 나눠 부팅 자체를 늦추지만 CPU 클럭을 낮추는 것은 아니야. BIOS 화면 문자, VM 이벤트, 커널 COM1은 출처가 달라 구분해 표시해. COM1 기록 다시 보기는 실제 부팅을 재실행하지 않아.</p>
+      </div>
+    </section>
+
+    <section class="section" id="catalog" aria-labelledby="catalog-title">
+      <div class="section-head">
+        <p class="section-id">02 / 이미지 <span>image catalog</span></p>
+        <h2 id="catalog-title">공개된 커널 이미지 8종.</h2>
+        <p class="lede">위 선택 상자와 같은 목록이야. 각 이미지는 저장소의 HTML 소스 하나에서 CI가 빌드한 실제 ISO이고, 원본 소스도 함께 공개돼.</p>
+      </div>
+      <ul class="catalog-list">
+        <li class="catalog-item" aria-current="true">
+          <span class="catalog-no">01</span>
+          <div class="catalog-main"><b>실제 VGA 화면에 글자 출력</b><span>네이티브 CPU가 프레임버퍼에 직접 그리는 화면 · <code>framebuffer-kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge partial">M3</span><span class="badge done">기본 이미지</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="video" aria-pressed="true" aria-label="실제 VGA 화면에 글자 출력 이미지 선택">선택</button><a href="./html-kernel-video.iso" download>ISO ↓</a></div>
+        </li>
+        <li class="catalog-item">
+          <span class="catalog-no">02</span>
+          <div class="catalog-main"><b>기본 부팅 메시지</b><span>HTML → C → x86-64 부팅의 최소 경로 · <code>kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge done">M1</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="basic" aria-pressed="false" aria-label="기본 부팅 메시지 이미지 선택">선택</button><a href="./html-kernel.iso" download>ISO ↓</a></div>
+        </li>
+        <li class="catalog-item">
+          <span class="catalog-no">03</span>
+          <div class="catalog-main"><b>변수·계산·반복·조건</b><span>정수 산술과 제어 흐름의 실제 실행 결과 · <code>math-kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge partial">M2</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="math" aria-pressed="false" aria-label="변수·계산·반복·조건 이미지 선택">선택</button><a href="./html-kernel-math.iso" download>ISO ↓</a></div>
+        </li>
+        <li class="catalog-item">
+          <span class="catalog-no">04</span>
+          <div class="catalog-main"><b>사용자 정의 함수·매개변수·중첩 호출</b><span>함수 ABI와 호출 규약 검증 · <code>functions-kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge partial">M2</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="functions" aria-pressed="false" aria-label="사용자 정의 함수 이미지 선택">선택</button><a href="./html-kernel-functions.iso" download>ISO ↓</a></div>
+        </li>
+        <li class="catalog-item">
+          <span class="catalog-no">05</span>
+          <div class="catalog-main"><b>지역변수·반복·조건부 반환</b><span>함수 범위와 조기 반환 동작 · <code>scoped-functions-kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge partial">M2</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="scoped" aria-pressed="false" aria-label="지역변수·조건부 반환 이미지 선택">선택</button><a href="./html-kernel-scoped.iso" download>ISO ↓</a></div>
+        </li>
+        <li class="catalog-item">
+          <span class="catalog-no">06</span>
+          <div class="catalog-main"><b>참·거짓 분기·중첩 조건문</b><span>if/else 코드 생성과 분기 결과 · <code>else-kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge partial">M2</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="branches" aria-pressed="false" aria-label="참·거짓 분기 이미지 선택">선택</button><a href="./html-kernel-else.iso" download>ISO ↓</a></div>
+        </li>
+        <li class="catalog-item">
+          <span class="catalog-no">07</span>
+          <div class="catalog-main"><b>u32·u64 자료형·32비트 순환</b><span>부호 없는 정수 폭과 넘침 동작 · <code>u32-kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge partial">M2</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="u32" aria-pressed="false" aria-label="u32·u64 자료형 이미지 선택">선택</button><a href="./html-kernel-u32.iso" download>ISO ↓</a></div>
+        </li>
+        <li class="catalog-item">
+          <span class="catalog-no">08</span>
+          <div class="catalog-main"><b>i32·i64 음수·비트연산·break/continue</b><span>부호 있는 정수와 루프 제어 · <code>signed-bits-kernel.html</code></span></div>
+          <div class="catalog-meta"><span class="badge partial">M2</span></div>
+          <div class="catalog-actions"><button type="button" class="btn secondary" data-demo="signed" aria-pressed="false" aria-label="i32·i64·비트연산 이미지 선택">선택</button><a href="./html-kernel-signed.iso" download>ISO ↓</a></div>
+        </li>
+      </ul>
+      <p class="note"><strong>목록의 의미</strong> — 여덟 항목은 모두 저장소 <code>examples/</code>의 서로 다른 HTML 소스에서 빌드된 서로 다른 ISO야. “선택”은 위 세션의 이미지를 그 이미지로 바꿀 뿐 부팅을 시작하지 않아.</p>
+    </section>
+
+    <section class="section" id="scope" aria-labelledby="scope-title">
+      <div class="section-head">
+        <p class="section-id">03 / 검증 범위 <span>what this proves</span></p>
+        <h2 id="scope-title">무엇을 검증하는가?</h2>
+        <p class="lede">브라우저 부팅은 실제 CPU 실행이지만, 그것이 물리 PC 지원이나 완성된 운영체제를 뜻하지는 않아.</p>
+      </div>
+      <div class="scope-grid">
+        <div>
+          <p>이 페이지는 HTML 형태의 언어로 작성된 커널을 미리 컴파일한 ISO를 내려받아, 브라우저 내부의 x86-64 에뮬레이터로 실행해. <strong>부팅 처음부터 실제 BIOS의 VGA 문자 기록과 커널의 COM1을 분리해서 보여주고</strong>, 선택한 ISO를 빌드할 때 사용한 HTML 소스를 함께 표시해.</p>
+        </div>
+        <div>
+          <p><strong>ISO 자체는 전부 HTML이 아니고</strong>, Limine 부트로더·설정 파일과 HTML에서 컴파일한 네이티브 ELF 커널 등으로 이루어져 있어. COM1에 일치한 일반 &lt;print&gt; 텍스트만 원본 소스에서 강조하며, 임의의 함수나 명령어 실행 위치까지 추적한다고 주장하지 않아.</p>
+          <p class="note"><strong>정확한 범위</strong> — 현재는 M2의 정수 자료형·함수·조건·반복·배열 등 핵심 부분과 M3의 선택적 물리·가상 메모리 및 CPU 예외 실험이 구현됐어. 범용 메모리 관리, 파일 저장, 키보드 드라이버, 스케줄러, 그래픽 데스크톱은 아직 구현되지 않았어. 브라우저 가상머신 부팅이 물리적 PC 지원을 증명하지는 않아.</p>
+          <div class="scope-links"><a href="https://github.com/Eun-si123/html-kernel-os">GitHub 소스 ↗</a><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/VALIDATION.md">검증 방법 ↗</a><a href="./v86-LICENSE.txt">에뮬레이터 라이선스 ↗</a></div>
+        </div>
       </div>
     </section>
   </main>
-  <footer>
-    <div><strong>HTML Kernel OS</strong><span>Client-side boot lab · No server-side execution</span></div>
-    <div class="footer-links"><a href="./index.html">프로젝트 홈</a><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/STATUS.md">검증 상태</a></div>
+
+  <footer class="footer">
+    <div class="footer-identity">
+      <span class="brand-mark" aria-hidden="true">H<span>/</span>K</span>
+      <div><strong>HTML Kernel OS</strong><span>Client-side boot lab · No server-side execution<br>실행 증거와 주장을 분리해 표기</span></div>
+    </div>
+    <nav class="footer-col" aria-label="사이트">
+      <h3>사이트</h3>
+      <ul>
+        <li><a href="./index.html">프로젝트</a></li>
+        <li><a href="./play.html">부팅 체험실</a></li>
+        <li><a href="./play.html#catalog">부팅 이미지 8종</a></li>
+        <li><a href="./live/">M5 실행실</a></li>
+      </ul>
+    </nav>
+    <nav class="footer-col" aria-label="문서">
+      <h3>문서</h3>
+      <ul>
+        <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/STATUS.md">검증 상태</a></li>
+        <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/VALIDATION.md">테스트 방법</a></li>
+        <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ROADMAP.md">로드맵</a></li>
+        <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_HUMAN_AGENT.md">언어 문법</a></li>
+      </ul>
+    </nav>
+    <nav class="footer-col" aria-label="저장소">
+      <h3>저장소</h3>
+      <ul>
+        <li><a href="https://github.com/Eun-si123/html-kernel-os" target="_blank" rel="noopener noreferrer">GitHub</a></li>
+        <li><a href="https://github.com/Eun-si123/html-kernel-os/issues" target="_blank" rel="noopener noreferrer">이슈</a></li>
+        <li><a href="./v86-LICENSE.txt">v86 라이선스</a></li>
+      </ul>
+    </nav>
   </footer>
 </div>
 </body>
