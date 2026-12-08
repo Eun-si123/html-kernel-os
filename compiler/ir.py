@@ -1,0 +1,1238 @@
+"""Canonical typed intermediate representation for HTMLK (Issue #118, N0).
+
+This module is the **front half** of a future direct native backend: it lowers
+the one canonical checked AST (``compiler.language.parse``) into an explicit,
+immutable typed IR with resolved scopes, resolved integer types, conversions,
+wrapping/fault rules, array-bound guards, work budgets and target privileges.
+
+It emits no code and changes no existing compiler module. The generated-C
+backend (``compiler.htmlk`` + ``compiler.function_codegen``) remains the
+authoritative semantic oracle and the only path that is verified to boot.
+Direct native code generation (N2+), object/machine-code emission and any
+browser-hosted backend are **not** implemented here; nothing in this module
+claims a native artifact, a QEMU boot or physical-hardware execution.
+
+Design boundaries
+-----------------
+* One parser: this module never parses HTML. It consumes ``language.Program``
+  (``Node`` statements, ``FunctionDef`` signatures) unchanged.
+* No C emission: expression checking is re-expressed over the typed IR so that
+  types/limits live in one place; the C path's own checker is kept untouched
+  and is used as a differential oracle by ``tests/test_typed_ir.py``.
+* Immutable output: every IR node is a frozen dataclass. Lowering the same
+  source twice yields equal, structurally identical programs.
+* Explicit everything: every expression carries one of ``u32``/``u64``/``i32``/
+  ``i64``/``bool``; every name reference points at a unique ``Binding`` so
+  shadowing is visible instead of being flattened into a string map.
+* Evaluation order: operands and call arguments are stored in source order and
+  are evaluated left to right, matching the C backend's emission. Boolean
+  operators are marked ``short_circuit=True``. The language's only side effects
+  are I/O statements and traps, so operand order changes no result except which
+  fault is reported first.
+
+Known limits of this prototype (see ``docs/NATIVE_BACKEND.md``):
+* Budgets are recorded as conservative metadata via the canonical
+  ``language.estimate_bounds``; enforcement still lives in the C backend.
+* Target-level report budgets/ASCII limits are re-checked here for parity, but
+  the C path stays authoritative until a later change routes its checking
+  through this IR (deliberately out of scope for a conflict-free N0 PR).
+"""
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass
+from enum import Enum
+import hashlib
+from typing import Iterator
+
+if __package__:
+    from .language import (
+        CompileError, FunctionDef, MAX_FUNCTION_DEPTH, MAX_OUTPUT_BYTES,
+        MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program, UINT64_MAX,
+        estimate_bounds, fail, parse, validate_name,
+    )
+    from .numeric_types import INTEGER_TYPE_SET
+else:
+    from language import (
+        CompileError, FunctionDef, MAX_FUNCTION_DEPTH, MAX_OUTPUT_BYTES,
+        MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program, UINT64_MAX,
+        estimate_bounds, fail, parse, validate_name,
+    )
+    from numeric_types import INTEGER_TYPE_SET
+
+TARGETS = ("kernel", "linux", "user")
+LITERAL_KINDS = ("literal", "negative_literal")
+
+
+class Type(Enum):
+    """Every value type the checked front end can produce."""
+
+    U32 = "u32"
+    U64 = "u64"
+    I32 = "i32"
+    I64 = "i64"
+    BOOL = "bool"
+
+    @property
+    def width(self) -> int:
+        if self is Type.BOOL:
+            raise ValueError("boolean has no integer width")
+        return 32 if self.name.endswith("32") else 64
+
+    @property
+    def signed(self) -> bool:
+        return self.name.startswith("I")
+
+    @property
+    def integer(self) -> bool:
+        return self is not Type.BOOL
+
+
+@dataclass(frozen=True)
+class ArrayType:
+    """Bounded stack array type: element width plus fixed length."""
+
+    element: Type
+    length: int
+
+
+TypeRef = Type | ArrayType
+
+
+@dataclass(frozen=True)
+class Pos:
+    """1-based source position, matching compiler diagnostics."""
+
+    line: int
+    column: int
+
+
+@dataclass(frozen=True)
+class Binding:
+    """One declared variable, parameter, array or loop index.
+
+    Value equality (including the deterministic ``id``) makes two lowerings of
+    the same source compare equal; ``is`` still distinguishes live bindings and
+    shadowed declarations always differ in ``id``/``scope_id``/``pos``.
+    """
+
+    id: int
+    name: str
+    type: TypeRef
+    scope_id: int
+    kind: str  # "param" | "local" | "array" | "index"
+    pos: Pos
+
+
+class Target(Enum):
+    KERNEL = "kernel"
+    LINUX = "linux"
+    RING3 = "user"
+
+
+@dataclass(frozen=True)
+class Privilege:
+    """Target privileges and ABI facts the IR is allowed to assume."""
+
+    target: Target
+    ring: str
+    abi: str
+    io: tuple[str, ...]
+    report_budget: int | None = None
+    text_byte_limit: int | None = None
+
+
+@dataclass(frozen=True)
+class Budget:
+    """Conservative work/output metadata plus the canonical hard limits.
+
+    Values come from the canonical ``language.estimate_bounds``; call costs and
+    loop-expanded function work are not included, so this is lower-bound
+    metadata, not an enforcement result (the C backend still enforces).
+    """
+
+    estimated_output_bytes: int
+    estimated_steps: int
+    max_output_bytes: int
+    max_runtime_steps: int
+    max_function_steps: int
+
+
+# --------------------------------------------------------------------------
+# Expression nodes
+# --------------------------------------------------------------------------
+
+class UnaryOp(Enum):
+    NEG = "neg"
+    POS = "pos"
+    INVERT = "invert"
+
+
+class BinaryOp(Enum):
+    ADD = "+"
+    SUB = "-"
+    MUL = "*"
+    DIV = "/"
+    MOD = "%"
+    AND = "&"
+    OR = "|"
+    XOR = "^"
+    SHL = "<<"
+    SHR = ">>"
+
+
+class CompareOp(Enum):
+    EQ = "=="
+    NE = "!="
+    LT = "<"
+    LE = "<="
+    GT = ">"
+    GE = ">="
+
+
+class BoolOpKind(Enum):
+    AND = "and"
+    OR = "or"
+
+
+class OverflowRule(Enum):
+    NONE = "none"
+    UNSIGNED_WRAP = "wrap_mod_2**width"
+    SIGNED_TWOS_COMPLEMENT = "wrap_twos_complement_2**width"
+    SIGNED_MIN_DIV = "int_min_div_-1_is_int_min"
+    SIGNED_MIN_MOD = "int_min_mod_-1_is_0"
+    BITWISE_NOT = "bitwise_not_mod_2**width"
+
+
+class FaultRule(Enum):
+    NONE = "none"
+    DIVIDE_BY_ZERO = "fault_on_zero_divisor"
+    ARRAY_BOUNDS = "fault_on_index_out_of_range"
+
+
+class BoundsRule(Enum):
+    NONE = "none"
+    STATIC_IN_RANGE = "proven_by_literal"
+    RUNTIME_CHECKED = "checked_before_access"
+
+
+class ShiftRule(Enum):
+    NONE = "none"
+    OVERSHIFT_ZERO = "shift>=width_yields_zero"
+
+
+class ConversionRule(Enum):
+    IDENTITY = "same_type"
+    ZERO_EXTEND = "zero_extend"
+    SIGN_EXTEND = "sign_extend"
+    TRUNCATE = "truncate_low_bits"
+    BIT_REINTERPRET = "reinterpret_unsigned_bits_as_signed"
+    UNSIGNED_WRAP = "wrap_two_complement_to_unsigned"
+
+
+@dataclass(frozen=True)
+class ExprIR:
+    type: Type
+    pos: Pos
+
+    def children(self) -> tuple["ExprIR", ...]:
+        return ()
+
+
+@dataclass(frozen=True)
+class LiteralIR(ExprIR):
+    value: int
+
+
+@dataclass(frozen=True)
+class VarIR(ExprIR):
+    binding: Binding
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return ()
+
+
+@dataclass(frozen=True)
+class ArrayLoadIR(ExprIR):
+    array: Binding
+    index: "ExprIR"
+    bounds: BoundsRule
+    fault: FaultRule
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return (self.index,)
+
+
+@dataclass(frozen=True)
+class CallIR(ExprIR):
+    name: str
+    args: tuple["ExprIR", ...]
+    argument_types: tuple[Type, ...]
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return self.args
+
+
+@dataclass(frozen=True)
+class ConvertIR(ExprIR):
+    argument: "ExprIR"
+    source_type: Type
+    rule: ConversionRule
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return (self.argument,)
+
+
+@dataclass(frozen=True)
+class UnaryIR(ExprIR):
+    op: UnaryOp
+    operand: "ExprIR"
+    overflow: OverflowRule
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return (self.operand,)
+
+
+@dataclass(frozen=True)
+class BinaryIR(ExprIR):
+    op: BinaryOp
+    left: "ExprIR"
+    right: "ExprIR"
+    overflow: OverflowRule = OverflowRule.NONE
+    fault: FaultRule = FaultRule.NONE
+    shift: ShiftRule = ShiftRule.NONE
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return (self.left, self.right)
+
+
+@dataclass(frozen=True)
+class CompareIR(ExprIR):
+    op: CompareOp
+    left: "ExprIR"
+    right: "ExprIR"
+    operand_type: Type
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return (self.left, self.right)
+
+
+@dataclass(frozen=True)
+class BoolOpIR(ExprIR):
+    op: BoolOpKind
+    operands: tuple["ExprIR", ...]
+    short_circuit: bool = True
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return self.operands
+
+
+@dataclass(frozen=True)
+class NotIR(ExprIR):
+    operand: "ExprIR"
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return (self.operand,)
+
+
+# --------------------------------------------------------------------------
+# Statement nodes
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class StmtIR:
+    """Common statement metadata.
+
+    ``scope`` is the enclosing block-id chain (outermost first) at the point of
+    the statement, so a test can prove every referenced binding is an ancestor
+    declaration. ``weight`` is the static expansion multiplier used by the
+    canonical work budget (loop nesting).
+    """
+
+    pos: Pos
+    scope: tuple[int, ...]
+    weight: int
+
+
+@dataclass(frozen=True)
+class PrintTextIR(StmtIR):
+    text: str
+    payload: bytes
+
+
+@dataclass(frozen=True)
+class PrintValueIR(StmtIR):
+    value: ExprIR
+    signed_output: bool
+
+
+@dataclass(frozen=True)
+class LetIR(StmtIR):
+    binding: Binding
+    value: ExprIR
+
+
+@dataclass(frozen=True)
+class SetIR(StmtIR):
+    binding: Binding
+    value: ExprIR
+
+
+@dataclass(frozen=True)
+class ArrayDeclIR(StmtIR):
+    binding: Binding
+
+
+@dataclass(frozen=True)
+class StoreIR(StmtIR):
+    array: Binding
+    index: ExprIR
+    value: ExprIR
+    bounds: BoundsRule
+    fault: FaultRule
+
+
+@dataclass(frozen=True)
+class IfIR(StmtIR):
+    test: ExprIR
+    body: tuple[StmtIR, ...]
+    alternative: tuple[StmtIR, ...]
+
+
+@dataclass(frozen=True)
+class RepeatIR(StmtIR):
+    count: int
+    body: tuple[StmtIR, ...]
+    index: Binding | None
+    source_form: str  # "repeat" or "for"
+    first: int | None = None  # inclusive first value of a <for> index
+
+
+@dataclass(frozen=True)
+class WhileIR(StmtIR):
+    max_iterations: int
+    test: ExprIR
+    body: tuple[StmtIR, ...]
+
+
+@dataclass(frozen=True)
+class BreakIR(StmtIR):
+    pass
+
+
+@dataclass(frozen=True)
+class ContinueIR(StmtIR):
+    pass
+
+
+@dataclass(frozen=True)
+class ReturnIR(StmtIR):
+    value: ExprIR
+
+
+@dataclass(frozen=True)
+class HaltIR(StmtIR):
+    code: int | None
+
+
+@dataclass(frozen=True)
+class FunctionIR:
+    name: str
+    params: tuple[Binding, ...]
+    return_type: Type
+    body: tuple[StmtIR, ...]
+    pos: Pos
+    estimated_steps: int
+
+
+@dataclass(frozen=True)
+class ProgramIR:
+    target: Target
+    root_form: str
+    entry: tuple[StmtIR, ...]
+    functions: tuple[FunctionIR, ...]
+    privilege: Privilege
+    budget: Budget
+    source_sha256: str
+
+    def function(self, name: str) -> FunctionIR:
+        for function in self.functions:
+            if function.name == name:
+                return function
+        raise KeyError(name)
+
+    def statements(self) -> Iterator[StmtIR]:
+        yield from _walk_stmts(self.entry)
+        for function in self.functions:
+            yield from _walk_stmts(function.body)
+
+    def expressions(self) -> Iterator[ExprIR]:
+        def walk_expr(expr: ExprIR) -> Iterator[ExprIR]:
+            yield expr
+            for child in expr.children():
+                yield from walk_expr(child)
+
+        for node in self.statements():
+            if isinstance(node, PrintValueIR):
+                yield from walk_expr(node.value)
+            elif isinstance(node, (LetIR, SetIR, ReturnIR)):
+                yield from walk_expr(node.value)
+            elif isinstance(node, StoreIR):
+                yield from walk_expr(node.index)
+                yield from walk_expr(node.value)
+            elif isinstance(node, IfIR):
+                yield from walk_expr(node.test)
+            elif isinstance(node, WhileIR):
+                yield from walk_expr(node.test)
+
+    def bindings(self) -> Iterator[Binding]:
+        """Declarations only (references are reachable from statements/exprs)."""
+        for node in self.statements():
+            if isinstance(node, (LetIR, ArrayDeclIR)):
+                yield node.binding
+            elif isinstance(node, RepeatIR) and node.index is not None:
+                yield node.index
+        for function in self.functions:
+            yield from function.params
+
+
+PRIVILEGES = {
+    Target.KERNEL: Privilege(
+        Target.KERNEL,
+        ring="ring0",
+        abi="kernel_main(void)",
+        io=("outb to COM1 0x3f8", "outb to QEMU debugcon 0xe9",
+            "optional mapped RGB framebuffer"),
+    ),
+    Target.LINUX: Privilege(
+        Target.LINUX,
+        ring="host-user",
+        abi="int main(void)",
+        io=("stdout bytes",),
+    ),
+    Target.RING3: Privilege(
+        Target.RING3,
+        ring="ring3",
+        abi="int 0x80 register ABI (id, arg)",
+        io=("bounded numeric report syscall", "bounded text report syscall",
+            "exit status syscall"),
+        report_budget=8,
+        text_byte_limit=95,
+    ),
+}
+
+PRIVILEGES_BY_NAME = {t.value: p for t, p in PRIVILEGES.items()}
+
+
+def _pos(node: Node) -> Pos:
+    return Pos(node.line, node.col + 1)
+
+
+def _wrap(type_: Type, value: int) -> int:
+    """Wrap a mathematical integer into the type's value range."""
+    bits = type_.width
+    value %= 1 << bits
+    if type_.signed and value >= 1 << (bits - 1):
+        value -= 1 << bits
+    return value
+
+
+def _truncating_divmod(a: int, b: int) -> tuple[int, int]:
+    """C-style division: quotient truncates toward zero, remainder follows a."""
+    quotient = abs(a) // abs(b)
+    if (a < 0) != (b < 0):
+        quotient = -quotient
+    return quotient, a - quotient * b
+
+
+def conversion_rule(source: Type, target: Type) -> ConversionRule:
+    if source is target:
+        return ConversionRule.IDENTITY
+    if source.integer and target.integer:
+        if source.width == target.width:
+            return (ConversionRule.BIT_REINTERPRET if target.signed
+                    else ConversionRule.UNSIGNED_WRAP)
+        if source.width < target.width:
+            return ConversionRule.SIGN_EXTEND if source.signed else ConversionRule.ZERO_EXTEND
+        return ConversionRule.TRUNCATE
+    raise ValueError(f"no integer conversion {source} -> {target}")
+
+
+class _Lowerer:
+    """Lower one parsed ``Program`` into ``ProgramIR``."""
+
+    def __init__(self, program: Program, *, target: Target, source: str) -> None:
+        self.parsed = program
+        self.target = target
+        self.source = source
+        self.functions: dict[str, FunctionDef] = program.functions
+        self._next_binding = 0
+        self._next_scope = 0
+        self._scopes: list[tuple[int, dict[str, Binding]]] = []
+        self._return_type: Type | None = None  # set while lowering a function body
+
+    # -- scopes ---------------------------------------------------------
+    def _scope_path(self) -> tuple[int, ...]:
+        return tuple(scope_id for scope_id, _ in self._scopes)
+
+    def _push_scope(self) -> int:
+        scope_id = self._next_scope
+        self._next_scope += 1
+        self._scopes.append((scope_id, {}))
+        return scope_id
+
+    def _pop_scope(self) -> None:
+        self._scopes.pop()
+
+    def _declare(self, node: Node, name: str, type_ref: TypeRef, kind: str) -> Binding:
+        if name in self._scopes[-1][1]:
+            fail(node, f"variable {name!r} is already declared in this scope")
+        binding = Binding(self._next_binding, name, type_ref, self._scopes[-1][0],
+                          kind, _pos(node))
+        self._next_binding += 1
+        self._scopes[-1][1][name] = binding
+        return binding
+
+    def _lookup(self, name: str) -> Binding | None:
+        for _, scope in reversed(self._scopes):
+            if name in scope:
+                return scope[name]
+        return None
+
+    # -- program --------------------------------------------------------
+    def lower(self) -> ProgramIR:
+        self._push_scope()
+        try:
+            entry = self._stmts(self.parsed.statements, weight=1)
+        finally:
+            self._pop_scope()
+        functions: list[FunctionIR] = []
+        for name, definition in self.functions.items():
+            functions.append(self._function_ir(name, definition))
+        self._check_call_graph(functions)
+        output, steps = estimate_bounds(self.parsed.statements)
+        function_steps = max(
+            (estimate_bounds(definition.body)[1]
+             for definition in self.functions.values()), default=0)
+        return ProgramIR(
+            target=self.target,
+            root_form=self.parsed.root_form,
+            entry=entry,
+            functions=tuple(functions),
+            privilege=PRIVILEGES[self.target],
+            budget=Budget(
+                estimated_output_bytes=output,
+                estimated_steps=steps,
+                max_output_bytes=MAX_OUTPUT_BYTES,
+                max_runtime_steps=MAX_RUNTIME_STEPS,
+                max_function_steps=function_steps,
+            ),
+            source_sha256=hashlib.sha256(
+                self.source.encode("utf-8")).hexdigest(),
+        )
+
+    def _function_ir(self, name: str, definition: FunctionDef) -> FunctionIR:
+        self._push_scope()
+        self._return_type = Type(definition.return_type)
+        try:
+            params = tuple(
+                self._declare(definition.source_node, param,
+                              Type(definition.param_types.get(param, "u64")), "param")
+                for param in definition.params
+            )
+            body = self._stmts(definition.body, weight=1)
+        finally:
+            self._return_type = None
+            self._pop_scope()
+        return FunctionIR(
+            name=name,
+            params=params,
+            return_type=Type(definition.return_type),
+            body=body,
+            pos=_pos(definition.source_node),
+            estimated_steps=estimate_bounds(definition.body)[1],
+        )
+
+    def _check_call_graph(self, functions: list[FunctionIR]) -> None:
+        """Mirror the canonical recursion/depth rejection on the IR call graph."""
+        edges: dict[str, set[str]] = {function.name: set() for function in functions}
+        for function in functions:
+            for node in _walk_stmts(function.body):
+                if isinstance(node, (LetIR, SetIR, ReturnIR)):
+                    exprs = (node.value,)
+                elif isinstance(node, PrintValueIR):
+                    exprs = (node.value,)
+                elif isinstance(node, StoreIR):
+                    exprs = (node.index, node.value)
+                elif isinstance(node, IfIR):
+                    exprs = (node.test,)
+                elif isinstance(node, WhileIR):
+                    exprs = (node.test,)
+                else:
+                    exprs = ()
+                for expr in exprs:
+                    for nested in _walk_expr(expr):
+                        if isinstance(nested, CallIR):
+                            edges[function.name].add(nested.name)
+        heights: dict[str, int] = {}
+
+        def height(name: str, chain: tuple[str, ...] = ()) -> int:
+            if name in chain:
+                fail(self.functions[name].source_node,
+                     "recursive function calls: " + " -> ".join((*chain, name)))
+            if name not in heights:
+                heights[name] = 1 + max(
+                    (height(child, (*chain, name)) for child in sorted(edges[name])),
+                    default=0)
+            if len(chain) + heights[name] > MAX_FUNCTION_DEPTH:
+                fail(self.functions[name].source_node,
+                     f"function call depth exceeds {MAX_FUNCTION_DEPTH}")
+            return heights[name]
+
+        for name in edges:
+            height(name)
+
+    # -- statements -----------------------------------------------------
+    def _stmts(self, nodes: list[Node], *, weight: int) -> tuple[StmtIR, ...]:
+        return tuple(self._stmt(node, weight) for node in nodes)
+
+    def _stmt(self, node: Node, weight: int) -> StmtIR:
+        tag = node.tag
+        pos = _pos(node)
+        scope = self._scope_path()
+        if tag == "print":
+            if "value" in node.attrs:
+                value = self._lower_expr(node.attrs["value"], node)
+                return PrintValueIR(pos, scope, weight, value,
+                                    value.type in (Type.I32, Type.I64))
+            text = "".join(node.text)
+            return PrintTextIR(pos, scope, weight, text,
+                               (text + "\n").encode("utf-8"))
+        if tag == "let":
+            name = validate_name(node)
+            value = self._lower_expr(node.attrs["value"], node,
+                                     expected=node.attrs.get("type"))
+            binding = self._declare(node, name, value.type, "local")
+            return LetIR(pos, scope, weight, binding, value)
+        if tag == "array":
+            name = validate_name(node)
+            type_ref = ArrayType(Type(node.attrs["type"]), int(node.attrs["length"]))
+            binding = self._declare(node, name, type_ref, "array")
+            return ArrayDeclIR(pos, scope, weight, binding)
+        if tag == "store":
+            name = validate_name(node)
+            array = self._lookup(name)
+            if array is None or not isinstance(array.type, ArrayType):
+                fail(node, f"undefined array {name!r}; declare <array> first")
+            load = self._lower_index(node, array, node.attrs["index"])
+            value = self._lower_expr(node.attrs["value"], node,
+                                     expected=array.type.element)
+            return StoreIR(pos, scope, weight, array, load.index, value,
+                           load.bounds, FaultRule.ARRAY_BOUNDS)
+        if tag == "set":
+            name = validate_name(node)
+            binding = self._lookup(name)
+            if binding is None:
+                fail(node, f"undefined variable {name!r}")
+            if isinstance(binding.type, ArrayType):
+                fail(node, f"array {name!r} requires an indexed element; use <store>")
+            value = self._lower_expr(node.attrs["value"], node,
+                                     expected=binding.type)
+            return SetIR(pos, scope, weight, binding, value)
+        if tag == "if":
+            test = self._lower_expr(node.attrs["test"], node, boolean=True)
+            alternative: tuple[StmtIR, ...] = ()
+            body_nodes = node.children
+            if body_nodes and body_nodes[-1].tag == "else":
+                alternative = self._block(body_nodes[-1].children, weight)
+                body_nodes = body_nodes[:-1]
+            body = self._block(body_nodes, weight)
+            return IfIR(pos, scope, weight, test, body, alternative)
+        if tag == "repeat":
+            count = int(node.attrs["times"])
+            scope_id = self._push_scope()
+            try:
+                index = None
+                if node.source_tag == "for":
+                    index = self._declare(node, node.attrs["name"],
+                                          Type.U64, "index")
+                body = self._stmts(node.children, weight=weight * count)
+            finally:
+                self._pop_scope()
+            return RepeatIR(pos, tuple(scope) + (scope_id,), weight, count, body,
+                            index, node.source_tag,
+                            int(node.attrs["from"]) if node.source_tag == "for" else None)
+        if tag == "while":
+            maximum = int(node.attrs["max"])
+            test = self._lower_expr(node.attrs["test"], node, boolean=True)
+            body = self._block(node.children, weight * maximum)
+            return WhileIR(pos, scope, weight, maximum, test, body)
+        if tag == "break":
+            return BreakIR(pos, scope, weight)
+        if tag == "continue":
+            return ContinueIR(pos, scope, weight)
+        if tag == "return":
+            # The parser already rejects <return> outside a <function>.
+            value = self._lower_expr(node.attrs["value"], node,
+                                     expected=(self._return_type.value
+                                               if self._return_type else None))
+            return ReturnIR(pos, scope, weight, value)
+        if tag == "halt":
+            code = int(node.attrs["code"]) if "code" in node.attrs else None
+            return HaltIR(pos, scope, weight, code)
+        fail(node, f"compiler does not implement <{tag}>")
+
+    def _block(self, nodes: list[Node], weight: int) -> tuple[StmtIR, ...]:
+        self._push_scope()
+        try:
+            return self._stmts(nodes, weight=weight)
+        finally:
+            self._pop_scope()
+
+    # -- expressions ----------------------------------------------------
+    def _lower_expr(self, source: str, node: Node, *, boolean: bool = False,
+                    expected: str | Type | None = None) -> ExprIR:
+        if not source or len(source.encode("utf-8")) > 256:
+            fail(node, "expression must contain 1..256 UTF-8 bytes")
+        try:
+            tree = ast.parse(source, mode="eval")
+        except SyntaxError as exc:
+            fail(node, f"invalid expression {source!r}: {exc.msg}")
+        if sum(1 for _ in ast.walk(tree)) > 64:
+            fail(node, "expression too complex (over 64 AST nodes)")
+        expected_type = expected if isinstance(expected, Type) else (
+            Type(expected) if expected is not None else None)
+        if expected_type is not None and (not expected_type.integer
+                                          or expected_type.value not in INTEGER_TYPE_SET):
+            fail(node, f"unsupported expression type {expected!r}")
+        root_kind = self._kind(tree.body, node)
+        if boolean:
+            if root_kind != "boolean":
+                fail(node, "expected boolean expression, got number")
+        elif root_kind == "boolean":
+            fail(node, "expected number expression, got boolean")
+        elif (expected_type is not None and root_kind not in LITERAL_KINDS
+              and Type(root_kind) is not expected_type):
+            fail(node, f"expected {expected_type.value} expression but got "
+                       f"{root_kind}; use explicit {expected_type.value}(...) conversion")
+        expr = self._build(tree.body, node, preferred=expected_type)
+        if boolean and expr.type is not Type.BOOL:
+            fail(node, "expected boolean expression, got number")
+        return expr
+
+    def _resolve_literal(self, kind: str, preferred: Type | None) -> Type:
+        if kind == "literal":
+            return preferred or Type.U64
+        return preferred or Type.I64
+
+    def _kind(self, item: ast.AST, node: Node) -> str:
+        """Type-or-literal classification, mirroring the canonical checker."""
+        if isinstance(item, ast.Subscript):
+            if not isinstance(item.value, ast.Name):
+                fail(node, "only a declared array can be indexed")
+            binding = self._lookup(item.value.id)
+            if binding is None or not isinstance(binding.type, ArrayType):
+                fail(node, f"undefined array {item.value.id!r}; declare <array> first")
+            index_kind = self._kind(item.slice, node)
+            if index_kind not in ("u32", "u64", "literal"):
+                fail(node, "array index must be u32/u64 or a non-negative integer literal")
+            return binding.type.element.value
+        if isinstance(item, ast.Constant) and type(item.value) is int:
+            if not 0 <= item.value <= UINT64_MAX:
+                fail(node, "integer literal outside u64 range")
+            return "literal"
+        if isinstance(item, ast.Name):
+            binding = self._lookup(item.id)
+            if binding is None:
+                fail(node, f"undefined variable {item.id!r}")
+            if isinstance(binding.type, ArrayType):
+                fail(node, f"array {item.id!r} requires an indexed element; "
+                           f"use {item.id}[index]")
+            return binding.type.value
+        if isinstance(item, ast.Call):
+            if not isinstance(item.func, ast.Name) or item.keywords:
+                fail(node, "unsupported function call; expected a plain name "
+                           "and positional integer arguments")
+            name = item.func.id
+            if name in INTEGER_TYPE_SET:
+                if len(item.args) != 1:
+                    fail(node, f"{name}(...) conversion expects exactly 1 argument")
+                if self._kind(item.args[0], node) == "boolean":
+                    fail(node, f"{name}(...) conversion requires an integer")
+                return name
+            definition = self.functions.get(name)
+            if definition is None:
+                fail(node, f"undefined function {name!r}")
+            if len(item.args) != len(definition.params):
+                fail(node, f"function {name!r} expects {len(definition.params)} "
+                           f"arguments; got {len(item.args)}")
+            for argument, param in zip(item.args, definition.params):
+                actual = self._kind(argument, node)
+                required = definition.param_types.get(param, "u64")
+                if actual == "boolean":
+                    fail(node, f"function arguments must be {required}")
+                if actual not in LITERAL_KINDS and actual != required:
+                    fail(node, f"function {name!r} parameter {param!r} requires "
+                               f"{required}; use explicit {required}(...) conversion")
+            return definition.return_type
+        if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.USub):
+            inner = self._kind(item.operand, node)
+            if inner == "literal":
+                return "negative_literal"
+            if inner in ("i32", "i64"):
+                return inner
+            fail(node, "unary minus requires a signed i32/i64 value or literal")
+        if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.UAdd):
+            inner = self._kind(item.operand, node)
+            if inner == "boolean":
+                fail(node, "unary plus requires an integer")
+            return inner
+        if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Invert):
+            inner = self._kind(item.operand, node)
+            if inner not in ("u32", "u64", "literal"):
+                fail(node, "bitwise NOT requires an unsigned integer; cast using "
+                           "u32(...) or u64(...)")
+            return inner
+        if isinstance(item, ast.BinOp):
+            operator = type(item.op)
+            if operator not in (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod,
+                                ast.BitAnd, ast.BitOr, ast.BitXor,
+                                ast.LShift, ast.RShift):
+                fail(node, "unsupported binary operator")
+            result = self._require_pair(self._kind(item.left, node),
+                                        self._kind(item.right, node), node, "arithmetic")
+            if operator in (ast.Div, ast.Mod) and self._explicit_zero(item.right):
+                fail(node, "division or remainder by zero literal")
+            if operator in (ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift):
+                if result in ("i32", "i64", "negative_literal"):
+                    fail(node, "bitwise operations require unsigned integers; "
+                               "cast using u32(...) or u64(...)")
+            return result
+        if isinstance(item, ast.Compare) and len(item.ops) == 1:
+            self._require_pair(self._kind(item.left, node),
+                               self._kind(item.comparators[0], node), node, "comparison")
+            if type(item.ops[0]) not in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE,
+                                         ast.Gt, ast.GtE):
+                fail(node, "comparison operator is not supported")
+            return "boolean"
+        if isinstance(item, ast.BoolOp) and type(item.op) in (ast.And, ast.Or):
+            if any(self._kind(value, node) != "boolean" for value in item.values):
+                fail(node, "boolean operators require comparisons")
+            return "boolean"
+        if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Not):
+            if self._kind(item.operand, node) != "boolean":
+                fail(node, "'not' requires a comparison")
+            return "boolean"
+        fail(node, f"unsupported expression syntax: {type(item).__name__}")
+
+    def _require_pair(self, a: str, b: str, node: Node, operation: str) -> str:
+        if a == "boolean" or b == "boolean":
+            fail(node, f"{operation} operands must be integers, not boolean")
+        if a not in LITERAL_KINDS and b not in LITERAL_KINDS and a != b:
+            fail(node, f"cannot mix {a} and {b} without an explicit conversion")
+        if a in LITERAL_KINDS and b in LITERAL_KINDS:
+            return "negative_literal" if "negative_literal" in (a, b) else "literal"
+        return a if a not in LITERAL_KINDS else b
+
+    def _explicit_zero(self, item: ast.AST) -> bool:
+        if isinstance(item, ast.Constant) and type(item.value) is int:
+            return item.value == 0
+        if isinstance(item, ast.UnaryOp) and isinstance(item.op, (ast.UAdd, ast.USub)):
+            return self._explicit_zero(item.operand)
+        if (isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+                and item.func.id in INTEGER_TYPE_SET and len(item.args) == 1
+                and not item.keywords):
+            return self._explicit_zero(item.args[0])
+        return False
+
+    def _build(self, item: ast.AST, node: Node,
+               preferred: Type | None = None) -> ExprIR:
+        pos = _pos(node)
+        inferred = self._kind(item, node)
+        if (inferred not in (*LITERAL_KINDS, "boolean")
+                and preferred is not None and Type(inferred) is not preferred):
+            fail(node, f"expected {preferred.value} expression but got {inferred}; "
+                       f"use explicit {preferred.value}(...) conversion")
+
+        if isinstance(item, ast.Constant) and type(item.value) is int:
+            type_ = self._resolve_literal("literal", preferred)
+            limit = (1 << (type_.width - (1 if type_.signed else 0))) - 1
+            if item.value > limit:
+                fail(node, f"integer literal {item.value} outside {type_.value} "
+                           f"range; use an explicit numeric conversion")
+            return LiteralIR(type_, pos, item.value)
+
+        if isinstance(item, ast.Subscript):
+            binding = self._lookup(item.value.id)
+            assert binding is not None and isinstance(binding.type, ArrayType)
+            index = self._build(item.slice, node,
+                                preferred=Type.U64 if self._kind(item.slice, node) == "literal"
+                                else None)
+            return self._array_load(node, binding, index)
+
+        if isinstance(item, ast.Name):
+            binding = self._lookup(item.id)
+            assert binding is not None and not isinstance(binding.type, ArrayType)
+            return VarIR(binding.type, pos, binding)
+
+        if isinstance(item, ast.Call):
+            name = item.func.id
+            if name in INTEGER_TYPE_SET:
+                argument = self._build(item.args[0], node)
+                target = Type(name)
+                return ConvertIR(target, pos, argument, argument.type,
+                                 conversion_rule(argument.type, target))
+            definition = self.functions[name]
+            args = tuple(
+                self._build(arg, node,
+                            preferred=Type(definition.param_types.get(param, "u64")))
+                for arg, param in zip(item.args, definition.params)
+            )
+            return CallIR(Type(definition.return_type), pos, name, args,
+                          tuple(arg.type for arg in args))
+
+        if isinstance(item, ast.UnaryOp):
+            if isinstance(item.op, ast.USub):
+                literal = self._negative_literal(item, node, preferred)
+                if literal is not None:
+                    return literal
+                operand = self._build(item.operand, node, preferred=preferred)
+                if not operand.type.signed:
+                    fail(node, "unary minus requires signed type")
+                return UnaryIR(operand.type, pos, UnaryOp.NEG, operand,
+                               OverflowRule.SIGNED_TWOS_COMPLEMENT)
+            if isinstance(item.op, ast.UAdd):
+                type_ = (preferred if inferred in LITERAL_KINDS
+                         else Type(inferred))
+                operand = self._build(item.operand, node, preferred=type_)
+                return UnaryIR(operand.type, pos, UnaryOp.POS, operand,
+                               OverflowRule.NONE)
+            if isinstance(item.op, ast.Invert):
+                type_ = (preferred if inferred in LITERAL_KINDS else Type(inferred))
+                if type_ is None:
+                    type_ = Type.U64
+                if not type_.integer or type_.signed:
+                    fail(node, "bitwise NOT requires unsigned u32/u64")
+                operand = self._build(item.operand, node, preferred=type_)
+                return UnaryIR(type_, pos, UnaryOp.INVERT, operand,
+                               OverflowRule.BITWISE_NOT)
+            if isinstance(item.op, ast.Not):
+                operand = self._build(item.operand, node)
+                return NotIR(Type.BOOL, pos, operand)
+
+        if isinstance(item, ast.BinOp):
+            operator = type(item.op)
+            result = self._require_pair(self._kind(item.left, node),
+                                        self._kind(item.right, node), node, "arithmetic")
+            type_ = (preferred if result in LITERAL_KINDS else Type(result))
+            if type_ is None:
+                type_ = Type.I64 if result == "negative_literal" else Type.U64
+            left = self._build(item.left, node, preferred=type_)
+            right = self._build(item.right, node, preferred=type_)
+            op = {ast.Add: BinaryOp.ADD, ast.Sub: BinaryOp.SUB, ast.Mult: BinaryOp.MUL,
+                  ast.Div: BinaryOp.DIV, ast.Mod: BinaryOp.MOD,
+                  ast.BitAnd: BinaryOp.AND, ast.BitOr: BinaryOp.OR,
+                  ast.BitXor: BinaryOp.XOR, ast.LShift: BinaryOp.SHL,
+                  ast.RShift: BinaryOp.SHR}[operator]
+            overflow = OverflowRule.NONE
+            fault = FaultRule.NONE
+            shift = ShiftRule.NONE
+            if op in (BinaryOp.ADD, BinaryOp.SUB, BinaryOp.MUL):
+                overflow = (OverflowRule.SIGNED_TWOS_COMPLEMENT if type_.signed
+                            else OverflowRule.UNSIGNED_WRAP)
+            elif op in (BinaryOp.DIV, BinaryOp.MOD):
+                fault = FaultRule.DIVIDE_BY_ZERO
+                if type_.signed:
+                    overflow = (OverflowRule.SIGNED_MIN_DIV if op is BinaryOp.DIV
+                                else OverflowRule.SIGNED_MIN_MOD)
+            elif op in (BinaryOp.SHL, BinaryOp.SHR):
+                shift = ShiftRule.OVERSHIFT_ZERO
+            return BinaryIR(type_, pos, op, left, right, overflow, fault, shift)
+
+        if isinstance(item, ast.Compare):
+            operand_kind = self._require_pair(self._kind(item.left, node),
+                                              self._kind(item.comparators[0], node),
+                                              node, "comparison")
+            operand_type = (Type(operand_kind) if operand_kind not in LITERAL_KINDS
+                            else Type.I64 if operand_kind == "negative_literal"
+                            else Type.U64)
+            left = self._build(item.left, node, preferred=operand_type)
+            right = self._build(item.comparators[0], node, preferred=operand_type)
+            op = {ast.Eq: CompareOp.EQ, ast.NotEq: CompareOp.NE,
+                  ast.Lt: CompareOp.LT, ast.LtE: CompareOp.LE,
+                  ast.Gt: CompareOp.GT, ast.GtE: CompareOp.GE}[type(item.ops[0])]
+            return CompareIR(Type.BOOL, pos, op, left, right, operand_type)
+
+        if isinstance(item, ast.BoolOp):
+            operands = tuple(self._build(value, node) for value in item.values)
+            kind = BoolOpKind.AND if isinstance(item.op, ast.And) else BoolOpKind.OR
+            return BoolOpIR(Type.BOOL, pos, kind, operands, True)
+
+        fail(node, f"unsupported expression syntax: {type(item).__name__}")
+
+    def _negative_literal(self, item: ast.AST, node: Node,
+                          preferred: Type | None) -> ExprIR | None:
+        operand = item.operand
+        if not (isinstance(operand, ast.Constant) and type(operand.value) is int):
+            return None
+        type_ = preferred or Type.I64
+        if not type_.signed:
+            fail(node, "negative literal requires signed i32/i64 type or an "
+                       "explicit conversion")
+        limit = 1 << (type_.width - 1)
+        if operand.value > limit:
+            fail(node, f"negative integer literal -{operand.value} outside "
+                       f"{type_.value} range")
+        return LiteralIR(type_, _pos(node), -operand.value)
+
+    def _array_load(self, node: Node, binding: Binding,
+                    index: ExprIR) -> ArrayLoadIR:
+        assert isinstance(binding.type, ArrayType)
+        element, length = binding.type.element, binding.type.length
+        constant = self._constant(index)
+        if constant is not None and not 0 <= constant < length:
+            fail(node, f"array index {constant} out of bounds for length {length}")
+        bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
+                  else BoundsRule.RUNTIME_CHECKED)
+        return ArrayLoadIR(element, index.pos, binding, index, bounds,
+                           FaultRule.ARRAY_BOUNDS)
+
+    def _lower_index(self, node: Node, binding: Binding, source: str) -> ArrayLoadIR:
+        assert isinstance(binding.type, ArrayType)
+        expected = binding.type.element
+        expr = self._lower_expr(f"{binding.name}[{source}]", node,
+                                expected=expected.value)
+        if not isinstance(expr, ArrayLoadIR):
+            fail(node, "only a declared array can be indexed")
+        return expr
+
+    def _constant(self, expr: ExprIR) -> int | None:
+        """Literal-only constant evaluation with the IR's own wrap semantics."""
+        if isinstance(expr, LiteralIR):
+            return expr.value
+        if isinstance(expr, ConvertIR):
+            value = self._constant(expr.argument)
+            return None if value is None else _wrap(expr.type, value)
+        if isinstance(expr, UnaryIR):
+            value = self._constant(expr.operand)
+            if value is None:
+                return None
+            if expr.op is UnaryOp.NEG:
+                return _wrap(expr.type, -value)
+            if expr.op is UnaryOp.POS:
+                return _wrap(expr.type, value)
+            return _wrap(expr.type, ~value)
+        if isinstance(expr, BinaryIR):
+            left = self._constant(expr.left)
+            right = self._constant(expr.right)
+            if left is None or right is None:
+                return None
+            if expr.op in (BinaryOp.DIV, BinaryOp.MOD):
+                if right == 0:
+                    return None
+                quotient, remainder = _truncating_divmod(left, right)
+                return _wrap(expr.type, quotient if expr.op is BinaryOp.DIV
+                             else remainder)
+            if expr.op in (BinaryOp.SHL, BinaryOp.SHR):
+                if right >= expr.type.width or right < 0:
+                    return 0
+                return _wrap(expr.type, left << right if expr.op is BinaryOp.SHL
+                             else left >> right)
+            operations = {
+                BinaryOp.ADD: lambda: left + right,
+                BinaryOp.SUB: lambda: left - right,
+                BinaryOp.MUL: lambda: left * right,
+                BinaryOp.AND: lambda: left & right,
+                BinaryOp.OR: lambda: left | right,
+                BinaryOp.XOR: lambda: left ^ right,
+            }
+            return _wrap(expr.type, operations[expr.op]())
+        return None
+
+
+def _walk_expr(expr: ExprIR) -> Iterator[ExprIR]:
+    yield expr
+    for child in expr.children():
+        yield from _walk_expr(child)
+
+
+def _walk_stmts(nodes: tuple[StmtIR, ...]) -> Iterator[StmtIR]:
+    for node in nodes:
+        yield node
+        if isinstance(node, IfIR):
+            yield from _walk_stmts(node.body)
+            yield from _walk_stmts(node.alternative)
+        elif isinstance(node, (RepeatIR, WhileIR)):
+            yield from _walk_stmts(node.body)
+
+
+# --------------------------------------------------------------------------
+# Entry points
+# --------------------------------------------------------------------------
+
+def _check_target(program: Program, target: str) -> Target:
+    if target not in TARGETS:
+        raise CompileError(f"unknown compiler target {target!r}")
+    target_type = Target(target)
+    if target == "kernel" and program.root_form == "program":
+        raise CompileError("<program><main> is for Linux or Ring3 user apps; "
+                           "use <kernel><onboot> for native kernel code")
+    statements = program.statements
+    if target != "user" and statements and "code" in statements[-1].attrs:
+        fail(statements[-1], "halt code is only valid for native Ring3 user programs")
+    if target == "user":
+        # Same target-level contract the C path enforces for Ring3 apps.
+        def ensure_bounded_reports(nodes: list[Node]) -> None:
+            for node in nodes:
+                if node.tag == "print" and "value" not in node.attrs:
+                    payload = ("".join(node.text) + "\n").encode("utf-8")
+                    if len(payload) > 96 or any(b < 32 or b > 126 for b in payload[:-1]):
+                        fail(node, "user text output allows only printable ASCII "
+                                   "<=95 bytes")
+                ensure_bounded_reports(node.children)
+
+        ensure_bounded_reports(statements)
+
+        def report_budget(nodes: list[Node]) -> int:
+            total = 0
+            for node in nodes:
+                if node.tag == "print":
+                    total += 1
+                elif node.tag == "if":
+                    alternate = (node.children[-1] if node.children and
+                                 node.children[-1].tag == "else" else None)
+                    positive = node.children[:-1] if alternate else node.children
+                    total += max(report_budget(positive),
+                                 report_budget(alternate.children) if alternate else 0)
+                elif node.tag in {"repeat", "while"}:
+                    count = int(node.attrs["times" if node.tag == "repeat" else "max"])
+                    total += count * report_budget(node.children)
+                elif node.children:
+                    total += report_budget(node.children)
+                if total > 8:
+                    fail(node, "user output budget exceeds 8 syscall reports")
+            return total
+
+        if len(statements) < 2 or statements[-1].tag != "halt" or \
+                statements[-2].tag != "print":
+            raise CompileError("user target requires a final unconditional "
+                               "top-level <print> before <halt/>")
+        if not 1 <= report_budget(statements) <= 8:
+            raise CompileError("user target requires 1..8 bounded report events")
+    return target_type
+
+
+def lower_program(program: Program, *, target: str = "kernel",
+                  source: str | None = None) -> ProgramIR:
+    """Lower one already-parsed canonical program (no second parser)."""
+    target_type = _check_target(program, target)
+    lowerer = _Lowerer(program, target=target_type, source=source or "")
+    program_ir = lowerer.lower()
+    return program_ir
+
+
+def lower(source: str, *, target: str = "kernel") -> ProgramIR:
+    """Parse with the one canonical parser, then lower to the typed IR."""
+    if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
+        raise CompileError(f"source exceeds {MAX_SOURCE_BYTES} bytes")
+    return lower_program(parse(source), target=target, source=source)
