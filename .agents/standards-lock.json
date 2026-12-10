@@ -1,5 +1,5 @@
 {
-  "block_sha256": "b18eafb27df8d2a7c8d12eff418c741fca91331d42616608aa953a55ac927eda",
+  "block_sha256": "0cff89148772bb16efd57b15f28e3ba37920cb2075f3380c3b267cfc2acebbee",
   "files": {
     ".agents/check_standards.py": "3e3e71bcd12b72b7d5ee8d48f17b81e6b8063b1d6e05aa41de42a0ac54cade2d",
     ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
@@ -13,6 +13,6 @@
     ".agents/skills/reserve-low-level/SKILL.md": "e3c4b69e7f412dfe32839d88f48646732be279aeae7bb47ec677ac50be5bfcca"
   },
   "max_agents_chars": 16000,
-  "revision": "2da124b2f78e5cb81c975441cf07144be94f7b5e",
+  "revision": "7a1b0832d10f76936fee0023a65540d252bc685e",
   "schema": 1
 }
