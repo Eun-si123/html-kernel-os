@@ -32,6 +32,9 @@ class BrowserCompilerTests(unittest.TestCase):
             self.assertEqual(old['pyodide_version'],'0.29.5')
             self.assertEqual(old['target'],'user')
             self.assertEqual(len(old['files']),6)
+            # `compiler/__init__.py` is a legitimately empty package marker: the
+            # Worker and this manifest must accept a 0-byte module.
+            self.assertEqual(old['files']['__init__.py']['bytes'],0)
             self.assertEqual(set(old['files']),set(COMPILER_FILES))
             self.assertEqual(set(old['supplemental']),
                              {'compiler/ir.py','scripts/ir_export.py'})

@@ -74,3 +74,29 @@ test('real Worker reader stops oversized network responses before allocation',as
                          /잘못된 브라우저 컴파일러 다운로드 제한/);
   } finally { globalThis.self = oldSelf; }
 });
+
+test('zero-byte canonical compiler module is accepted and hashes are enforced',async()=>{
+  const {createHash} = await import('node:crypto');
+  const {fetchVerified} = await import('../site/live/compiler-worker.mjs');
+  const body = new Uint8Array(0);
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  const realFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(new Uint8Array(0),
+      {status: 200, headers: {'content-length': '0'}});
+    const bytes = await fetchVerified(new URL('http://127.0.0.1/__init__.py'),
+                                      {bytes: 0, sha256}, '__init__.py');
+    assert.equal(bytes.byteLength, 0, 'an empty canonical module must be usable');
+    await assert.rejects(
+      fetchVerified(new URL('http://127.0.0.1/__init__.py'),
+                    {bytes: 0, sha256: sha256.replace(/^./, c => c === '0' ? '1' : '0')},
+                    '__init__.py'),
+      /해시\/길이가 일치하지 않음/);
+    await assert.rejects(
+      fetchVerified(new URL('http://127.0.0.1/__init__.py'), {bytes: -1, sha256}, 'x'),
+      /부정확한 컴파일러 소스 명세/);
+    await assert.rejects(
+      fetchVerified(new URL('http://127.0.0.1/__init__.py'), {bytes: 1, sha256}, 'x'),
+      /해시\/길이가 일치하지 않음/);
+  } finally { globalThis.fetch = realFetch; }
+});

@@ -56,8 +56,10 @@ export async function boundedResponseBytes(response, limit) {
   return all;
 }
 
-async function fetchVerified(url, info, name) {
-  if (!Number.isInteger(info?.bytes) || info.bytes < 1 ||
+/* A published compiler module may legitimately be empty (`__init__.py` is
+ * 0 bytes), so the bound is 0..MAX and the SHA-256 still has to match. */
+export async function fetchVerified(url, info, name) {
+  if (!Number.isInteger(info?.bytes) || info.bytes < 0 ||
       info.bytes > MAX_COMPILER_FILE_BYTES || !/^[a-f0-9]{64}$/.test(info.sha256 || ''))
     throw Error('부정확한 컴파일러 소스 명세: ' + name);
   const response = await fetch(url, {credentials:'omit', cache:'no-store'});
