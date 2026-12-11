@@ -1,0 +1,117 @@
+<kernel arch="x86_64">
+  <function name="lcg_step" params="seed:u64" returns="u64">
+    <let name="mult" type="u64" value="6364136223846793005"/>
+    <let name="inc" type="u64" value="1442695040888963407"/>
+    <return value="seed * mult + inc"/>
+  </function>
+
+  <function name="rule30_cell" params="left:u32, center:u32, right:u32" returns="u32">
+    <let name="pattern" type="u32" value="(left << 2) | (center << 1) | right"/>
+    <if test="pattern == 1 or pattern == 2 or pattern == 3 or pattern == 4">
+      <return value="1"/>
+    </if>
+    <return value="0"/>
+  </function>
+
+  <function name="rotl64" params="val:u64, shift:u32" returns="u64">
+    <let name="s" type="u32" value="shift % 64"/>
+    <if test="s == 0">
+      <return value="val"/>
+    </if>
+    <let name="inv" type="u32" value="64 - s"/>
+    <return value="(val << s) | (val >> inv)"/>
+  </function>
+
+  <onboot>
+    <print>=== HTMLK x86_64 Kernel Boot: Rule 30 Entropy Engine ===</print>
+
+    <let name="width" type="u64" value="31"/>
+    <let name="generations" type="u64" value="8"/>
+    <let name="seed" type="u64" value="1337"/>
+
+    <array name="cur_gen" type="u32" length="31"/>
+    <array name="next_gen" type="u32" length="31"/>
+    <array name="checksums" values="0, 0, 0, 0, 0, 0, 0, 0"/>
+
+    <!-- 초기 엔트로피 시딩 (중앙 점화 + LCG 노이즈 주입) -->
+    <store name="cur_gen" index="15" value="1"/>
+    <for name="i" from="0" to="30">
+      <set name="seed" value="lcg_step(seed)"/>
+      <if test="(seed & 7) == 0">
+        <let name="bit" type="u32" value="u32(seed >> 63)"/>
+        <store name="cur_gen" index="i" value="cur_gen[i] ^ bit"/>
+      </if>
+    </for>
+
+    <!-- 8세대 셀룰러 오토마타 진화 및 시각화 -->
+    <let name="gen" type="u64" value="0"/>
+    <while test="gen < generations" max="16">
+      <print>GEN </print>
+      <print value="gen"/>
+      <print>: </print>
+
+      <let name="row_hash" type="u64" value="0"/>
+
+      <for name="col" from="0" to="30">
+        <let name="cell" type="u32" value="cur_gen[col]"/>
+        <if test="cell == 1">
+          <print>#</print>
+        <else>
+          <print>.</print>
+        </else>
+        </if>
+
+        <!-- 행 해시 누적 -->
+        <let name="shifted" type="u64" value="rotl64(u64(cell), u32(col))"/>
+        <set name="row_hash" value="row_hash ^ shifted"/>
+
+        <!-- 경계 래핑(Wrap-around) 이웃 인덱스 계산 -->
+        <let name="left_idx" type="u64" value="0"/>
+        <if test="col == 0">
+          <set name="left_idx" value="width - 1"/>
+        <else>
+          <set name="left_idx" value="col - 1"/>
+        </else>
+        </if>
+
+        <let name="right_idx" type="u64" value="0"/>
+        <if test="col == width - 1">
+          <set name="right_idx" value="0"/>
+        <else>
+          <set name="right_idx" value="col + 1"/>
+        </else>
+        </if>
+
+        <let name="next_val" type="u32" value="rule30_cell(cur_gen[left_idx], cell, cur_gen[right_idx])"/>
+        <store name="next_gen" index="col" value="next_val"/>
+      </for>
+
+      <print> | HASH=</print>
+      <print value="row_hash"/>
+      <print>
+</print>
+
+      <store name="checksums" index="gen" value="row_hash"/>
+
+      <!-- 더블 버퍼 스왑 (next_gen -> cur_gen) -->
+      <for name="k" from="0" to="30">
+        <store name="cur_gen" index="k" value="next_gen[k]"/>
+      </for>
+
+      <set name="gen" value="gen + 1"/>
+    </while>
+
+    <!-- 전체 세대 체크섬 집계 (음수 오프셋 감쇠 테스트 포함) -->
+    <let name="final_digest" type="u64" value="0"/>
+    <let name="decay" type="i64" value="-3"/>
+    <for name="g" from="0" to="7">
+      <let name="weighted" type="u64" value="checksums[g] + u64(decay)"/>
+      <set name="final_digest" value="rotl64(final_digest, 5) ^ weighted"/>
+    </for>
+
+    <print>=== Final Kernel Boot Digest: </print>
+    <print value="final_digest"/>
+    <print> ===</print>
+    <halt/>
+  </onboot>
+</kernel>

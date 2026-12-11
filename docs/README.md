@@ -17,6 +17,7 @@ Start with [AGENTS.md](../AGENTS.md) for AI collaborators and [README.md](../REA
 | How can I write HTML in the browser, download, compile, and boot a real ISO? | [M2_WEB_EDITOR.md](M2_WEB_EDITOR.md) |
 | How can I view the real BIOS-first boot timeline and replay captured VGA/UART? | [M5_WEB_BOOT_JOURNAL.md](M5_WEB_BOOT_JOURNAL.md) |
 | Which M2 language features are actually implemented and what are the limits? | [M2_LANGUAGE_CONTRACT.md](M2_LANGUAGE_CONTRACT.md) |
+| Where are runnable algorithm examples and independent output checks? | [Algorithm examples](../examples/algorithms/README.md) |
 | Which source forms compile, and which inputs are rejected with what diagnostic? | [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md) |
 | How can we reach C++/Rust-class native speed? | [PERFORMANCE.md](PERFORMANCE.md) |
 | Can HTMLK compile directly to native code without C, and which backend? | [NATIVE_BACKEND.md](NATIVE_BACKEND.md) |
