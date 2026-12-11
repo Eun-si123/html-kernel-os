@@ -337,3 +337,34 @@ integrity` and dependency review passed on the exact PR head `132316c` and
 again on newest `main`; actual QEMU boots and human/agent usability
 measurements remain separate gates.
 No new grammar, parser, interpreter or relaxed validation is added.
+
+### M2-UX17 — canonical `htmlk fmt` formatter (Issue #104, development branch)
+
+`python3 scripts/htmlk.py fmt` gives HTMLK source one deterministic layout
+without becoming a second parser: the canonical front-end validates the file
+first, and the formatted text is only printed or written after it is proven
+equivalent. `--check` reports a unified diff and exits non-zero for CI and
+agents, `--write` replaces only regular files atomically, and `--json` returns
+one version-1 document whose failing entries are exactly the `check --json`
+shape.
+
+Four properties are verified before any output: the source is accepted by
+`compiler.language.parse`; it compiles for at least one real target
+(`--target` names one, `--fragment` is the single opt-out for a library
+application that needs `htmlk bundle`); the formatted text reparses to the
+identical typed tree, the identical N0 typed IR and byte-identical generated C
+for every accepting target; and formatting is idempotent. `<print>` output
+bytes, attribute order and values, comments and the `<program>`/`<main>`/`<for>`
+spelling are preserved; only layout, entity spelling and line endings are
+canonicalised.
+
+Invalid syntax, DOCTYPE, malformed UTF-8, symlinks, directories and files
+edited after being read fail closed through the shared diagnostic contract
+(`HK101_TAG`/`HK106_DOCUMENT`/`HK002_UTF8`/`HK003_FILE`, plus `HK007_FMT`,
+`HK008_FMT_EQUIV`, `HK009_FMT_WRITE`), and one broken file in a `--write` batch
+leaves every file unchanged. Local evidence: `tests/test_htmlk_fmt.py` (26
+tests) formats all 31 shipped `examples/**/*.html` files and the five starters,
+reports 29 of them as canonical and compiling, and confirms the two bundle
+fragments stay unformatted without `--fragment`; all pre-existing example
+target outputs are byte-identical. Exact-head PR CI, merge and any QEMU or
+human/agent usability evidence remain separate gates.

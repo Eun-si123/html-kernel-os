@@ -26,7 +26,9 @@
     <let name="signed" type="i64" value="-7"/>
     <if test="signed &lt; 0">
       <print>negative</print>
-      <else><print>positive</print></else>
+      <else>
+        <print>positive</print>
+      </else>
     </if>
     <!-- 5: find the maximum using checked array reads -->
     <array name="items" type="u64" length="4"/>

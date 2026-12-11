@@ -36,7 +36,8 @@ class FeatureContractTests(unittest.TestCase):
                           "m2-editor-lsp-shared-compiler", "m5-live-bios-boot-journal",
                           "m2-public-shared-language-grammar", "m2-browser-canonical-python-c", "m2-tcc-native-guarded-html-proof", "m2-bounded-ergonomics",
                           "m2-first-run-starters", "native-x86-direct-backend",
-                          "m2-browser-x86-hkex", "native-x86-ring3-hkex"})
+                          "m2-browser-x86-hkex", "native-x86-ring3-hkex",
+                          "m2-canonical-formatter"})
 
     def test_native_emitter_maps_both_packagers_and_their_oracles(self):
         report = summarize(validate(self.real), ["compiler/native_x86.py"])

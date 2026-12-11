@@ -70,6 +70,22 @@ python3 scripts/htmlk.py run hello.html
 
 Every template under `examples/starters/` is compiled by the real compiler for each target it declares **before** a file is written, so the first file you edit already compiles; an existing file, a symlink or a missing directory is never replaced or created. Failures of `run`, `build`, `bundle` and `new` now return the same version-1 JSON document and the same file:line:column/caret/hint text as the checker. Actual QEMU guest boots and measured human/agent usability remain separate gates, and the exact-head PR CI plus newest `main` CI passed. [First-run contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux16-first-run-starters-and-one-failure-contract-merged-pr-165).
 
+## Format source deterministically (M2-UX17, Issue #104)
+
+```sh
+python3 scripts/htmlk.py fmt hello.html          # print the canonical layout
+python3 scripts/htmlk.py fmt --check hello.html  # non-zero if it is not canonical
+python3 scripts/htmlk.py fmt --write hello.html  # rewrite it in place, atomically
+python3 scripts/htmlk.py fmt --json --check hello.html
+```
+
+`fmt` prints or writes only after the canonical compiler proves the formatted
+text reparses to the same typed tree, the same typed IR and byte-identical C
+for every target the original compiled for; invalid source is reported with its
+position, never rewritten, and `--write` refuses symlinks, directories and
+files edited after they were read. `<print>` output bytes and attribute order
+are preserved. [Formatter contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-issue-104-development-branch).
+
 ## App-friendly HTML programming syntax (M2-UX3 merged PR #107)
 
 Ordinary native Linux and Ring3 applications can now use `<program><main>`
