@@ -95,7 +95,11 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
           user_app_tcc_path: str = 'tcc',
           user_app_js_proof: bool = False,
           user_app_js_node: str | None = None,
-          user_app_native_proof: bool = False) -> None:
+          user_app_native_proof: bool = False,
+          kernel_native: bool = False) -> None:
+    if kernel_native and (video_console or video_test):
+        raise ValueError("--kernel-native emits the serial/debugcon channel only; "
+                         "the mapped RGB framebuffer console is not implemented (N4 limit)")
     if sum(p is not None for p in
            (user_app_html,user_app_source,user_app_image)) > 1:
         raise ValueError("M5 user app HTML, assembly and binary are exclusive")
@@ -221,7 +225,22 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
         entry_obj = build_dir / "entry.o"
         kernel = build_dir / "kernel.elf"
         iso_root = build_dir / "iso_root"
-        run(sys.executable, ROOT / "compiler/htmlk.py", source.resolve(), "--out", generated)
+        if kernel_native:
+            # N4: the HTMLK kernel program is a relocatable ELF64 object written
+            # byte by byte by the in-repository backend. No C compiler and no
+            # assembler ever see this source; GCC compiles only boot/ below.
+            native_command = [
+                sys.executable, ROOT / "compiler/native_x86.py",
+                str(source.resolve()), "--target", "kernel",
+                "--out", str(generated_obj),
+            ]
+            if test_exit:
+                native_command.append("--qemu-test-exit")
+            run(*native_command)
+            run("readelf", "-h", generated_obj)
+            run("readelf", "-s", generated_obj)
+        else:
+            run(sys.executable, ROOT / "compiler/htmlk.py", source.resolve(), "--out", generated)
         # Deterministic guest ISA: hosted GCC may target BMI2 (SHLX),
         # but baseline QEMU qemu64 deliberately lacks that extension.
         flags = ["-std=c11", "-O2", "-march=x86-64", "-mtune=generic",
@@ -424,7 +443,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             define.append("-DHTMLK_M3_MEMORY_PROBE")
         if memory_probe_badmap:
             define.append("-DHTMLK_M3_BAD_MAP_TEST")
-        run("gcc", *flags, *define, "-c", generated, "-o", generated_obj)
+        if not kernel_native:
+            run("gcc", *flags, *define, "-c", generated, "-o", generated_obj)
         run("gcc", *flags, *define, "-I", header.parent, "-c",
             ROOT / "boot/kernel_entry.c", "-o", entry_obj)
         extra_objects: list[Path] = []
@@ -591,6 +611,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=ROOT / "examples/kernel.html")
     parser.add_argument("--out", type=Path, default=ROOT / "build/html-kernel.iso")
+    parser.add_argument("--kernel-native", action="store_true",
+                        help="N4: emit the kernel program as a native relocatable "
+                             "ELF64 object (compiler/native_x86.py --target kernel) "
+                             "instead of generated C + GCC")
     parser.add_argument("--cache-dir", type=Path, default=Path(os.getenv(
         "HTMLK_CACHE_DIR", str(ROOT / "build/.cache"))))
     parser.add_argument("--work-dir", type=Path, default=Path(os.getenv(
@@ -882,6 +906,9 @@ def main() -> None:
         parser.error("--fault-test requires --exception-idt")
     if a.video_test and not a.video_console:
         parser.error("--video-test requires --video-console")
+    if a.kernel_native and (a.video_console or a.video_test):
+        parser.error("--kernel-native emits the serial/debugcon channel only; the "
+                     "mapped RGB framebuffer console is not implemented (N4 limit)")
     if a.memory_probe_badmap and not a.memory_probe:
         parser.error("--memory-probe-badmap requires --memory-probe")
     build(a.source, a.out, a.cache_dir, a.work_dir, a.test_exit,
@@ -912,7 +939,7 @@ def main() -> None:
           a.user_app_html, a.user_app_html_proof,
           a.user_app_tcc_proof, a.user_app_tcc_path,
           a.user_app_js_proof, a.user_app_js_node,
-          a.user_app_native_proof)
+          a.user_app_native_proof, a.kernel_native)
 
 
 if __name__ == "__main__":

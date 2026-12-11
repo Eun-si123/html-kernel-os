@@ -908,6 +908,21 @@
         "docs/LANGUAGE_HUMAN_AGENT.md",
         "scripts/htmlk.py"
       ]
+    },
+    {
+      "id": "native-x86-kernel-object",
+      "source": [
+        "compiler/native_x86.py",
+        "scripts/build_boot.py"
+      ],
+      "regressions": [
+        "tests/test_native_kernel.py",
+        "tests/test_native_backend.py"
+      ],
+      "fieldEvidence": [
+        "docs/N4_NATIVE_BACKEND.md",
+        "scripts/test_native_kernel.py"
+      ]
     }
   ]
 }

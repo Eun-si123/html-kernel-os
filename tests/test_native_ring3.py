@@ -371,14 +371,17 @@ class CommandLineTests(unittest.TestCase):
             image = compile_user_source(source.read_text(encoding="utf-8"))
             self.assertEqual(out.read_bytes(), image.image)
 
-    def test_cli_refuses_the_unimplemented_kernel_target(self) -> None:
+    def test_cli_kernel_target_emits_a_relocatable_object(self) -> None:
+        # N4: the kernel target has its own packager, so the CLI produces an
+        # ELF64 ET_REL object instead of refusing it.
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary) / "kernel.o"
             result = self.run_cli(str(EXAMPLES / "kernel.html"),
                                   "--target", "kernel", "--out", str(out))
-            self.assertEqual(result.returncode, 2, result.stdout)
-            self.assertIn("N4", result.stderr)
-            self.assertFalse(out.exists())
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("relocatable object", result.stdout)
+            self.assertEqual(out.read_bytes()[:4], b"\x7fELF")
+            self.assertIn(b"kernel_main", out.read_bytes())
 
     def test_cli_refuses_a_source_that_is_not_a_user_program(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

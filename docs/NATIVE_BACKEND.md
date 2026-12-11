@@ -1,14 +1,16 @@
-# Native backend research (Issue #118 N1), the N0 typed IR and the N2/N3 backends
+# Native backend research (Issue #118 N1), the N0 typed IR and the N2/N3/N4 backends
 
 Status: **N0 typed IR and N1 research (this document), plus N2 — a working direct
 x86-64 backend for the `linux` target**: [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md),
-**and N3 — the same emitter packaging the Ring3 `user`/HKEX target**:
-[N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md). N2 emits real Linux ELF machine
-code and N3 emits a relocation-free one-page HKEX image that a real BIOS QEMU
-boot executes at CPL3; no C compiler, assembler or linker is in either path.
-N4 (kernel object + BIOS boot of a *native* kernel) and N5 (browser-hosted
-backend) remain open. The generated-C path (GCC/TinyCC) remains the semantic
-oracle for both targets and is not replaced by anything here.
+**N3 — the same emitter packaging the Ring3 `user`/HKEX target**:
+[N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md), **and N4 — the same emitter
+producing a relocatable kernel object that a real BIOS QEMU boot runs at ring
+0**: [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md). N2 emits real Linux ELF
+machine code, N3 a relocation-free one-page HKEX image executed at CPL3, and N4
+a relocatable ELF64 object linked with the existing `boot/` runtime; no C
+compiler, assembler or linker is in the HTMLK part of any path. N5
+(browser-hosted backend) remains open. The generated-C path (GCC/TinyCC) remains
+the semantic oracle for all three targets and is not replaced by anything here.
 
 Tracking: [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118)
 (`[Native backend] Compile HTMLK directly to native object/machine code without
@@ -361,12 +363,21 @@ byte-identical rebuilds.
 
 Recorded after the N3 spike (Ring3 target; artifacts and commands in
 [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md)): the same emitter
-(`compiler/native_x86.py`, now ~1.4k lines) packages a one-page HKEX image whose
+(`compiler/native_x86.py`, then ~1.4k lines) packages a one-page HKEX image whose
 largest corpus program uses **483 of the 4064 available code bytes** (11.9 %;
 948 with the synthetic semantics differential),
 with 0 differential report/exit failures against the C/HKEX backend in real
 CPL3 QEMU boots. The runtime ratio against `gcc -O2` on matched workloads stays
 **unmeasured**, so that threshold remains open.
+
+Recorded after the N4 spike (kernel target; artifacts and commands in
+[N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md)): the same emitter (now ~1.9k
+lines) writes a relocatable ELF64 object — `.text` 151–1308 bytes, `.rodata`
+139–235 bytes, 0–5 `R_X86_64_PC32` relocations, object 1216–2528 bytes for the
+13 kernel examples — that the unchanged Limine ISO chain links and boots; all 13
+programs plus both faults produced **identical** debugcon traces and exit
+statuses to the generated-C kernel in real BIOS QEMU. The runtime ratio against
+`gcc -O2` for this target is likewise **unmeasured**.
 
 ## 7a. N2 outcome
 
@@ -390,6 +401,24 @@ or unprintable text and kernels (N4) all fail closed at build time.
 `scripts/test_native_ring3.py` boots each corpus program in real BIOS QEMU at
 CPL3 and requires the same report/exit events as the C/HKEX backend. Details and
 limits: [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md).
+
+## 7c. N4 outcome
+
+The same emitter answers §7's N4 item: `--target kernel` writes a complete
+relocatable ELF64 object (`ET_REL`) that defines the global `kernel_main` the
+existing `boot/kernel_entry.c` calls, with `.text`, an allocatable `.rodata`
+holding every literal, a `.rela.text` of `R_X86_64_PC32` entries (addend `-4`)
+onto that pool, a properly ordered symbol table and an empty
+`.note.GNU-stack`. Ring-0 conventions follow the C kernel exactly: the same
+seven `serial_init` UART writes, `<print>` bytes through QEMU debugcon `0xe9`
+and COM1 `0x3f8`, decimal printing with the same digits and newline, both fault
+markers/statuses and the QEMU test-exit tail. `scripts/build_boot.py
+--kernel-native` links it with the unmoved `boot/` runtime into the same Limine
+ISO and `scripts/test_native_kernel.py` boots every kernel example, a mutated
+source and both fault programs against the generated-C kernel, requiring
+identical traces and statuses. The mapped framebuffer channel is refused on
+this path rather than silently degraded. Details and limits:
+[N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md).
 
 ---
 
@@ -440,8 +469,10 @@ Parity evidence in `tests/test_typed_ir.py`:
 
 Not delivered by N0, deliberately: budget *enforcement* (still in the C
 backend), any artifact and any boot. N0 itself still emits no code; the native
-artifact came later, in N2 ([N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md)), and
-it is a Linux process image — not a kernel object and not a Ring3 HKEX.
+artifacts came later — a Linux process image in N2
+([N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md)), a Ring3 HKEX page in N3
+([N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md)) and a relocatable kernel object in
+N4 ([N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md)).
 
 ---
 
