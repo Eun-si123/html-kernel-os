@@ -303,7 +303,7 @@ No general range inference, model usability trial, physical hardware or
 public deployment claim. [Contract](M2_STATIC_BOUNDS.md).
 Actual Chromium/Pyodide compiler parity: 22/22 fixtures.
 
-### M2-UX16 — first-run starters and one failure contract (development branch)
+### M2-UX16 — first-run starters and one failure contract (merged PR #165; exact PR-head CI and newest main CI PASS)
 
 `python3 scripts/htmlk.py starters [--json]` lists five templates under
 `examples/starters/` and `htmlk new [template] --out PATH` writes one of them
@@ -322,6 +322,9 @@ non-compiling shipped template, with the real choices in `hint`),
 replaced or created) and `HK310_TOOLCHAIN` (a host tool such as `gcc` is
 missing; source checks never need it). Copying a template, checking the
 copied file for every declared target, a real Linux run of each created file
-and a real Ring3 HKEX build of a created app are asserted; actual QEMU boots,
-exact-head PR CI and human/agent usability measurements are separate gates.
+and a real Ring3 HKEX build of a created app are asserted. `Validate prototype`
+(with the full native QEMU suite), `CodeQL`, `Gitleaks`, `Agent standards
+integrity` and dependency review passed on the exact PR head `132316c` and
+again on newest `main`; actual QEMU boots and human/agent usability
+measurements remain separate gates.
 No new grammar, parser, interpreter or relaxed validation is added.

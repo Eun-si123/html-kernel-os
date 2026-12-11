@@ -332,7 +332,13 @@ fail-closed tests reject wrong source, corrupt image, symlink proof and
 mutually incompatible build options. Existing M2/M5 native regressions
 remain mandatory; a successful Linux run is not a QEMU boot.
 
-## M2-UX16 first-run starters and one failure contract (development branch)
+## M2-UX16 first-run starters and one failure contract (merged PR #165)
+
+Merged in PR #165 with `Validate prototype` (full native QEMU suite), `CodeQL`,
+`Gitleaks`, `Agent standards integrity` and dependency review green on the
+exact PR head and again on newest `main`. The contract below is unchanged by
+the merge; actual QEMU guest boots and measured human/agent usability remain
+separate gates.
 
 A beginner's first file should already compile, and the command they use most
 should not hide where the mistake is. Two gaps are closed without adding a
