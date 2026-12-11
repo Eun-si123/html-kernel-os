@@ -215,7 +215,6 @@ def main() -> int:
             prove_pair(workspace, cache, semantics_source, SEMANTICS_EVENTS,
                        b"M5_RUN_DONE\n",
                        workspace / "semantics-native.hke", images)
-            native_events = None
         except AssertionError as error:
             failures += 1
             print(f"FAIL semantics differential: {error}", flush=True)
