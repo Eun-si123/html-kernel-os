@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Experimental function-only N5 baseline, with the same driver for all backends.
+
+Fixed repository fixture only. Not a public HTMLK ABI or arbitrary code runner.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from compiler.htmlk import compile_html
+from compiler.ir import Type, lower
+from compiler.native_x86 import _CodeGen, compile_source
+
+FIX = ROOT / 'benchmarks' / 'compute'
+MASK = (1 << 64) - 1
+FLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-fno-lto']
+RUST_FLAGS = ['--edition=2021', '--crate-type=lib', '--emit=obj', '-C', 'opt-level=2', '-C', 'panic=abort', '-D', 'warnings']
+
+
+def oracle(seed, calls):
+    v = seed
+    for i in range(calls):
+        v ^= i
+        for _ in range(64):
+            v = ((v ^ (v >> 30)) * 0xbf58476d1ce4e5b9) & MASK
+            v = ((v ^ (v >> 27)) * 0x94d049bb133111eb) & MASK
+            v = ((v ^ (v >> 31)) + 0x9e3779b97f4a7c15) & MASK
+    return v
+
+
+def command(args):
+    return subprocess.run([str(a) for a in args], check=True, capture_output=True, timeout=90)
+
+
+def function_bytes(source):
+    """Extract the exact linked-internal function from the public Linux image.
+
+    Refuse a function with any reference outside its own code range. Do not
+    relocate absolute addresses, include entry code, or change production ABI.
+    """
+    program = lower(source, target='linux')
+    if len(program.functions) != 1 or program.functions[0].name != 'mix':
+        raise ValueError('expected exactly the benchmark mix function')
+    fn = program.functions[0]
+    if tuple(param.type for param in fn.params) != (Type.U64,) or fn.return_type != Type.U64:
+        raise ValueError('expected u64 -> u64 function ABI')
+    gen = _CodeGen(program)
+    gen.run()
+    asm = gen.asm
+    start = asm._labels[gen._function_labels['mix']]
+    end = min((asm._labels[label] for label in gen._helper_labels.values()), default=len(asm.code))
+    if not 0 <= start < end <= len(asm.code):
+        raise RuntimeError('unexpected function extent')
+    for fix in asm._fixups:
+        if start <= fix.offset < end:
+            if (fix.kind != 'rel32' or fix.label not in asm._labels
+                    or not start <= asm._labels[fix.label] < end or fix.offset + 4 > end):
+                raise RuntimeError('function depends on outside code or data')
+    # Resolve a second generation for comparison; data fixups outside the
+    # extracted range are irrelevant and are deliberately not copied.
+    image = compile_source(source)
+    if len(image.text) != len(asm.code):
+        raise RuntimeError('native code extent mismatch')
+    for fix in asm._fixups:
+        if start <= fix.offset < end:
+            value = asm._labels[fix.label] - (fix.offset + 4)
+            asm.code[fix.offset:fix.offset+4] = value.to_bytes(4, 'little', signed=True)
+    exact = image.text[start:end]
+    if exact != bytes(asm.code[start:end]):
+        raise RuntimeError('native function bytes do not match emitted ELF')
+    return exact
+
+
+def execute(binary, seed, calls, expected):
+    result = command([binary, seed, calls])
+    fields = result.stdout.split()
+    if result.stderr or len(fields) != 3 or any(not field.isdigit() for field in fields):
+        raise RuntimeError('invalid driver output')
+    got, wall, cpu = map(int, fields)
+    if got != expected or wall <= 0 or cpu <= 0:
+        raise RuntimeError('checksum or clock mismatch')
+    return {'wall_ns': wall, 'cpu_ns': cpu}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(calls, trials, seed, include_refs=True):
+    if sys.platform != 'linux' or platform.machine() != 'x86_64':
+        raise RuntimeError('requires x86-64 Linux')
+    if not 1 <= calls <= 200000 or not 3 <= trials <= 31 or not 0 <= seed <= MASK:
+        raise ValueError('invalid calls, trials or u64 seed')
+    names = ['gcc', 'objcopy', 'g++', 'rustc'] if include_refs else ['gcc', 'objcopy']
+    tools = {name: shutil.which(name) for name in names}
+    if not all(tools.values()):
+        raise RuntimeError('missing compiler')
+    text = (FIX/'mix.html').read_text(encoding='utf-8')
+    exact = function_bytes(text)
+    expected = oracle(seed, calls)
+    rng = random.Random(seed)
+    kinds = ['direct', 'gcc'] + (['g++', 'rustc'] if include_refs else [])
+    samples = {kind: [] for kind in kinds}
+    load_before = os.getloadavg()
+    affinity = sorted(os.sched_getaffinity(0))
+    with tempfile.TemporaryDirectory(prefix='htmlk-compute-') as temp:
+        work = Path(temp)
+        full = work/'original.elf'
+        compile_source(text).write(full)
+        original = command([full])
+        if original.stderr or original.stdout != f'{oracle(20261212,1)}\n'.encode():
+            raise RuntimeError('original Linux ELF output differs from oracle')
+        # GNU assembler only packages exact already-generated function bytes;
+        # no HTMLK instruction is generated by it.
+        asm = work/'mix.S'
+        asm.write_text('.text\n.globl htmlk_fn_mix\n.type htmlk_fn_mix,@function\nhtmlk_fn_mix:\n'
+                       + '.byte '+','.join(str(b) for b in exact)+'\n.size htmlk_fn_mix,.-htmlk_fn_mix\n.section .note.GNU-stack,"",@progbits\n')
+        c = work/'mix.c'
+        c.write_text(compile_html(text, target='linux'))
+        objects = {kind: work/(kind+'.o') for kind in kinds}
+        command([tools['gcc'], '-c', asm, '-o', objects['direct']])
+        dumped = work/'direct.text'
+        command([tools['objcopy'], '--dump-section', f'.text={dumped}', objects['direct']])
+        if dumped.read_bytes() != exact:
+            raise RuntimeError('object packaging changed function bytes')
+        command([tools['gcc'], '-std=c11', *FLAGS, '-Dmain=htmlk_fixture_main', '-c', c, '-o', objects['gcc']])
+        if include_refs:
+            command([tools['g++'], '-std=c++20', *FLAGS, '-c', FIX/'mix.cpp', '-o', objects['g++']])
+            command([tools['rustc'], *RUST_FLAGS, FIX/'mix.rs', '-o', objects['rustc']])
+        driver = work/'driver.o'
+        command([tools['gcc'], '-std=c11', *FLAGS, '-c', FIX/'driver.c', '-o', driver])
+        binaries = {kind:work/kind for kind in kinds}
+        for kind in kinds:
+            command([tools['gcc'], driver, objects[kind], '-o', binaries[kind]])
+            for edge in (0, MASK, seed):
+                execute(binaries[kind], edge, 17, oracle(edge,17))
+            execute(binaries[kind], seed, calls, expected)
+        for _ in range(trials):
+            order = kinds.copy(); rng.shuffle(order)
+            for kind in order:
+                samples[kind].append(execute(binaries[kind], seed, calls, expected))
+    def optional(path):
+        try: return Path(path).read_text().strip()
+        except OSError: return None
+    cpuinfo = Path('/proc/cpuinfo').read_text().splitlines()
+    cpu_base = f'/sys/devices/system/cpu/cpu{affinity[0]}/cpufreq/'
+    files = [Path(__file__), *sorted(FIX.glob('mix.*')), FIX/'driver.c', *sorted((ROOT/'compiler').glob('*.py'))]
+    return {'schema':1,'scope':'same native driver, timed function calls only; no process startup or printing',
+            'base':command(['git','-C',ROOT,'rev-parse','HEAD']).stdout.decode().strip(),
+            'host':{'cpu':next((l.split(':',1)[1].strip() for l in cpuinfo if l.startswith('model name')),None),
+                    'microcode':next((l.split(':',1)[1].strip() for l in cpuinfo if l.startswith('microcode')),None),
+                    'kernel':platform.release(),'python':platform.python_version(),'affinity':affinity,
+                    'governor':optional(cpu_base+'scaling_governor'),'min_khz':optional(cpu_base+'scaling_min_freq'),
+                    'max_khz':optional(cpu_base+'scaling_max_freq'),'load_before':load_before,'load_after':os.getloadavg()},
+            'flags':{'gcc': ['-std=c11', *FLAGS, '-Dmain=htmlk_fixture_main'], 'driver':['-std=c11', *FLAGS], 'g++':['-std=c++20', *FLAGS], 'rustc':RUST_FLAGS},
+            'tools':{k:command([v,'--version']).stdout.decode().splitlines()[0] for k,v in tools.items()},
+            'source_sha256':{str(f.relative_to(ROOT)):sha(f.read_bytes()) for f in files},
+            'native_function_bytes':len(exact),'native_function_sha256':sha(exact),
+            'seed':seed,'calls':calls,'rounds_per_call':64,'trials':trials,'checksum':expected,
+            'backends':{k:{'samples':v, 'median_wall_ns':statistics.median(x['wall_ns'] for x in v), 'median_cpu_ns':statistics.median(x['cpu_ns'] for x in v)} for k,v in samples.items()}}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--calls',type=int,default=50000)
+    parser.add_argument('--trials',type=int,default=9)
+    parser.add_argument('--seed',type=int,default=20261212)
+    parser.add_argument('--htmlk-only',action='store_true')
+    parser.add_argument('--out',type=Path,required=True)
+    args=parser.parse_args()
+    if args.out.exists(): parser.error('output already exists')
+    report=run(args.calls,args.trials,args.seed,not args.htmlk_only)
+    with args.out.open('x') as f: json.dump(report,f,indent=2); f.write('\n')
+    for k,v in report['backends'].items():
+        print(f"{k}: wall {v['median_wall_ns']/1e6:.3f} ms; CPU {v['median_cpu_ns']/1e6:.3f} ms")
+
+
+if __name__=='__main__': main()

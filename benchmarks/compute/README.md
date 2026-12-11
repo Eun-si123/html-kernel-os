@@ -1,0 +1,36 @@
+# N5 arithmetic compute baseline (experimental)
+
+Refs [#118](https://github.com/Eun-si123/html-kernel-os/issues/118). This is distinct from the whole-program build/launch benchmark: process startup, compilation and output are outside the measured interval. It tests one fixed, input-dependent u64 function, not a general CPU benchmark, kernel performance or a public callable HTMLK ABI.
+
+## Reproduce
+
+On a trusted x86-64 Linux host with Python, GCC, binutils (`objcopy`), G++ and rustc:
+
+```sh
+python3 -m unittest tests.test_benchmark_compute -v
+# Choose a CPU in your own permitted affinity mask.
+taskset -c 2 python3 scripts/benchmark_compute.py --calls 50000 --trials 9 --out /tmp/htmlk-compute.json
+```
+
+Use `--htmlk-only` for just the direct/GCC comparison. The output must be a new path. The fixture is repository-owned; do not use this experimental driver for arbitrary model or user code.
+
+## Method and boundaries
+
+- The [HTMLK function](mix.html) performs 64 rounds of unsigned wrapping multiplication, addition, XOR and shifts. The [C++](mix.cpp) and [Rust](mix.rs) functions use identical operations, independent source and the same one-u64-in/one-u64-out calling convention. This mixing workload is synthetic, not a PRNG quality or cryptographic test.
+- The direct backend's existing Linux emitter generates the actual executable. The harness identifies the function using the internal generator's labels, independently resolves its relative fixups and requires the resulting bytes to match the actual ELF text. It refuses an incompatible signature or any fixup targeting outside the function (including fault helpers). Only this fixed self-contained function is eligible; no production compiler changes, generic function-export ABI, arbitrary code loader, or safety checks are introduced or bypassed. The assembler packages the already emitted bytes into an object for the experiment; `objcopy` verifies identical section contents. The actual original ELF is also executed and checked before timing.
+- The generated-C path uses the original emitted function, compiling the translation unit with the fixture main renamed. All paths link against the same separately compiled [driver](driver.c); no LTO. Rust uses `no_std` object emission. GCC/G++ use `-O2`, Rust `opt-level=2`. The driver reads runtime seed and call count, carries each result into the next call and prints the final checksum after timing, preventing constant folding of the complete workload or deleting the calls. The driver itself is compiled with GCC `-O2`.
+- Every backend checks seed 0, maximum u64 and the selected seed at 17 calls, then warms up at the full workload. Nine measured trials per backend, order shuffled using the input seed. Every trial must match an independent Python integer oracle, with empty stderr and successful exit. Timing is `CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_MONOTONIC_RAW` around the call loop, including identical driver overhead and clock read overhead, excluding launch, output and checksum validation. No timing thresholds in CI.
+- The driver's repeated calls are outside the bounded HTMLK program, not a change to HTMLK's per-program resource policy. Do not interpret this harness as permitting unrestricted loops or external callers in normal HTMLK programs.
+
+## Results
+
+Host: AMD Ryzen 5 5625U with Radeon Graphics, Linux 7.0.0-48-generic, microcode 0xa500012, CPU affinity [2], governor powersave. Compiler base `5f45d2107781ccdbd86fa1c8435f141641b10d32`. Shared machine load was 6.07–5.99; no clock isolation or exclusive core reservation. Seed 20261212, 50,000 calls × 64 rounds, checksum `14014068777135859040`. Direct function: 349 bytes. All exact tool versions, compiler flags, source hashes and per-trial results are in the [raw JSON](ryzen5625u-20261212.json).
+
+| Backend | Median CPU (ms) | Median wall (ms) |
+| --- | ---: | ---: |
+| direct | 22.019 | 22.035 |
+| gcc | 11.743 | 11.746 |
+| g++ | 11.742 | 11.745 |
+| rustc | 11.744 | 11.747 |
+
+The direct emitter is slower on this arithmetic workload, despite its much smaller whole-program artifacts and faster in-process compilation in the separate launch benchmark. This supports investigating redundant stack spills/reloads, constant shift lowering and register allocation. It does not establish a general speed ratio, memory safety, optimizer correctness or comparative language quality. The unrecorded pilot gave the same qualitative result; a quiet-host repeat, multiple workload families (including guarded arrays and branches) and correctness-first before/after comparisons are needed before any general performance claim.
