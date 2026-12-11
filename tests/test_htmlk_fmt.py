@@ -105,10 +105,22 @@ def relayout(source: str, seed: int) -> str:
         quote = rng.choice(['"', "'"])
         return f"{head}{quote}{value}{quote}"
 
+    # Protect raw literal output before mutating *layout*. A whitespace-only
+    # print, or a print containing attribute-like text, is not layout.
+    protected: list[str] = []
+    assert "\x00" not in source
+
+    def protect(match: re.Match) -> str:
+        protected.append(match.group(2))
+        return f"{match.group(1)}\x00{len(protected)-1}\x00{match.group(3)}"
+
+    source = re.sub(r'(<print\s*>)(.*?)(</print\s*>)', protect, source,
+                    flags=re.DOTALL | re.IGNORECASE)
     source = re.sub(r'(=\s*)["\']([^"\']*)["\']', swap, source)
     source = re.sub(r'>\s*<', lambda _: ">" + rng.choice(
         ["\n", "\n  ", "  ", "\r\n", "\n\t"]) + "<", source)
-    return re.sub(r'\n\s+(?=<)', lambda _: rng.choice(["", " ", "\n   "]), source)
+    source = re.sub(r'\n\s+(?=<)', lambda _: rng.choice(["", " ", "\n   "]), source)
+    return re.sub(r"\x00(\d+)\x00", lambda m: protected[int(m.group(1))], source)
 
 
 class LayoutTests(unittest.TestCase):
@@ -213,6 +225,18 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("<else/>", text)
         self.assertEqual(fmt.ast_fingerprint(parse(source)),
                          fmt.ast_fingerprint(parse(text)))
+
+    def test_randomised_layout_preserves_literal_print_payloads(self):
+        source = ('<program><main><print>\n</print><print>  </print>'
+                  '<print>line one\n  line two</print>'
+                  '<print>name="a" &lt; &gt;</print></main></program>')
+        expected = generated_c(source)
+        self.assertTrue(expected)
+        for seed in range(8):
+            with self.subTest(seed=seed):
+                variant = relayout(source, seed)
+                self.assertEqual(generated_c(variant), expected)
+                self.assertEqual(generated_c(fmt.format_source(variant).text), expected)
 
     def test_randomised_layout_never_changes_meaning(self):
         checked = 0
