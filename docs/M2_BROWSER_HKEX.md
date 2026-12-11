@@ -112,6 +112,14 @@ python3 scripts/test_browser_hkex_qemu.py
   compiled, and the backend rejects IR it does not implement rather than
   producing different semantics.
 
+**Relationship to #118.** Issue #118 N2 landed a direct x86-64 emitter for
+the **Linux** target (`compiler/native_x86.py`, [N2 backend](N2_NATIVE_BACKEND.md));
+it produces host ELF executables and does not target the Ring3 HKEX container,
+the browser or the guest. This stage is the browser-side HKEX path: same typed
+IR front end, different container and privilege model. Neither replaces the
+generated-C backends, and #118 N3 (Ring3 HKEX attestation) and N5 (browser
+guest execution) stay open.
+
 See [M2_BROWSER_COMPILER_C.md](M2_BROWSER_COMPILER_C.md) for the C-only stage,
 [M2_TCC_NATIVE_PROOF.md](M2_TCC_NATIVE_PROOF.md) for the native TinyCC bridge and
 [Issue #112](https://github.com/Eun-si123/html-kernel-os/issues/112) for the
