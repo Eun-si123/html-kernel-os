@@ -795,6 +795,30 @@
         "agent-evals/language-usability.json",
         "docs/M2_LANGUAGE_ERGONOMICS.md"
       ]
+    },
+    {
+      "id": "m2-first-run-starters",
+      "source": [
+        "scripts/htmlk_starters.py",
+        "scripts/htmlk_report.py",
+        "scripts/htmlk.py",
+        "scripts/htmlk_check.py",
+        "examples/starters/hello.html",
+        "examples/starters/count.html",
+        "examples/starters/choose.html",
+        "examples/starters/total.html",
+        "examples/starters/kernel.html"
+      ],
+      "regressions": [
+        "tests/test_htmlk_starters.py",
+        "tests/test_htmlk_developer_cli.py",
+        "tests/test_htmlk_check_cli.py"
+      ],
+      "fieldEvidence": [
+        "docs/LANGUAGE_HUMAN_AGENT.md",
+        "scripts/htmlk.py",
+        "agent-evals/feature-contracts.json"
+      ]
     }
   ]
 }

@@ -301,3 +301,26 @@ frame reclamation. Local Python 316/316, scripts 44/44 and Node 8/8 passed.
 No general range inference, model usability trial, physical hardware or
 public deployment claim. [Contract](M2_STATIC_BOUNDS.md).
 Actual Chromium/Pyodide compiler parity: 22/22 fixtures.
+
+### M2-UX16 — first-run starters and one failure contract (development branch)
+
+`python3 scripts/htmlk.py starters [--json]` lists five templates under
+`examples/starters/` and `htmlk new [template] --out PATH` writes one of them
+byte for byte. Every template is compiled by the canonical typed compiler for
+each target it declares (`kernel`, `linux`, `user`) before the catalog is
+served or a file is created, so a beginner's first file already compiles and
+an agent reads the declared printed values instead of guessing them.
+
+Failures of `run`, `build`, `bundle` and `new` now return exactly the
+`check --json` version-1 document (`file`, `target`, `source_sha256`,
+`generated_c_sha256`, `diagnostics`) and the same
+file:line:column/source-line/caret/hint text, instead of a shorter,
+positionless record. New misuse codes are `HK004_TEMPLATE` (unknown or
+non-compiling shipped template, with the real choices in `hint`),
+`HK006_DEST` (an existing file, symlink or missing directory is never
+replaced or created) and `HK310_TOOLCHAIN` (a host tool such as `gcc` is
+missing; source checks never need it). Copying a template, checking the
+copied file for every declared target, a real Linux run of each created file
+and a real Ring3 HKEX build of a created app are asserted; actual QEMU boots,
+exact-head PR CI and human/agent usability measurements are separate gates.
+No new grammar, parser, interpreter or relaxed validation is added.

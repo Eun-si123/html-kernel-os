@@ -175,6 +175,68 @@ class HtmlkDeveloperCliTests(unittest.TestCase):
                                  "--out", b).returncode, 0)
             self.assertNotEqual(a.read_bytes(), b.read_bytes())
 
+    def test_every_failing_command_reports_the_same_version_one_schema(self):
+        """run/build/bundle failures are the exact check --json document shape."""
+        with tempfile.TemporaryDirectory() as temp:
+            bad = Path(temp)/"invalid.html"
+            bad.write_text('<kernel arch="x86_64">\n<onboot>\n'
+                           '<prnit>Hello</prnit>\n</onboot>\n</kernel>\n')
+            checked = json.loads(subprocess.run(
+                [sys.executable, str(ROOT/"scripts/htmlk_check.py"), str(bad),
+                 "--json"], capture_output=True, timeout=10).stdout)
+            artifact = Path(temp)/"program"
+            for command in (("run", bad, "--json"),
+                            ("build", bad, "--json", "--out", artifact)):
+                with self.subTest(command=command[0]):
+                    result = cli(*command)
+                    self.assertEqual(result.returncode, 1)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(set(report), set(checked))
+                    self.assertEqual((report["schema_version"], report["ok"]),
+                                     (1, False))
+                    self.assertEqual(report["file"], str(bad))
+                    self.assertEqual(report["source_sha256"],
+                                     hashlib.sha256(bad.read_bytes()).hexdigest())
+                    self.assertIsNone(report["generated_c_sha256"])
+                    self.assertEqual(report["diagnostics"], checked["diagnostics"])
+                    self.assertFalse(artifact.exists())
+
+    def test_human_failure_matches_the_checker_location_caret_and_hint(self):
+        with tempfile.TemporaryDirectory() as temp:
+            bad = Path(temp)/"typo.html"
+            bad.write_text('<program>\n  <main>\n    <prnit value="1"/>\n'
+                           '    <halt/>\n  </main>\n</program>\n')
+            expected = subprocess.run(
+                [sys.executable, str(ROOT/"scripts/htmlk_check.py"), str(bad)],
+                capture_output=True, timeout=10).stderr
+            self.assertIn(f"{bad}:3:5:".encode(), expected)
+            for command in (("run", bad), ("build", bad, "--out",
+                                            Path(temp)/"out")):
+                with self.subTest(command=command[0]):
+                    result = cli(*command)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertEqual(result.stderr, expected)
+                    self.assertIn(b"Did you mean <print>?", result.stderr)
+
+    def test_bundle_destination_misuse_is_an_actionable_usage_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp)/"app.html"
+            app.write_text('<program><main><print value="1"/>'
+                           '<halt/></main></program>')
+            library = Path(temp)/"lib.html"
+            library.write_text('<function name="one" params="x:u64" returns="u64">'
+                               '<return value="x"/></function>')
+            existing = Path(temp)/"bundle.html"
+            existing.write_text("MINE")
+            result = cli("bundle", app, "--library", library, "--out", existing,
+                         "--json")
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(existing.read_text(), "MINE")
+            diagnostic, = json.loads(result.stdout)["diagnostics"]
+            self.assertEqual(diagnostic["code"], "HK006_DEST")
+            self.assertIn("never replaced", diagnostic["hint"])
+
 
 if __name__ == "__main__":
     unittest.main()

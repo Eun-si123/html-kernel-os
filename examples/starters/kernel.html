@@ -1,0 +1,11 @@
+<!-- Starter: the kernel entrypoint form. This source also runs on Linux and as a Ring3 app. -->
+<kernel arch="x86_64">
+  <onboot>
+    <let name="count" type="u64" value="3"/>
+    <repeat times="3">
+      <print value="count"/>
+    </repeat>
+    <print value="count"/>
+    <halt/>
+  </onboot>
+</kernel>

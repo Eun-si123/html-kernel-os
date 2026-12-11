@@ -1,0 +1,12 @@
+<!-- Starter: a counted loop. <repeat times="3"> runs its body three times. -->
+<program>
+  <main>
+    <let name="count" type="u64" value="0"/>
+    <repeat times="3">
+      <set name="count" value="count + 1"/>
+      <print value="count"/>
+    </repeat>
+    <print value="count"/>
+    <halt/>
+  </main>
+</program>

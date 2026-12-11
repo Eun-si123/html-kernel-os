@@ -10,15 +10,15 @@ No output image or executable is created by this command.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from compiler.diagnostics import check, diagnostic_from, describe  # noqa: E402
+from compiler.diagnostics import check, describe  # noqa: E402
 from compiler.language import MAX_SOURCE_BYTES  # noqa: E402
+from htmlk_report import failure_report, render_human  # noqa: E402
 
 
 def read_source(path: str) -> str:
@@ -66,35 +66,19 @@ def main() -> int:
         return 0
     if args.input is None:
         parser.error("input is required unless --describe is supplied")
-    source = ""
+    readable: str | None = None
     try:
-        source = read_source(args.input)
+        readable = read_source(args.input)
     except (OSError, UnicodeError, ValueError) as error:
-        report = {
-            "schema_version": 1, "ok": False, "file": args.input, "target": args.target,
-            "source_sha256": None, "generated_c_sha256": None,
-            "diagnostics": [asdict(diagnostic_from(error))],
-        }
+        report = failure_report(None, target=args.target, file=args.input, error=error)
     else:
-        report = check(source, target=args.target, file=args.input)
+        report = check(readable, target=args.target, file=args.input)
     if fmt == "json":
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     elif report["ok"]:
         print(f"OK {args.input} [{args.target}] — source valid; generated C checked in memory")
     else:
-        for diagnostic in report["diagnostics"]:
-            line = diagnostic["line"]
-            column = diagnostic["column"]
-            where = (f"{args.input}:{line}:{column}" if line is not None else args.input)
-            print(f"{where}: error {diagnostic['code']}: {diagnostic['message']}",
-                  file=sys.stderr)
-            lines = source.splitlines()
-            if line is not None and 1 <= line <= len(lines) and column is not None:
-                text = lines[line-1]
-                print(f"  {line:4d} | {text}", file=sys.stderr)
-                print(f"       | {' ' * min(max(column - 1, 0), 200)}^", file=sys.stderr)
-            if diagnostic["hint"]:
-                print(f"  hint: {diagnostic['hint']}", file=sys.stderr)
+        print(render_human(report, readable), file=sys.stderr)
     return 0 if report["ok"] else 1
 
 

@@ -1,0 +1,12 @@
+<!-- Starter: a checked array and an inclusive <for> range. No <main> needed. -->
+<program>
+  <array name="items" values="3, 7, 2"/>
+  <let name="total" value="0"/>
+  <for name="i" from="0" to="2">
+    <if test="items[i] &lt; 10">
+      <set name="total" value="total + items[i]"/>
+    </if>
+  </for>
+  <print value="total"/>
+  <halt/>
+</program>
