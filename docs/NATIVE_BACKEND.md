@@ -1,9 +1,13 @@
-# Native backend research (Issue #118 N1) and the N0 typed IR prototype
+# Native backend research (Issue #118 N1), the N0 typed IR and the N2 Linux backend
 
-Status: **research only plus a front-half IR prototype**. No backend is chosen,
-no native artifact is produced by this work, and N2–N5 remain open. The
-generated-C path (GCC/TinyCC) is still the only path with verified Linux,
-QEMU and Ring3 evidence. Nothing here replaces it.
+Status: **N0 typed IR and N1 research (this document), plus N2 — a working direct
+x86-64 backend for the `linux` target**: [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md).
+N2 emits real Linux ELF machine code with no C compiler, assembler or linker in
+the path, and the test suite executes the result as a host process. N3 (Ring3
+HKEX), N4 (kernel object + BIOS boot) and N5 (browser-hosted backend) remain
+open; no kernel or Ring3 artifact exists on this path. The generated-C path
+(GCC/TinyCC) is still the only path with verified Linux, QEMU and Ring3
+evidence and is not replaced by anything here.
 
 Tracking: [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118)
 (`[Native backend] Compile HTMLK directly to native object/machine code without
@@ -348,6 +352,24 @@ the emitter, corpus differential failures, max HKEX page usage, compile time
 per program, runtime ratio vs GCC `-O2` on matched workloads, and rebuild
 determinism. Until those exist, the honest status is "no backend chosen".
 
+Recorded after the N2 spike (Linux target; artifacts and commands in
+[N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md)): emitter ~1.1k source lines, **0**
+corpus differential failures across 23 examples against `gcc -O2`, largest image
+1752 bytes (1320 code + 96 rodata), ~1.8 ms to compile the largest example,
+byte-identical rebuilds. Max HKEX page usage and the runtime ratio against
+`gcc -O2` are still **unmeasured**, so those two thresholds stay open.
+
+## 7a. N2 outcome
+
+`compiler/native_x86.py` is the direct emitter §7 item 1 asked for: the N0
+typed IR is lowered to x86-64 machine code and packaged as a static ELF64
+executable for the Linux target, with an in-process encoder (no LLVM, no
+Cranelift, no C compiler), explicit fault paths for zero divisors and array
+bounds, a `PT_NOTE` attestation binding the exact source SHA-256, and
+byte-identical rebuilds. Every acceptance bullet of §7 item 1 is covered by
+tests; §7 item 2 (the Ring3 size gate) is only partially answered, because an
+HKEX image needs its own entry stub and one-page layout that N2 does not emit.
+
 ---
 
 ## 8. N0 delivered in this change
@@ -395,8 +417,10 @@ Parity evidence in `tests/test_typed_ir.py`:
 * invalid sources are rejected by both front ends; target rules (program root
   vs kernel, halt code placement, final Ring3 print) agree.
 
-Not delivered, deliberately: budget *enforcement* (still in the C backend),
-object emission, calling conventions, any native artifact, any boot.
+Not delivered by N0, deliberately: budget *enforcement* (still in the C
+backend), any artifact and any boot. N0 itself still emits no code; the native
+artifact came later, in N2 ([N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md)), and
+it is a Linux process image — not a kernel object and not a Ring3 HKEX.
 
 ---
 

@@ -92,6 +92,22 @@
       ]
     },
     {
+      "id": "native-x86-direct-backend",
+      "source": [
+        "compiler/ir.py",
+        "compiler/native_x86.py"
+      ],
+      "regressions": [
+        "tests/test_typed_ir.py",
+        "tests/test_native_backend.py"
+      ],
+      "fieldEvidence": [
+        "docs/NATIVE_BACKEND.md",
+        "docs/N2_NATIVE_BACKEND.md",
+        "scripts/test_native_linux.py"
+      ]
+    },
+    {
       "id": "static-site",
       "source": [
         "site/index.html",
