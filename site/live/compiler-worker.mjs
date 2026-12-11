@@ -1,15 +1,24 @@
-/* M2-UX7-A experimental, REAL canonical Python HTMLK -> C in WebAssembly.
+/* M2-UX7-A + M2-UX7-C1 experimental, REAL canonical HTMLK -> C and x86-64 HKEX.
  * The actual Python compiler sources are copied byte-for-byte by Pages CI.
- * No JS language parser, no fabricated output, no C->native ELF/HKEX/ISO.
+ * The typed IR is exported by the SAME Python front end and lowered to real
+ * x86-64 machine code by ./x86.mjs inside this Worker. No JS language parser,
+ * no fabricated output, no ISO and no guest loading of the new image.
  * Only start a new worker when the user explicitly asks to compile.
  * Pyodide comes from a PINNED versioned CDN (network/trust limitation).
  */
+import { compileIrToHkex, validateHkex, MAX_CODE_BYTES } from './x86.mjs';
+
 const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
 const MAX_EDITOR_BYTES = 4096;
 const MAX_OUTPUT_BYTES = 131072;
+const MAX_IR_BYTES = 262144;
 const MAX_COMPILER_FILE_BYTES = 100000;
+const SCHEMA_VERSION = 2;
 const FILES = ['__init__.py','numeric_types.py','language.py',
                'function_codegen.py','htmlk.py','diagnostics.py'];
+/* Exported front end + IR serialiser: the same canonical bytes the offline
+ * proof uses, so the browser cannot diverge from `scripts/build_browser_hkex.py`. */
+const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','scripts/ir_export.py':'ir_export.py'};
 const hex = bytes => Array.from(bytes, n => n.toString(16).padStart(2,'0')).join('');
 async function digest(bytes) { return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))); }
 function report(requestId, stage) { self.postMessage({type:'progress',requestId,stage}); }
@@ -47,37 +56,51 @@ export async function boundedResponseBytes(response, limit) {
   return all;
 }
 
+async function fetchVerified(url, info, name) {
+  if (!Number.isInteger(info?.bytes) || info.bytes < 1 ||
+      info.bytes > MAX_COMPILER_FILE_BYTES || !/^[a-f0-9]{64}$/.test(info.sha256 || ''))
+    throw Error('부정확한 컴파일러 소스 명세: ' + name);
+  const response = await fetch(url, {credentials:'omit', cache:'no-store'});
+  if (!response.ok) throw Error('컴파일러 소스 누락: ' + name);
+  const bytes = await boundedResponseBytes(response, info.bytes);
+  if (bytes.byteLength !== info.bytes || await digest(bytes) !== info.sha256)
+    throw Error('컴파일러 소스 해시/길이가 일치하지 않음: ' + name);
+  return bytes;
+}
+
 async function actualCompiler(py, requestId) {
   const manifestUrl = new URL('../compiler/manifest.json', import.meta.url);
   const response = await fetch(manifestUrl, {credentials:'omit', cache:'no-store'});
   if (!response.ok) throw Error('컴파일러 파일 명세를 불러올 수 없음 (HTTP '+response.status+')');
-  const rawManifest = await boundedResponseBytes(response, 8192);
+  const rawManifest = await boundedResponseBytes(response, 16384);
   const meta = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(rawManifest));
-  if (meta.schema_version !== 1 || meta.target !== 'user' ||
+  if (meta.schema_version !== SCHEMA_VERSION || meta.target !== 'user' ||
       meta.pyodide_version !== '0.29.5' ||
       Object.keys(meta.files||{}).length !== FILES.length ||
-      FILES.some(name => !meta.files[name])) {
+      FILES.some(name => !meta.files[name]) ||
+      Object.keys(meta.supplemental||{}).length !== Object.keys(SUPPLEMENTAL).length ||
+      Object.keys(SUPPLEMENTAL).some(path => !meta.supplemental[path])) {
     throw Error('지원하지 않는 네이티브 컴파일러 소스 명세');
   }
   py.FS.mkdirTree('/htmlk/compiler');
+  py.FS.mkdirTree('/htmlk/scripts');
   for (const name of FILES) {
     const info = meta.files[name];
-    if (!Number.isInteger(info.bytes) || info.bytes < 0 ||
-        info.bytes > MAX_COMPILER_FILE_BYTES ||
-        !/^[a-f0-9]{64}$/.test(info.sha256)) throw Error('부정확한 컴파일러 소스 명세: '+name);
-    const url = new URL('../compiler/' + name, import.meta.url);
-    const file = await fetch(url,{credentials:'omit',cache:'no-store'});
-    if (!file.ok) throw Error('컴파일러 소스 누락: '+name);
-    const bytes = await boundedResponseBytes(file, info.bytes);
-    if (bytes.byteLength !== info.bytes || await digest(bytes) !== info.sha256)
-      throw Error('컴파일러 소스 해시/길이가 일치하지 않음: '+name);
+    const bytes = await fetchVerified(new URL('../compiler/' + name, import.meta.url), info, name);
     py.FS.writeFile('/htmlk/compiler/' + name, bytes);
+  }
+  for (const [path, relative] of Object.entries(SUPPLEMENTAL)) {
+    const info = meta.supplemental[path];
+    const url = new URL('../compiler/' + relative, import.meta.url);
+    const bytes = await fetchVerified(url, info, path);
+    py.FS.writeFile('/htmlk/' + path, bytes);
   }
   // This is fixed Python glue code; user-provided input is passed via globals
   // as a DATA STRING. Never interpolate visitor HTML into executed Python.
-  py.runPython("import sys; sys.path.insert(0, '/htmlk')\n"
-      + 'from compiler.diagnostics import check_with_c\n'
-      + 'import json\n');
+  py.runPython("import sys; sys.path.insert(0, '/htmlk')\\n"
+      + "sys.path.insert(0, '/htmlk/scripts')\\n"
+      + 'from compiler.diagnostics import check_with_c\\n'
+      + 'import json\\n');
   report(requestId,'authoritative-compiler-loaded');
 }
 
@@ -87,6 +110,13 @@ result = {'schema_version': 1, 'target':'user', 'source_sha256': checked['source
           'generated_c_sha256': checked['generated_c_sha256'],
           'ok': checked['ok'], 'diagnostics': checked['diagnostics'], 'c': generated_c}
 json.dumps(result, ensure_ascii=False, separators=(',', ':'))
+`;
+
+/* Canonical typed IR from the same Python front end that produced the C. */
+const PYTHON_IR = `
+from ir_export import export_source, to_json
+_browser_ir_json = to_json(export_source(_htmlk_source))
+_browser_ir_json
 `;
 
 self.onmessage = async event => {
@@ -105,14 +135,40 @@ self.onmessage = async event => {
     await actualCompiler(py,requestId);
     py.globals.set('_htmlk_source',source);
     let text;
-    try { text = py.runPython(PYTHON_COMPILE); }
-    finally { py.runPython('_htmlk_source = None'); }
+    let irText = null;
+    try {
+      text = py.runPython(PYTHON_COMPILE);
+      if (JSON.parse(text).ok) {
+        report(requestId,'native-image-building');
+        irText = py.runPython(PYTHON_IR);
+      }
+    } finally { py.runPython('_htmlk_source = None'); }
     const outcome = JSON.parse(text);
     if (outcome.ok) {
       if (typeof outcome.c !== 'string' ||
           new TextEncoder().encode(outcome.c).byteLength > MAX_OUTPUT_BYTES ||
           await digest(new TextEncoder().encode(outcome.c)) !== outcome.generated_c_sha256) {
         throw Error('컴파일러 결과 길이/해시 검증 실패');
+      }
+      try {
+        if (typeof irText !== 'string' || irText.length > MAX_IR_BYTES) {
+          throw Error('IR 크기 제한 초과');
+        }
+        const ir = JSON.parse(irText);
+        if (ir.source_sha256 !== outcome.source_sha256)
+          throw Error('IR 원본 해시 불일치');
+        const image = compileIrToHkex(ir);
+        if (image.image.length > MAX_CODE_BYTES + 32) throw Error('HKEX 이미지 크기 제한 초과');
+        const checked = validateHkex(image.image);
+        if (!checked.ok) throw Error('생성된 HKEX 자체 검증 실패: ' + checked.reason);
+        outcome.hkex = image.image;
+        outcome.hkex_sha256 = await digest(image.image);
+        outcome.hkex_image_bytes = image.image_bytes;
+        outcome.hkex_code_bytes = image.code_bytes;
+        outcome.hkex_code_fnv1a = image.code_fnv1a.toString(16).padStart(8, '0');
+      } catch (backend) {
+        outcome.hkex = null;
+        outcome.hkex_error = String(backend?.message || backend).slice(0, 300);
       }
     } else if (!Array.isArray(outcome.diagnostics)) {
       throw Error('컴파일러 진단 형식 오류');

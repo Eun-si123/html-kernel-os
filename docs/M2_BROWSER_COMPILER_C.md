@@ -106,3 +106,11 @@ This is a meaningful initial browser compiler phase, **not completion of M2-UX7 
 **Follow-on:** The [M2-UX7-B1 native TinyCC proof](M2_TCC_NATIVE_PROOF.md) builds canonical HTMLK user C to actual x86-64 HKEX *on Linux* and proves binary/source identity before native QEMU execution. It does **not** provide a browser-native TinyCC, ELF/HKEX maker or ISO packer. See [Issue #112](https://github.com/Eun-si123/html-kernel-os/issues/112).
 
 **M2-UX7-B2 experimental follow-on:** a separate local [browser LLVM/HKEX probe](../experiments/browser-llvm/README.md) now generates real x86-64 HKEX bytes in Chromium with a bounded portable linker. This is not wired into the Pages UI or kernel HTML proof; browser ISO/guest execution, resource measurements and broader negative gates remain open.
+
+## Follow-on: browser x86-64 HKEX generation (M2-UX7-C1)
+
+The same Worker now also exports the canonical typed IR and lowers it to real
+x86-64 machine code in `site/live/x86.mjs`, packaged in the existing HKEX
+container next to the unchanged C output. That stage is still **not** an ISO
+builder and cannot load the image into the guest; its exact evidence, ABI and
+limits are recorded in [M2_BROWSER_HKEX.md](M2_BROWSER_HKEX.md).

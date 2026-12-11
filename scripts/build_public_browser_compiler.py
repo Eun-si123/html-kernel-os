@@ -14,6 +14,12 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER_FILES = ('__init__.py', 'numeric_types.py', 'language.py',
                   'function_codegen.py', 'htmlk.py', 'diagnostics.py')
+# M2-UX7-C1: the canonical typed IR plus its serialiser are published unchanged
+# so the browser lowers the SAME checked program the offline proof compiles.
+SUPPLEMENTAL_FILES = {
+    'compiler/ir.py': ('ir.py', 'compiler/ir.py'),
+    'scripts/ir_export.py': ('ir_export.py', 'scripts/ir_export.py'),
+}
 MAX_COMPILER_FILE = 100_000
 
 
@@ -21,9 +27,9 @@ def build(directory: Path) -> dict:
     if directory.is_symlink():
         raise ValueError('refusing browser compiler symlink output directory')
     directory.mkdir(parents=True, exist_ok=True)
-    manifest = {'schema_version': 1, 'runtime': 'Pyodide', 'pyodide_version': '0.29.5',
+    manifest = {'schema_version': 2, 'runtime': 'Pyodide', 'pyodide_version': '0.29.5',
                 'compiler': 'HTML Kernel Language canonical Python compiler',
-                'target': 'user', 'files': {}}
+                'target': 'user', 'files': {}, 'supplemental': {}}
     for name in COMPILER_FILES:
         source = ROOT / 'compiler' / name
         if source.is_symlink() or not source.is_file():
@@ -36,6 +42,19 @@ def build(directory: Path) -> dict:
             raise ValueError('refusing symlink destination: ' + name)
         destination.write_bytes(raw)
         manifest['files'][name] = {'sha256': sha256(raw).hexdigest(), 'bytes': len(raw)}
+    for path, (destination_name, source_name) in SUPPLEMENTAL_FILES.items():
+        source = ROOT / source_name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError('missing or symlinked canonical IR source: ' + source_name)
+        raw = source.read_bytes()
+        if not raw or len(raw) > MAX_COMPILER_FILE:
+            raise ValueError('oversize canonical IR source: ' + source_name)
+        destination = directory / destination_name
+        if destination.is_symlink():
+            raise ValueError('refusing symlink destination: ' + destination_name)
+        destination.write_bytes(raw)
+        manifest['supplemental'][path] = {'sha256': sha256(raw).hexdigest(),
+                                          'bytes': len(raw)}
     output = directory / 'manifest.json'
     if output.is_symlink():
         raise ValueError('refusing manifest symlink destination')

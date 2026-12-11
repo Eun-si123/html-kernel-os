@@ -76,13 +76,14 @@
           <p><a href="../htmlk-language.json">에이전트용 원본 JSON 열기</a> · <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_LANGUAGE_CONTRACT.md">완전한 언어 규칙 및 제약</a></p></div>
       </details>
       <details id="browser-compiler" class="fold-panel">
-        <summary>실제 Python 컴파일러로 브라우저에서 C 생성 (실험) <span>WebAssembly · ISO 생성 아님</span></summary>
+        <summary>실제 Python 컴파일러로 브라우저에서 C와 x86-64 기계어 생성 (실험) <span>WebAssembly · ISO 생성 아님</span></summary>
         <div class="fold-body">
           <p>버튼을 누르면 고정 버전 외부 Pyodide 실행 파일을 받아 Web Worker 안에서 저장소의 <strong>동일한 Python 컴파일러</strong>를 실행해. 소스는 컴파일러에 데이터로만 전달하며 서버로 직접 업로드하지 않아. 하지만 외부 CDN 코드 의존성이 있으므로 민감한 원본에는 사용하지 않는 편이 안전해.</p>
-          <div class="browser-compiler-actions"><button id="browser-compile" type="button">실제 HTMLK → C 컴파일</button><button id="browser-save-c" type="button" disabled>생성된 C 저장</button></div>
+          <div class="browser-compiler-actions"><button id="browser-compile" type="button">실제 HTMLK → C 컴파일</button><button id="browser-save-c" type="button" disabled>생성된 C 저장</button><button id="browser-save-hkex" type="button" disabled>생성된 x86-64 HKEX 저장</button></div>
           <p id="browser-compile-status" role="status" aria-live="polite">컴파일러 준비 전</p>
           <pre id="browser-compiler-output" role="region" aria-label="실제 컴파일러 진단 또는 생성된 C 코드" tabindex="0"></pre>
-          <p>이 단계는 실제 생성 C 코드와 해시·오류 진단만 제공해. <strong>GCC/x86-64 링커와 HKEX/ISO 생성은 아직 브라우저에서 지원하지 않아.</strong> 실제 CPU 부팅에는 위의 검증된 로컬 빌드 절차를 사용해.</p>
+          <p id="browser-hkex-status" class="browser-hkex-status" role="status" aria-live="polite">기계어 생성도 버튼을 누른 뒤에만 실행돼.</p>
+          <p>이 단계는 실제 생성 C 코드, 실제 x86-64 HKEX 바이트와 해시·오류 진단을 제공해. <strong>이미지에는 위치 독립 코드만 들어가고 커널의 레지스터 전용 int 0x80 ABI만 사용해.</strong> 다만 ISO 생성과, 만든 이미지를 브라우저 게스트에 넣어 실행하는 경로는 아직 없어. 실제 CPU 부팅에는 위의 검증된 로컬 빌드 절차를 사용해.</p>
         </div></details>
     </section>
 

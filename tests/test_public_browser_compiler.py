@@ -15,7 +15,9 @@ from unittest.mock import patch
 
 from compiler.diagnostics import check, check_with_c
 from compiler.htmlk import compile_html
-from scripts.build_public_browser_compiler import COMPILER_FILES, ROOT, build
+from scripts.build_public_browser_compiler import (
+    COMPILER_FILES, ROOT, SUPPLEMENTAL_FILES, build,
+)
 
 
 class BrowserCompilerTests(unittest.TestCase):
@@ -26,10 +28,19 @@ class BrowserCompilerTests(unittest.TestCase):
             before = (directory/'manifest.json').read_bytes()
             self.assertEqual(old, build(directory))
             self.assertEqual(before, (directory/'manifest.json').read_bytes())
+            self.assertEqual(old['schema_version'],2)
             self.assertEqual(old['pyodide_version'],'0.29.5')
             self.assertEqual(old['target'],'user')
             self.assertEqual(len(old['files']),6)
             self.assertEqual(set(old['files']),set(COMPILER_FILES))
+            self.assertEqual(set(old['supplemental']),
+                             {'compiler/ir.py','scripts/ir_export.py'})
+            for path,(destination_name,source_name) in SUPPLEMENTAL_FILES.items():
+                expected=(ROOT/source_name).read_bytes()
+                self.assertEqual((directory/destination_name).read_bytes(),expected)
+                self.assertEqual(old['supplemental'][path]['sha256'],
+                                 hashlib.sha256(expected).hexdigest())
+                self.assertEqual(old['supplemental'][path]['bytes'],len(expected))
             for name in COMPILER_FILES:
                 expected=(ROOT/'compiler'/name).read_bytes()
                 actual=(directory/name).read_bytes()

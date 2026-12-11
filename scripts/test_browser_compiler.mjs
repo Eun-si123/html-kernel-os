@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {C_FILENAME,COMPILER_TIMEOUT_MS,WORKER_URL,formatDiagnostics} from '../site/live/compile.mjs';
 import {sourceState,TEMPLATE} from '../site/live/editor.mjs';
+/* M2-UX7-C1 real x86-64 generator suite (same runner, same CI step). */
+import './test_browser_hkex.mjs';
 
 test('HTMLK worker CLI is opt-in real Python WebAssembly compiler with clear limits',()=>{
   const worker=fs.readFileSync('site/live/compiler-worker.mjs','utf8');
@@ -22,6 +24,11 @@ test('HTMLK worker CLI is opt-in real Python WebAssembly compiler with clear lim
   assert.ok(!worker.includes('M5_C_USER_VALUE='),'never invent native UART output');
   assert.ok(!worker.includes('eval(source)'),'do not evaluate user HTML as JS');
   assert.ok(!controller.includes('innerHTML'));
+  assert.ok(worker.includes("import { compileIrToHkex, validateHkex, MAX_CODE_BYTES }"),
+            'the worker must run the real x86-64 generator');
+  assert.ok(controller.includes('validateHkex(image)'),
+            'the page must re-validate the produced container before offering it');
+  assert.ok(!worker.includes('M5_C_USER_VALUE='),'never invent native UART output');
 });
 
 test('proper UTF-8 source bounds, no fake output and correct human diagnostics',()=>{
