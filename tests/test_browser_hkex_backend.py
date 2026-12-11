@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -166,6 +167,30 @@ class BrowserX86BackendTests(unittest.TestCase):
         self.assertIn("'scripts/ir_export.py': ('ir_export.py', 'scripts/ir_export.py')",
                       build_script)
         self.assertNotIn('M5_C_USER_VALUE=', worker)
+
+    def test_embedded_python_glue_compiles(self):
+        """The Worker's fixed Python glue must be real, valid Python.
+
+        A JS string escape bug turned the bootstrap into a SyntaxError inside
+        Pyodide, which no syntax check or string assertion caught. Compile every
+        embedded script here instead.
+        """
+        source = (ROOT / 'site/live/compiler-worker.mjs').read_text()
+        scripts = {}
+        for name in ('PYTHON_BOOTSTRAP', 'PYTHON_COMPILE', 'PYTHON_IR'):
+            match = re.search(r'const ' + name + r' = `([\s\S]*?)`;', source)
+            self.assertIsNotNone(match, 'missing embedded script ' + name)
+            scripts[name] = match.group(1)
+        self.assertIn("sys.path.insert(0, '/htmlk/scripts')", scripts['PYTHON_BOOTSTRAP'])
+        self.assertIn('check_with_c(_htmlk_source', scripts['PYTHON_COMPILE'])
+        self.assertIn('from ir_export import export_source', scripts['PYTHON_IR'])
+        for name, text in scripts.items():
+            self.assertNotIn(chr(92) + 'n', text.replace('\\n', ''),
+                             name + ' contains a doubled escape, not a newline')
+            done = subprocess.run([sys.executable, '-c',
+                                   'import sys; compile(sys.stdin.read(), sys.argv[1], "exec")', name],
+                                  input=text, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, name + ': ' + done.stderr[-400:])
 
 
 if __name__ == '__main__':
