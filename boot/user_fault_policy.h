@@ -25,6 +25,13 @@ bool htmlk_m5_bad_noerr_stack_owned(const struct htmlk_m5_bad_noerr_owner *ctx);
  * 40-byte TSS.RSP0 frame; CPU-saved RIP may be ONE past code end. */
 bool htmlk_m5_bad_trap_stack_owned(unsigned vector,
                                    const struct htmlk_m5_bad_noerr_owner *ctx);
+/* A CPL3 #GP does not always carry error word 0. A user segment-register
+ * load against the kernel GDT raises #GP(selector) with a legacy 16-bit
+ * selector error word instead. Only that architectural form is admitted:
+ * bits 3..15 hold a non-zero selector index and EXT/IDT stay clear. Every
+ * other non-zero error word (external events, IDT-bit forms, non-16-bit
+ * values) remains fail-stop. */
+bool htmlk_m5_gp_selector_error(uint64_t error);
 /* x86 #GP pushes an error word at RSP0-48; the five-word IRET frame
  * starts at RSP0-40 (as given to GCC's interrupt function). Never use
  * this separate error-code proof for #PF/IST2 or other exception vectors. */
