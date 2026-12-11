@@ -1,0 +1,263 @@
+{
+  "schema": 1,
+  "scope": "same native driver, timed function calls only; no process startup or printing",
+  "base": "5f45d2107781ccdbd86fa1c8435f141641b10d32",
+  "host": {
+    "cpu": "AMD Ryzen 5 5625U with Radeon Graphics",
+    "microcode": "0xa500012",
+    "kernel": "7.0.0-48-generic",
+    "python": "3.14.4",
+    "affinity": [
+      2
+    ],
+    "governor": "powersave",
+    "min_khz": "1110828",
+    "max_khz": "4390414",
+    "load_before": [
+      6.07373046875,
+      7.34423828125,
+      6.734375
+    ],
+    "load_after": [
+      5.9873046875,
+      7.30517578125,
+      6.724609375
+    ]
+  },
+  "flags": {
+    "gcc": [
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto",
+      "-Dmain=htmlk_fixture_main"
+    ],
+    "driver": [
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto"
+    ],
+    "g++": [
+      "-std=c++20",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto"
+    ],
+    "rustc": [
+      "--edition=2021",
+      "--crate-type=lib",
+      "--emit=obj",
+      "-C",
+      "opt-level=2",
+      "-C",
+      "panic=abort",
+      "-D",
+      "warnings"
+    ]
+  },
+  "tools": {
+    "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "objcopy": "GNU objcopy (GNU Binutils for Ubuntu) 2.46",
+    "g++": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "rustc": "rustc 1.93.1 (01f6ddf75 2026-02-11) (built from a source tarball)"
+  },
+  "source_sha256": {
+    "scripts/benchmark_compute.py": "ecc2058a71fb01be55bcb722850399daba791b58f0f4a6ad55ab584e25ebee4d",
+    "benchmarks/compute/mix.cpp": "e107173f148bbdf40f620f250e94c28940b3c5836f1b6b60bae2fe846020c7f3",
+    "benchmarks/compute/mix.html": "921a1dec5e9213c6950409c3100da060b489eb8086ccab7d3b106ea51441c3b0",
+    "benchmarks/compute/mix.rs": "f8fb9872a317c5fd3351fa172b26f0761eb2860439d1f7f4bc6b3be4720bc53b",
+    "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+    "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "compiler/diagnostics.py": "9f4f87e2005b931d5d438e2e79a8c7929a6fe635c1d410bfd2eabc8f5b1ce033",
+    "compiler/function_codegen.py": "9d106ce5db329cf19480534b65db25f0e0d003b4571fc59d7e3b101f5dc18e5e",
+    "compiler/htmlk.py": "6107ba480f7908e8d87c5ce13f62a335ee8918f598a6efd99be4f839a9b879a3",
+    "compiler/ir.py": "9af588a30a564a9125bc2fc6d308c26ad64795c4b8b243085a143e0a076ebc35",
+    "compiler/language.py": "f5de987abc03b3f2da330d0db78014a67e1f19351db420efbdd7e532330f558b",
+    "compiler/native_x86.py": "1fd783bf641f22807fd41a77c7f63ecd1dadbd07729fd50b5e60924281b82926",
+    "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+  },
+  "native_function_bytes": 349,
+  "native_function_sha256": "4c1ac8a3e01e9194b7180c81f3a919ecdbacf4540d18e39ebeeb72a1a11d4c5b",
+  "seed": 20261212,
+  "calls": 50000,
+  "rounds_per_call": 64,
+  "trials": 9,
+  "checksum": 14014068777135859040,
+  "backends": {
+    "direct": {
+      "samples": [
+        {
+          "wall_ns": 21727012,
+          "cpu_ns": 21724808
+        },
+        {
+          "wall_ns": 22035470,
+          "cpu_ns": 22019440
+        },
+        {
+          "wall_ns": 21963495,
+          "cpu_ns": 21960871
+        },
+        {
+          "wall_ns": 22049536,
+          "cpu_ns": 22046742
+        },
+        {
+          "wall_ns": 22247157,
+          "cpu_ns": 22234744
+        },
+        {
+          "wall_ns": 22180682,
+          "cpu_ns": 22178018
+        },
+        {
+          "wall_ns": 21414836,
+          "cpu_ns": 21412272
+        },
+        {
+          "wall_ns": 22392099,
+          "cpu_ns": 22389966
+        },
+        {
+          "wall_ns": 11989708,
+          "cpu_ns": 11988386
+        }
+      ],
+      "median_wall_ns": 22035470,
+      "median_cpu_ns": 22019440
+    },
+    "gcc": {
+      "samples": [
+        {
+          "wall_ns": 11698683,
+          "cpu_ns": 11695767
+        },
+        {
+          "wall_ns": 11746381,
+          "cpu_ns": 11743096
+        },
+        {
+          "wall_ns": 11761380,
+          "cpu_ns": 11758575
+        },
+        {
+          "wall_ns": 11744629,
+          "cpu_ns": 11742054
+        },
+        {
+          "wall_ns": 11747945,
+          "cpu_ns": 11745270
+        },
+        {
+          "wall_ns": 11875714,
+          "cpu_ns": 11872929
+        },
+        {
+          "wall_ns": 11783872,
+          "cpu_ns": 11781748
+        },
+        {
+          "wall_ns": 11709703,
+          "cpu_ns": 11707479
+        },
+        {
+          "wall_ns": 10758249,
+          "cpu_ns": 10756867
+        }
+      ],
+      "median_wall_ns": 11746381,
+      "median_cpu_ns": 11743096
+    },
+    "g++": {
+      "samples": [
+        {
+          "wall_ns": 11810882,
+          "cpu_ns": 11783371
+        },
+        {
+          "wall_ns": 11751621,
+          "cpu_ns": 11749268
+        },
+        {
+          "wall_ns": 11733468,
+          "cpu_ns": 11730662
+        },
+        {
+          "wall_ns": 11734650,
+          "cpu_ns": 11731535
+        },
+        {
+          "wall_ns": 11745130,
+          "cpu_ns": 11742264
+        },
+        {
+          "wall_ns": 11745590,
+          "cpu_ns": 11742876
+        },
+        {
+          "wall_ns": 11812175,
+          "cpu_ns": 11809881
+        },
+        {
+          "wall_ns": 11672904,
+          "cpu_ns": 11670920
+        },
+        {
+          "wall_ns": 10233504,
+          "cpu_ns": 10232292
+        }
+      ],
+      "median_wall_ns": 11745130,
+      "median_cpu_ns": 11742264
+    },
+    "rustc": {
+      "samples": [
+        {
+          "wall_ns": 11652796,
+          "cpu_ns": 11649731
+        },
+        {
+          "wall_ns": 11747003,
+          "cpu_ns": 11744118
+        },
+        {
+          "wall_ns": 11748466,
+          "cpu_ns": 11745861
+        },
+        {
+          "wall_ns": 11746893,
+          "cpu_ns": 11744228
+        },
+        {
+          "wall_ns": 11815381,
+          "cpu_ns": 11812276
+        },
+        {
+          "wall_ns": 11802807,
+          "cpu_ns": 11800153
+        },
+        {
+          "wall_ns": 11885492,
+          "cpu_ns": 11882929
+        },
+        {
+          "wall_ns": 11622480,
+          "cpu_ns": 11620235
+        },
+        {
+          "wall_ns": 11509828,
+          "cpu_ns": 11507303
+        }
+      ],
+      "median_wall_ns": 11747003,
+      "median_cpu_ns": 11744228
+    }
+  }
+}

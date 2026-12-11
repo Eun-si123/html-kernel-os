@@ -1,0 +1,15 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <let name="v" type="u64" value="x"/>
+    <repeat times="64">
+      <set name="v" value="(v ^ (v &gt;&gt; 30)) * 13787848793156543929"/>
+      <set name="v" value="(v ^ (v &gt;&gt; 27)) * 10723151780598845931"/>
+      <set name="v" value="(v ^ (v &gt;&gt; 31)) + 11400714819323198485"/>
+    </repeat>
+    <return value="v"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>
