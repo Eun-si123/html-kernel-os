@@ -89,7 +89,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     )
     from language import CompileError
 
-BACKEND_ID = "htmlk-native-x86-64-n2.0"
+BACKEND_ID = "htmlk-native-x86-64-n2.1"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
 KERNEL_BACKEND_ID = "htmlk-native-x86-64-n4.0"
 
@@ -355,6 +355,13 @@ class _Assembler:
         """SHL(4)/SHR(5) r/m64, CL."""
         self.code += (self._rex(1, 0, 0, reg) + b"\xD3"
                       + self._modrm(3, 4 if left else 5, reg))
+
+    def shift_imm(self, reg: int, left: bool, count: int) -> None:
+        """SHL/SHR r/m64, imm8; callers handle zero and overshifts."""
+        if not 1 <= count < 64:
+            raise NativeBackendError("native backend: invalid immediate shift count")
+        self.code += (self._rex(1, 0, 0, reg) + b"\xC1"
+                      + self._modrm(3, 4 if left else 5, reg) + bytes([count]))
 
     def cmp_ri32(self, reg: int, value: int) -> None:
         """CMP r/m64, imm32."""
@@ -646,6 +653,8 @@ class _CodeGen:
         self.ring3 = ring3
         self.kernel = kernel
         self.test_exit = test_exit
+        # First optimize Linux only; retain byte-exact Ring3/kernel provenance.
+        self._optimize_operands = program.target is Target.LINUX and not (ring3 or kernel)
         self.asm = _Assembler()
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
@@ -1063,13 +1072,41 @@ class _CodeGen:
             raise NativeBackendError(
                 f"native backend does not implement expression {type(expr).__name__}")
 
+    def _emit_right_operand(self, expr: ExprIR, frame: _Frame) -> None:
+        """Keep the left in RAX for a non-faulting scalar RHS.
+
+        Only a literal or resolved scalar local can be loaded directly into
+        RCX. All nested expressions retain the original left-to-right spill
+        path, including calls, checked array loads and faulting arithmetic.
+        """
+        asm = self.asm
+        if self._optimize_operands:
+            if isinstance(expr, LiteralIR):
+                asm.mov_ri(RCX, expr.value)
+                return
+            if isinstance(expr, VarIR):
+                asm.mov_load(RCX, frame.slot(expr.binding.id))
+                return
+        asm.push(RAX)
+        self._emit_expr(expr, frame)
+        asm.mov_rr(RCX, RAX)
+        asm.pop(RAX)
+
     def _emit_binary(self, expr: BinaryIR, frame: _Frame) -> None:
         asm = self.asm
         self._emit_expr(expr.left, frame)
-        asm.push(RAX)
-        self._emit_expr(expr.right, frame)
-        asm.mov_rr(RCX, RAX)
-        asm.pop(RAX)                     # RAX = left, RCX = right
+        # A literal cannot fault. Evaluate the left even for zero/overshift,
+        # because it can fault (array access, division, function call).
+        if (self._optimize_operands and expr.op in (BinaryOp.SHL, BinaryOp.SHR)
+                and isinstance(expr.right, LiteralIR)):
+            count = expr.right.value
+            if count >= expr.type.width:
+                asm.mov_ri(RAX, 0, bits=32)
+            elif count:
+                asm.shift_imm(RAX, left=expr.op is BinaryOp.SHL, count=count)
+            self._normalize(expr.type)
+            return
+        self._emit_right_operand(expr.right, frame)
         if expr.op in _BINARY_ALU:
             asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, RCX)
         elif expr.op is BinaryOp.MUL:
@@ -1134,10 +1171,7 @@ class _CodeGen:
     def _emit_compare(self, expr: CompareIR, frame: _Frame) -> None:
         asm = self.asm
         self._emit_expr(expr.left, frame)
-        asm.push(RAX)
-        self._emit_expr(expr.right, frame)
-        asm.mov_rr(RCX, RAX)
-        asm.pop(RAX)
+        self._emit_right_operand(expr.right, frame)
         asm.alu_rr(_ALU["cmp"], RAX, RCX)
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
         asm.setcc(SETCC[table[expr.op]])
