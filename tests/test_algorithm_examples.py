@@ -15,6 +15,7 @@ import unittest
 from compiler.htmlk import compile_html
 from compiler.language import CompileError
 from compiler.native_x86 import compile_source
+from scripts.htmlk_fmt import format_source
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / 'examples' / 'algorithms'
@@ -130,9 +131,13 @@ class AlgorithmSourceTests(unittest.TestCase):
         for compile_fn in (lambda s: compile_html(s, target='linux'), compile_source):
             with self.assertRaisesRegex(CompileError, 'cannot mix u64 and u32'):
                 compile_fn(low)
-        self.assertEqual(source('rule30.html'), low.replace('(val << s) | (val >> inv)', '(val << u64(s)) | (val >> u64(inv))'))
+        repaired_low = low.replace('(val << s) | (val >> inv)', '(val << u64(s)) | (val >> u64(inv))')
+        self.assertEqual(source('rule30.html'), format_source(repaired_low).text)
+        self.assertEqual(compile_html(source('rule30.html'), target='linux'), compile_html(repaired_low, target='linux'))
         high = (ORIGINALS / 'xoshiro-original.html').read_text(encoding='utf-8')
-        self.assertEqual(source('xoshiro256.html'), high.replace('13787849277434843929', str(MIX1)).replace('10723152102259818931', str(MIX2)))
+        repaired_high = high.replace('13787849277434843929', str(MIX1)).replace('10723152102259818931', str(MIX2))
+        self.assertEqual(source('xoshiro256.html'), format_source(repaired_high).text)
+        self.assertEqual(compile_html(source('xoshiro256.html'), target='linux'), compile_html(repaired_high, target='linux'))
 
     def test_reference_known_values(self):
         self.assertEqual(draws(SEED)[:3], [17009303424486023864, 6341540488162122164, 9500023812584998991])
