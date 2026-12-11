@@ -19,6 +19,7 @@ Start with [AGENTS.md](../AGENTS.md) for AI collaborators and [README.md](../REA
 | Which source forms compile, and which inputs are rejected with what diagnostic? | [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md) |
 | How can we reach C++/Rust-class native speed? | [PERFORMANCE.md](PERFORMANCE.md) |
 | Can HTMLK compile directly to native code without C, and which backend? | [NATIVE_BACKEND.md](NATIVE_BACKEND.md) |
+| Does the direct x86-64 backend actually emit and execute real machine code, and what is still missing? | [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) |
 | Which assumptions, hazards and unknowns matter? | [PROJECT_RISKS.md](PROJECT_RISKS.md) |
 | Which test/evidence class is required? | [VALIDATION.md](VALIDATION.md) |
 | How do two distinct Ring3 CR3s survive a task CPU fault? | [M4_FAULT_ISOLATION.md](M4_FAULT_ISOLATION.md) |
