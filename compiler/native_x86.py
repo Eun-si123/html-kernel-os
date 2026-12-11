@@ -89,7 +89,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     )
     from language import CompileError
 
-BACKEND_ID = "htmlk-native-x86-64-n2.1"
+BACKEND_ID = "htmlk-native-x86-64-n2.2"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
 KERNEL_BACKEND_ID = "htmlk-native-x86-64-n4.0"
 
@@ -215,7 +215,8 @@ class _Assembler:
     local, reviewable mistake rather than a property of a third-party library.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, compact_frame: bool = False) -> None:
+        self._compact_frame = compact_frame
         self.code = bytearray()
         self._labels: dict[int, int] = {}
         self._fixups: list[_Fixup] = []
@@ -256,6 +257,20 @@ class _Assembler:
             raise NativeBackendError(f"native backend: displacement {value} out of 32-bit range")
         return struct.pack("<i", value)
 
+    def _frame_operand(self, reg: int, disp: int, *, index: int | None = None) -> bytes:
+        """Encode [rbp + disp] or [rbp + index*8 + disp].
+
+        RBP always needs an explicit displacement (even zero); mod=00
+        would mean RIP-relative or no base. Select signed disp8 only when
+        it represents exactly the original address.
+        """
+        short = self._compact_frame and -128 <= disp <= 127
+        mod = 1 if short else 2
+        result = self._modrm(mod, reg, RBP if index is None else 4)
+        if index is not None:
+            result += self._sib(3, index, RBP)
+        return result + (struct.pack("<b", disp) if short else self._i32(disp))
+
     # -- data movement ---------------------------------------------------
     def mov_rr(self, dst: int, src: int, bits: int = 64) -> None:
         """MOV r/m64, r64 (or the 32-bit form, which zero-extends dst)."""
@@ -282,36 +297,36 @@ class _Assembler:
     def mov_load(self, dst: int, disp: int) -> None:
         """MOV r64, [rbp + disp32]."""
         self.code += (self._rex(1, dst, 0, RBP) + b"\x8B"
-                      + self._modrm(2, dst, RBP) + self._i32(disp))
+                      + self._frame_operand(dst, disp))
 
     def mov_store(self, disp: int, src: int) -> None:
         """MOV [rbp + disp32], r64."""
         self.code += (self._rex(1, src, 0, RBP) + b"\x89"
-                      + self._modrm(2, src, RBP) + self._i32(disp))
+                      + self._frame_operand(src, disp))
 
     def mov_store_imm32(self, disp: int, value: int) -> None:
         """MOV qword [rbp + disp32], sign-extended imm32."""
         self.code += (self._rex(1, 0, 0, RBP) + b"\xC7"
-                      + self._modrm(2, 0, RBP) + self._i32(disp) + self._i32(value))
+                      + self._frame_operand(0, disp) + self._i32(value))
 
     def mov_load_indexed(self, dst: int, index: int, disp: int) -> None:
         """MOV dst, [rbp + index*8 + disp32] (array element load)."""
         self.code += (self._rex(1, dst, index, RBP) + b"\x8B"
-                      + self._modrm(2, dst, 4) + self._sib(3, index, RBP) + self._i32(disp))
+                      + self._frame_operand(dst, disp, index=index))
 
     def mov_store_indexed(self, index: int, disp: int, src: int) -> None:
         """MOV [rbp + index*8 + disp32], src (array element store)."""
         self.code += (self._rex(1, src, index, RBP) + b"\x89"
-                      + self._modrm(2, src, 4) + self._sib(3, index, RBP) + self._i32(disp))
+                      + self._frame_operand(src, disp, index=index))
 
     def lea(self, dst: int, disp: int) -> None:
         """LEA r64, [rbp + disp32]."""
         self.code += (self._rex(1, dst, 0, RBP) + b"\x8D"
-                      + self._modrm(2, dst, RBP) + self._i32(disp))
+                      + self._frame_operand(dst, disp))
 
     def mov_byte_imm(self, disp: int, value: int) -> None:
         """MOV byte [rbp + disp32], imm8."""
-        self.code += b"\xC6" + self._modrm(2, 0, RBP) + self._i32(disp) + bytes([value & 0xFF])
+        self.code += b"\xC6" + self._frame_operand(0, disp) + bytes([value & 0xFF])
 
     def mov_byte_reg(self, base: int, src: int) -> None:
         """MOV byte [base], src8 (ModRM mod=00)."""
@@ -339,10 +354,26 @@ class _Assembler:
         self.code += (self._rex(1, src, 0, dst) + bytes([opcode])
                       + self._modrm(3, src, dst))
 
+    def alu_imm(self, digit: int, dst: int, value: int) -> None:
+        """Group-1 64-bit ALU with a sign-extended imm8 or imm32."""
+        if digit not in (0, 1, 4, 5, 6, 7):
+            raise NativeBackendError("native backend: unsupported immediate ALU operation")
+        short = -128 <= value <= 127
+        self.code += (self._rex(1, 0, 0, dst) + (b"\x83" if short else b"\x81")
+                      + self._modrm(3, digit, dst)
+                      + (struct.pack("<b", value) if short else self._i32(value)))
+
     def imul_rr(self, dst: int, src: int) -> None:
         """IMUL r64, r/m64 (two-operand form; low 64 bits are identical signed/unsigned)."""
         self.code += (self._rex(1, dst, 0, src) + b"\x0F\xAF"
                       + self._modrm(3, dst, src))
+
+    def imul_imm(self, dst: int, src: int, value: int) -> None:
+        """IMUL r64, r/m64, sign-extended immediate; low 64 bits only."""
+        short = -128 <= value <= 127
+        self.code += (self._rex(1, dst, 0, src) + (b"\x6B" if short else b"\x69")
+                      + self._modrm(3, dst, src)
+                      + (struct.pack("<b", value) if short else self._i32(value)))
 
     def unary_group3(self, digit: int, reg: int) -> None:
         """Group-3 F7 /digit r64: NOT(2), NEG(3), DIV(6), IDIV(7)."""
@@ -386,12 +417,12 @@ class _Assembler:
     def mem_cmp_imm(self, disp: int, value: int) -> None:
         """CMP qword [rbp + disp32], imm32."""
         self.code += (self._rex(1, 0, 0, RBP) + b"\x81"
-                      + self._modrm(2, 7, RBP) + self._i32(disp) + self._i32(value))
+                      + self._frame_operand(7, disp) + self._i32(value))
 
     def mem_add_imm8(self, disp: int, value: int) -> None:
         """ADD qword [rbp + disp32], imm8."""
         self.code += (self._rex(1, 0, 0, RBP) + b"\x83"
-                      + self._modrm(2, 0, RBP) + self._i32(disp) + bytes([value]))
+                      + self._frame_operand(0, disp) + bytes([value]))
 
     def setcc(self, condition: int) -> None:
         """SETcc AL (condition is the low nibble of the opcode)."""
@@ -655,7 +686,7 @@ class _CodeGen:
         self.test_exit = test_exit
         # First optimize Linux only; retain byte-exact Ring3/kernel provenance.
         self._optimize_operands = program.target is Target.LINUX and not (ring3 or kernel)
-        self.asm = _Assembler()
+        self.asm = _Assembler(compact_frame=self._optimize_operands)
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
         self._exit_label = self.asm.label()
@@ -1092,6 +1123,17 @@ class _CodeGen:
         asm.mov_rr(RCX, RAX)
         asm.pop(RAX)
 
+    @staticmethod
+    def _signed_imm32(expr: ExprIR) -> int | None:
+        # x86-64 sign-extends these immediates. A literal is eligible only
+        # if sign extension reproduces the exact original 64-bit pattern.
+        if not isinstance(expr, LiteralIR):
+            return None
+        value = expr.value
+        if value >= 2 ** 63:
+            value -= 2 ** 64
+        return value if -2 ** 31 <= value < 2 ** 31 else None
+
     def _emit_binary(self, expr: BinaryIR, frame: _Frame) -> None:
         asm = self.asm
         self._emit_expr(expr.left, frame)
@@ -1104,6 +1146,17 @@ class _CodeGen:
                 asm.mov_ri(RAX, 0, bits=32)
             elif count:
                 asm.shift_imm(RAX, left=expr.op is BinaryOp.SHL, count=count)
+            self._normalize(expr.type)
+            return
+        immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
+        if immediate is not None and expr.op in _BINARY_ALU:
+            digit = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
+                     BinaryOp.SUB: 5, BinaryOp.XOR: 6}[expr.op]
+            asm.alu_imm(digit, RAX, immediate)
+            self._normalize(expr.type)
+            return
+        if immediate is not None and expr.op is BinaryOp.MUL:
+            asm.imul_imm(RAX, RAX, immediate)
             self._normalize(expr.type)
             return
         self._emit_right_operand(expr.right, frame)
@@ -1171,8 +1224,12 @@ class _CodeGen:
     def _emit_compare(self, expr: CompareIR, frame: _Frame) -> None:
         asm = self.asm
         self._emit_expr(expr.left, frame)
-        self._emit_right_operand(expr.right, frame)
-        asm.alu_rr(_ALU["cmp"], RAX, RCX)
+        immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
+        if immediate is not None:
+            asm.alu_imm(7, RAX, immediate)
+        else:
+            self._emit_right_operand(expr.right, frame)
+            asm.alu_rr(_ALU["cmp"], RAX, RCX)
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
         asm.setcc(SETCC[table[expr.op]])
         asm.movzx_eax_al()
