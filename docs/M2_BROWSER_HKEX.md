@@ -92,6 +92,32 @@ python3 scripts/build_boot.py --source examples/kernel.html --out build/browser.
 python3 scripts/test_browser_hkex_qemu.py
 ```
 
+## Public Pages verification (2026-12-12)
+
+The merged build was exercised on the real public page, not only in CI, in
+Chromium at `https://eun-si123.github.io/html-kernel-os/live/` after the Pages
+deployment of `a90f224`:
+
+1. `/live/x86.mjs` served HTTP 200 and `/compiler/manifest.json` was schema 2
+   with the `compiler/ir.py` and `scripts/ir_export.py` supplemental entries.
+2. Clicking the opt-in compile button with the default editor template produced
+   real C with SHA-256 `c776330a638300731a1a23eeef9a1b68b6b511915d0db5e28e22ff8534c23bfc`
+   and the status line `실제 x86-64 HKEX · 이미지 156바이트 · 코드 124바이트 ·
+   FNV-1a 58271f4d · SHA-256 7089af04…`.
+3. The HKEX download from that page was a genuine 156-byte container: magic
+   `HKEX`, version 1, header 32, code offset 0, code length 124, FNV-1a
+   `58271f4d` matching its code, SHA-256
+   `7089af047c2f6a17e70b53e8762ad8ae27422bafc15f956251c4342469c7adbf` — identical to
+   the offline Node/Python build of the same source.
+
+Two defects were found only by this public check, because CI cannot execute
+Pyodide or Worker network verification, and both are fixed with regression
+tests: the Worker rejected the legitimately empty `compiler/__init__.py` (#169),
+and its bootstrap Python glue contained a doubled `\n` escape that made every
+compile fail inside `eval_code` (#171). `tests/test_browser_hkex_backend.py` now
+compiles all embedded Python glue with CPython and `scripts/test_browser_compiler.mjs`
+covers the zero-byte module, so neither can regress silently.
+
 ## What is still missing
 
 * **Loading the new image into the guest.** The published guest has no upload
