@@ -338,7 +338,7 @@ again on newest `main`; actual QEMU boots and human/agent usability
 measurements remain separate gates.
 No new grammar, parser, interpreter or relaxed validation is added.
 
-### M2-UX17 — canonical `htmlk fmt` formatter (Issue #104, development branch)
+### M2-UX17 — canonical `htmlk fmt` formatter (merged PR #170; exact PR-head CI and merged main CI PASS)
 
 `python3 scripts/htmlk.py fmt` gives HTMLK source one deterministic layout
 without becoming a second parser: the canonical front-end validates the file
@@ -363,11 +363,15 @@ edited after being read fail closed through the shared diagnostic contract
 (`HK101_TAG`/`HK106_DOCUMENT`/`HK002_UTF8`/`HK003_FILE`, plus `HK007_FMT`,
 `HK008_FMT_EQUIV`, `HK009_FMT_WRITE`), and one broken file in a `--write` batch
 leaves every file unchanged. Local evidence: `tests/test_htmlk_fmt.py` (26
-tests) formats all 31 shipped `examples/**/*.html` files and the five starters,
-reports 29 of them as canonical and compiling, and confirms the two bundle
-fragments stay unformatted without `--fragment`; all pre-existing example
-target outputs are byte-identical. Exact-head PR CI, merge and any QEMU or
-human/agent usability evidence remain separate gates.
+tests) formats all 31 files under `examples/` (the five starters included), of
+which 29 are canonical programs whose target output is byte-identical before
+and after formatting; the two library fragments stay refused without
+`--fragment`, one because it is not a standalone document and one because it
+compiles only after `htmlk bundle`. `Validate prototype` (464 Python tests plus
+the native QEMU suite), `CodeQL`, `Gitleaks`, `Agent standards integrity` and
+dependency review passed on the exact PR head `7ecdbbf` and on merge commit
+`34ff150` in `main`; a QEMU boot of a formatted program and any measured
+human/agent usability study remain separate gates.
 
 ### M2-UX18 — error catalog `htmlk explain` (Issue #104, development branch)
 

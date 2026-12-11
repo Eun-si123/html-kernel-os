@@ -404,8 +404,11 @@ created app as a real Ring3 HKEX. A passing starter check is **not** a QEMU
 boot, and none of this is a measured human/agent usability result; the
 matched-task studies remain NOT RUN.
 
-## M2-UX17 canonical formatter: `htmlk fmt` (Issue #104, development branch)
+## M2-UX17 canonical formatter: `htmlk fmt` (merged PR #170)
 
+Merged in PR #170 with `Validate prototype` (the full native QEMU suite, 464
+Python tests), `CodeQL`, `Gitleaks`, `Agent standards integrity` and dependency
+review green on the exact PR head and again on the merge commit in `main`.
 `htmlk fmt` is one deterministic layout for HTMLK source that provably cannot
 change what a program does. It is a layout tool, not a second parser and not a
 repair tool: the canonical front-end still decides what is valid, and source
