@@ -1,8 +1,9 @@
 # N2 — direct x86-64 machine-code backend for the Linux target
 
 Status: **the Linux (`linux`) half of the direct backend, as delivered by N2**.
-The Ring3 `user`/HKEX half is [N3](N3_NATIVE_BACKEND.md), delivered later by the
-same emitter; `kernel` (N4) and N5 stay open. This page describes the Linux
+The Ring3 `user`/HKEX half is [N3](N3_NATIVE_BACKEND.md) and the ring-0
+`kernel` half is [N4](N4_NATIVE_BACKEND.md), both delivered later by the same
+emitter; N5 stays open. This page describes the Linux
 packager and its evidence, and its statements about Ring3 packaging are the N2
 snapshot, superseded by the N3 page where they differ. The generated-C path
 (GCC/TinyCC) is unchanged and remains the differential oracle.
@@ -76,8 +77,9 @@ carries rather than re-derived at emission time:
 
 Unsupported or unknown nodes raise `NativeBackendError`; they are never encoded
 by guess. On this Linux packager the `kernel` and `user` targets are refused
-before any byte is emitted, with a message naming N4 and `build_hkex` (the Ring3
-packager described in [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md)).
+before any byte is emitted, with a message naming `build_kernel_object` (the N4
+kernel packager, [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md)) and `build_hkex`
+(the Ring3 packager, [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md)).
 
 ### ABI and stack discipline
 
@@ -183,10 +185,12 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
   budgets, and real QEMU CPL3 evidence with the x2APIC user timeout and frame
   reclaim. The size gate N2 left open now has a measured answer: the largest
   user corpus program needs 483 of 4064 code bytes.
-* **N4 (kernel object + real boot).** ELF64 relocatable output with
-  `.text/.rodata/.data/.bss` and `R_X86_64_PLT32`-class relocations for helper
-  calls, the `kernel_main(void)` entry, COM1/debugcon output, then a Limine ISO
-  and actual BIOS QEMU boot with source mutation.
+* **N4 (kernel object + real boot) — delivered**, see
+  [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md): an ELF64 relocatable object with
+  `.text/.rodata` and `R_X86_64_PC32` relocations onto its own literal pool, the
+  global `kernel_main(void)` entry, the C kernel's COM1/debugcon port I/O and
+  fault markers, then a Limine ISO and actual BIOS QEMU boot that must match the
+  C kernel's trace and status, source mutation included.
 * **N5 (browser/pure-Python path).** The backend is already polynomial-time
   pure Python with no toolchain dependency, which is the property
   [NATIVE_BACKEND.md](NATIVE_BACKEND.md) §2.5 wanted for the Pyodide worker; the
@@ -201,7 +205,7 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
 ```sh
 python3 compiler/native_x86.py examples/kernel.html --out build/native-kernel
 python3 compiler/native_x86.py examples/user-programs/html-hello.html --target user --out x.hke   # N3 Ring3 HKEX
-python3 compiler/native_x86.py examples/kernel.html --out x --target kernel                        # refused: N4 open
+python3 compiler/native_x86.py examples/kernel.html --target kernel --out x.o                     # N4 relocatable kernel object
 python3 -m unittest tests.test_native_backend -v
 python3 scripts/test_native_linux.py                                        # needs gcc
 ```

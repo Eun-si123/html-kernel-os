@@ -4,9 +4,10 @@ Status: **implemented for the `user` (Ring 3 HKEX) target**. `compiler/native_x8
 now emits, from the N0 typed IR and with no C compiler, assembler or linker in
 the path, a complete one-page `HKEX` image that the existing kernel loader maps
 at `0x400000000000` and executes at CPL3, speaking the kernel's `int 0x80`
-register ABI. N4 (native kernel object + native BIOS boot) and N5 (browser
-backend) remain open. The generated-C path (GCC/TinyCC) is unchanged and remains
-the differential oracle for this target.
+register ABI. N4 (native kernel object + native BIOS boot) is delivered in
+[N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md); N5 (browser backend) remains open.
+The generated-C path (GCC/TinyCC) is unchanged and remains the differential
+oracle for this target.
 
 Tracking: [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118).
 Research and the decision record are in
@@ -74,9 +75,10 @@ syscall contract in `boot/user_probe.c` / `boot/user_text_policy.c`.
 | Budgets fail closed | >4064 code bytes, >4096 stack bytes, a ninth report, text >95 visible bytes or non-ASCII, `halt code` >255, and the kernel (N4) target are all refused with a diagnostic | host tests |
 
 **Not obtained, and not claimed:** a native kernel object or ISO, a *native*
-kernel boot (N4), UEFI, SMP, a calibrated runtime ratio against `gcc -O2`, an
-authenticity signature (FNV-1a detects corruption only), or untrusted-code
-sandboxing. The kernel's own CPL3 mechanics (paging, TSS/IST, x2APIC timeout,
+kernel boot (both delivered separately by N4 in
+[N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md)), UEFI, SMP, a calibrated runtime
+ratio against `gcc -O2`, an authenticity signature (FNV-1a detects corruption
+only), or untrusted-code sandboxing. The kernel's own CPL3 mechanics (paging, TSS/IST, x2APIC timeout,
 fault policy) are unchanged by this milestone and keep their own evidence.
 
 ## 4. Measured artifacts (local, x86-64 Linux)
@@ -107,7 +109,7 @@ backends and on the real CPU: `0`, `-2147483648`, `-2147483648`, `0`, `0`, `26`,
 python3 compiler/native_x86.py examples/user-programs/html-message.html --target user --out build/message.hke
 python3 -m unittest tests.test_native_ring3 -v          # host contracts (+ one CPL3 test if tools exist)
 python3 scripts/test_native_ring3.py                    # real QEMU differential (needs QEMU, gcc, xorriso)
-python3 compiler/native_x86.py examples/kernel.html --target kernel --out x   # refused: N4
+python3 compiler/native_x86.py examples/kernel.html --target kernel --out x.o   # N4 object instead
 ```
 
 Building an ISO that runs a native image with the checked HTML ABI:

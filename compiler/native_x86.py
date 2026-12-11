@@ -1,10 +1,10 @@
-"""Direct x86-64 machine-code backend over the N0 typed IR (Issue #118, N2/N3).
+"""Direct x86-64 machine-code backend over the N0 typed IR (Issue #118, N2/N3/N4).
 
 What this module does
 ---------------------
 It takes the *already checked* ``compiler.ir.ProgramIR`` (one canonical parser,
-no second front end) and emits real x86-64 machine code in one of two package
-formats, both encoded here byte by byte:
+no second front end) and emits real x86-64 machine code in one of three package
+formats, all encoded here byte by byte:
 
 * **Linux (N2)** — a static ELF64 executable: instruction encoding, stack-slot
   frames, the System V AMD64 integer argument registers for the language's ≤4
@@ -15,13 +15,19 @@ formats, both encoded here byte by byte:
   the kernel's ``int 0x80`` register ABI (probe 0, exit 1, unsigned report 2,
   printable text report 3, signed report 4, abort 99). ``build_hkex`` /
   ``compile_user_source`` produce this.
+* **Kernel object (N4)** — a relocatable ELF64 object (``ET_REL``) whose
+  ``kernel_main`` symbol the existing Limine kernel links against the unmoved
+  ``boot/`` runtime, speaking the same ring-0 I/O the C path uses (``out`` to
+  COM1 ``0x3f8`` and QEMU debugcon ``0xe9``, the same fault markers and the
+  same QEMU test-exit ports) with ``R_X86_64_PC32`` relocations onto its own
+  ``.rodata``. ``build_kernel_object`` / ``compile_kernel_source`` produce this
+  and ``scripts/build_boot.py --kernel-native`` links and boots it.
 
 No C source is produced anywhere on this path, and no C compiler, assembler or
-linker is invoked. Nothing here is an interpreter: the bytes returned are what
-the CPU executes.
-
-The ``kernel`` target (N4: Limine object/ISO and real BIOS boot) is **not**
-implemented and is rejected with a diagnostic instead of being approximated.
+linker is invoked on the HTMLK code itself: the object below is written byte by
+byte here, and only the unrelated ``boot/`` runtime is still compiled by GCC
+before the system linker joins the two. Nothing here is an interpreter: the
+bytes returned are what the CPU executes.
 
 What is lowered (both targets)
 ------------------------------
@@ -43,11 +49,13 @@ stack page is refused at build time with a diagnostic naming the limit.
 
 Evidence honesty
 ----------------
-The test suite executes the Linux ELF as a real process and executes the HKEX
+The test suite executes the Linux ELF as a real process, executes the HKEX
 image at CPL3 inside a real BIOS QEMU boot (x2APIC user timeout, guarded fault
-recovery). ``docs/N2_NATIVE_BACKEND.md`` and ``docs/N3_NATIVE_BACKEND.md``
-record which evidence class each claim rests on. This module itself does **not**
-boot a kernel and proves nothing about UEFI or physical hardware.
+recovery), and links the kernel object into a Limine ISO that a real BIOS QEMU
+boot runs at ring 0. ``docs/N2_NATIVE_BACKEND.md``, ``docs/N3_NATIVE_BACKEND.md``
+and ``docs/N4_NATIVE_BACKEND.md`` record which evidence class each claim rests
+on. This module itself does **not** link, boot or prove anything about UEFI or
+physical hardware.
 
 Determinism
 -----------
@@ -83,6 +91,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
 
 BACKEND_ID = "htmlk-native-x86-64-n2.0"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
+KERNEL_BACKEND_ID = "htmlk-native-x86-64-n4.0"
 
 # --- Ring3 HKEX contract (the kernel's M5-F1..F6 user program ABI) ---------
 # The loader copies the code into one private read-only 4 KiB page mapped at
@@ -111,6 +120,38 @@ SYS_REPORT_I64 = 4
 SYS_ABORT = 99
 SYS_PROBE_MAGIC = 0x1234
 
+# --- Kernel object contract (the ring-0 `kernel` target, N4) --------------
+# These are the exact channels the generated C kernel uses (compiler/htmlk.py),
+# so the native object and the C object are observationally interchangeable:
+# `<print>` bytes go to QEMU debugcon 0xe9 and COM1 0x3f8, serial_init() writes
+# the same seven UART registers, and a fault ends the boot through the test
+# exit port with the same status the C path emits.
+KERNEL_SYMBOL = "kernel_main"
+KERNEL_DEBUG_PORT = 0xE9
+KERNEL_COM1_PORT = 0x3F8
+KERNEL_QEMU_EXIT_PORT = 0xF4
+KERNEL_QEMU_SUCCESS = 0x10
+KERNEL_QEMU_DIVIDE_FAULT = 0x11
+KERNEL_QEMU_ARRAY_BOUNDS_FAULT = 0x12
+# The C path lets a `<print>` carry at most the language's 4 KiB literal
+# budget; the native object refuses anything longer instead of emitting it.
+KERNEL_TEXT_MAX_BYTES = 4096
+SERIAL_INIT_WRITES = ((0x3F9, 0x00), (0x3FB, 0x80), (0x3F8, 0x03),
+                      (0x3F9, 0x00), (0x3FB, 0x03), (0x3FA, 0xC7),
+                      (0x3FC, 0x0B))
+
+# --- ELF64 class/type/section constants used by the kernel object ---------
+SECTION_HEADER_SIZE = 64
+SYMBOL_SIZE = 24
+RELA_SIZE = 24
+SHT_PROGBITS, SHT_SYMTAB, SHT_STRTAB, SHT_RELA = 1, 2, 3, 4
+SHF_ALLOC, SHF_EXECINSTR = 0x2, 0x4
+STB_LOCAL, STB_GLOBAL = 0, 1
+STT_OBJECT, STT_FUNC, STT_SECTION = 1, 2, 3
+R_X86_64_PC32 = 2
+ET_REL = 1
+EM_X86_64 = 62
+
 # Fixed non-PIE load address: every address in the image is known at build time,
 # so no relocation table is needed at all.
 ELF_BASE = 0x00400000
@@ -135,7 +176,7 @@ ARRAY_BOUNDS_MESSAGE = b"HTMLK_ARRAY_BOUNDS\n"
 
 # Fixed emission order for runtime helpers. Only used helpers are emitted, so a
 # program without division carries no division-fault code at all.
-HELPER_ORDER = ("write_fd", "print_u64", "print_i64",
+HELPER_ORDER = ("out_byte", "write_fd", "print_u64", "print_i64",
                 "fault_divide_by_zero", "fault_array_bounds", "abort_syscall")
 
 
@@ -150,10 +191,20 @@ class NativeBackendError(CompileError):
 @dataclass
 class _Fixup:
     offset: int
-    kind: str                 # "rel32" (label), "abs32" (ELF data address) or
-                              # "ripdata" (RIP-relative Ring3 data address)
+    kind: str                 # "rel32" (label), "abs32" (ELF data address),
+                              # "ripdata" (RIP-relative Ring3 data address) or
+                              # "blobrel" (RIP-relative .rodata relocation)
     label: int | None = None
     data: int | None = None
+
+
+@dataclass(frozen=True)
+class _BlobRelocation:
+    """A relocation left for the system linker, recorded by ``patch``."""
+
+    offset: int
+    addend: int
+    blob: int
 
 
 class _Assembler:
@@ -169,6 +220,7 @@ class _Assembler:
         self._labels: dict[int, int] = {}
         self._fixups: list[_Fixup] = []
         self._next_label = 0
+        self.relocations: list[_BlobRelocation] = []
 
     # -- labels ---------------------------------------------------------
     def label(self) -> int:
@@ -364,6 +416,56 @@ class _Assembler:
         """INT 0x80 — the kernel's CPL3 register syscall gate."""
         self.code += b"\xCD\x80"
 
+    # -- ring-0 port I/O (the `kernel` target) ---------------------------
+    def out_imm8_al(self, port: int) -> None:
+        """OUT imm8, AL — only encodable for ports below 256."""
+        if not 0 <= port < 256:
+            raise NativeBackendError(
+                f"native backend: port {port:#06x} needs OUT DX, AL")
+        self.code += b"\xE6" + bytes([port])
+
+    def out_dx_al(self) -> None:
+        """OUT DX, AL."""
+        self.code += b"\xEE"
+
+    def mov_dx_imm32(self, port: int) -> None:
+        """MOV EDX, imm32 — the low 16 bits become the OUT DX port."""
+        if not 0 <= port < 0x10000:
+            raise NativeBackendError(f"native backend: port {port:#x} out of range")
+        self.code += b"\xBA" + struct.pack("<I", port)
+
+    def mov_al_imm8(self, value: int) -> None:
+        """MOV AL, imm8 (port data byte)."""
+        self.code += b"\xB0" + bytes([value & 0xFF])
+
+    def cli(self) -> None:
+        self.code += b"\xFA"
+
+    def hlt(self) -> None:
+        self.code += b"\xF4"
+
+    def inc_rr(self, reg: int) -> None:
+        """INC r64 (FF /0)."""
+        self.code += self._rex(1, 0, 0, reg) + b"\xFF" + self._modrm(3, 0, reg)
+
+    def dec_rr(self, reg: int) -> None:
+        """DEC r64 (FF /1)."""
+        self.code += self._rex(1, 0, 0, reg) + b"\xFF" + self._modrm(3, 1, reg)
+
+    def mov_byte_load(self, dst: int, base: int) -> None:
+        """MOV r8, [base] (ModRM mod=00; base must not be RSP/RBP/R12/R13)."""
+        if (base & 7) in (RSP & 7, RBP & 7):
+            raise NativeBackendError("native backend: unsupported byte load base")
+        self.code += (self._rex(0, dst, 0, base) + b"\x8A"
+                      + self._modrm(0, dst, base & 7))
+
+    def lea_rip_blob(self, reg: int, blob: int) -> None:
+        """LEA r64, [RIP + disp32] onto a ``.rodata`` blob, as a relocation."""
+        self.code += (self._rex(1, reg, 0, 0) + b"\x8D"
+                      + self._modrm(0, reg, 5))
+        self._fixups.append(_Fixup(len(self.code), "blobrel", None, blob))
+        self.code += b"\x00\x00\x00\x00"
+
     def ud2(self) -> None:
         self.code += b"\x0F\x0B"
 
@@ -418,6 +520,13 @@ class _Assembler:
                     raise NativeBackendError(
                         "native backend: Ring3 data displacement exceeds 32-bit range")
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
+            elif fixup.kind == "blobrel":
+                assert fixup.data is not None
+                # A relocatable object has no final address, so the linker
+                # computes S + A - P later; the addend -4 makes the RIP-
+                # relative target the blob itself (next IP = P + 4).
+                self.relocations.append(
+                    _BlobRelocation(fixup.offset, -4, fixup.data))
             else:  # pragma: no cover - internal invariant
                 raise AssertionError(f"unknown fixup kind {fixup.kind}")
         self._fixups = []
@@ -523,34 +632,51 @@ def _make_frame(statements: tuple, params: tuple = ()) -> _Frame:
 class _CodeGen:
     """Lower one typed program into x86-64 machine code.
 
-    ``ring3`` switches the program-level conventions only: the entry probe, the
-    report/exit syscalls, the fault path and data addressing. Statement and
-    expression lowering is one implementation, so the two targets cannot drift
-    apart in their arithmetic semantics.
+    ``ring3`` and ``kernel`` switch the program-level conventions only: the
+    entry prologue, the report/exit channels, the fault path and data
+    addressing. Statement and expression lowering is one implementation, so the
+    three targets cannot drift apart in their arithmetic semantics.
     """
 
-    def __init__(self, program: ProgramIR, *, ring3: bool = False) -> None:
+    def __init__(self, program: ProgramIR, *, ring3: bool = False,
+                 kernel: bool = False, test_exit: bool = True) -> None:
+        if ring3 and kernel:  # pragma: no cover - internal invariant
+            raise AssertionError("ring3 and kernel emission profiles are exclusive")
         self.program = program
         self.ring3 = ring3
+        self.kernel = kernel
+        self.test_exit = test_exit
         self.asm = _Assembler()
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
         self._exit_label = self.asm.label()
         self._entry_label = self.asm.label()
         self._helper_labels: dict[str, int] = {}
-        self._helper_bodies = {
-            "write_fd": self._emit_write_fd,
-            "print_u64": self._emit_print_u64,
-            "print_i64": self._emit_print_i64,
-            "fault_divide_by_zero": self._emit_fault_divide_by_zero,
-            "fault_array_bounds": self._emit_fault_array_bounds,
-            "abort_syscall": self._emit_abort_syscall,
-        }
+        if kernel:
+            # Ring 0 speaks port I/O, not syscalls: the same seven UART writes
+            # and the same two output ports the generated C kernel uses.
+            self._helper_bodies = {
+                "out_byte": self._emit_out_byte,
+                "print_u64": self._emit_kernel_print_u64,
+                "print_i64": self._emit_kernel_print_i64,
+                "fault_divide_by_zero": self._emit_kernel_fault_divide_by_zero,
+                "fault_array_bounds": self._emit_kernel_fault_array_bounds,
+            }
+        else:
+            self._helper_bodies = {
+                "write_fd": self._emit_write_fd,
+                "print_u64": self._emit_print_u64,
+                "print_i64": self._emit_print_i64,
+                "fault_divide_by_zero": self._emit_fault_divide_by_zero,
+                "fault_array_bounds": self._emit_fault_array_bounds,
+                "abort_syscall": self._emit_abort_syscall,
+            }
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
         self._loops: list[tuple[int, int]] = []
         self._return_label: int | None = None
         self.frame_bytes = 0
+        self.entry_size = 0
 
     # -- bookkeeping -----------------------------------------------------
     def _helper(self, name: str) -> int:
@@ -566,6 +692,9 @@ class _CodeGen:
 
     def run(self) -> None:
         self._emit_entry()
+        # The entry symbol's own extent, before functions and helpers follow it
+        # in the same section: this is kernel_main's st_size.
+        self.entry_size = self.asm.size()
         for function in self.program.functions:
             self._emit_function(function)
         self._emit_helpers()
@@ -584,6 +713,10 @@ class _CodeGen:
         self._return_label = None
         if self.ring3:
             self._emit_ring3_prologue()
+        elif self.kernel:
+            # The C kernel's kernel_main() opens with serial_init() before any
+            # source statement, so the UART is ready exactly as it is there.
+            self._emit_serial_init()
         for statement in self.program.entry:
             self._emit_stmt(statement, frame)
         # Falling off the checked program is a normal exit; a leading <halt/>
@@ -594,6 +727,9 @@ class _CodeGen:
             asm.mov_ri(RDI, self._ring3_exit_code(), bits=32)
             asm.int80()
             asm.ud2()
+            return
+        if self.kernel:
+            self._emit_kernel_halt(KERNEL_QEMU_SUCCESS)
             return
         asm.mov_ri(RAX, 231, bits=32)      # exit_group
         asm.mov_ri(RDI, 0, bits=32)
@@ -632,6 +768,56 @@ class _CodeGen:
         asm.mov_ri(RDI, SYS_PROBE_MAGIC, bits=32)
         asm.int80()
 
+    # -- kernel (ring 0) program conventions -----------------------------
+    def _emit_serial_init(self) -> None:
+        """The seven UART register writes of the C kernel's serial_init()."""
+        asm = self.asm
+        for port, value in SERIAL_INIT_WRITES:
+            asm.mov_dx_imm32(port)
+            asm.mov_al_imm8(value)
+            asm.out_dx_al()
+
+    def _emit_kernel_halt(self, status: int) -> None:
+        """End the boot exactly as the C kernel's kernel_main() tail does.
+
+        With the QEMU test-exit device the status is written to port 0xf4 and
+        QEMU leaves with ``(status << 1) | 1``; either way the CPU then masks
+        interrupts forever, so a boot that never exits simply hangs instead of
+        running off the end of kernel_main.
+        """
+        asm = self.asm
+        if self.test_exit:
+            asm.mov_al_imm8(status)
+            asm.mov_dx_imm32(KERNEL_QEMU_EXIT_PORT)
+            asm.out_dx_al()
+        asm.cli()
+        park = asm.label()
+        asm.bind(park)
+        asm.hlt()
+        asm.jmp(park)
+
+    def _emit_kernel_text(self, payload: bytes) -> None:
+        """Emit one literal line through out_byte, byte by byte.
+
+        The bytes live in ``.rodata`` and are reached with a RIP-relative LEA
+        whose displacement is a real ``R_X86_64_PC32`` relocation, so the
+        object stays relocatable and the literal is never confused with code.
+        """
+        if not 1 <= len(payload) <= KERNEL_TEXT_MAX_BYTES:
+            raise NativeBackendError(
+                f"native backend: kernel text {len(payload)} bytes is outside "
+                f"1..{KERNEL_TEXT_MAX_BYTES}")
+        asm = self.asm
+        asm.lea_rip_blob(RSI, self._data_blob(payload))
+        asm.mov_ri(RCX, len(payload), bits=32)
+        emit = asm.label()
+        asm.bind(emit)
+        asm.mov_byte_load(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.call(self._helper("out_byte"))
+        asm.dec_rr(RCX)
+        asm.jcc(CONDITIONS["ne"], emit)
+
     def _emit_function(self, function) -> None:
         asm = self.asm
         frame = _make_frame(function.body, function.params)
@@ -669,6 +855,8 @@ class _CodeGen:
         if isinstance(node, PrintTextIR):
             if self.ring3:
                 self._emit_ring3_text(node.payload)
+            elif self.kernel:
+                self._emit_kernel_text(node.payload)
             else:
                 index = self._data_blob(node.payload)
                 asm.mov_r32_data(RDI, index)
@@ -1119,6 +1307,77 @@ class _CodeGen:
         asm.int80()
         asm.ud2()
 
+    # -- ring-0 helpers (the `kernel` target) -----------------------------
+    def _emit_out_byte(self) -> None:
+        """out_byte(al): QEMU debugcon 0xe9 first, then COM1 0x3f8.
+
+        This is the generated C kernel's ``outb(v)`` exactly: the same two
+        writes in the same order, so a boot's serial trace is identical.
+        """
+        asm = self.asm
+        asm.out_imm8_al(KERNEL_DEBUG_PORT)
+        asm.mov_dx_imm32(KERNEL_COM1_PORT)
+        asm.out_dx_al()
+        asm.ret()
+
+    def _emit_kernel_print_u64(self) -> None:
+        """print_u64(rdi=value): decimal digits then a newline, through out_byte.
+
+        Same algorithm as the C helper (divide by ten, right-to-left buffer,
+        one newline), so the observable byte stream matches for every value
+        including UINT64_MAX.
+        """
+        asm = self.asm
+        digits = asm.label()
+        emit = asm.label()
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -32)
+        asm.lea(RSI, -1)             # last buffer byte
+        asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
+        asm.mov_rr(R8, RSI)          # newline position
+        asm.mov_rr(RAX, RDI)
+        asm.mov_ri(RCX, 10, bits=32)
+        asm.bind(digits)
+        asm.mov_ri(RDX, 0, bits=32)
+        asm.unary_group3(6, RCX)     # div rcx -> rax quotient, rdx digit
+        asm.code += b"\x80\xC2\x30"  # ADD DL, '0'
+        asm.dec_rr(RSI)
+        asm.mov_byte_reg(RSI, RDX)   # MOV [RSI], DL
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["ne"], digits)
+        asm.mov_rr(R9, R8)
+        asm.alu_rr(_ALU["sub"], R9, RSI)
+        asm.inc_rr(R9)               # byte count including the newline
+        asm.bind(emit)
+        asm.mov_byte_load(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.call(self._helper("out_byte"))
+        asm.dec_rr(R9)
+        asm.jcc(CONDITIONS["ne"], emit)
+        asm.leave()
+        asm.ret()
+
+    def _emit_kernel_print_i64(self) -> None:
+        """print_i64(rdi=sign-extended value): optional '-' then print_u64."""
+        asm = self.asm
+        asm.alu_rr(_ALU["test"], RDI, RDI)
+        asm.jcc(CONDITIONS["ns"], self._helper("print_u64"))
+        asm.mov_al_imm8(0x2D)        # '-'
+        asm.call(self._helper("out_byte"))
+        asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
+        asm.jmp(self._helper("print_u64"))
+
+    def _emit_kernel_fault_divide_by_zero(self) -> None:
+        """The C kernel's htmlk_divide_by_zero(): marker, test exit 0x11, park."""
+        self._emit_kernel_text(DIVIDE_BY_ZERO_MESSAGE)
+        self._emit_kernel_halt(KERNEL_QEMU_DIVIDE_FAULT)
+
+    def _emit_kernel_fault_array_bounds(self) -> None:
+        """The C kernel's htmlk_array_bounds_fault(): marker, test exit 0x12."""
+        self._emit_kernel_text(ARRAY_BOUNDS_MESSAGE)
+        self._emit_kernel_halt(KERNEL_QEMU_ARRAY_BOUNDS_FAULT)
+
 
 # --------------------------------------------------------------------------
 # Image layout
@@ -1168,7 +1427,7 @@ def build(program: ProgramIR) -> NativeImage:
         raise NativeBackendError(
             f"native backend: the Linux ELF packager emits only the 'linux' target; "
             f"{program.target.value!r} needs build_hkex() for Ring3 HKEX (N3) "
-            f"or the kernel object/ISO (N4), which is not implemented")
+            f"or build_kernel_object() for the kernel object (N4)")
     generator = _CodeGen(program)
     generator.run()
     asm = generator.asm
@@ -1291,7 +1550,7 @@ def build_hkex(program: ProgramIR) -> HkexImage:
         raise NativeBackendError(
             f"native backend: the Ring3 HKEX packager emits only the 'user' target; "
             f"{program.target.value!r} needs the Linux ELF (build) or the kernel "
-            f"object/ISO (N4), which is not implemented")
+            f"object (build_kernel_object)")
     generator = _CodeGen(program, ring3=True)
     generator.run()
     asm = generator.asm
@@ -1331,24 +1590,281 @@ def compile_user_source(source: str) -> HkexImage:
 
 
 # --------------------------------------------------------------------------
+# Relocatable kernel object (N4)
+# --------------------------------------------------------------------------
+#
+# The object is a normal ELF64 ``ET_REL`` file: the system linker (already used
+# by ``scripts/build_boot.py`` for the unrelated ``boot/`` runtime) places
+# ``.text`` at the Limine higher-half address, folds ``.rodata`` into the
+# kernel's read-only segment, and resolves the RIP-relative relocations below.
+# Nothing about the HTMLK program is produced by a C compiler or an assembler.
+
+@dataclass(frozen=True)
+class KernelRelocation:
+    """One entry of ``.rela.text``, in the terms the linker reads."""
+
+    offset: int          # byte offset inside .text of the disp32 field
+    symbol: str          # the .rodata blob symbol it targets
+    addend: int = -4     # RIP-relative: next IP is the field end
+    kind: str = "R_X86_64_PC32"
+
+
+@dataclass(frozen=True)
+class KernelSymbol:
+    """One ``.symtab`` entry, in the terms ``readelf -s`` prints."""
+
+    name: str
+    kind: str            # FUNC / OBJECT / SECTION / NOTYPE
+    binding: str         # LOCAL / GLOBAL
+    section: str         # .text / .rodata / UNDEF
+    value: int
+    size: int
+
+
+@dataclass(frozen=True)
+class KernelObjectImage:
+    """One complete relocatable ELF64 object defining ``kernel_main``."""
+
+    obj: bytes
+    text: bytes
+    rodata: bytes
+    relocations: tuple[KernelRelocation, ...]
+    symbols: tuple[KernelSymbol, ...]
+    attestation: bytes
+    attestation_offset: int
+    entry_size: int
+    source_sha256: str
+    backend: str = KERNEL_BACKEND_ID
+    target: str = "kernel"
+    test_exit: bool = True
+
+    def __len__(self) -> int:
+        return len(self.obj)
+
+    @property
+    def entry_symbol(self) -> str:
+        return KERNEL_SYMBOL
+
+    def write(self, path: Path, *, executable: bool = False) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.obj)
+        if executable:  # pragma: no cover - an object is not a runnable file
+            path.chmod(0o755)
+        return path
+
+
+def _kernel_attestation(program: ProgramIR) -> bytes:
+    """A one-line provenance record kept in ``.rodata``.
+
+    Unlike the N2 ``PT_NOTE`` this is plain data, so the link and the ISO keep
+    it: ``strings`` on the booted ``kernel.elf`` shows the exact source digest
+    and backend that produced the object.
+    """
+    return (f"htmlk-native backend={KERNEL_BACKEND_ID} target=kernel "
+            f"source-sha256={program.source_sha256}\n").encode("ascii")
+
+
+def _strtab(names: list[str]) -> tuple[bytes, list[int]]:
+    """Build a string table plus each name's offset, in the order given."""
+    table = bytearray(b"\x00")
+    offsets = []
+    for name in names:
+        offsets.append(len(table))
+        table += name.encode("ascii") + b"\x00"
+    return bytes(table), offsets
+
+
+def _align(value: int, alignment: int) -> int:
+    return (value + alignment - 1) // alignment * alignment
+
+
+def _encode_kernel_object(*, text: bytes, rodata: bytes, entry_size: int,
+                          relocations: list[KernelRelocation],
+                          blob_symbols: list[tuple[str, int, int]]) -> bytes:
+    """Write the whole ELF64 ``ET_REL`` file, section by section."""
+    section_names = [".text", ".rela.text", ".rodata", ".note.GNU-stack",
+                     ".symtab", ".strtab", ".shstrtab"]
+    shstrtab, shstr_offsets = _strtab(section_names)
+    TEXT, RELA, RODATA, NOTE, SYMTAB, STRTAB, SHSTRTAB = range(1, 8)
+
+    # Symbols: all locals first (sh_info of .symtab is the first global index).
+    symbol_names = ["", ""] + [name for name, _offset, _size in blob_symbols] + [KERNEL_SYMBOL]
+    strtab, name_offsets = _strtab(symbol_names[2:])   # offset 0 is the empty name
+    local_count = 3 + len(blob_symbols)   # NULL + two section symbols + blobs
+    symbols: list[tuple[str, int, int, int, int, int]] = [
+        ("", 0, 0, 0, 0, 0),                                  # STN_UNDEF
+        ("", (STB_LOCAL << 4) | STT_SECTION, 0, TEXT, 0, 0),
+        ("", (STB_LOCAL << 4) | STT_SECTION, 0, RODATA, 0, 0),
+    ]
+    for name, offset, size in blob_symbols:
+        symbols.append((name, (STB_LOCAL << 4) | STT_OBJECT, 0, RODATA,
+                        offset, size))
+    symbols.append((KERNEL_SYMBOL, (STB_GLOBAL << 4) | STT_FUNC, 0, TEXT,
+                    0, entry_size))
+    blob_index = {name: 3 + i for i, (name, _o, _s) in enumerate(blob_symbols)}
+
+    def symbol_bytes() -> bytes:
+        out = bytearray()
+        for index, (name, info, other, shndx, value, size) in enumerate(symbols):
+            # STN_UNDEF and the two section symbols keep the empty name; every
+            # later symbol takes its own offset from .strtab.
+            st_name = 0 if index < 3 else name_offsets[index - 3]
+            out += struct.pack("<IBBHQQ", st_name, info, other, shndx, value, size)
+        return bytes(out)
+
+    rela = bytearray()
+    for relocation in relocations:
+        info = (blob_index[relocation.symbol] << 32) | R_X86_64_PC32
+        rela += struct.pack("<QQq", relocation.offset, info, relocation.addend)
+
+    cursor = ELF_HEADER_SIZE
+    text_offset = cursor
+    cursor += len(text)
+    cursor = _align(cursor, 8)
+    rodata_offset = cursor
+    cursor += len(rodata)
+    cursor = _align(cursor, 8)
+    rela_offset = cursor
+    cursor += len(rela)
+    cursor = _align(cursor, 8)
+    symtab_offset = cursor
+    cursor += len(symbols) * SYMBOL_SIZE
+    cursor = _align(cursor, 8)
+    strtab_offset = cursor
+    cursor += len(strtab)
+    shstrtab_offset = cursor
+    cursor += len(shstrtab)
+    cursor = _align(cursor, 8)
+    shoff = cursor
+    total = shoff + SECTION_HEADER_SIZE * 8
+
+    image = bytearray(total)
+    image[0:ELF_HEADER_SIZE] = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8,
+        ET_REL, EM_X86_64, 1, 0, 0, shoff, 0, ELF_HEADER_SIZE, 0, 0,
+        SECTION_HEADER_SIZE, 8, SHSTRTAB)
+    image[text_offset:text_offset + len(text)] = text
+    image[rodata_offset:rodata_offset + len(rodata)] = rodata
+    image[rela_offset:rela_offset + len(rela)] = bytes(rela)
+    image[symtab_offset:symtab_offset + len(symbols) * SYMBOL_SIZE] = symbol_bytes()
+    image[strtab_offset:strtab_offset + len(strtab)] = strtab
+    image[shstrtab_offset:shstrtab_offset + len(shstrtab)] = shstrtab
+
+    headers = [
+        (0, 0, 0, 0, 0, 0, 0, 0, 0),                             # SHN_UNDEF
+        (shstr_offsets[0], SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, text_offset,
+         len(text), 0, 0, 16, 0),
+        (shstr_offsets[1], SHT_RELA, 0, rela_offset, len(rela), SYMTAB, TEXT, 8,
+         RELA_SIZE),
+        (shstr_offsets[2], SHT_PROGBITS, SHF_ALLOC, rodata_offset, len(rodata),
+         0, 0, 8, 0),
+        (shstr_offsets[3], SHT_PROGBITS, 0, 0, 0, 0, 0, 1, 0),    # .note.GNU-stack
+        (shstr_offsets[4], SHT_SYMTAB, 0, symtab_offset,
+         len(symbols) * SYMBOL_SIZE, STRTAB, local_count, 8, SYMBOL_SIZE),
+        (shstr_offsets[5], SHT_STRTAB, 0, strtab_offset, len(strtab), 0, 0, 1, 0),
+        (shstr_offsets[6], SHT_STRTAB, 0, shstrtab_offset, len(shstrtab), 0, 0, 1, 0),
+    ]
+    for index, header in enumerate(headers):
+        name, kind, flags, offset, size, link, info, alignment, entsize = header
+        image[shoff + index * SECTION_HEADER_SIZE:
+              shoff + (index + 1) * SECTION_HEADER_SIZE] = struct.pack(
+            "<IIQQQQIIQQ", name, kind, flags, 0, offset, size, link, info,
+            alignment, entsize)
+    return bytes(image)
+
+
+def build_kernel_object(program: ProgramIR, *, test_exit: bool = True) -> KernelObjectImage:
+    """Lower one typed kernel program into a relocatable ELF64 object.
+
+    ``test_exit`` mirrors the C path's ``-DHTMLK_QEMU_TEST_EXIT``: when true the
+    object writes QEMU's isa-debug-exit port (0x10 on success, 0x11/0x12 on the
+    language's two faults) so a boot has a deterministic status; when false it
+    masks interrupts and parks, exactly like a production C kernel.
+    """
+    if program.target is not Target.KERNEL:
+        raise NativeBackendError(
+            f"native backend: the kernel object packager emits only the 'kernel' "
+            f"target; {program.target.value!r} needs build() for the Linux ELF "
+            f"or build_hkex() for Ring3 HKEX")
+    generator = _CodeGen(program, kernel=True, test_exit=test_exit)
+    generator.run()
+    asm = generator.asm
+
+    attestation = _kernel_attestation(program)
+    blobs = list(generator._data) + [attestation]
+    rodata = bytearray()
+    blob_symbols: list[tuple[str, int, int]] = []
+    offsets: list[int] = []
+    for index, blob in enumerate(blobs):
+        offsets.append(len(rodata))
+        blob_symbols.append((f"htmlk_ro_{index:03d}", len(rodata), len(blob)))
+        rodata += blob
+    attestation_offset = offsets[-1]
+
+    asm.patch(0, [])
+    relocations = [KernelRelocation(offset=fixup.offset,
+                                    symbol=blob_symbols[fixup.blob][0],
+                                    addend=fixup.addend)
+                   for fixup in sorted(asm.relocations, key=lambda item: item.offset)]
+    text = bytes(asm.code)
+    obj = _encode_kernel_object(text=text, rodata=bytes(rodata),
+                                entry_size=generator.entry_size,
+                                relocations=relocations,
+                                blob_symbols=blob_symbols)
+    symbols = [KernelSymbol(name="", kind="SECTION", binding="LOCAL",
+                            section=".text", value=0, size=0),
+               KernelSymbol(name="", kind="SECTION", binding="LOCAL",
+                            section=".rodata", value=0, size=0)]
+    symbols += [KernelSymbol(name=name, kind="OBJECT", binding="LOCAL",
+                            section=".rodata", value=offset, size=size)
+                for name, offset, size in blob_symbols]
+    symbols.append(KernelSymbol(name=KERNEL_SYMBOL, kind="FUNC", binding="GLOBAL",
+                                section=".text", value=0,
+                                size=generator.entry_size))
+    return KernelObjectImage(obj=obj, text=text, rodata=bytes(rodata),
+                             relocations=tuple(relocations),
+                             symbols=tuple(symbols), attestation=attestation,
+                             attestation_offset=attestation_offset,
+                             entry_size=generator.entry_size,
+                             source_sha256=program.source_sha256,
+                             test_exit=test_exit)
+
+
+def compile_kernel_program(program: ProgramIR, *,
+                           test_exit: bool = True) -> KernelObjectImage:
+    """Package an already typed kernel program (idempotent, pure)."""
+    return build_kernel_object(program, test_exit=test_exit)
+
+
+def compile_kernel_source(source: str, *, test_exit: bool = True) -> KernelObjectImage:
+    """Type-check a ``kernel`` source with the canonical front end, then encode it."""
+    return build_kernel_object(lower(source, target=Target.KERNEL.value),
+                               test_exit=test_exit)
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Compile HTML Kernel source directly to native x86-64 machine "
-                    "code: a Linux ELF executable or a Ring3 HKEX user program, "
-                    "without generated C.")
+                    "code: a Linux ELF executable, a kernel object or a Ring3 "
+                    "HKEX user program, without generated C.")
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--target", choices=("linux", "kernel", "user"),
                         default="linux",
-                        help="'linux' (ELF process) or 'user' (Ring3 HKEX); "
-                             "'kernel' is N4 and not implemented")
+                        help="'linux' (ELF process), 'kernel' (relocatable ELF64 "
+                             "object defining kernel_main) or 'user' (Ring3 HKEX)")
+    parser.add_argument("--qemu-test-exit", action="store_true",
+                        help="kernel target only: write QEMU's isa-debug-exit port "
+                             "(0x10 success, 0x11/0x12 fault), like -DHTMLK_QEMU_TEST_EXIT")
     args = parser.parse_args(argv)
-    if args.target == "kernel":
-        parser.error("--target kernel: the native backend has no Limine object/ISO "
-                     "packager yet (N4)")
+    if args.qemu_test_exit and args.target != "kernel":
+        parser.error("--qemu-test-exit is only meaningful for --target kernel")
     try:
         source = args.input.read_text(encoding="utf-8")
         if args.target == "user":
@@ -1357,6 +1873,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Generated {args.out} (user Ring3 HKEX, {len(hkex)} bytes, "
                   f"code {hkex.code_length} bytes, fnv1a "
                   f"{hkex.code_checksum:08x}, source sha256 {hkex.source_sha256})")
+            return 0
+        if args.target == "kernel":
+            obj = compile_kernel_source(source, test_exit=args.qemu_test_exit)
+            obj.write(args.out)
+            print(f"Generated {args.out} (kernel x86-64 ELF relocatable object, "
+                  f"{len(obj)} bytes, .text {len(obj.text)} bytes, .rodata "
+                  f"{len(obj.rodata)} bytes, {len(obj.relocations)} PC32 "
+                  f"relocations, symbol {obj.entry_symbol}, source sha256 "
+                  f"{obj.source_sha256})")
             return 0
         image = compile_source(source)
         image.write(args.out)

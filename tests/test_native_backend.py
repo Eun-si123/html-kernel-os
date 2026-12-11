@@ -470,14 +470,15 @@ class _UnknownStatement:
 
 
 class NativeFailClosedTests(unittest.TestCase):
-    def test_kernel_target_is_refused_with_a_diagnostic(self) -> None:
+    def test_each_packager_points_at_the_packager_for_the_other_targets(self) -> None:
         kernel_source = (EXAMPLES / "kernel.html").read_text(encoding="utf-8")
         user_source = (EXAMPLES / "user-programs/html-hello.html").read_text(encoding="utf-8")
+        # The kernel target has its own packager (N4); the Linux ELF packager
+        # must point at it instead of silently emitting an ELF for it.
         with self.assertRaises(CompileError) as caught:
             build(lower(kernel_source, target="kernel"))
         message = str(caught.exception)
-        self.assertIn("N4", message)
-        self.assertIn("build_hkex", message)
+        self.assertIn("build_kernel_object", message)
         # The Ring3 target now has its own packager; the Linux ELF packager
         # must point at it instead of silently emitting an ELF for it.
         with self.assertRaises(CompileError) as caught:
@@ -493,14 +494,17 @@ class NativeFailClosedTests(unittest.TestCase):
             build(broken)
         self.assertIn("does not implement statement", str(caught.exception))
 
-    def test_cli_refuses_unimplemented_targets(self) -> None:
-        result = subprocess.run(
-            [sys.executable, str(ROOT / "compiler/native_x86.py"),
-             str(EXAMPLES / "kernel.html"), "--out", str(ROOT / "build/native-unused"),
-             "--target", "kernel"],
-            capture_output=True, text=True, timeout=60, check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("N4", result.stderr)
+    def test_cli_writes_a_kernel_object_without_generated_c(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary) / "kernel.o"
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "compiler/native_x86.py"),
+                 str(EXAMPLES / "kernel.html"), "--out", str(out),
+                 "--target", "kernel", "--qemu-test-exit"],
+                capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("relocatable object", result.stdout)
+            self.assertEqual(out.read_bytes()[:4], b"\x7fELF")
 
     def test_ring3_halt_code_is_refused_for_linux(self) -> None:
         source = ('<program><main><print value="1"/><halt code="7"/></main></program>')
