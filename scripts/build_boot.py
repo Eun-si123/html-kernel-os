@@ -94,17 +94,21 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
           user_app_tcc_proof: bool = False,
           user_app_tcc_path: str = 'tcc',
           user_app_js_proof: bool = False,
-          user_app_js_node: str | None = None) -> None:
+          user_app_js_node: str | None = None,
+          user_app_native_proof: bool = False) -> None:
     if sum(p is not None for p in
            (user_app_html,user_app_source,user_app_image)) > 1:
         raise ValueError("M5 user app HTML, assembly and binary are exclusive")
     if user_app_html is not None and (
         user_app_html.is_symlink() or not user_app_html.is_file()):
         raise ValueError("M5 user HTML source must be a regular non-symlink file")
-    if user_app_tcc_proof and user_app_js_proof:
-        raise ValueError('TinyCC and browser JS proofs are exclusive backends')
-    if (user_app_tcc_proof or user_app_js_proof) and user_app_html_proof is None:
-        raise ValueError('TinyCC/browser proof requires an explicit HTML source and prebuilt HKEX')
+    if (user_app_tcc_proof and user_app_js_proof) or \
+            (user_app_native_proof and (user_app_tcc_proof or user_app_js_proof)):
+        raise ValueError('TinyCC, browser JS and native proofs are exclusive backends')
+    if (user_app_tcc_proof or user_app_js_proof or user_app_native_proof) and \
+            user_app_html_proof is None:
+        raise ValueError('TinyCC/browser/native proof requires an explicit HTML source '
+                         'and prebuilt HKEX')
     if user_app_tcc_proof and not (interactive_run and user_fault_recover and
                                    user_timeout and exception_idt and tss_ist):
         raise ValueError('TinyCC user ABI requires guarded interactive x2APIC timeout mode')
@@ -118,6 +122,11 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             raise ValueError("HTML proof must be a real non-symlink regular file")
         if user_app_image.is_symlink() or not user_app_image.is_file():
             raise ValueError("HTML proof image must be a real non-symlink regular file")
+    if user_app_native_proof and user_app_html_proof is None:
+        raise ValueError("native Ring3 proof requires --user-app-html-proof source and --user-app-image")
+    if user_app_native_proof and not (interactive_run and user_fault_recover and
+                                      user_timeout and exception_idt and tss_ist):
+        raise ValueError('native Ring3 user ABI requires guarded interactive x2APIC timeout mode')
     if user_app_html is not None and not (user_loader or interactive_run):
         raise ValueError("M5 user HTML source requires a user loader or run console")
     if user_timeout and not (user_fault_recover and interactive_run and
@@ -188,15 +197,22 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             # Never use TCC's ABI privileges merely because the image has
             # an HKEX header. Rebuild from a snapshot of canonical HTMLK with
             # the SELECTED backend and compare the ENTIRE generated image.
-            backend_script = ('build_tcc_html_user_image.py' if user_app_tcc_proof else
-                              'build_browser_hkex.py' if user_app_js_proof else
-                              'build_html_user_image.py')
-            proof_args = [sys.executable, ROOT / 'scripts' / backend_script,
-                          '--source', proof_snapshot, '--out', rebuilt_image]
-            if user_app_tcc_proof:
-                proof_args.extend(('--tcc', user_app_tcc_path))
-            if user_app_js_proof and user_app_js_node:
-                proof_args.extend(('--node', user_app_js_node))
+            if user_app_native_proof:
+                # N3: the direct machine-code backend must regenerate the exact
+                # image bytes. No C compiler, assembler or linker is involved.
+                proof_args = [sys.executable, ROOT / 'compiler' / 'native_x86.py',
+                              '--target', 'user', str(proof_snapshot),
+                              '--out', str(rebuilt_image)]
+            else:
+                backend_script = ('build_tcc_html_user_image.py' if user_app_tcc_proof else
+                                  'build_browser_hkex.py' if user_app_js_proof else
+                                  'build_html_user_image.py')
+                proof_args = [sys.executable, ROOT / 'scripts' / backend_script,
+                              '--source', proof_snapshot, '--out', rebuilt_image]
+                if user_app_tcc_proof:
+                    proof_args.extend(('--tcc', user_app_tcc_path))
+                if user_app_js_proof and user_app_js_node:
+                    proof_args.extend(('--node', user_app_js_node))
             run(*proof_args)
             if rebuilt_image.read_bytes() != proved_image:
                 raise ValueError("HTML source proof does not match precompiled HKEX bytes")
@@ -675,6 +691,9 @@ def main() -> None:
                         help="Opt-in HTML ABI only when this source recompiles byte-exactly to --user-app-image")
     parser.add_argument('--user-app-tcc-proof', action='store_true',
                         help='EXPERIMENTAL: rebuild HTML with strict TinyCC backend for byte-exact HTML ABI proof')
+    parser.add_argument('--user-app-native-proof', action='store_true',
+                        help='N3: accept the HTML ABI only when compiler/native_x86.py '
+                             '--target user regenerates this exact HKEX image')
     parser.add_argument('--user-app-tcc-path', default='tcc',
                         help='Trusted host TinyCC x86-64 executable (only for --user-app-tcc-proof)')
     parser.add_argument('--user-app-js-proof', action='store_true',
@@ -707,15 +726,24 @@ def main() -> None:
         parser.error("--user-app-html-proof requires --user-app-image only")
     if a.user_app_tcc_proof and a.user_app_html_proof is None:
         parser.error('--user-app-tcc-proof requires --user-app-html-proof and --user-app-image')
+    if a.user_app_tcc_proof and a.user_app_native_proof:
+        parser.error('--user-app-tcc-proof and --user-app-native-proof are exclusive')
+    if a.user_app_native_proof and a.user_app_html_proof is None:
+        parser.error('--user-app-native-proof requires --user-app-html-proof and --user-app-image')
     if a.user_app_tcc_proof and not (a.romfs_run_console and a.user_fault_recover
                                      and a.user_timeout and a.exception_idt and a.tss_ist):
         parser.error('--user-app-tcc-proof requires guarded interactive x2APIC timeout mode')
+    if a.user_app_native_proof and not (a.romfs_run_console and a.user_fault_recover
+                                       and a.user_timeout and a.exception_idt and a.tss_ist):
+        parser.error('--user-app-native-proof requires guarded interactive x2APIC timeout mode')
     if a.user_app_tcc_path != 'tcc' and not a.user_app_tcc_proof:
         parser.error('--user-app-tcc-path is only valid with --user-app-tcc-proof')
     if a.user_app_js_proof and a.user_app_html_proof is None:
         parser.error('--user-app-js-proof requires --user-app-html-proof and --user-app-image')
     if a.user_app_js_proof and a.user_app_tcc_proof:
         parser.error('--user-app-js-proof and --user-app-tcc-proof are exclusive')
+    if a.user_app_js_proof and a.user_app_native_proof:
+        parser.error('--user-app-js-proof and --user-app-native-proof are exclusive')
     if a.user_app_js_proof and not (a.romfs_run_console and a.user_fault_recover
                                     and a.user_timeout and a.exception_idt and a.tss_ist):
         parser.error('--user-app-js-proof requires guarded interactive x2APIC timeout mode')
@@ -883,7 +911,8 @@ def main() -> None:
           a.user_timeout, a.user_timeout_mask,
           a.user_app_html, a.user_app_html_proof,
           a.user_app_tcc_proof, a.user_app_tcc_path,
-          a.user_app_js_proof, a.user_app_js_node)
+          a.user_app_js_proof, a.user_app_js_node,
+          a.user_app_native_proof)
 
 
 if __name__ == "__main__":

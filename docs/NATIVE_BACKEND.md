@@ -1,13 +1,14 @@
-# Native backend research (Issue #118 N1), the N0 typed IR and the N2 Linux backend
+# Native backend research (Issue #118 N1), the N0 typed IR and the N2/N3 backends
 
 Status: **N0 typed IR and N1 research (this document), plus N2 — a working direct
-x86-64 backend for the `linux` target**: [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md).
-N2 emits real Linux ELF machine code with no C compiler, assembler or linker in
-the path, and the test suite executes the result as a host process. N3 (Ring3
-HKEX), N4 (kernel object + BIOS boot) and N5 (browser-hosted backend) remain
-open; no kernel or Ring3 artifact exists on this path. The generated-C path
-(GCC/TinyCC) is still the only path with verified Linux, QEMU and Ring3
-evidence and is not replaced by anything here.
+x86-64 backend for the `linux` target**: [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md),
+**and N3 — the same emitter packaging the Ring3 `user`/HKEX target**:
+[N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md). N2 emits real Linux ELF machine
+code and N3 emits a relocation-free one-page HKEX image that a real BIOS QEMU
+boot executes at CPL3; no C compiler, assembler or linker is in either path.
+N4 (kernel object + BIOS boot of a *native* kernel) and N5 (browser-hosted
+backend) remain open. The generated-C path (GCC/TinyCC) remains the semantic
+oracle for both targets and is not replaced by anything here.
 
 Tracking: [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118)
 (`[Native backend] Compile HTMLK directly to native object/machine code without
@@ -76,7 +77,7 @@ comparison: the compiler problem is small.
 | --- | --- | --- | --- |
 | `kernel` (ring 0) | `kernel_main(void)` | `outb` to COM1 `0x3f8` and QEMU debugcon `0xe9`, optional mapped framebuffer | Limine ISO through `scripts/build_boot.py`; QEMU BIOS boot is a required gate ([STATUS.md](STATUS.md)) |
 | `linux` (host user) | `int main(void)` | `stdout` bytes only | differential host runs in `scripts/test_*.py` |
-| `user` (ring 3 HKEX) | `htmlk_user_main` | register `int 0x80` ABI: bounded numeric report, bounded text report, exit status | one-page HKEX image built by `scripts/build_html_user_image.py`; loaded from ROMFS and run at CPL3 under x2APIC timeout and guarded fault recovery |
+| `user` (ring 3 HKEX) | `htmlk_user_main` | register `int 0x80` ABI: bounded numeric report (unsigned `2`, signed `4`), bounded text report `3`, exit status `1`, abort `99` | one-page HKEX image built either by `scripts/build_html_user_image.py` (generated C) or directly by `compiler/native_x86.py --target user` (N3); loaded from ROMFS and run at CPL3 under x2APIC timeout and guarded fault recovery |
 
 Ring3 imposes the hardest artifact constraint: a **single 4 KiB page** image
 with no absolute relocations, byte-identical proof of the exact source
@@ -356,8 +357,16 @@ Recorded after the N2 spike (Linux target; artifacts and commands in
 [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md)): emitter ~1.1k source lines, **0**
 corpus differential failures across 23 examples against `gcc -O2`, largest image
 1752 bytes (1320 code + 96 rodata), ~1.8 ms to compile the largest example,
-byte-identical rebuilds. Max HKEX page usage and the runtime ratio against
-`gcc -O2` are still **unmeasured**, so those two thresholds stay open.
+byte-identical rebuilds.
+
+Recorded after the N3 spike (Ring3 target; artifacts and commands in
+[N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md)): the same emitter
+(`compiler/native_x86.py`, now ~1.4k lines) packages a one-page HKEX image whose
+largest corpus program uses **483 of the 4064 available code bytes** (11.9 %;
+948 with the synthetic semantics differential),
+with 0 differential report/exit failures against the C/HKEX backend in real
+CPL3 QEMU boots. The runtime ratio against `gcc -O2` on matched workloads stays
+**unmeasured**, so that threshold remains open.
 
 ## 7a. N2 outcome
 
@@ -366,9 +375,21 @@ typed IR is lowered to x86-64 machine code and packaged as a static ELF64
 executable for the Linux target, with an in-process encoder (no LLVM, no
 Cranelift, no C compiler), explicit fault paths for zero divisors and array
 bounds, a `PT_NOTE` attestation binding the exact source SHA-256, and
-byte-identical rebuilds. Every acceptance bullet of §7 item 1 is covered by
-tests; §7 item 2 (the Ring3 size gate) is only partially answered, because an
-HKEX image needs its own entry stub and one-page layout that N2 does not emit.
+byte-identical rebuilds.
+
+## 7b. N3 outcome
+
+The same emitter also answers §7 item 2 (the Ring3 size gate):
+`--target user` packages the checked IR as a 32-byte-header `HKEX` image whose
+code and literal text share the single 4 KiB read-only page, addressed only
+through RIP-relative `LEA` so the loader may place it at `0x400000000000`, and
+speaking the kernel's `int 0x80` ABI (probe `0`, unsigned report `2`, signed
+report `4`, text report `3`, exit `1`, abort `99`). Code-page overflow (>4064
+bytes), stack-page overflow (>4096 bytes of frames), a ninth report, over-long
+or unprintable text and kernels (N4) all fail closed at build time.
+`scripts/test_native_ring3.py` boots each corpus program in real BIOS QEMU at
+CPL3 and requires the same report/exit events as the C/HKEX backend. Details and
+limits: [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md).
 
 ---
 

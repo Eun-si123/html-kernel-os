@@ -41,7 +41,8 @@ from compiler.htmlk import compile_html
 from compiler.ir import lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
-    BACKEND_ID, ELF_BASE, NativeBackendError, NativeImage, build, compile_source,
+    BACKEND_ID, ELF_BASE, NativeBackendError, NativeImage, build, build_hkex,
+    compile_source,
 )
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -469,18 +470,21 @@ class _UnknownStatement:
 
 
 class NativeFailClosedTests(unittest.TestCase):
-    def test_kernel_and_ring3_targets_are_refused_with_a_diagnostic(self) -> None:
+    def test_kernel_target_is_refused_with_a_diagnostic(self) -> None:
         kernel_source = (EXAMPLES / "kernel.html").read_text(encoding="utf-8")
         user_source = (EXAMPLES / "user-programs/html-hello.html").read_text(encoding="utf-8")
-        for source in (kernel_source, user_source):
-            with self.assertRaises(CompileError) as caught:
-                build(lower(source, target="kernel"))
-            message = str(caught.exception)
-            self.assertIn("native backend N2 emits only the Linux user target", message)
-            self.assertIn("N4", message)
-            self.assertIn("N3", message)
-        with self.assertRaises(CompileError):
+        with self.assertRaises(CompileError) as caught:
+            build(lower(kernel_source, target="kernel"))
+        message = str(caught.exception)
+        self.assertIn("N4", message)
+        self.assertIn("build_hkex", message)
+        # The Ring3 target now has its own packager; the Linux ELF packager
+        # must point at it instead of silently emitting an ELF for it.
+        with self.assertRaises(CompileError) as caught:
             build(lower(user_source, target="user"))
+        self.assertIn("build_hkex", str(caught.exception))
+        with self.assertRaises(CompileError):
+            build_hkex(lower(kernel_source, target="kernel"))
 
     def test_unknown_ir_node_fails_closed(self) -> None:
         program_ir = lower(program('<print value="1"/>'), target="linux")
@@ -493,10 +497,10 @@ class NativeFailClosedTests(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, str(ROOT / "compiler/native_x86.py"),
              str(EXAMPLES / "kernel.html"), "--out", str(ROOT / "build/native-unused"),
-             "--target", "user"],
+             "--target", "kernel"],
             capture_output=True, text=True, timeout=60, check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("only the Linux user target", result.stderr)
+        self.assertIn("N4", result.stderr)
 
     def test_ring3_halt_code_is_refused_for_linux(self) -> None:
         source = ('<program><main><print value="1"/><halt code="7"/></main></program>')

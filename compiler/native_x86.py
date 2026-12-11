@@ -1,44 +1,58 @@
-"""Direct x86-64 machine-code backend over the N0 typed IR (Issue #118, N2).
+"""Direct x86-64 machine-code backend over the N0 typed IR (Issue #118, N2/N3).
 
 What this module does
 ---------------------
 It takes the *already checked* ``compiler.ir.ProgramIR`` (one canonical parser,
-no second front end) and emits a **real Linux x86-64 ELF executable directly
-from machine code**: instruction encoding, stack-slot frames, the System V
-AMD64 integer argument registers for the language's ≤4 parameters,
-``write``/``exit_group`` system calls for output and exit, and the language's
-own fault paths. No C source is produced anywhere on this path, and no C
-compiler, assembler or linker is invoked. The bytes this module returns are
-what the kernel executes.
+no second front end) and emits real x86-64 machine code in one of two package
+formats, both encoded here byte by byte:
 
-Scope (deliberate, and narrower than the language's kernel/Ring3 packaging):
+* **Linux (N2)** — a static ELF64 executable: instruction encoding, stack-slot
+  frames, the System V AMD64 integer argument registers for the language's ≤4
+  parameters, ``write``/``exit_group`` system calls, and the language's own
+  fault paths. ``build``/``compile_source`` produce this.
+* **Ring3 HKEX (N3)** — a flat, relocation-free, position-independent
+  ``HKEX`` image for the kernel's one-page CPL3 user program loader, speaking
+  the kernel's ``int 0x80`` register ABI (probe 0, exit 1, unsigned report 2,
+  printable text report 3, signed report 4, abort 99). ``build_hkex`` /
+  ``compile_user_source`` produce this.
 
-* target ``linux`` only — an unprivileged host process whose only I/O is
-  stdout/stderr bytes. ``kernel`` (N4: Liminal object/ISO and real BIOS boot)
-  and ``user`` (N3: one-page Ring3 HKEX with the ``int 0x80`` register ABI) are
-  **not** implemented; they are rejected with a diagnostic instead of being
-  approximated or faked.
-* every statement and expression node of the typed IR is lowered, with the
-  semantics the IR records: unsigned/signed two's-complement wrapping,
-  truncating signed division, ``INT_MIN / -1 -> INT_MIN``,
-  ``INT_MIN % -1 -> 0``, zero-divisor fault, ``shift >= width -> 0``,
-  bounds-guarded arrays, bounded ``repeat``/``while``, short-circuit boolean
-  operators, ≤32 non-recursive functions.
-* unsupported IR shapes fail closed: an unknown node raises
-  ``NativeBackendError`` instead of emitting a guessed instruction.
+No C source is produced anywhere on this path, and no C compiler, assembler or
+linker is invoked. Nothing here is an interpreter: the bytes returned are what
+the CPU executes.
+
+The ``kernel`` target (N4: Limine object/ISO and real BIOS boot) is **not**
+implemented and is rejected with a diagnostic instead of being approximated.
+
+What is lowered (both targets)
+------------------------------
+Every statement and expression node of the typed IR, with the semantics the IR
+records: unsigned/signed two's-complement wrapping, truncating signed
+division, ``INT_MIN / -1 -> INT_MIN``, ``INT_MIN % -1 -> 0``, zero-divisor
+fault, ``shift >= width -> 0``, bounds-guarded arrays, bounded
+``repeat``/``while``, short-circuit boolean operators, ≤32 non-recursive
+functions. Unsupported IR shapes fail closed: an unknown node raises
+``NativeBackendError`` instead of emitting a guessed instruction.
+
+Ring3 limits this module refuses rather than cheats around
+----------------------------------------------------------
+The kernel loads exactly one 4 KiB read-only code page, one 4 KiB writable
+stack page, at most 8 report syscalls and at most 96 text bytes per report. An
+image whose code+text data would exceed 4064 bytes, whose text payload is not
+printable ASCII plus one newline, or whose stack frames cannot fit the single
+stack page is refused at build time with a diagnostic naming the limit.
 
 Evidence honesty
 ----------------
-The test suite executes the artifact as a real process; that is machine-code
-execution, not an interpreter and not a simulation. This module does **not**
-boot a kernel, does not run at CPL3 inside HTML Kernel OS, and proves nothing
-about QEMU, UEFI or physical hardware. ``docs/N2_NATIVE_BACKEND.md`` records
-the evidence classes and the remaining limits.
+The test suite executes the Linux ELF as a real process and executes the HKEX
+image at CPL3 inside a real BIOS QEMU boot (x2APIC user timeout, guarded fault
+recovery). ``docs/N2_NATIVE_BACKEND.md`` and ``docs/N3_NATIVE_BACKEND.md``
+record which evidence class each claim rests on. This module itself does **not**
+boot a kernel and proves nothing about UEFI or physical hardware.
 
 Determinism
 -----------
 Layout, helper order, data-blob order and instruction selection depend only on
-the program, so two builds of one source are byte-identical. Nothing in the
+the program, so two builds of one source are byte-identical. Nothing in either
 artifact depends on time, PID, path or randomness.
 """
 from __future__ import annotations
@@ -68,6 +82,34 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from language import CompileError
 
 BACKEND_ID = "htmlk-native-x86-64-n2.0"
+RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
+
+# --- Ring3 HKEX contract (the kernel's M5-F1..F6 user program ABI) ---------
+# The loader copies the code into one private read-only 4 KiB page mapped at
+# HTMLK_M4_USER_BASE and enters it at code offset zero. Therefore every address
+# inside the image must be position independent, and all literal data must live
+# inside those same bytes.
+RING3_CODE_BASE = 0x0000400000000000
+HKE_MAGIC = b"HKEX"
+HKE_VERSION = 1
+HKE_HEADER_BYTES = 32
+HKE_MAX_IMAGE_BYTES = 4096
+HKE_MAX_CODE_BYTES = HKE_MAX_IMAGE_BYTES - HKE_HEADER_BYTES
+RING3_STACK_BYTES = 4096
+# Head-room for what the per-frame sum cannot see: one 8-byte return address and
+# up to four argument pushes per call level (depth <= 8) plus the expression
+# stack (<= 64 AST nodes => <= 32 balanced pushes).
+RING3_STACK_RESERVE = 768
+RING3_REPORT_LIMIT = 8
+RING3_TEXT_MAX_BYTES = 96
+
+SYS_PROBE = 0
+SYS_EXIT = 1
+SYS_REPORT_U64 = 2
+SYS_REPORT_TEXT = 3
+SYS_REPORT_I64 = 4
+SYS_ABORT = 99
+SYS_PROBE_MAGIC = 0x1234
 
 # Fixed non-PIE load address: every address in the image is known at build time,
 # so no relocation table is needed at all.
@@ -94,7 +136,7 @@ ARRAY_BOUNDS_MESSAGE = b"HTMLK_ARRAY_BOUNDS\n"
 # Fixed emission order for runtime helpers. Only used helpers are emitted, so a
 # program without division carries no division-fault code at all.
 HELPER_ORDER = ("write_fd", "print_u64", "print_i64",
-                "fault_divide_by_zero", "fault_array_bounds")
+                "fault_divide_by_zero", "fault_array_bounds", "abort_syscall")
 
 
 class NativeBackendError(CompileError):
@@ -108,7 +150,8 @@ class NativeBackendError(CompileError):
 @dataclass
 class _Fixup:
     offset: int
-    kind: str                 # "rel32" (label) or "abs32" (data blob address)
+    kind: str                 # "rel32" (label), "abs32" (ELF data address) or
+                              # "ripdata" (RIP-relative Ring3 data address)
     label: int | None = None
     data: int | None = None
 
@@ -231,6 +274,13 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "abs32", None, data))
         self.code += b"\x00\x00\x00\x00"
 
+    def lea_rip_data(self, reg: int, data: int) -> None:
+        """LEA r64, [RIP + disp32] to a build-time data blob (position independent)."""
+        self.code += (self._rex(1, reg, 0, 0) + b"\x8D"
+                      + self._modrm(0, reg, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripdata", None, data))
+        self.code += b"\x00\x00\x00\x00"
+
     # -- arithmetic and logic -------------------------------------------
     def alu_rr(self, opcode: int, dst: int, src: int) -> None:
         """ADD/OR/AND/SUB/XOR/CMP/TEST r/m64, r64 (opcode from _ALU)."""
@@ -310,6 +360,10 @@ class _Assembler:
     def syscall(self) -> None:
         self.code += b"\x0F\x05"
 
+    def int80(self) -> None:
+        """INT 0x80 — the kernel's CPL3 register syscall gate."""
+        self.code += b"\xCD\x80"
+
     def ud2(self) -> None:
         self.code += b"\x0F\x0B"
 
@@ -331,7 +385,15 @@ class _Assembler:
         self._rel32(b"\xE8", label)
 
     # -- patching --------------------------------------------------------
-    def patch(self, base_address: int, data_addresses: list[int]) -> None:
+    def patch(self, base_address: int, data_addresses: list[int], *,
+              relative_data_base: int | None = None) -> None:
+        """Resolve labels and data addresses.
+
+        ``relative_data_base`` is ``None`` for the Linux image (data blobs are
+        absolute addresses at ``base_address + offset``) and the final code
+        length for the Ring3 image (data follows the code in the same page, so
+        a RIP-relative displacement is ``code_end + offset - next_ip``).
+        """
         for fixup in self._fixups:
             if fixup.kind == "rel32":
                 assert fixup.label is not None
@@ -341,10 +403,21 @@ class _Assembler:
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
             elif fixup.kind == "abs32":
                 assert fixup.data is not None
+                if relative_data_base is not None:  # pragma: no cover - invariant
+                    raise AssertionError("absolute data address in a position-independent image")
                 value = base_address + data_addresses[fixup.data]
                 if not 0 <= value < 2 ** 32:
                     raise NativeBackendError("native backend: image address exceeds 32-bit")
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<I", value)
+            elif fixup.kind == "ripdata":
+                assert fixup.data is not None
+                if relative_data_base is None:  # pragma: no cover - invariant
+                    raise AssertionError("RIP-relative data address outside the Ring3 image")
+                value = relative_data_base + data_addresses[fixup.data] - (fixup.offset + 4)
+                if not -2 ** 31 <= value < 2 ** 31:
+                    raise NativeBackendError(
+                        "native backend: Ring3 data displacement exceeds 32-bit range")
+                self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
             else:  # pragma: no cover - internal invariant
                 raise AssertionError(f"unknown fixup kind {fixup.kind}")
         self._fixups = []
@@ -448,10 +521,17 @@ def _make_frame(statements: tuple, params: tuple = ()) -> _Frame:
 # --------------------------------------------------------------------------
 
 class _CodeGen:
-    """Lower one typed program into x86-64 machine code."""
+    """Lower one typed program into x86-64 machine code.
 
-    def __init__(self, program: ProgramIR) -> None:
+    ``ring3`` switches the program-level conventions only: the entry probe, the
+    report/exit syscalls, the fault path and data addressing. Statement and
+    expression lowering is one implementation, so the two targets cannot drift
+    apart in their arithmetic semantics.
+    """
+
+    def __init__(self, program: ProgramIR, *, ring3: bool = False) -> None:
         self.program = program
+        self.ring3 = ring3
         self.asm = _Assembler()
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
@@ -464,11 +544,13 @@ class _CodeGen:
             "print_i64": self._emit_print_i64,
             "fault_divide_by_zero": self._emit_fault_divide_by_zero,
             "fault_array_bounds": self._emit_fault_array_bounds,
+            "abort_syscall": self._emit_abort_syscall,
         }
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
         self._loops: list[tuple[int, int]] = []
         self._return_label: int | None = None
+        self.frame_bytes = 0
 
     # -- bookkeeping -----------------------------------------------------
     def _helper(self, name: str) -> int:
@@ -492,6 +574,7 @@ class _CodeGen:
     def _emit_entry(self) -> None:
         asm = self.asm
         frame = _make_frame(self.program.entry)
+        self.frame_bytes += frame.size
         asm.bind(self._entry_label)
         asm.push(RBP)
         asm.mov_rr(RBP, RSP)
@@ -499,19 +582,60 @@ class _CodeGen:
             asm.add_ri32(RSP, -frame.size)
         self._loops = []
         self._return_label = None
+        if self.ring3:
+            self._emit_ring3_prologue()
         for statement in self.program.entry:
             self._emit_stmt(statement, frame)
         # Falling off the checked program is a normal exit; a leading <halt/>
         # jumps here too. stage 1 sets the exit status the C path reports (0).
         asm.bind(self._exit_label)
+        if self.ring3:
+            asm.mov_ri(RAX, SYS_EXIT, bits=32)
+            asm.mov_ri(RDI, self._ring3_exit_code(), bits=32)
+            asm.int80()
+            asm.ud2()
+            return
         asm.mov_ri(RAX, 231, bits=32)      # exit_group
         asm.mov_ri(RDI, 0, bits=32)
         asm.syscall()
         asm.ud2()
 
+    def _ring3_exit_code(self) -> int:
+        """The checked program's final ``<halt code>`` (0 when absent)."""
+        code = 0
+        for statement in self.program.entry:
+            if isinstance(statement, HaltIR):
+                code = statement.code or 0
+        if not 0 <= code <= 255:
+            raise NativeBackendError(
+                f"native backend: Ring3 exit code {code} is outside 0..255")
+        return code
+
+    def _emit_ring3_prologue(self) -> None:
+        """Real stack store/read-back, then syscall 0 with RDI=0x1234.
+
+        The kernel only accepts reports after that probe, so it is emitted
+        before any statement. The store/read-back is the same private CPL3
+        stack the C path checks, executed by the CPU rather than assumed.
+        """
+        asm = self.asm
+        ok = asm.label()
+        asm.mov_ri(RAX, SYS_PROBE_MAGIC, bits=32)
+        asm.push(RAX)
+        asm.pop(RCX)
+        asm.cmp_ri32(RCX, SYS_PROBE_MAGIC)
+        asm.jcc(CONDITIONS["e"], ok)
+        asm.call(self._helper("abort_syscall"))
+        asm.ud2()
+        asm.bind(ok)
+        asm.mov_ri(RAX, SYS_PROBE, bits=32)
+        asm.mov_ri(RDI, SYS_PROBE_MAGIC, bits=32)
+        asm.int80()
+
     def _emit_function(self, function) -> None:
         asm = self.asm
         frame = _make_frame(function.body, function.params)
+        self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
                 f"function {function.name!r} has more parameters than this backend supports")
@@ -543,15 +667,23 @@ class _CodeGen:
     def _emit_stmt(self, node, frame: _Frame) -> None:
         asm = self.asm
         if isinstance(node, PrintTextIR):
-            index = self._data_blob(node.payload)
-            asm.mov_r32_data(RDI, index)
-            asm.mov_ri(RSI, len(node.payload), bits=32)
-            asm.mov_ri(RDX, 1, bits=32)          # stdout
-            asm.call(self._helper("write_fd"))
+            if self.ring3:
+                self._emit_ring3_text(node.payload)
+            else:
+                index = self._data_blob(node.payload)
+                asm.mov_r32_data(RDI, index)
+                asm.mov_ri(RSI, len(node.payload), bits=32)
+                asm.mov_ri(RDX, 1, bits=32)          # stdout
+                asm.call(self._helper("write_fd"))
         elif isinstance(node, PrintValueIR):
             self._emit_expr(node.value, frame)
             asm.mov_rr(RDI, RAX)
-            asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
+            if self.ring3:
+                asm.mov_ri(RAX, SYS_REPORT_I64 if node.signed_output
+                           else SYS_REPORT_U64, bits=32)
+                asm.int80()
+            else:
+                asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
         elif isinstance(node, LetIR):
             self._emit_expr(node.value, frame)
             asm.mov_store(frame.slot(node.binding.id), RAX)
@@ -598,13 +730,35 @@ class _CodeGen:
             self._emit_expr(node.value, frame)
             asm.jmp(self._return_label)
         elif isinstance(node, HaltIR):
-            if node.code is not None:
+            if node.code is not None and not self.ring3:
                 raise NativeBackendError(
                     "native backend: halt codes belong to the Ring3 target, not Linux")
             asm.jmp(self._exit_label)
         else:  # pragma: no cover - fail closed on an unknown node
             raise NativeBackendError(
                 f"native backend does not implement statement {type(node).__name__}")
+
+    def _emit_ring3_text(self, payload: bytes) -> None:
+        """Emit syscall 3 with a RIP-relative pointer into the same code page.
+
+        The kernel validates the range and every byte before printing, so an
+        unprintable or over-long payload is refused here as well: the image
+        must never depend on the kernel catching what this backend could have
+        refused at build time.
+        """
+        if not 1 <= len(payload) <= RING3_TEXT_MAX_BYTES:
+            raise NativeBackendError(
+                f"native backend: Ring3 text report is {len(payload)} bytes; "
+                f"the kernel accepts 1..{RING3_TEXT_MAX_BYTES}")
+        if not payload.endswith(b"\n") or any(b < 32 or b > 126 for b in payload[:-1]):
+            raise NativeBackendError(
+                "native backend: Ring3 text report must be printable ASCII "
+                "followed by a newline")
+        asm = self.asm
+        asm.lea_rip_data(RDI, self._data_blob(payload))
+        asm.mov_ri(RSI, len(payload), bits=32)
+        asm.mov_ri(RAX, SYS_REPORT_TEXT, bits=32)
+        asm.int80()
 
     def _emit_store(self, node: StoreIR, frame: _Frame) -> None:
         asm = self.asm
@@ -932,6 +1086,9 @@ class _CodeGen:
         asm.ret()
 
     def _emit_fault_divide_by_zero(self) -> None:
+        if self.ring3:
+            self._emit_abort_syscall()
+            return
         asm = self.asm
         self._emit_text_write(DIVIDE_BY_ZERO_MESSAGE, 2)
         asm.mov_ri(RAX, 231, bits=32)
@@ -940,11 +1097,26 @@ class _CodeGen:
         asm.ud2()
 
     def _emit_fault_array_bounds(self) -> None:
+        if self.ring3:
+            self._emit_abort_syscall()
+            return
         asm = self.asm
         self._emit_text_write(ARRAY_BOUNDS_MESSAGE, 2)
         asm.mov_ri(RAX, 231, bits=32)
         asm.mov_ri(RDI, 66, bits=32)
         asm.syscall()
+        asm.ud2()
+
+    def _emit_abort_syscall(self) -> None:
+        """Ring3 fault path: syscall 99, then UD2 if the kernel ever returns.
+
+        The C path's ``htmlk_user_abort`` is exactly this pair; a fault is a
+        process protocol error reported by the kernel, never a silent value.
+        """
+        asm = self.asm
+        asm.mov_ri(RAX, SYS_ABORT, bits=32)
+        asm.mov_ri(RDI, 0, bits=32)
+        asm.int80()
         asm.ud2()
 
 
@@ -994,9 +1166,9 @@ def build(program: ProgramIR) -> NativeImage:
     """Lower one typed program into a native Linux x86-64 executable image."""
     if program.target is not Target.LINUX:
         raise NativeBackendError(
-            f"native backend N2 emits only the Linux user target; "
-            f"{program.target.value!r} needs the kernel (N4) or Ring3 HKEX (N3) "
-            f"packaging, which is not implemented")
+            f"native backend: the Linux ELF packager emits only the 'linux' target; "
+            f"{program.target.value!r} needs build_hkex() for Ring3 HKEX (N3) "
+            f"or the kernel object/ISO (N4), which is not implemented")
     generator = _CodeGen(program)
     generator.run()
     asm = generator.asm
@@ -1049,24 +1221,143 @@ def compile_source(source: str) -> NativeImage:
 
 
 # --------------------------------------------------------------------------
+# Ring3 HKEX image (N3)
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class HkexImage:
+    """One complete HKEX user program: 32-byte header plus the code page.
+
+    ``code`` is exactly the bytes the loader copies into the single read-only
+    CPL3 page: machine code first, then any literal text it addresses.
+    """
+
+    image: bytes
+    code: bytes
+    data: bytes
+    code_checksum: int
+    source_sha256: str
+    backend: str = RING3_BACKEND_ID
+    target: str = "user"
+
+    def __len__(self) -> int:
+        return len(self.image)
+
+    @property
+    def code_length(self) -> int:
+        return len(self.code)
+
+    @property
+    def code_offset(self) -> int:
+        return HKE_HEADER_BYTES
+
+    def write(self, path: Path, *, executable: bool = False) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.image)
+        if executable:  # pragma: no cover - HKEX is data, never an ELF process
+            path.chmod(0o755)
+        return path
+
+
+def _fnv1a32(data: bytes) -> int:
+    """The HKEX header checksum (identical to scripts/build_user_image.py)."""
+    digest = 2166136261
+    for byte in data:
+        digest = ((digest ^ byte) * 16777619) & 0xffffffff
+    return digest
+
+
+def hkex_header(code: bytes) -> bytes:
+    """The exact 32-byte HKEX header the M5-C1 loader validates."""
+    if not 1 <= len(code) <= HKE_MAX_CODE_BYTES:
+        raise NativeBackendError(
+            f"native backend: Ring3 code length {len(code)} is outside "
+            f"1..{HKE_MAX_CODE_BYTES}")
+    return (HKE_MAGIC + bytes([HKE_VERSION, HKE_HEADER_BYTES, 0, 0]) +
+            (0).to_bytes(4, "little") + len(code).to_bytes(4, "little") +
+            _fnv1a32(code).to_bytes(4, "little") + bytes(12))
+
+
+def build_hkex(program: ProgramIR) -> HkexImage:
+    """Lower one typed Ring3 program into a position-independent HKEX image.
+
+    Everything the kernel later validates is enforced here first: one 4 KiB
+    read-only code page (code plus literal data), one 4 KiB writable stack, the
+    8-report budget and 96-byte printable text reports (both already bounded by
+    the typed IR for the ``user`` target), and an exit status in 0..255.
+    """
+    if program.target is not Target.RING3:
+        raise NativeBackendError(
+            f"native backend: the Ring3 HKEX packager emits only the 'user' target; "
+            f"{program.target.value!r} needs the Linux ELF (build) or the kernel "
+            f"object/ISO (N4), which is not implemented")
+    generator = _CodeGen(program, ring3=True)
+    generator.run()
+    asm = generator.asm
+    code_length = asm.size()
+    data = b"".join(generator._data)
+    total = code_length + len(data)
+    if total > HKE_MAX_CODE_BYTES:
+        raise NativeBackendError(
+            f"native backend: Ring3 program needs {total} bytes of code and text "
+            f"data, but the loader maps one {HKE_MAX_IMAGE_BYTES}-byte page holding "
+            f"at most {HKE_MAX_CODE_BYTES} code bytes")
+    if generator.frame_bytes + RING3_STACK_RESERVE > RING3_STACK_BYTES:
+        raise NativeBackendError(
+            f"native backend: Ring3 stack frames need {generator.frame_bytes} bytes, "
+            f"but the loader maps one {RING3_STACK_BYTES}-byte user stack page")
+    addresses: list[int] = []
+    cursor = 0
+    for blob in generator._data:
+        addresses.append(cursor)
+        cursor += len(blob)
+    asm.patch(0, addresses, relative_data_base=code_length)
+    code = bytes(asm.code) + data
+    header = hkex_header(code)
+    return HkexImage(image=header + code, code=code, data=data,
+                     code_checksum=_fnv1a32(code),
+                     source_sha256=program.source_sha256)
+
+
+def compile_user_program(program: ProgramIR) -> HkexImage:
+    """Package an already typed Ring3 program (idempotent, pure)."""
+    return build_hkex(program)
+
+
+def compile_user_source(source: str) -> HkexImage:
+    """Type-check a Ring3 ``user`` source with the canonical front end, then encode it."""
+    return build_hkex(lower(source, target=Target.RING3.value))
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Compile HTML Kernel source directly to a native x86-64 "
-                    "Linux ELF executable, without generated C.")
+        description="Compile HTML Kernel source directly to native x86-64 machine "
+                    "code: a Linux ELF executable or a Ring3 HKEX user program, "
+                    "without generated C.")
     parser.add_argument("input", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--target", choices=("linux", "kernel", "user"),
                         default="linux",
-                        help="Only 'linux' is implemented by the N2 backend")
+                        help="'linux' (ELF process) or 'user' (Ring3 HKEX); "
+                             "'kernel' is N4 and not implemented")
     args = parser.parse_args(argv)
-    if args.target != "linux":
-        parser.error(f"--target {args.target}: the N2 native backend emits only "
-                     f"the Linux user target (kernel N4 / Ring3 HKEX N3 are open)")
+    if args.target == "kernel":
+        parser.error("--target kernel: the native backend has no Limine object/ISO "
+                     "packager yet (N4)")
     try:
         source = args.input.read_text(encoding="utf-8")
+        if args.target == "user":
+            hkex = compile_user_source(source)
+            hkex.write(args.out)
+            print(f"Generated {args.out} (user Ring3 HKEX, {len(hkex)} bytes, "
+                  f"code {hkex.code_length} bytes, fnv1a "
+                  f"{hkex.code_checksum:08x}, source sha256 {hkex.source_sha256})")
+            return 0
         image = compile_source(source)
         image.write(args.out)
     except (CompileError, OSError, UnicodeError) as exc:

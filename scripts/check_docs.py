@@ -18,6 +18,7 @@ DOCS = [
     "docs/AGENT_GOVERNANCE.md", "docs/AGENT_WORK_QUEUE.md",
     "docs/AGENT_MEMORY.md", "docs/AGENT_COMMIT_IDENTITY.md",
     "docs/NATIVE_BACKEND.md", "docs/N2_NATIVE_BACKEND.md",
+    "docs/N3_NATIVE_BACKEND.md",
     "agent-evals/README.md",
 ]
 LINK = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\n]+)\)")
