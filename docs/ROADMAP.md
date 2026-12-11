@@ -229,7 +229,7 @@ runtime guards. Native arithmetic comparison, Linux/QEMU regression and
 existing generated-C parity; variable range propagation remains separate.
 [Contract](M2_STATIC_BOUNDS.md#m2-ux15--literal-only-arithmetic-index-checks).
 
-**M2-UX17 canonical formatter `htmlk fmt` (Issue #104, development branch):**
+**M2-UX17 canonical formatter `htmlk fmt` (merged PR #170; exact PR-head CI and merged main CI PASS):**
 `scripts/htmlk_fmt.py` gives HTMLK source one deterministic layout and proves
 before anything is printed or written that the canonical front-end still
 accepts it, that the formatted text reparses to the identical typed tree and
@@ -241,8 +241,9 @@ re-touched, attribute order and values are preserved, and `<program>`/`<main>`/
 regular files atomically, refuses symlinks, directories and files edited after
 reading, and writes nothing when any file in the batch fails. Invalid syntax
 fails closed through the shared version-1 diagnostic document. Local Python
-and CLI tests; actual QEMU boots and any measured usability study remain
-separate gates. [Formatter contract](LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-issue-104-development-branch).
+and CLI tests plus the full native QEMU suite passed on the PR head and on
+merged `main`; a QEMU boot of a *formatted* program and any measured usability
+study remain separate gates. [Formatter contract](LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-merged-pr-170).
 
 **M2-UX18 error catalog `htmlk explain` (Issue #104, development branch):**
 `scripts/htmlk_explain.py` holds one entry per emitted `HK*` code and

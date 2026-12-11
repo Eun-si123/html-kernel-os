@@ -67,7 +67,7 @@ canonical layout: it emits nothing until the formatted text reparses to the
 same typed tree and the same generated C for every accepting target, and
 `--check` exits non-zero with a diff instead of writing. Every command returns
 the same version-1 failure document and the same file:line:column/caret/hint
-text. [Formatter contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-issue-104-development-branch).
+text. [Formatter contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-merged-pr-170).
 
 Use this **compiler-derived**, deterministic grammar/diagnostic response instead of inventing supported tags or claiming a successful static check proves a CPU boot. [M2-UX1 contract](docs/LANGUAGE_HUMAN_AGENT.md).
 

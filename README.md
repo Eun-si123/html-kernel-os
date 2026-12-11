@@ -84,7 +84,7 @@ text reparses to the same typed tree, the same typed IR and byte-identical C
 for every target the original compiled for; invalid source is reported with its
 position, never rewritten, and `--write` refuses symlinks, directories and
 files edited after they were read. `<print>` output bytes and attribute order
-are preserved. [Formatter contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-issue-104-development-branch).
+are preserved. [Formatter contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-merged-pr-170).
 
 ## App-friendly HTML programming syntax (M2-UX3 merged PR #107)
 
