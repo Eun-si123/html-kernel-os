@@ -368,3 +368,27 @@ reports 29 of them as canonical and compiling, and confirms the two bundle
 fragments stay unformatted without `--fragment`; all pre-existing example
 target outputs are byte-identical. Exact-head PR CI, merge and any QEMU or
 human/agent usability evidence remain separate gates.
+
+### M2-UX18 — error catalog `htmlk explain` (Issue #104, development branch)
+
+`python3 scripts/htmlk.py explain <CODE|--list> [--json]` explains one
+`HK*` diagnostic without compiling anything: the meaning in plain language,
+the situations that produce it, the fix, related codes and documents, and a
+minimal failing example beside a minimal fixed example. A bare numeric prefix
+(`HK101`), a lowercase code and `--json` all resolve to the same version-1
+document; `--list` gives `count` and one record per code. An unknown code is a
+tooling misuse (`HK005_EXPLAIN`) reported through the same version-1 failure
+document every other command uses, with the closest codes in the hint.
+
+Every source example is a real HTMLK program checked by the same typed
+compiler: the failing one must produce that code with the recorded line,
+column and hint, and the fixed one must compile cleanly. Input, command,
+formatter, toolchain and editor-protocol codes are exercised through their own
+real path instead (a Latin-1 file, `htmlk new`/`fmt` commands, a symlink handed
+to the atomic write guard, a missing `gcc` on `PATH`, a seventeenth LSP
+document). `tests/test_htmlk_explain.py` (14 tests) verifies all 23 codes and
+scans `compiler/` and `scripts/` so an emitted `HK*` literal cannot ship
+unexplained. Two existing codes became reachable: the root `arch` rejection
+now has its own message (`HK104_ARCH`), and a symlink source is `HK003_FILE`.
+Exact-head PR CI, merge and any QEMU or usability evidence remain separate
+gates.

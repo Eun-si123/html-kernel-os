@@ -1,0 +1,239 @@
+"""The error catalog must stay true to the tools it explains.
+
+`htmlk explain` is only worth reading if its examples are real. These tests
+prove, for every documented code, that the failing example reproduces that
+exact code with the recorded position and hint, and that the fixed example is
+accepted by the same tool (the canonical compiler, or the exact command the
+entry names). They also prove the catalog covers every code the Python tools
+can emit, so a new diagnostic cannot ship without an explanation.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from scripts import htmlk_explain as explain
+
+ROOT = Path(__file__).resolve().parents[1]
+CMD = ROOT / "scripts/htmlk.py"
+CODE_LITERAL = re.compile(r"""["'](HK[0-9]{3}(?:_[A-Z0-9]+)*)["']""")
+# The one deliberately unknown code: it is the input of HK005_EXPLAIN's example.
+DELIBERATELY_UNKNOWN = {"HK999"}
+
+
+def cli(*args: str | Path, cwd: Path | None = None):
+    return subprocess.run([sys.executable, str(CMD), *map(str, args)],
+                          cwd=cwd or ROOT, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          timeout=120)
+
+
+def slug(heading: str) -> str:
+    """The GitHub anchor of a Markdown heading, without the leading '#'s."""
+    text = heading.lstrip("#").strip().lower()
+    text = re.sub(r"[`*_]", "", text)
+    text = re.sub(r"[^a-z0-9 -]", "", text)
+    return "-".join(text.split())
+
+
+class CatalogCoverageTests(unittest.TestCase):
+    def test_every_code_the_python_tools_emit_is_explained(self):
+        emitted: dict[str, set[str]] = {}
+        for folder in ("compiler", "scripts"):
+            for path in sorted((ROOT / folder).glob("*.py")):
+                for match in CODE_LITERAL.finditer(
+                        path.read_text(encoding="utf-8")):
+                    emitted.setdefault(match.group(1), set()).add(
+                        path.relative_to(ROOT).as_posix())
+        documented = {entry.code for entry in explain.CATALOG}
+        self.assertEqual(sorted(set(emitted) - DELIBERATELY_UNKNOWN - documented),
+                         [], "a code is emitted but has no explanation")
+        self.assertEqual(sorted(documented - set(emitted)), [],
+                         "the catalog documents a code nothing emits")
+
+    def test_codes_are_unique_sorted_and_well_formed(self):
+        codes = [entry.code for entry in explain.CATALOG]
+        self.assertEqual(codes, sorted(codes))
+        self.assertEqual(len(codes), len(set(codes)))
+        known = set(codes)
+        for entry in explain.CATALOG:
+            with self.subTest(code=entry.code):
+                self.assertRegex(entry.code, r"^HK[0-9]{3}_[A-Z0-9_]+$")
+                self.assertIn(entry.category, explain.CATEGORIES)
+                self.assertGreaterEqual(len(entry.title), 12)
+                self.assertGreaterEqual(len(entry.meaning), 60)
+                self.assertGreaterEqual(len(entry.causes), 2)
+                self.assertGreaterEqual(len(entry.fix), 40)
+                self.assertTrue(entry.related or entry.category != "language")
+                for related in entry.related:
+                    self.assertIn(related, known)
+                    self.assertNotEqual(related, entry.code)
+                self.assertTrue(entry.docs)
+                for reference in entry.docs:
+                    path = reference.split("#", 1)[0]
+                    self.assertTrue((ROOT / path).is_file(), path)
+
+    def test_documented_doc_anchors_exist(self):
+        section = "docs/LANGUAGE_HUMAN_AGENT.md"
+        anchors = {slug(line) for line in
+                   (ROOT / section).read_text(encoding="utf-8").splitlines()
+                   if line.startswith("#")}
+        for entry in explain.CATALOG:
+            for reference in entry.docs:
+                if "#" not in reference:
+                    continue
+                path, _, anchor = reference.partition("#")
+                if path != section:
+                    continue
+                with self.subTest(code=entry.code, anchor=anchor):
+                    self.assertIn(anchor, anchors)
+
+    def test_source_examples_declare_their_own_code_and_position(self):
+        for entry in explain.CATALOG:
+            example = entry.failing
+            if example.kind != "source":
+                self.assertIsNotNone(example.produces, entry.code)
+                continue
+            with self.subTest(code=entry.code):
+                self.assertIsNotNone(example.produces)
+                self.assertEqual(example.produces.code, entry.code)
+                self.assertIn(example.target, ("kernel", "linux", "user"))
+                self.assertTrue((example.source or "").startswith("<"))
+
+
+class RealToolVerificationTests(unittest.TestCase):
+    def test_every_documented_example_reproduces_its_code_and_is_fixed(self):
+        for entry in explain.CATALOG:
+            with self.subTest(code=entry.code):
+                evidence = explain.verify(entry)
+                self.assertEqual(evidence["code"], entry.code)
+                self.assertEqual(evidence["failing"], entry.code)
+                self.assertTrue(evidence["fixed"])
+
+    def test_verification_is_stable_when_repeated(self):
+        codes = {"HK101_TAG", "HK210_USER_TARGET", "HK002_UTF8"}
+        first = {entry.code: explain.verify(entry) for entry in explain.CATALOG
+                 if entry.code in codes}
+        second = {entry.code: explain.verify(entry) for entry in explain.CATALOG
+                  if entry.code in codes}
+        self.assertEqual(first, second)
+
+    def test_verification_leaves_no_files_behind(self):
+        before = sorted(p.name for p in ROOT.iterdir())
+        explain.verify(explain.resolve("HK004_TEMPLATE"))
+        explain.verify(explain.resolve("HK009_FMT_WRITE"))
+        self.assertEqual(sorted(p.name for p in ROOT.iterdir()), before)
+
+
+class ExplainCliTests(unittest.TestCase):
+    def test_list_text_names_every_code_and_the_honest_limits(self):
+        result = cli("explain", "--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = result.stdout.decode()
+        for entry in explain.CATALOG:
+            self.assertIn(entry.code, text)
+            self.assertIn(entry.category, text)
+        self.assertIn(f"({len(explain.CATALOG)})", text)
+        self.assertIn("explain HK101", text)
+        self.assertIn("not a native boot", text)
+
+    def test_list_json_is_the_stable_catalog_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            before = sorted(p.name for p in Path(temp).iterdir())
+            result = cli("explain", "--list", "--json", cwd=Path(temp))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            document = json.loads(result.stdout)
+            self.assertEqual(document, explain.catalog_document())
+            self.assertEqual(document["schema_version"], 1)
+            self.assertEqual(document["count"], len(explain.CATALOG))
+            self.assertEqual([item["code"] for item in document["codes"]],
+                             [entry.code for entry in explain.CATALOG])
+            self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), before)
+        self.assertEqual(json.dumps(document, sort_keys=True),
+                         json.dumps(explain.catalog_document(), sort_keys=True))
+
+    def test_human_explanation_shows_both_examples_and_the_real_hint(self):
+        result = cli("explain", "HK101_TAG")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = result.stdout.decode()
+        self.assertIn("HK101_TAG", text)
+        self.assertIn("<prnit value=\"42\"/>", text)
+        self.assertIn("<print value=\"42\"/>", text)
+        self.assertIn("Did you mean <print>?", text)
+        self.assertIn("line 3, column 5", text)
+        self.assertIn("Failing (linux)", text)
+        self.assertIn("Fixed (linux)", text)
+
+    def test_prefix_lowercase_and_exact_code_resolve_to_one_document(self):
+        exact = cli("explain", "HK101_TAG", "--json")
+        for token in ("HK101", "hk101_tag", " hk101 "):
+            with self.subTest(token=token):
+                resolved = cli("explain", token, "--json")
+                self.assertEqual(resolved.returncode, 0, resolved.stderr)
+                self.assertEqual(resolved.stdout, exact.stdout)
+
+    def test_explain_json_shape_is_versioned_and_structured(self):
+        document = json.loads(cli("explain", "HK301", "--json").stdout)
+        self.assertEqual(set(document), {"schema_version", "ok", "code", "title",
+                                         "category", "severity", "explain",
+                                         "fix_example"})
+        self.assertEqual(document["schema_version"], 1)
+        self.assertTrue(document["ok"])
+        self.assertEqual(document["code"], "HK301_BOUNDS")
+        self.assertEqual(set(document["explain"]),
+                         {"meaning", "causes", "fix", "related", "docs"})
+        examples = document["fix_example"]
+        self.assertEqual(set(examples), {"failing", "fixed", "verified_by"})
+        self.assertEqual(examples["verified_by"], "tests/test_htmlk_explain.py")
+        failing = examples["failing"]
+        self.assertEqual(set(failing), {"kind", "description", "target", "source",
+                                        "bytes_hex", "command", "produces",
+                                        "accepts"})
+        self.assertEqual(failing["produces"], {
+            "code": "HK301_BOUNDS", "line": 3, "column": 5,
+            "hint": ("Reduce input size, nesting, loop count, or static output "
+                     "budget.")})
+        self.assertIn("<repeat times=\"64\">", failing["source"])
+        self.assertIsNone(failing["command"])
+        self.assertIsNone(failing["bytes_hex"])
+        fixed = examples["fixed"]
+        self.assertIsNone(fixed["produces"])
+        self.assertIsNone(fixed["command"])
+        self.assertIn("<repeat times=\"4\">", fixed["source"])
+
+    def test_unknown_code_fails_through_the_one_document_with_suggestions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            result = cli("explain", "HK999", "--json", cwd=Path(temp))
+        self.assertEqual(result.returncode, 1)
+        document = json.loads(result.stdout)
+        self.assertEqual(set(document), {"schema_version", "ok", "file", "target",
+                                         "source_sha256", "generated_c_sha256",
+                                         "diagnostics"})
+        self.assertFalse(document["ok"])
+        diagnostic, = document["diagnostics"]
+        self.assertEqual(diagnostic["code"], "HK005_EXPLAIN")
+        self.assertIn("--list", diagnostic["hint"])
+        self.assertEqual(diagnostic["line"], None)
+
+    def test_missing_code_and_conflicting_arguments_are_one_document(self):
+        empty = cli("explain", "--json")
+        self.assertEqual(empty.returncode, 1)
+        self.assertEqual(json.loads(empty.stdout)["diagnostics"][0]["code"],
+                         "HK005_EXPLAIN")
+        both = cli("explain", "HK101", "--list", "--json")
+        self.assertEqual(both.returncode, 1)
+        self.assertEqual(json.loads(both.stdout)["diagnostics"][0]["code"],
+                         "HK005_EXPLAIN")
+        quiet = cli("explain", "HK999")
+        self.assertEqual(quiet.returncode, 1)
+        self.assertIn(b"HK005_EXPLAIN", quiet.stderr)
+        self.assertIn(b"explain --list", quiet.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

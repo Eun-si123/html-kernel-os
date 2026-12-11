@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTML Kernel Language developer CLI: check, describe, fmt, run and build.
+"""HTML Kernel Language developer CLI: check, describe, fmt, explain, run and build.
 
 All builds use the real shared compiler. 'run' executes a *Linux userspace*
 binary on the host; it NEVER boots or runs a kernel on the host.
@@ -24,6 +24,9 @@ from compiler.htmlk import compile_html  # noqa: E402
 from htmlk_check import read_source  # noqa: E402
 from build_html_user_image import build as build_user_image  # noqa: E402
 from htmlk_bundle import MAX_LIBRARIES, bundle  # noqa: E402
+from htmlk_explain import (  # noqa: E402
+    add_arguments as add_explain_arguments, run as run_explain,
+)
 from htmlk_fmt import add_arguments as add_fmt_arguments, run as run_fmt  # noqa: E402
 from htmlk_report import failure_report, render_human, toolchain_error  # noqa: E402
 from htmlk_starters import (  # noqa: E402
@@ -153,10 +156,17 @@ def main() -> int:
     formatter = sub.add_parser(
         "fmt", help="Canonical layout for HTMLK source (preview, --check, --write, --json)")
     add_fmt_arguments(formatter)
+    explainer = sub.add_parser(
+        "explain",
+        help="Explain one diagnostic code with a compiler-verified failing and fixed example")
+    add_explain_arguments(explainer)
     args = ap.parse_args()
 
     if args.command == "fmt":
         return run_fmt(args)
+
+    if args.command == "explain":
+        return run_explain(args)
 
     if args.command == "starters":
         try:

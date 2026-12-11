@@ -890,6 +890,24 @@
         "docs/LANGUAGE_HUMAN_AGENT.md",
         "docs/STATUS.md"
       ]
+    },
+    {
+      "id": "m2-error-catalog-explain",
+      "source": [
+        "scripts/htmlk_explain.py",
+        "scripts/htmlk.py",
+        "compiler/diagnostics.py",
+        "compiler/language.py"
+      ],
+      "regressions": [
+        "tests/test_htmlk_explain.py",
+        "tests/test_htmlk_check_cli.py",
+        "tests/test_htmlk_developer_cli.py"
+      ],
+      "fieldEvidence": [
+        "docs/LANGUAGE_HUMAN_AGENT.md",
+        "scripts/htmlk.py"
+      ]
     }
   ]
 }
