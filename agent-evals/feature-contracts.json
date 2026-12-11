@@ -857,6 +857,22 @@
         "scripts/test_browser_hkex_cpu.py",
         "docs/M2_BROWSER_HKEX.md"
       ]
+    },
+    {
+      "id": "native-x86-ring3-hkex",
+      "source": [
+        "compiler/native_x86.py",
+        "scripts/build_boot.py"
+      ],
+      "regressions": [
+        "tests/test_native_ring3.py",
+        "tests/test_native_backend.py"
+      ],
+      "fieldEvidence": [
+        "docs/N3_NATIVE_BACKEND.md",
+        "scripts/test_native_ring3.py",
+        "docs/M5_HTML_USER_PROGRAM.md"
+      ]
     }
   ]
 }

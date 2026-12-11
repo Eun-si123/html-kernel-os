@@ -36,7 +36,16 @@ class FeatureContractTests(unittest.TestCase):
                           "m2-editor-lsp-shared-compiler", "m5-live-bios-boot-journal",
                           "m2-public-shared-language-grammar", "m2-browser-canonical-python-c", "m2-tcc-native-guarded-html-proof", "m2-bounded-ergonomics",
                           "m2-first-run-starters", "native-x86-direct-backend",
-                          "m2-browser-x86-hkex"})
+                          "m2-browser-x86-hkex", "native-x86-ring3-hkex"})
+
+    def test_native_emitter_maps_both_packagers_and_their_oracles(self):
+        report = summarize(validate(self.real), ["compiler/native_x86.py"])
+        self.assertEqual([item["feature"] for item in report["affectedFeatures"]],
+                         ["native-x86-direct-backend", "native-x86-ring3-hkex"])
+        ring3 = report["affectedFeatures"][1]
+        self.assertIn("tests/test_native_ring3.py", ring3["existingRegressionTests"])
+        self.assertIn("scripts/test_native_ring3.py", ring3["fieldEvidence"])
+        self.assertEqual(ring3["automatedEvidence"], "not-run")
 
     def test_changed_m4_scheduler_maps_native_qemu_and_state_oracles(self):
         report = summarize(validate(self.real), ["boot/task_switch.S"])

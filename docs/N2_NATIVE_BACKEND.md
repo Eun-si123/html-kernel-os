@@ -1,9 +1,11 @@
 # N2 — direct x86-64 machine-code backend for the Linux target
 
-Status: **implemented for the `linux` target only**. `kernel` (N4) and Ring3
-`user`/HKEX (N3) packaging are **not implemented**; N5 stays open. The
-generated-C path (GCC/TinyCC) is unchanged and remains the only path with
-verified Limine/QEMU/CPL3 evidence.
+Status: **the Linux (`linux`) half of the direct backend, as delivered by N2**.
+The Ring3 `user`/HKEX half is [N3](N3_NATIVE_BACKEND.md), delivered later by the
+same emitter; `kernel` (N4) and N5 stay open. This page describes the Linux
+packager and its evidence, and its statements about Ring3 packaging are the N2
+snapshot, superseded by the N3 page where they differ. The generated-C path
+(GCC/TinyCC) is unchanged and remains the differential oracle.
 
 Tracking: [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118).
 Research and the decision record remain in [NATIVE_BACKEND.md](NATIVE_BACKEND.md);
@@ -73,8 +75,9 @@ carries rather than re-derived at emission time:
 | `HaltIR` | `JMP` to the process exit (a halt *code* is Ring3-only and refused) |
 
 Unsupported or unknown nodes raise `NativeBackendError`; they are never encoded
-by guess. The `kernel` and `user` targets are refused before any byte is
-emitted, with a message naming N3/N4.
+by guess. On this Linux packager the `kernel` and `user` targets are refused
+before any byte is emitted, with a message naming N4 and `build_hkex` (the Ring3
+packager described in [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md)).
 
 ### ABI and stack discipline
 
@@ -123,12 +126,14 @@ division-fault code.
 | Fault paths | zero divisor → stderr `HTMLK_DIVIDE_BY_ZERO`, exit 65; dynamic out-of-range index/store → `HTMLK_ARRAY_BOUNDS`, exit 66; literal faults rejected by the front end | local execution |
 | Encoder correctness | `objdump -D -b binary -m i386:x86-64` decodes every byte of `.text` with no `(bad)` and full coverage; hand-checked instruction byte tables | independent disassembler |
 | Reproducibility | byte-identical rebuild, identical bytes from another working directory, changed source → changed bytes and changed output | local execution |
-| Fail closed | `kernel`/`user` targets, Ring3 halt codes and unknown IR nodes are refused with a diagnostic | unit tests |
+| Fail closed | the `kernel` target, a `user` program handed to this Linux packager, Ring3 halt codes and unknown IR nodes are refused with a diagnostic (the Ring3 target itself is N3) | unit tests |
 | CI | PR [#163](https://github.com/Eun-si123/html-kernel-os/pull/163): `Validate prototype` (including the `objdump` round-trip and the `gcc` differential test), CodeQL, Gitleaks and Agent standards integrity checks | CI |
 
-**Not obtained, and not claimed:** kernel object, Limine ISO, BIOS/UEFI boot,
-CPL3/Ring3 HKEX execution, x2APIC timeout or reclaim, physical hardware, browser
-execution, and any performance ratio against `gcc -O2`.
+**Not obtained by N2, and not claimed by this page:** kernel object, Limine
+ISO, BIOS/UEFI boot, CPL3/Ring3 HKEX execution, x2APIC timeout or reclaim,
+physical hardware, browser execution, and any performance ratio against
+`gcc -O2`. (CPL3 HKEX execution was obtained later by N3, under its own
+evidence ledger in [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md).)
 
 ## 5. Measured artifacts (local, `x86-64` Linux)
 
@@ -171,13 +176,13 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
 
 ## 7. What N3/N4/N5 still need
 
-* **N3 (Ring3 HKEX).** A flat one-page image with no relocations, entry at page
-  start, the `int 0x80` register ABI (report id/arg, text pointer/length,
-  exit), byte-identical `--user-app-html-proof`, the 8-report/95-byte text
-  budgets, then real QEMU CPL3 evidence with the x2APIC user timeout and frame
-  reclaim. Size gate: the largest corpus program here needs 1416 code+rodata
-  bytes, so a 4 KiB page is plausible but **unproven** — a Ring3 image also
-  needs its own entry stub and load layout, which N2 does not emit.
+* **N3 (Ring3 HKEX) — delivered**, see [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md):
+  a flat one-page image with no relocations and entry at page start, the
+  `int 0x80` register ABI (probe, report id/arg, text pointer/length, exit,
+  abort), byte-identical `--user-app-native-proof`, the 8-report/95-byte text
+  budgets, and real QEMU CPL3 evidence with the x2APIC user timeout and frame
+  reclaim. The size gate N2 left open now has a measured answer: the largest
+  user corpus program needs 483 of 4064 code bytes.
 * **N4 (kernel object + real boot).** ELF64 relocatable output with
   `.text/.rodata/.data/.bss` and `R_X86_64_PLT32`-class relocations for helper
   calls, the `kernel_main(void)` entry, COM1/debugcon output, then a Limine ISO
@@ -195,7 +200,8 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
 
 ```sh
 python3 compiler/native_x86.py examples/kernel.html --out build/native-kernel
-python3 compiler/native_x86.py examples/kernel.html --out x --target user   # refused: N3 open
+python3 compiler/native_x86.py examples/user-programs/html-hello.html --target user --out x.hke   # N3 Ring3 HKEX
+python3 compiler/native_x86.py examples/kernel.html --out x --target kernel                        # refused: N4 open
 python3 -m unittest tests.test_native_backend -v
 python3 scripts/test_native_linux.py                                        # needs gcc
 ```
