@@ -740,7 +740,8 @@ bool htmlk_m5_accept_bad_user_rsp_gp(uintptr_t cpu_frame,
     };
     if (!htmlk_m5_bad_gp_stack_owned(&proof)) return false;
     user_faulted=true;
-    log_text("M5_E3_USER_GP_BAD_RSP_RETIRED\n");
+    log_text(error == 0U ? "M5_E3_USER_GP_BAD_RSP_RETIRED\n" :
+                           "M5_E3_USER_GP_SEL_BAD_RSP_RETIRED\n");
     return true;
 }
 
@@ -828,7 +829,10 @@ bool htmlk_m5_accept_user_fault(unsigned vector, uint64_t rip,
         case 1U: log_text("M5_E_USER_DB\n"); break;
         case 3U: log_text("M5_E_USER_BP\n"); break;
         case 6U: log_text("M5_E_USER_UD\n"); break;
-        case 13U: log_text("M5_E_USER_GP_0\n"); break;
+        case 13U:
+            log_text(error == 0U ? "M5_E_USER_GP_0\n" :
+                                   "M5_E_USER_GP_SEL\n");
+            break;
         case 14U:
             if (error == 5U) log_text("M5_E_USER_PF_5\n");
             else if (error == 7U) log_text("M5_E_USER_PF_7\n");

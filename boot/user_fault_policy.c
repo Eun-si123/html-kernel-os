@@ -26,8 +26,13 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
         user_cr3 == 0 || (user_cr3 & UINT64_C(4095)) != 0 ||
         current_cr3 != user_cr3) return false;
     if (vector == 0U || vector == 1U || vector == 3U ||
-        vector == 6U || vector == 13U)
+        vector == 6U)
         return error == 0;
+    if (vector == 13U)
+        /* Error 0 is the privileged-instruction form this gate has always
+         * admitted; a legacy selector error word is a second, equally
+         * user-origin form that must not fail-stop the shell. */
+        return error == 0 || htmlk_m5_gp_selector_error(error);
     if (vector == 14U)
         return (error & 4U) != 0U && (error & ~UINT64_C(0x7f)) == 0;
     return false;
@@ -103,13 +108,27 @@ bool htmlk_m5_bad_trap_stack_owned(unsigned vector,
     return bad_rsp_owner_valid(&owner);
 }
 
+/* #GP(selector) error word: bits 3..15 hold a 13-bit selector index and
+ * bits 0..2 are EXT/IDT/TI. A CPL3 segment-register load can only present
+ * a GDT/LDT selector form, so require EXT=0, IDT=0 and a non-zero index;
+ * QEMU and hardware clear the low three bits of this error word. Anything
+ * else (external-event bit, IDT bit, index 0, non-16-bit value) is never
+ * produced by a user instruction and stays fail-stop. */
+bool htmlk_m5_gp_selector_error(uint64_t error) {
+    return (error & ~UINT64_C(0xffff)) == 0 &&
+           (error & UINT64_C(0x3)) == 0 &&
+           (error & UINT64_C(0xfff8)) != 0;
+}
+
 /* CPU #GP pushes an extra 8-byte error word BEFORE five IRET words.
  * GCC passes f pointing at the first IRET word (RIP), NOT the error code.
- * Require both exact words relative to the *trusted* TSS.RSP0, plus
- * CPU error code 0 (general protection from user privileged I/O). */
+ * Require both exact words relative to the *trusted* TSS.RSP0, plus a CPU
+ * error word that is either 0 (privileged instruction/address form) or a
+ * legacy selector form proven by htmlk_m5_gp_selector_error(). */
 bool htmlk_m5_bad_gp_stack_owned(const struct htmlk_m5_bad_gp_owner *ctx) {
     if (!ctx || ctx->frame.tss_rsp0 < UINT64_C(48) ||
-        ctx->error_code != 0U ||
+        (ctx->error_code != 0U &&
+         !htmlk_m5_gp_selector_error(ctx->error_code)) ||
         ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
         ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
         ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))

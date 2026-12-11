@@ -153,6 +153,35 @@ int main(void) {
     gp.frame.saved_main_rsp=UINT64_C(0xffff800000300000);
     assert(!htmlk_m5_bad_gp_stack_owned(NULL));
 
+    /* M5-E3-P: a real CPL3 #GP(selector) word is admitted only in its
+     * architectural 16-bit selector form (EXT=0, IDT=0, index != 0) and
+     * stays fatal for every other non-zero error word. */
+    gp.error_code=0U;
+    assert(htmlk_m5_bad_gp_stack_owned(&gp));
+    const uint64_t selector_errors[] = {0x8U,0x10U,0x14U,0x18U,0x28U,
+                                        0xfff8U};
+    for (unsigned i=0;i<sizeof(selector_errors)/sizeof(selector_errors[0]);++i) {
+        gp.error_code=selector_errors[i];
+        assert(htmlk_m5_gp_selector_error(selector_errors[i]));
+        assert(htmlk_m5_bad_gp_stack_owned(&gp));
+    }
+    const uint64_t fatal_error_words[] = {0U,1U,2U,3U,4U,5U,6U,7U,0x2bU,
+                                          0x10000U,UINT64_C(0xffffffffffffffff)};
+    for (unsigned i=0;i<sizeof(fatal_error_words)/sizeof(fatal_error_words[0]);++i) {
+        assert(!htmlk_m5_gp_selector_error(fatal_error_words[i]));
+        if (fatal_error_words[i] != 0U) {
+            gp.error_code=fatal_error_words[i];
+            assert(!htmlk_m5_bad_gp_stack_owned(&gp));
+        }
+    }
+    gp.error_code=0U;
+    /* The selector word is a #GP-only form: no other guarded vector takes it. */
+    assert(!GOOD(0U,0x10U)); assert(!GOOD(6U,0x10U));
+    assert(!GOOD(14U,0x10U)); assert(GOOD(13U,0x10U));
+    assert(GOOD(13U,0x18U)); assert(GOOD(13U,0xfff8U));
+    assert(!GOOD(13U,1U)); assert(!GOOD(13U,2U)); assert(!GOOD(13U,4U));
+    assert(!GOOD(13U,0x10000U));
+
     /* M5-E3-H: #PF has an ERROR word and MUST use trusted IST2 (not RSP0).
      * The shared owner gate alone never substitutes for exact IST2 frame. */
     ud.already_terminated=false;
