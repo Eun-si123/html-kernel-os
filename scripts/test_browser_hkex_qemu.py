@@ -65,8 +65,7 @@ def node_available() -> bool:
 
 
 def compile_real_iso(source: Path, image: Path, iso: Path, work: Path,
-                     cache: Path, *, js_proof: bool = True,
-                     gcc_proof: bool = False) -> subprocess.CompletedProcess:
+                     cache: Path, *, js_proof: bool = True) -> subprocess.CompletedProcess:
     argv = [sys.executable, str(ROOT / 'scripts/build_boot.py'),
             '--source', str(ROOT / 'examples/kernel.html'),
             '--out', str(iso), '--work-dir', str(work), '--cache-dir', str(cache),
@@ -78,8 +77,8 @@ def compile_real_iso(source: Path, image: Path, iso: Path, work: Path,
         argv.append('--user-app-js-proof')
         if os.environ.get('HTMLK_NODE'):
             argv.extend(('--user-app-js-node', os.environ['HTMLK_NODE']))
-    if gcc_proof:
-        argv.append('--user-app-html-proof')
+    # Without --user-app-js-proof the builder falls back to its canonical GCC
+    # rebuild, which is exactly the second backend used for parity below.
     return subprocess.run(argv, cwd=ROOT, capture_output=True, text=True, timeout=180)
 
 
@@ -126,7 +125,7 @@ def compare_with_gcc(name: str, source: Path, browser_image: bytes, trace: bytes
         'browser and GCC backends produced identical machine code'
     iso = temporary / (name + '.gcc.iso')
     done = compile_real_iso(source, gcc_image, iso, temporary / 'build-work-gcc',
-                            cache, js_proof=False, gcc_proof=True)
+                            cache, js_proof=False)
     assert done.returncode == 0, (done.stdout[-1400:], done.stderr[-1800:])
     gcc_trace, gcc_uart = boot(iso)
     assert gcc_trace == trace, 'guest output differs between backends for one source'
