@@ -99,12 +99,18 @@ async function actualCompiler(py, requestId) {
   }
   // This is fixed Python glue code; user-provided input is passed via globals
   // as a DATA STRING. Never interpolate visitor HTML into executed Python.
-  py.runPython("import sys; sys.path.insert(0, '/htmlk')\\n"
-      + "sys.path.insert(0, '/htmlk/scripts')\\n"
-      + 'from compiler.diagnostics import check_with_c\\n'
-      + 'import json\\n');
+  py.runPython(PYTHON_BOOTSTRAP);
   report(requestId,'authoritative-compiler-loaded');
 }
+
+/* Fixed Python glue: bounded imports only, no visitor text is interpolated. */
+const PYTHON_BOOTSTRAP = `
+import sys
+sys.path.insert(0, '/htmlk')
+sys.path.insert(0, '/htmlk/scripts')
+from compiler.diagnostics import check_with_c
+import json
+`;
 
 const PYTHON_COMPILE = `
 checked, generated_c = check_with_c(_htmlk_source, target='user', file='editor://htmlk-program.html')
