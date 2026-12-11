@@ -55,7 +55,14 @@ This is a **PUBLIC experimental repository**. Read this file first, then only th
 ```sh
 python3 scripts/htmlk_check.py --describe --json
 python3 scripts/htmlk_check.py examples/human-agent-hello.html --target user --json
+python3 scripts/htmlk.py starters --json
 ```
+
+`htmlk.py starters --json` lists the compiler-verified starter templates with
+the exact values each prints; `htmlk.py new <template> --out <file>` writes one
+of them unchanged after the canonical compiler accepts it, so a first file
+already compiles. Every command returns the same version-1 failure document and
+the same file:line:column/caret/hint text.
 
 Use this **compiler-derived**, deterministic grammar/diagnostic response instead of inventing supported tags or claiming a successful static check proves a CPU boot. [M2-UX1 contract](docs/LANGUAGE_HUMAN_AGENT.md).
 

@@ -59,6 +59,17 @@ Development: explicit reusable [source libraries](docs/M2_LIBRARY_BUNDLE.md) can
 
 `run` launches a generated **Linux userspace binary**, never a kernel or an imported executable; native QEMU boot requires the separate ISO builder. For full-u64 native Ring3 HKEX, ISO construction must use the **byte-exact checked source** `--user-app-image build/my-program.hke --user-app-html-proof examples/human-agent-hello.html`; otherwise the original legacy syscall ABI remains unchanged. See [commands, real QEMU proof, and security/overwrite boundaries](docs/LANGUAGE_HUMAN_AGENT.md). This CLI and checked Ring3 source proof passed exact PR-head CI and merged as PR #106.
 
+## Start from a checked template (M2-UX16, development branch)
+
+```sh
+python3 scripts/htmlk.py starters          # five templates and the values each prints
+python3 scripts/htmlk.py starters --json   # the same catalog for a coding agent
+python3 scripts/htmlk.py new hello --out hello.html
+python3 scripts/htmlk.py run hello.html
+```
+
+Every template under `examples/starters/` is compiled by the real compiler for each target it declares **before** a file is written, so the first file you edit already compiles; an existing file, a symlink or a missing directory is never replaced or created. Failures of `run`, `build`, `bundle` and `new` now return the same version-1 JSON document and the same file:line:column/caret/hint text as the checker. QEMU boots, exact-head CI and measured human/agent usability remain separate gates. [First-run contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux16-first-run-starters-and-one-failure-contract-development-branch).
+
 ## App-friendly HTML programming syntax (M2-UX3 merged PR #107)
 
 Ordinary native Linux and Ring3 applications can now use `<program><main>`

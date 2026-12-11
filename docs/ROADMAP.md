@@ -224,3 +224,15 @@ width, cast, division and shift semantics. Preserve dynamic faults and all
 runtime guards. Native arithmetic comparison, Linux/QEMU regression and
 existing generated-C parity; variable range propagation remains separate.
 [Contract](M2_STATIC_BOUNDS.md#m2-ux15--literal-only-arithmetic-index-checks).
+
+**M2-UX16 first-run starters and one failure contract (development branch):**
+`htmlk starters` and `htmlk new` ship five templates from `examples/starters/`
+that the canonical compiler verifies for every target they declare before a
+file is ever written, so a first file already compiles and its printed values
+are declared for agents. `run`, `build`, `bundle` and `new` failures now use
+exactly the `check --json` version-1 document and the same
+file:line:column/caret/hint text, and misuse codes (`HK004_TEMPLATE`,
+`HK006_DEST`, `HK310_TOOLCHAIN`) say what to do next. Local Python and CLI
+tests plus real Linux/Ring3 build of a created file; QEMU, exact-head CI and
+any measured usability study remain separate gates.
+[First-run contract](LANGUAGE_HUMAN_AGENT.md#m2-ux16-first-run-starters-and-one-failure-contract-development-branch).

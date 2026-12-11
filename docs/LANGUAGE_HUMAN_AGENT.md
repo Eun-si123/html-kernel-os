@@ -332,6 +332,72 @@ fail-closed tests reject wrong source, corrupt image, symlink proof and
 mutually incompatible build options. Existing M2/M5 native regressions
 remain mandatory; a successful Linux run is not a QEMU boot.
 
+## M2-UX16 first-run starters and one failure contract (development branch)
+
+A beginner's first file should already compile, and the command they use most
+should not hide where the mistake is. Two gaps are closed without adding a
+grammar, parser, interpreter or relaxed check:
+
+```sh
+python3 scripts/htmlk.py starters
+python3 scripts/htmlk.py starters --json
+python3 scripts/htmlk.py new hello --out hello.html
+python3 scripts/htmlk.py new --out hello.html        # 'hello' is the default
+```
+
+`starters` reports schema-version-1 JSON to agents and a short table to humans:
+for each of the five shipped templates it gives `id`, `title`, `summary`,
+`targets`, `path`, `source_bytes`, `source_sha256` and the exact
+`expected_values` it prints, so an agent can check a run's output instead of
+guessing it. `new` writes the shipped bytes of `examples/starters/<id>.html`
+unchanged **after** the canonical compiler accepts that template for every
+target it declares; an existing file, an existing symlink and a missing parent
+directory are never touched or created, and the written file is re-hashed
+against the checked bytes. The human form also prints the exact `check`, `run`
+and `build` commands for that file, and states for the kernel template that a
+kernel ISO comes from `scripts/build_boot.py`, never from `htmlk.py`.
+
+| template | targets | prints |
+| --- | --- | --- |
+| `hello` | linux, user | `42` |
+| `count` | linux, user | `1 2 3 3` |
+| `choose` | linux, user | `82` |
+| `total` | linux, user | `12` |
+| `kernel` | kernel, linux, user | `3 3 3 3` |
+
+Every command now reports a failure through **one** version-1 document and
+**one** human renderer (`scripts/htmlk_report.py`), so `run`, `build`, `bundle`
+and `new` return exactly the `check --json` shape (`schema_version`, `ok`,
+`file`, `target`, `source_sha256`, `generated_c_sha256`, `diagnostics`) and the
+same `file:line:column` line, source line, caret and hint on a terminal. Before
+this, a failing `run` printed `error HK101_TAG: …` with no position while
+`check` showed line 3 with a caret for the same source, and its JSON omitted
+`file` and the source hash.
+
+Three misuse codes are distinguishable and actionable:
+
+- `HK004_TEMPLATE` — unknown template id, or a shipped template that no longer
+  compiles for a declared target. The hint lists the real choices; the
+  template is never repaired by loosening compiler validation.
+- `HK006_DEST` — the destination already exists (file or symlink) or its
+  parent directory is missing. Nothing is replaced and no directory is made.
+- `HK310_TOOLCHAIN` — `gcc`/`ld`/`readelf` is not installed. Checking or
+  describing source never needs them, which the hint says explicitly.
+
+```sh
+python3 -m unittest tests.test_htmlk_starters -v
+python3 -m unittest tests.test_htmlk_developer_cli -v
+python3 scripts/htmlk.py starters --json | python3 -m json.tool
+```
+
+Tests compile every shipped template for every declared target, compare the
+created file byte for byte with the shipped file, reject existing/symlink/
+missing-directory destinations, and (with a host toolchain) run each created
+file in real Linux userspace with exactly the declared values and build one
+created app as a real Ring3 HKEX. A passing starter check is **not** a QEMU
+boot, and none of this is a measured human/agent usability result; the
+matched-task studies remain NOT RUN.
+
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies

@@ -1,0 +1,14 @@
+<!-- Starter: if/else branching. Inside an attribute, &gt;= is the >= operator. -->
+<program>
+  <main>
+    <let name="score" value="72"/>
+    <if test="score &gt;= 60">
+      <set name="score" value="score + 10"/>
+      <else>
+        <set name="score" value="0"/>
+      </else>
+    </if>
+    <print value="score"/>
+    <halt/>
+  </main>
+</program>
