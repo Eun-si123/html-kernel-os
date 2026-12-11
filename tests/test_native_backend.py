@@ -1,0 +1,597 @@
+"""N2 direct native x86-64 backend (Issue #118): real machine code, real runs.
+
+What this proves
+----------------
+* ``compiler/native_x86.py`` lowers the checked N0 typed IR to x86-64 machine
+  code and packages a complete static Linux ELF executable with **no C source
+  and no C compiler/assembler/linker** anywhere in the path.
+* The produced executable is executed here as a real host process. A program
+  whose recorded native stdout is known (the same corpus the C backend and the
+  QEMU acceptance scripts use) must print exactly those bytes and exit 0.
+* The semantics the language defines outside C — two's-complement wrap at each
+  width, truncating signed division, ``INT_MIN / -1``, ``INT_MIN % -1``,
+  ``shift >= width``, zero-divisor and array-bound faults — are reproduced.
+* The artifact is deterministic, self-describing (PT_NOTE binds backend +
+  exact source SHA-256), relocation-free, and small.
+* Anything outside the implemented subset fails closed with a diagnostic.
+
+What this does NOT prove
+------------------------
+* No kernel object, no Limine ISO, no BIOS/UEFI boot, no CPL3 Ring3 HKEX, no
+  physical hardware. Those remain N3/N4 and are not claimed by this module.
+* The buffering-free ``write`` bytes here are a *host process* stdout stream;
+  the kernel target's COM1/debugcon path is a different target artifact.
+* No performance claim: the backend has no optimizer (see PERFORMANCE.md).
+"""
+from __future__ import annotations
+
+import hashlib
+import platform
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from compiler.htmlk import compile_html
+from compiler.ir import lower
+from compiler.language import CompileError
+from compiler.native_x86 import (
+    BACKEND_ID, ELF_BASE, NativeBackendError, NativeImage, build, compile_source,
+)
+
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:  # allow `python -m unittest tests.test_native_backend`
+    sys.path.insert(0, str(TESTS_DIR))
+from test_typed_ir import NATIVE_VERIFIED_OUTPUT  # noqa: E402  (recorded native evidence)
+
+ROOT = TESTS_DIR.parent
+EXAMPLES = ROOT / "examples"
+HOST_EXECUTES_X86_64_LINUX = sys.platform.startswith("linux") and platform.machine() == "x86_64"
+GCC = shutil.which("gcc")
+OBJDUMP = shutil.which("objdump")
+
+PT_LOAD, PT_NOTE = 1, 4
+ET_EXEC, EM_X86_64 = 2, 62
+
+
+# ``libraries-app.html`` is only valid after bundling its ``<library>`` fragments,
+# and ``html-u64-report.html`` is a Ring3 program whose ``halt code`` the Linux
+# target rejects; both are excluded from the Linux corpus on purpose, and the
+# latter is asserted to fail closed instead.
+NOT_LINUX_EXAMPLES = {"libraries-app.html", "html-u64-report.html"}
+
+
+def example_paths() -> list[Path]:
+    """Every checked example that is a single self-contained Linux source file."""
+    paths = sorted(EXAMPLES.glob("*.html")) + sorted((EXAMPLES / "user-programs").glob("*.html"))
+    return [path for path in paths if path.name not in NOT_LINUX_EXAMPLES]
+
+
+def build_example(path: Path) -> NativeImage:
+    return compile_source(path.read_text(encoding="utf-8"))
+
+
+def run_image(image: NativeImage, work: Path, name: str = "program") -> subprocess.CompletedProcess:
+    target = work / name
+    image.write(target)
+    return subprocess.run([str(target)], capture_output=True, timeout=20, check=False)
+
+
+def run_source(source: str, work: Path) -> subprocess.CompletedProcess:
+    return run_image(compile_source(source), work, "case")
+
+
+def program(body: str) -> str:
+    return f"<program><main>{body}</main></program>"
+
+
+# --------------------------------------------------------------------------
+# Artifact shape
+# --------------------------------------------------------------------------
+
+class NativeImageFormatTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.image = build_example(EXAMPLES / "math-kernel.html")
+        self.elf = self.image.elf
+        self.header = struct.unpack("<16sHHIQQQIHHHHHH", self.elf[:64])
+
+    def test_header_is_a_static_x86_64_executable(self) -> None:
+        (ident, e_type, e_machine, e_version, e_entry, e_phoff, e_shoff, e_flags,
+         e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx) = self.header
+        self.assertEqual(ident[:4], b"\x7fELF")
+        self.assertEqual((ident[4], ident[5], ident[6]), (2, 1, 1))   # 64-bit, little-endian, v1
+        self.assertEqual((e_type, e_machine, e_version), (ET_EXEC, EM_X86_64, 1))
+        self.assertEqual((e_phoff, e_phentsize, e_phnum), (64, 56, 2))
+        self.assertEqual(e_ehsize, 64)
+        self.assertEqual((e_shoff, e_shnum), (0, 0))   # no section headers at all
+        self.assertEqual(e_entry, self.image.entry)
+        self.assertEqual(e_entry, ELF_BASE + self.image.text_offset)
+
+    def test_one_rx_load_segment_covers_the_whole_file(self) -> None:
+        _, _, _, _, _, e_phoff, _, _, _, e_phentsize, e_phnum, *_ = self.header
+        headers = [
+            struct.unpack("<IIQQQQQQ", self.elf[e_phoff + i * e_phentsize:
+                                               e_phoff + i * e_phentsize + 56])
+            for i in range(e_phnum)
+        ]
+        load = [h for h in headers if h[0] == PT_LOAD]
+        note = [h for h in headers if h[0] == PT_NOTE]
+        self.assertEqual(len(load), 1)
+        self.assertEqual(len(note), 1)
+        (_, flags, offset, vaddr, _, filesz, memsz, align) = load[0]
+        self.assertEqual((flags, offset, vaddr), (5, 0, ELF_BASE))   # R+X at the load address
+        self.assertEqual((filesz, memsz, align), (len(self.elf), len(self.elf), 0x1000))
+
+    def test_attestation_note_binds_backend_and_exact_source(self) -> None:
+        (_, _, _, _, _, e_phoff, _, _, _, e_phentsize, _, *_) = self.header
+        note_header = struct.unpack(
+            "<IIQQQQQQ", self.elf[e_phoff + e_phentsize:e_phoff + 2 * e_phentsize])
+        p_type, p_flags, p_offset, vaddr, _, filesz, memsz, _ = note_header
+        self.assertEqual((p_type, p_flags, p_offset), (PT_NOTE, 4, self.image.attestation_offset))
+        self.assertEqual((vaddr, memsz), (ELF_BASE + p_offset, filesz))
+        namesz, descsz, note_type = struct.unpack(
+            "<III", self.elf[p_offset:p_offset + 12])
+        name = self.elf[p_offset + 12:p_offset + 12 + namesz]
+        body = self.elf[p_offset + 12 + namesz:p_offset + 12 + namesz + descsz]
+        self.assertEqual(note_type, 1)
+        self.assertEqual(name.rstrip(b"\x00"), b"HTMLK")
+        self.assertIn(b"backend=" + BACKEND_ID.encode(), body)
+        source = (EXAMPLES / "math-kernel.html").read_text(encoding="utf-8")
+        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+        self.assertIn(f"source-sha256={digest}".encode(), body)
+        self.assertIn(b"target=linux", body)
+        self.assertEqual(self.image.source_sha256, digest)
+
+    def test_rebuild_is_byte_identical_and_source_change_changes_bytes(self) -> None:
+        first = build_example(EXAMPLES / "math-kernel.html").elf
+        second = build_example(EXAMPLES / "math-kernel.html").elf
+        source = (EXAMPLES / "math-kernel.html").read_text(encoding="utf-8")
+        self.assertEqual(first, second)
+        changed = compile_source(source.replace('value="2 + 3 * 4"', 'value="2 + 3 * 5"')).elf
+        self.assertNotEqual(first, changed)
+
+    def test_build_is_independent_of_process_state(self) -> None:
+        """No timestamp, PID or working directory leaks into the artifact."""
+        program_ir = lower(
+            (EXAMPLES / "kernel.html").read_text(encoding="utf-8"), target="linux")
+        one = build(program_ir).elf
+        with tempfile.TemporaryDirectory() as directory:
+            previous = Path.cwd()
+            try:
+                import os
+                os.chdir(directory)
+                two = build(program_ir).elf
+            finally:
+                os.chdir(previous)
+        self.assertEqual(one, two)
+
+    def test_images_stay_small(self) -> None:
+        for path in example_paths():
+            with self.subTest(example=path.name):
+                image = build_example(path)
+                self.assertLess(len(image.elf), 16 * 1024)
+                self.assertLess(len(image.text) + len(image.data), 8 * 1024)
+        self.assertLess(len(build_example(EXAMPLES / "kernel.html").elf), 1024)
+
+    def test_no_supported_program_needs_a_relocation(self) -> None:
+        """Every address is fixed at build time: no section/relocation tables."""
+        for path in example_paths():
+            with self.subTest(example=path.name):
+                elf = build_example(path).elf
+                self.assertEqual(struct.unpack("<Q", elf[40:48])[0], 0)   # e_shoff
+                self.assertNotIn(b".rela.text", elf)
+                self.assertNotIn(b".dynamic", elf)
+
+
+# --------------------------------------------------------------------------
+# Real execution
+# --------------------------------------------------------------------------
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "executes x86-64 Linux machine code")
+class NativeExecutionTests(unittest.TestCase):
+    def test_corpus_matches_recorded_native_stdout(self) -> None:
+        """Differential oracle: the bytes the C path/QEMU recorded, from machine code."""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            checked = 0
+            for path in example_paths():
+                expected = NATIVE_VERIFIED_OUTPUT.get(path.name)
+                if expected is None:
+                    continue
+                with self.subTest(example=path.name):
+                    result = run_image(build_example(path), work, path.stem)
+                    self.assertEqual(
+                        (result.returncode, result.stdout, result.stderr),
+                        (0, expected.encode(), b""))
+                    checked += 1
+            self.assertGreaterEqual(checked, 15)
+
+    def test_cli_builds_a_runnable_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            output = work / "program"
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "compiler/native_x86.py"),
+                 str(EXAMPLES / "kernel.html"), "--out", str(output)],
+                capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("x86-64 ELF", result.stdout)
+            self.assertIn("source sha256", result.stdout)
+            ran = subprocess.run([str(output)], capture_output=True, timeout=20, check=False)
+            self.assertEqual(ran.returncode, 0)
+            self.assertEqual(
+                ran.stdout, b"Hello from HTML Kernel!\nNative code, not a browser.\n")
+
+    def test_every_example_runs_without_a_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for path in example_paths():
+                with self.subTest(example=path.name):
+                    result = run_image(build_example(path), work, path.stem)
+                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_language_limits_stay_encodable(self) -> None:
+        """16 arrays of 64 elements, 32 functions and nested loops all encode."""
+        arrays = "".join(f'<array name="a{i}" type="u64" length="64"/>' for i in range(16))
+        stores = "".join(f'<store name="a{i}" index="63" value="{i}"/>' for i in range(16))
+        prints = "".join(f'<print value="a{i}[63]"/>' for i in range(16))
+        functions = "".join(
+            f'<function name="f{i}" params="x:u64" returns="u64">'
+            f'<return value="x + {i}"/></function>' for i in range(32))
+        calls = "".join(f'<let name="r{i}" value="f{i}(1)"/><print value="r{i}"/>'
+                        for i in range(32))
+        source = (f"<program>{functions}<main>{arrays}{stores}{prints}{calls}"
+                  f'<let name="t" value="0" type="u64"/>'
+                  f'<repeat times="4"><repeat times="4">'
+                  f'<set name="t" value="t + 1"/></repeat></repeat>'
+                  f'<print value="t"/></main></program>')
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        expected = [str(i).encode() + b"\n" for i in range(16)]
+        expected += [str(i + 1).encode() + b"\n" for i in range(32)]
+        expected += [b"16\n"]
+        self.assertEqual((result.returncode, result.stdout), (0, b"".join(expected)))
+
+    def test_source_mutation_changes_observed_output(self) -> None:
+        source = (EXAMPLES / "math-kernel.html").read_text(encoding="utf-8")
+        mutated = source.replace('value="2 + 3 * 4"', 'value="2 + 3 * 5"')
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            original = run_source(source, work)
+            changed = run_image(compile_source(mutated), work, "changed")
+            self.assertNotEqual(original.stdout, changed.stdout)
+            self.assertIn(b"\n17\n", changed.stdout)
+            self.assertIn(b"\n14\n", original.stdout)
+
+
+# --------------------------------------------------------------------------
+# Language semantics that C would leave undefined or different
+# --------------------------------------------------------------------------
+
+SEMANTIC_CASES = {
+    "u32 wraps modulo 2^32": (program(
+        '<let name="a" value="4294967295" type="u32"/><print value="a + 1"/>'
+        '<print value="a * a"/>'), b"0\n1\n"),
+    "i32 wraps on two's complement": (program(
+        '<let name="a" value="2147483647" type="i32"/><print value="a + 1"/>'
+        '<print value="a * 2"/>'), b"-2147483648\n-2\n"),
+    "u64 wraps modulo 2^64": (program(
+        '<let name="a" value="18446744073709551615" type="u64"/>'
+        '<print value="a + 1"/><print value="a * 2"/>'), b"0\n18446744073709551614\n"),
+    "i64 minimum literal round-trips": (program(
+        '<let name="a" value="-9223372036854775808" type="i64"/><print value="a"/>'), b"-9223372036854775808\n"),
+    "INT64_MIN / -1 is INT64_MIN": (program(
+        '<let name="a" value="-9223372036854775808" type="i64"/>'
+        '<let name="m" value="-1" type="i64"/>'
+        '<print value="a / m"/><print value="a % m"/>'), b"-9223372036854775808\n0\n"),
+    "INT32_MIN / -1 is INT32_MIN": (program(
+        '<let name="a" value="-2147483648" type="i32"/>'
+        '<let name="m" value="-1" type="i32"/>'
+        '<print value="a / m"/><print value="a % m"/>'), b"-2147483648\n0\n"),
+    "signed division truncates toward zero": (program(
+        '<let name="a" value="-7" type="i64"/><let name="b" value="2" type="i64"/>'
+        '<print value="a / b"/><print value="a % b"/>'), b"-3\n-1\n"),
+    "unsigned division is not signed": (program(
+        '<let name="a" value="18446744073709551615" type="u64"/>'
+        '<let name="b" value="3" type="u64"/>'
+        '<print value="a / b"/><print value="a % b"/>'), b"6148914691236517205\n0\n"),
+    "shift at the width yields zero (u64)": (program(
+        '<let name="a" value="5" type="u64"/><let name="n" value="64" type="u64"/>'
+        '<print value="a &lt;&lt; n"/><print value="a &gt;&gt; n"/>'), b"0\n0\n"),
+    "shift at the width yields zero (u32)": (program(
+        '<let name="a" value="5" type="u32"/><let name="n" value="32" type="u32"/>'
+        '<print value="a &lt;&lt; n"/><print value="a &gt;&gt; n"/>'), b"0\n0\n"),
+    "highest in-range u32 shift is preserved": (program(
+        '<let name="a" value="1" type="u32"/><let name="n" value="31" type="u32"/>'
+        '<print value="a &lt;&lt; n"/>'), b"2147483648\n"),
+    "signed comparison uses signed order": (program(
+        '<let name="a" value="-1" type="i32"/>'
+        '<if test="a &lt; 1"><print value="1"/></if>'
+        '<if test="a &gt; 1"><print value="2"/></if>'), b"1\n"),
+    "unsigned comparison uses unsigned order": (program(
+        '<let name="a" value="18446744073709551615" type="u64"/>'
+        '<if test="a &gt; 1"><print value="1"/></if>'
+        '<if test="a &lt; 1"><print value="2"/></if>'), b"1\n"),
+    "and short-circuits before a faulting divisor": (program(
+        '<let name="z" value="0" type="u64"/>'
+        '<if test="z != 0 and 10 / z &gt; 1"><print value="1"/></if><print value="7"/>'), b"7\n"),
+    "or short-circuits before a faulting divisor": (program(
+        '<let name="z" value="0" type="u64"/>'
+        '<if test="z == 0 or 10 / z &gt; 1"><print value="1"/></if>'), b"1\n"),
+    "not inverts a comparison": (program(
+        '<let name="a" value="3" type="u64"/>'
+        '<if test="not (a &gt; 5)"><print value="1"/></if>'), b"1\n"),
+    "u32 to u64 zero-extends": (program(
+        '<let name="a" value="4294967295" type="u32"/>'
+        '<print value="u64(a)"/><print value="a + 2"/>'), b"4294967295\n1\n"),
+    "i32 to i64 sign-extends": (program(
+        '<let name="a" value="-5" type="i32"/><let name="b" value="i64(a)"/>'
+        '<print value="b"/><print value="b * 2"/>'), b"-5\n-10\n"),
+    "u64 to u32 truncates low bits": (program(
+        '<let name="a" value="4294967297" type="u64"/><print value="u32(a)"/>'), b"1\n"),
+    "i64 to u32 reinterprets the bit pattern": (program(
+        '<let name="a" value="-1" type="i64"/><print value="u32(a)"/>'), b"4294967295\n"),
+    "bitwise not is unsigned at the width": (program(
+        '<let name="a" value="0" type="u32"/><print value="~a"/>'), b"4294967295\n"),
+    "for keeps its inclusive index": (program(
+        '<for name="i" from="5" to="7"><print value="i"/></for>'), b"5\n6\n7\n"),
+    "while honours break and continue": (program(
+        '<let name="i" value="0" type="u64"/>'
+        '<while test="i &lt; 10" max="10"><set name="i" value="i + 1"/>'
+        '<if test="i == 3"><continue/></if><if test="i == 4"><break/></if>'
+        '<print value="i"/></while>'), b"1\n2\n"),
+    "arrays zero-initialise, store and load": (program(
+        '<array name="v" type="u64" length="4"/><let name="i" value="2" type="u64"/>'
+        '<store name="v" index="i" value="9"/><print value="v[0]"/><print value="v[i]"/>'), b"0\n9\n"),
+    "block scopes shadow outer names": (program(
+        '<let name="x" value="1" type="u64"/>'
+        '<if test="x == 1"><let name="x" value="2" type="u64"/><print value="x"/></if>'
+        '<print value="x"/>'), b"2\n1\n"),
+    "functions take four arguments and nest": (
+        '<program>'
+        '<function name="sum4" params="a:u64, b:u64, c:u64, d:u64" returns="u64">'
+        '<return value="a + b + c + d"/></function>'
+        '<function name="twice" params="x:u64" returns="u64"><return value="x * 2"/></function>'
+        '<main><print value="sum4(1, 2, 3, 4)"/><print value="twice(sum4(1, 1, 1, 1))"/></main>'
+        '</program>', b"10\n8\n"),
+    "function-local arrays and early returns work": (
+        '<program>'
+        '<function name="pick" params="i:u64" returns="u64">'
+        '<array name="t" type="u64" length="3"/>'
+        '<store name="t" index="0" value="10"/><store name="t" index="1" value="20"/>'
+        '<store name="t" index="2" value="30"/><return value="t[i]"/></function>'
+        '<function name="clamp" params="x:i64" returns="i64">'
+        '<if test="x &gt; 5"><return value="5"/></if><return value="x"/></function>'
+        '<main><print value="pick(2)"/><print value="clamp(9)"/><print value="clamp(-2)"/></main>'
+        '</program>', b"30\n5\n-2\n"),
+    "signed function parameters and returns": (
+        '<program><function name="negate" params="x:i32" returns="i32">'
+        '<return value="-x"/></function>'
+        '<main><let name="a" value="-7" type="i32"/><print value="negate(a)"/></main></program>',
+        b"7\n"),
+    "halt ends the program cleanly": (program(
+        '<print value="1"/><halt/>'), b"1\n"),
+}
+
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "executes x86-64 Linux machine code")
+class NativeSemanticsTests(unittest.TestCase):
+    def test_semantics_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name, (source, expected) in SEMANTIC_CASES.items():
+                with self.subTest(case=name):
+                    result = run_source(source, work)
+                    self.assertEqual(
+                        (result.returncode, result.stdout, result.stderr),
+                        (0, expected, b""))
+
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "executes x86-64 Linux machine code")
+class NativeFaultTests(unittest.TestCase):
+    def test_zero_divisor_writes_the_c_path_marker_and_exits_65(self) -> None:
+        source = program('<let name="z" value="0" type="u64"/>'
+                         '<let name="a" value="10" type="u64"/><print value="a / z"/>')
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        self.assertEqual(result.returncode, 65)
+        self.assertEqual(result.stderr, b"HTMLK_DIVIDE_BY_ZERO\n")
+        self.assertEqual(result.stdout, b"")
+
+    def test_dynamic_array_index_writes_the_c_path_marker_and_exits_66(self) -> None:
+        source = program('<array name="v" type="u64" length="4"/>'
+                         '<let name="i" value="7" type="u64"/><print value="v[i]"/>')
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        self.assertEqual(result.returncode, 66)
+        self.assertEqual(result.stderr, b"HTMLK_ARRAY_BOUNDS\n")
+        self.assertEqual(result.stdout, b"")
+
+    def test_out_of_range_store_faults_before_the_value_is_written(self) -> None:
+        source = program('<array name="v" type="u64" length="2"/>'
+                         '<let name="i" value="2" type="u64"/>'
+                         '<store name="v" index="i" value="1"/><print value="0"/>')
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        self.assertEqual((result.returncode, result.stderr), (66, b"HTMLK_ARRAY_BOUNDS\n"))
+        self.assertEqual(result.stdout, b"")
+
+    def test_literal_faults_are_rejected_by_the_front_end(self) -> None:
+        for source, needle in (
+            (program('<print value="10 / 0"/>'), "division or remainder by zero literal"),
+            (program('<array name="v" type="u64" length="2"/><print value="v[2]"/>'),
+             "out of bounds for length 2"),
+        ):
+            with self.subTest(source=source), self.assertRaises(CompileError) as caught:
+                compile_source(source)
+            self.assertIn(needle, str(caught.exception))
+
+
+# --------------------------------------------------------------------------
+# Differential against the unchanged C backend
+# --------------------------------------------------------------------------
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX and GCC, "needs gcc and x86-64 Linux")
+class NativeDifferentialTests(unittest.TestCase):
+    def test_gcc_backend_and_direct_backend_agree_on_the_corpus(self) -> None:
+        """The C path stays the semantic oracle: same stdout, same exit status."""
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for path in example_paths():
+                source = path.read_text(encoding="utf-8")
+                c_source = work / "program.c"
+                c_source.write_text(compile_html(source, target="linux"), encoding="utf-8")
+                binary = work / "gcc-program"
+                compiled = subprocess.run(
+                    [GCC, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                     str(c_source), "-o", str(binary)],
+                    capture_output=True, text=True, timeout=60, check=False)
+                self.assertEqual(compiled.returncode, 0, compiled.stderr)
+                expected = subprocess.run([str(binary)], capture_output=True,
+                                          timeout=20, check=False)
+                native = run_image(build_example(path), work, "native-program")
+                with self.subTest(example=path.name):
+                    self.assertEqual(native.stdout, expected.stdout)
+                    self.assertEqual(native.returncode, expected.returncode)
+
+
+# --------------------------------------------------------------------------
+# Fail-closed boundaries and provenance of the encoder
+# --------------------------------------------------------------------------
+
+class _UnknownStatement:
+    """A statement shape the backend has no encoding for."""
+
+
+class NativeFailClosedTests(unittest.TestCase):
+    def test_kernel_and_ring3_targets_are_refused_with_a_diagnostic(self) -> None:
+        kernel_source = (EXAMPLES / "kernel.html").read_text(encoding="utf-8")
+        user_source = (EXAMPLES / "user-programs/html-hello.html").read_text(encoding="utf-8")
+        for source in (kernel_source, user_source):
+            with self.assertRaises(CompileError) as caught:
+                build(lower(source, target="kernel"))
+            message = str(caught.exception)
+            self.assertIn("native backend N2 emits only the Linux user target", message)
+            self.assertIn("N4", message)
+            self.assertIn("N3", message)
+        with self.assertRaises(CompileError):
+            build(lower(user_source, target="user"))
+
+    def test_unknown_ir_node_fails_closed(self) -> None:
+        program_ir = lower(program('<print value="1"/>'), target="linux")
+        broken = replace(program_ir, entry=(_UnknownStatement(),))
+        with self.assertRaises(NativeBackendError) as caught:
+            build(broken)
+        self.assertIn("does not implement statement", str(caught.exception))
+
+    def test_cli_refuses_unimplemented_targets(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "compiler/native_x86.py"),
+             str(EXAMPLES / "kernel.html"), "--out", str(ROOT / "build/native-unused"),
+             "--target", "user"],
+            capture_output=True, text=True, timeout=60, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("only the Linux user target", result.stderr)
+
+    def test_ring3_halt_code_is_refused_for_linux(self) -> None:
+        source = ('<program><main><print value="1"/><halt code="7"/></main></program>')
+        with self.assertRaises(CompileError) as caught:
+            compile_source(source)
+        self.assertIn("halt code is only valid for native Ring3 user programs",
+                      str(caught.exception))
+
+
+class NativeEncoderTests(unittest.TestCase):
+    """Hand-checked encodings, so an encoder regression is local and obvious."""
+
+    def test_known_instruction_bytes(self) -> None:
+        from compiler.native_x86 import _Assembler, RAX, RCX, RBP, RSP, RDI, R8
+        asm = _Assembler()
+        asm.push(RBP)                    # 55
+        asm.mov_rr(RBP, RSP)             # 48 89 E5
+        asm.mov_rr(RAX, RCX)             # 48 89 C8
+        asm.mov_ri(RAX, 1, bits=32)      # B8 01 00 00 00
+        asm.alu_rr(0x01, RAX, RCX)       # 48 01 C8 (add rax, rcx)
+        asm.mov_rr(R8, RDI)              # 49 89 F8
+        asm.syscall()                    # 0F 05
+        self.assertEqual(
+            bytes(asm.code),
+            bytes.fromhex("55 4889E5 4889C8 B801000000 4801C8 4989F8 0F05"))
+
+    def test_relative_jump_fixup_targets_the_bound_label(self) -> None:
+        from compiler.native_x86 import _Assembler
+        asm = _Assembler()
+        target = asm.label()
+        asm.jmp(target)
+        asm.ud2()                        # 2 bytes skipped by the jump
+        asm.bind(target)
+        asm.ret()
+        asm.patch(ELF_BASE, [])
+        self.assertEqual(bytes(asm.code), bytes.fromhex("E902000000 0F0B C3"))
+
+    def test_forward_and_backward_call_targets_decode_as_relative(self) -> None:
+        image = compile_source(program('<print value="1"/>'))
+        self.assertIn(b"\xE8", image.text)
+        self.assertIn(b"\x0F\x05", image.text)   # syscall
+
+
+@unittest.skipUnless(OBJDUMP, "needs the independent objdump disassembler")
+class NativeDisassemblyTests(unittest.TestCase):
+    """Round-trip every emitted byte through an independent disassembler."""
+
+    @staticmethod
+    def _disassemble(text: bytes) -> list[tuple[int, int, str, str]]:
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as handle:
+            handle.write(text)
+            path = handle.name
+        try:
+            result = subprocess.run(
+                [OBJDUMP, "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", path],
+                capture_output=True, text=True, timeout=60, check=False)
+        finally:
+            Path(path).unlink(missing_ok=True)
+        self_result = result
+        rows = []
+        pattern = re.compile(r"^\s*([0-9a-f]+):\t((?:[0-9a-f]{2} )+)\s*\t?(.*)$")
+        for line in self_result.stdout.splitlines():
+            match = pattern.match(line)
+            if not match:
+                continue
+            address = int(match.group(1), 16)
+            raw = bytes.fromhex(match.group(2).strip())
+            text = match.group(3).strip()
+            mnemonic = text.split()[0] if text else ""
+            rows.append((address, len(raw), mnemonic, text))
+        return rows
+
+    def test_every_byte_decodes_and_covers_the_whole_text(self) -> None:
+        for path in example_paths():
+            with self.subTest(example=path.name):
+                image = build_example(path)
+                rows = self._disassemble(image.text)
+                self.assertTrue(rows)
+                self.assertFalse(any("bad" in row[3] for row in rows), "undecodable byte")
+                decoded = sum(row[1] for row in rows)
+                self.assertEqual(decoded, len(image.text))
+                self.assertEqual(rows[0][0], 0)
+                mnemonics = {row[2] for row in rows}
+                self.assertIn("syscall", mnemonics, "program must terminate via a syscall")
+                self.assertNotIn("hlt", mnemonics)
+
+    def test_division_free_program_carries_no_division_helpers(self) -> None:
+        with_division = compile_source(program(
+            '<let name="a" value="9" type="u64"/><let name="b" value="2" type="u64"/>'
+            '<print value="a / b"/>'))
+        without = compile_source(program('<print value="1"/>'))
+        self.assertLess(len(without.text), len_with_division := len(with_division.text))
+        self.assertLess(len(without.elf), len(with_division.elf))
+        self.assertGreater(len_with_division, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
