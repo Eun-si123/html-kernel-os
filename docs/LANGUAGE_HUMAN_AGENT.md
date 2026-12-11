@@ -404,6 +404,122 @@ created app as a real Ring3 HKEX. A passing starter check is **not** a QEMU
 boot, and none of this is a measured human/agent usability result; the
 matched-task studies remain NOT RUN.
 
+## M2-UX17 canonical formatter: `htmlk fmt` (Issue #104, development branch)
+
+`htmlk fmt` is one deterministic layout for HTMLK source that provably cannot
+change what a program does. It is a layout tool, not a second parser and not a
+repair tool: the canonical front-end still decides what is valid, and source
+that does not parse is reported with its own position instead of being
+rewritten.
+
+```sh
+python3 scripts/htmlk.py fmt app.html              # print the canonical source
+python3 scripts/htmlk.py fmt --check app.html      # exit 1 if it would change
+python3 scripts/htmlk.py fmt --write app.html other.html
+python3 scripts/htmlk.py fmt --json --check app.html
+python3 scripts/htmlk.py fmt --fragment library-app.html   # parses, not yet a program
+```
+
+### Verified before anything is printed or written
+
+1. **Canonical syntax gate.** `compiler.language.parse` (the same front-end
+   every target uses) must accept the source. A typo, a misplaced element, a
+   DOCTYPE, malformed UTF-8 or oversize input fails closed through the shared
+   version-1 diagnostic document, with the compiler's own line/column, source
+   line, caret and hint. Nothing is reformatted, guessed at or repaired.
+2. **Real program gate.** The source must compile for at least one target
+   (`compiler.htmlk.compile_html` for `kernel`, `linux` or `user`); `--target`
+   additionally requires the named target. `--fragment` is the single opt-out,
+   for an application that only becomes a program after `htmlk bundle` adds its
+   function libraries.
+3. **Meaning is unchanged.** The formatted text must reparse to the identical
+   typed tree - tag, source-tag alias, attribute order and values, `<print>`
+   bytes, children - and generate **byte-identical C** for every target that
+   accepted the original. The same tree comparison holds for the N0 typed IR.
+4. **Idempotency.** Formatting the result again must produce the result.
+
+A formatter that cannot prove all four refuses the file with
+`HK008_FMT_EQUIV` and says so is a formatter defect, not a source problem. The
+formatted text is computed in memory and compared before a single write, so a
+bug can cost a rejected file, never a changed program.
+
+### What the canonical layout is
+
+- Two-space indentation, one element per line, nesting by depth.
+- An element with only printed text stays on one line:
+  `<print>Hello</print>`; an empty element is written `<tag/>`.
+- Attribute order and every attribute value are preserved byte for byte except
+  entity spelling: `&`, `<`, `>` and `"` are written `&amp;`, `&lt;`, `&gt;`
+  and `&quot;` (the language accepts either spelling), and a literal newline,
+  carriage return or tab inside a value becomes `&#10;`, `&#13;`, `&#9;` so an
+  element cannot be split across lines.
+- `<print>` content is program output and is never re-wrapped, re-indented or
+  trimmed; only `&` and `<` are escaped there, so the printed bytes and the
+  leading/trailing spaces a program emits stay exactly as written.
+- Comments keep their text verbatim; line endings outside `<print>` become LF
+  and the file ends with exactly one newline.
+
+It deliberately does **not** sort or rename attributes, shorten long
+attribute expressions, reorder statements, normalize expressions, add
+comments or decide a semantic style. Aliases keep their spelling: `<program>`,
+`<main>` and `<for>` are not rewritten into `<kernel>`, `<onboot>` or
+`<repeat>`.
+
+### Modes, contract and exit codes
+
+| command | writes | exit 0 when |
+| --- | --- | --- |
+| `fmt FILE` | nothing, prints the canonical source | the file is valid |
+| `fmt --check FILE...` | nothing, prints a unified diff per file that would change | every file is already canonical |
+| `fmt --write FILE...` | each changed file, atomically | no file failed |
+| `fmt --json ...` | as above, reports as JSON instead of text | same as the mode used |
+
+A human preview needs exactly one file because standard output can hold one
+source; `--json` may preview several, and carries each `formatted` text.
+
+Exit status is `0` for success, `1` for a failing file, a `--check` diff or a
+command misuse this tool detects (`HK007_FMT`, `HK008_FMT_EQUIV`,
+`HK009_FMT_WRITE`), and `2` for an argument-parser conflict such as
+`--check --write`.
+
+`--json` returns one document: `schema_version`, `ok`, `command`, `mode`
+(`preview`, `check` or `write`), `files` and `summary`
+(`files`, `changed`, `unchanged`, `failed`). `ok` is true only when the command
+succeeded, so with `--check` it is false when any file needs formatting. Each
+successful entry gives `file`, `target`, `changed`, `targets`,
+`source_sha256`, `formatted_sha256`, `source_bytes`, `formatted_bytes`,
+`ast_sha256`, `generated_c_sha256_by_target`, `generated_c_verified`,
+`fragment`, `semantics_verified`, `idempotent` and `written`, plus the
+canonical `formatted` text in preview mode. A failing entry is **exactly** the
+`check --json` document (`file`, `target`, `source_sha256`,
+`generated_c_sha256`, `diagnostics`), so one parser handles both commands.
+
+### Write safety
+
+- `--write` formats in place through a temporary file and one atomic
+  `os.replace`, preserving the file's mode; an unchanged file is not touched.
+- A symlink, a directory, a missing file or a file edited after it was read is
+  refused (`HK009_FMT_WRITE`): no link is followed, no directory is created, no
+  concurrent edit is overwritten.
+- All input files are validated before the first write, so one broken file in a
+  batch leaves every file as it was. A write that fails after validation (for
+  example a read-only file) is reported for that file and the remaining files
+  still have their own atomic replacement, so no file is ever half-written.
+- Only the files named are considered; `fmt` never walks a directory.
+
+```sh
+python3 -m unittest tests.test_htmlk_fmt -v
+python3 scripts/htmlk.py fmt --check examples/human-agent-hello.html examples/kernel.html
+```
+
+The tests format every shipped example and starter, prove the tree, the typed
+IR and the generated C of every accepting target are unchanged, check
+idempotency, and exercise `--check`/`--write`/`--json`, the fail-closed paths,
+symlink/directory refusal and the batch rule. `examples/libraries-app.html` is
+a library application and is reported unless `--fragment` is used. This is
+layout evidence only: it is not a QEMU boot, not a native execution proof and
+not a measured usability study.
+
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies

@@ -39,8 +39,12 @@
     <let name="counter" type="u32" value="0"/>
     <repeat times="6">
       <set name="counter" value="counter + 1"/>
-      <if test="counter == 2"><continue/></if>
-      <if test="counter == 4"><break/></if>
+      <if test="counter == 2">
+        <continue/>
+      </if>
+      <if test="counter == 4">
+        <break/>
+      </if>
       <print value="counter"/>
     </repeat>
     <if test="step(-2) == 1 and bitops(5) == 43">

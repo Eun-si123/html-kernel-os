@@ -229,6 +229,21 @@ runtime guards. Native arithmetic comparison, Linux/QEMU regression and
 existing generated-C parity; variable range propagation remains separate.
 [Contract](M2_STATIC_BOUNDS.md#m2-ux15--literal-only-arithmetic-index-checks).
 
+**M2-UX17 canonical formatter `htmlk fmt` (Issue #104, development branch):**
+`scripts/htmlk_fmt.py` gives HTMLK source one deterministic layout and proves
+before anything is printed or written that the canonical front-end still
+accepts it, that the formatted text reparses to the identical typed tree and
+typed IR, and that every target that accepted the original generates
+**byte-identical C**. Layout is idempotent, `<print>` output bytes are never
+re-touched, attribute order and values are preserved, and `<program>`/`<main>`/
+`<for>` spelling is kept. `--check` exits non-zero with a unified diff and a
+`fmt` version-1 JSON document for CI and agents; `--write` replaces only
+regular files atomically, refuses symlinks, directories and files edited after
+reading, and writes nothing when any file in the batch fails. Invalid syntax
+fails closed through the shared version-1 diagnostic document. Local Python
+and CLI tests; actual QEMU boots and any measured usability study remain
+separate gates. [Formatter contract](LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-issue-104-development-branch).
+
 **M2-UX16 first-run starters and one failure contract (merged PR #165; exact PR-head CI and newest main CI PASS):**
 `htmlk starters` and `htmlk new` ship five templates from `examples/starters/`
 that the canonical compiler verifies for every target they declare before a

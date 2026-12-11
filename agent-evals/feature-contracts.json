@@ -873,6 +873,23 @@
         "scripts/test_native_ring3.py",
         "docs/M5_HTML_USER_PROGRAM.md"
       ]
+    },
+    {
+      "id": "m2-canonical-formatter",
+      "source": [
+        "scripts/htmlk_fmt.py",
+        "scripts/htmlk.py",
+        "scripts/htmlk_check.py"
+      ],
+      "regressions": [
+        "tests/test_htmlk_fmt.py",
+        "tests/test_htmlk_check_cli.py",
+        "tests/test_htmlk_developer_cli.py"
+      ],
+      "fieldEvidence": [
+        "docs/LANGUAGE_HUMAN_AGENT.md",
+        "docs/STATUS.md"
+      ]
     }
   ]
 }

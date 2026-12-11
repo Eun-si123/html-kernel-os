@@ -18,7 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from compiler.diagnostics import check, describe  # noqa: E402
 from compiler.language import MAX_SOURCE_BYTES  # noqa: E402
-from htmlk_report import failure_report, render_human  # noqa: E402
+
+if __package__:  # imported as scripts.htmlk_check (tests, formatting)
+    from scripts.htmlk_report import failure_report, render_human
+else:  # executed as scripts/htmlk_check.py
+    from htmlk_report import failure_report, render_human
 
 
 def read_source(path: str) -> str:
