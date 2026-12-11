@@ -1,0 +1,104 @@
+<program>
+  <function name="rotl64" params="x:u64, k:u64" returns="u64">
+    <let name="s" type="u64" value="k % 64"/>
+    <if test="s == 0">
+      <return value="x"/>
+    </if>
+    <let name="inv" type="u64" value="64 - s"/>
+    <return value="(x << s) | (x >> inv)"/>
+  </function>
+
+  <function name="splitmix64_next" params="state:u64" returns="u64">
+    <return value="state + 11400714819323198485"/>
+  </function>
+
+  <function name="splitmix64_mix" params="z:u64" returns="u64">
+    <let name="z1" type="u64" value="(z ^ (z >> 30)) * 13787848793156543929"/>
+    <let name="z2" type="u64" value="(z1 ^ (z1 >> 27)) * 10723151780598845931"/>
+    <return value="z2 ^ (z2 >> 31)"/>
+  </function>
+
+  <function name="xoshiro_out" params="s1:u64" returns="u64">
+    <let name="scaled" type="u64" value="s1 * 5"/>
+    <return value="rotl64(scaled, 7) * 9"/>
+  </function>
+
+  <function name="xoshiro_s0" params="s0:u64, s1:u64, s3:u64" returns="u64">
+    <return value="s0 ^ (s3 ^ s1)"/>
+  </function>
+
+  <function name="xoshiro_s1" params="s0:u64, s1:u64, s2:u64" returns="u64">
+    <return value="s1 ^ (s2 ^ s0)"/>
+  </function>
+
+  <function name="xoshiro_s2" params="s0:u64, s1:u64, s2:u64" returns="u64">
+    <let name="t" type="u64" value="s1 << 17"/>
+    <return value="(s2 ^ s0) ^ t"/>
+  </function>
+
+  <function name="xoshiro_s3" params="s1:u64, s3:u64" returns="u64">
+    <return value="rotl64(s3 ^ s1, 45)"/>
+  </function>
+
+  <main>
+    <let name="seed" type="u64" value="20261212"/>
+    <let name="sm" type="u64" value="seed"/>
+
+    <set name="sm" value="splitmix64_next(sm)"/>
+    <let name="s0" type="u64" value="splitmix64_mix(sm)"/>
+
+    <set name="sm" value="splitmix64_next(sm)"/>
+    <let name="s1" type="u64" value="splitmix64_mix(sm)"/>
+
+    <set name="sm" value="splitmix64_next(sm)"/>
+    <let name="s2" type="u64" value="splitmix64_mix(sm)"/>
+
+    <set name="sm" value="splitmix64_next(sm)"/>
+    <let name="s3" type="u64" value="splitmix64_mix(sm)"/>
+
+    <array name="mc_counts" values="0, 0"/>
+    <let name="total_draws" type="u64" value="0"/>
+    <let name="prev_r" type="u64" value="0"/>
+    <repeat times="4">
+      <for name="i" from="0" to="63">
+        <let name="r" type="u64" value="xoshiro_out(s1)"/>
+
+        <let name="ns0" type="u64" value="xoshiro_s0(s0, s1, s3)"/>
+        <let name="ns1" type="u64" value="xoshiro_s1(s0, s1, s2)"/>
+        <let name="ns2" type="u64" value="xoshiro_s2(s0, s1, s2)"/>
+        <let name="ns3" type="u64" value="xoshiro_s3(s1, s3)"/>
+
+        <set name="s0" value="ns0"/>
+        <set name="s1" value="ns1"/>
+        <set name="s2" value="ns2"/>
+        <set name="s3" value="ns3"/>
+
+        <if test="(total_draws % 2) == 1">
+          <let name="px" type="u64" value="prev_r >> 48"/>
+          <let name="py" type="u64" value="r >> 48"/>
+          <let name="dist_sq" type="u64" value="(px * px) + (py * py)"/>
+          <if test="dist_sq <= 4294836225">
+            <store name="mc_counts" index="1" value="mc_counts[1] + 1"/>
+          <else>
+            <store name="mc_counts" index="0" value="mc_counts[0] + 1"/>
+          </else>
+          </if>
+        </if>
+
+        <set name="prev_r" value="r"/>
+        <set name="total_draws" value="total_draws + 1"/>
+      </for>
+    </repeat>
+
+    <let name="mc_pairs" type="u64" value="mc_counts[0] + mc_counts[1]"/>
+    <let name="pi_x10000" type="u64" value="(mc_counts[1] * 40000) / mc_pairs"/>
+
+    <print>--- Monte Carlo Pi Estimation (128 2D Pairs) ---</print>
+    <print>Inside Quarter-Circle: </print>
+    <print value="mc_counts[1]"/>
+    <print>Estimated Pi * 10000 (Ideal ~31416): </print>
+    <print value="pi_x10000"/>
+
+    <halt/>
+  </main>
+</program>

@@ -1,0 +1,31 @@
+<kernel arch="x86_64">
+  <function name="is_even" params="n:u64" returns="u64">
+    <if test="(n % 2) == 0">
+      <return value="1"/>
+    </if>
+    <return value="0"/>
+  </function>
+  <onboot>
+    <print>HTMLK Native x86-64 Demo: Fibonacci</print>
+    <array name="fib" type="u64" length="10"/>
+    <store name="fib" index="0" value="0"/>
+    <store name="fib" index="1" value="1"/>
+    <let name="i" type="u64" value="2"/>
+    <while test="i &lt; 10" max="10">
+      <store name="fib" index="i" value="fib[i - 1] + fib[i - 2]"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <let name="even_sum" type="u64" value="0"/>
+    <let name="j" type="u64" value="0"/>
+    <while test="j &lt; 10" max="10">
+      <print value="fib[j]"/>
+      <if test="is_even(fib[j]) == 1">
+        <set name="even_sum" value="even_sum + fib[j]"/>
+      </if>
+      <set name="j" value="j + 1"/>
+    </while>
+    <print>Even sum:</print>
+    <print value="even_sum"/>
+    <halt/>
+  </onboot>
+</kernel>
