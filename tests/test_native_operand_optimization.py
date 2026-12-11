@@ -32,7 +32,7 @@ class OperandEncodingTests(unittest.TestCase):
         image = compile_source(source)
         self.assertIn(bytes.fromhex('48 c1 e8 1e'), image.text)
         self.assertEqual(image.elf, compile_source(source).elf)
-        self.assertEqual(image.backend, 'htmlk-native-x86-64-n2.2')
+        self.assertEqual(image.backend, 'htmlk-native-x86-64-n2.3')
 
 
 @unittest.skipUnless(HOST, 'requires x86-64 Linux')
