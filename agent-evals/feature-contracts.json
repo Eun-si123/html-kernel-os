@@ -835,6 +835,28 @@
         "scripts/htmlk.py",
         "agent-evals/feature-contracts.json"
       ]
+    },
+    {
+      "id": "m2-browser-x86-hkex",
+      "source": [
+        "site/live/x86.mjs",
+        "site/live/compiler-worker.mjs",
+        "site/live/compile.mjs",
+        "scripts/ir_export.py",
+        "scripts/build_browser_hkex.py",
+        "scripts/build_browser_hkex.mjs",
+        "scripts/build_boot.py"
+      ],
+      "regressions": [
+        "tests/test_browser_hkex_backend.py",
+        "tests/test_public_browser_compiler.py",
+        "tests/test_live_pages.py"
+      ],
+      "fieldEvidence": [
+        "scripts/test_browser_hkex_qemu.py",
+        "scripts/test_browser_hkex_cpu.py",
+        "docs/M2_BROWSER_HKEX.md"
+      ]
     }
   ]
 }

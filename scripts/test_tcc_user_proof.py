@@ -121,6 +121,11 @@ def main()->None:
                                     folder/'build-work',cache,timeout=False)
         assert no_timeout.returncode!=0 and 'requires guarded interactive x2APIC timeout mode' in no_timeout.stderr
         print('TCC_NEGATIVE_WRONG_SOURCE_GCC_IMPERSONATION_AND_MISSING_TIMER_REJECTED_PASS',flush=True)
+    # M2-UX7-C1 alternate backend: the SAME pinned Limine/QEMU tool step proves
+    # the browser x86-64 code generator's images in a real guest. It is invoked
+    # here because this is the step that runs after those tools are installed.
+    from test_browser_hkex_qemu import main as browser_hkex_qemu_main
+    browser_hkex_qemu_main()
 
 
 if __name__=='__main__':main()

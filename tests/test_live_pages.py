@@ -31,6 +31,7 @@ class LivePagesTests(unittest.TestCase):
                      'grammar-guide','grammar-list','grammar-search','grammar-status',
                      'browser-compiler','browser-compile','browser-save-c',
                      'browser-compile-status','browser-compiler-output',
+                     'browser-save-hkex','browser-hkex-status',
                      'html-editor','editor-title','editor-bytes','editor-status',
                      'editor-command','editor-copy','editor-save','editor-reset',
                      'start','stop','fullscreen','terminal','source','source-hash',
@@ -95,6 +96,8 @@ class LivePagesTests(unittest.TestCase):
                        'generated_c_sha256'):
             self.assertIn(marker, wasm_worker)
         self.assertNotIn('M5_C_USER_VALUE=', wasm_worker)
+        self.assertIn('생성된 x86-64 HKEX 저장', html)
+        self.assertIn('브라우저 게스트에 넣어 실행하는 경로는 아직 없어', html)
         self.assertNotIn('innerHTML', browser_compiler)
 
         self.assertIn('브라우저 메모리에서만 실행', html)
