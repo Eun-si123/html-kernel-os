@@ -108,3 +108,143 @@ A practical implementation of the existing *better diagnostics* goal is underway
 ## 2026-11-29 ergonomics decision
 
 Keep the verified bounded core and explicit tag scopes; prioritize measured convenience rather than removing limits or immediately pursuing general-purpose coverage. Inclusive literal for, checked array values and optional simple app main now have a development implementation and fixed executable comparison corpus. See [M2-UX11](M2_LANGUAGE_ERGONOMICS.md) for exact semantics, evidence and real human/agent evaluation gates.
+
+## 2026-12-12 research-backed direction — native, approachable, verifiable
+
+**Status: owner-requested design proposal for review, not a new implemented
+feature, adopted security guarantee, or replacement roadmap.** Keep the
+founder's existing goals: HTML-shaped syntax, Python-like ergonomics for
+people and coding agents, and native systems performance. Make verifiability
+an enabling constraint rather than a competing feature or a claim of formal
+verification. The working description is *an HTML-shaped native systems
+language designed for reliable human and AI development, with explicit
+resource and safety guarantees as design goals*. The language is not standard
+HTML, and its usability, comparative speed and formal guarantees are unproven.
+
+### Research and transferable lessons
+
+Primary project documentation and research abstracts reviewed 2026-12-12.
+Reported study results are not HTMLK measurements; domain differences,
+experimental conditions, and trusted components matter.
+
+| Source | What the evidence supports | HTMLK implication and limit |
+| --- | --- | --- |
+| Al Mazrouei, [Anka (2025 preprint)](https://arxiv.org/abs/2512.23214) | A constrained data-transformation DSL had encouraging model accuracy in a 100-problem study, including gains over Python on multistep pipelines. | Test whether clear, constrained HTMLK semantics help models given documentation. Data pipelines are not systems programs; neither this study nor familiar HTML tags establish superiority. |
+| Mündler et al., [Type-Constrained Code Generation (PLDI 2025)](https://pldi25.sigplan.org/details/pldi-2025-papers/25/Type-Constrained-Code-Generation-with-Language-Models) ([paper](https://arxiv.org/abs/2504.09246)) | Type-aware decoding reduced compilation failures and improved correctness in the evaluated settings. | Consider compiler-backed legal completions and typed hints before a decoding adapter; grammar-only constraints cannot ensure algorithm correctness. |
+| Biagiola et al., [When Constraints Backfire (2026 preprint)](https://arxiv.org/abs/2606.21619) | Incomplete syntax/type constrainers can worsen functional correctness and increase timeouts. | Treat hard decoding restrictions as an optional experiment, not a product requirement. Test acceptance of valid prefixes and complete programs, rejected valid cases, and functional success versus unrestricted generation. |
+| Cassano et al., [MultiPL-E](https://arxiv.org/abs/2208.08227) | Shared programming tasks across 19 languages permit comparisons of language frequency and features. | Use matched task semantics and independent held-out inputs, not different open-ended demos or public benchmark scores alone. |
+| [Wuffs](https://github.com/google/wuffs) | Its restricted file-format language checks specified memory/arithmetic hazards at compile time. | Prove bounded array access before removing checks. Wuffs is domain-specific; HTMLK has different defined wrapping semantics and must preserve them. |
+| [SPARK proof manual](https://docs.adacore.com/sparkdocs-docs/Proof_Manual.htm), [Verus](https://verus-lang.github.io/verus/guide/), [Low* (2017)](https://arxiv.org/abs/1703.00053) | Specifications, static proofs and disciplined low-level memory models can coexist with native-oriented systems programming. Low* reports competitive C cryptography performance in its evaluated workloads. | Start with small function contracts and range analysis, not a new whole-language theorem prover. Keep proof assumptions and unverified external code explicit; Low* uses a C extraction path, so eliminating C is not a prerequisite for verification. |
+| [Linux eBPF verifier](https://www.kernel.org/doc/html/latest/bpf/verifier.html), [Wasmtime interruption](https://docs.wasmtime.dev/examples-interrupting-wasm.html) | Abstract register/pointer state and runtime fuel or epoch mechanisms address different safety/resource problems. Fuel can provide deterministic interruption at additional execution cost. | Separate static resource bounds, deterministic work units, and actual runtime deadlines. eBPF and Wasm are restricted execution environments, not evidence of arbitrary native kernel isolation. |
+| [CompCert semantic preservation](https://compcert.org/man/manual001.html), [seL4 proof assumptions](https://www.sel4.org/Verification/assumptions.html) | Compiler correctness and OS verification require precise properties and explicit assumptions about the trusted platform. | Use semantic preservation as a long-term direction; differential tests are evidence, not proofs. Do not claim the whole compiler/kernel is formally verified. |
+
+### Three complementary design principles
+
+1. **Native systems programming:** retain one typed frontend and canonical IR,
+   explicit integer semantics and deterministic target artifacts. Finish the
+   existing N4/N5 acceptance gates under [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118)
+   and the browser work under [Issue #112](https://github.com/Eun-si123/html-kernel-os/issues/112).
+   Keep GCC/TinyCC as differential references, even when the direct backend
+   can run without them. Compare optimized native code with equivalent C/Rust
+   only after observable correctness, following [PERFORMANCE.md](PERFORMANCE.md).
+   Small binaries or successful boot do not imply speed; direct emission is
+   not intrinsically faster than mature optimizing compilers.
+2. **Human and agent ergonomics:** reuse canonical grammar/semantics, JSON
+   diagnostics, LSP and formatter. Prefer precise, applicable explanations
+   and verified repair candidates over guessed automatic edits. Preserve
+   explicitly correct programs; do not weaken type checking to make generated
+   code compile. HTML markup can increase token use and nesting; measure this
+   trade-off before introducing alternative syntax. Keep human usability
+   separate from model capability. The M2-UX18 explain work is independently
+   tracked by [Issue #104](https://github.com/Eun-si123/html-kernel-os/issues/104).
+3. **Verifiability:** distinguish source validity, static analysis, runtime
+   enforcement, independent functional checks, and formal proofs. Extend
+   analysis of ranges and resource use only when the proof is sound under
+   fixed-width wrapping, control flow and target semantics. A source claim or
+   SHA-256 is not a proof of correctness or authorization. Fail closed or
+   retain runtime guards where a fact cannot be proven. Document trusted
+   compiler/runtime/boot/hardware components and any excluded properties.
+
+### Proposed evolution, with acceptance gates
+
+These are research slices within the existing M2/M3–M6 and N0–N5 tracks,
+not new milestone IDs, mandatory parallel tasks, or permission to expand
+scope. N4/N5 and current fixes remain independent of this proposal. Use
+one small reviewable change at a time; select by evidence and dependencies.
+
+| Order / scope | Proposed slice | Minimum observable gate |
+| --- | --- | --- |
+| Now, parallel to native work | Establish actual model baseline before changing grammar | Reuse the existing isolated function grader and runner; freeze tasks, compiler, prompts, model identity/settings, seeds and budget. Retain all failures; compare first-attempt functional correctness and repair effectiveness. Actual model run needs separately authorized working gateway. |
+| Existing N4/N5 | Finish direct native target integration | Exact-source real ELF/object/HKEX, target ABI and changed-source CPU output; actual BIOS/browser guest evidence as appropriate. Preserve existing fault and privilege checks; no physical-machine claim from QEMU. |
+| Next, M2 semantics | Independent executable reference for a small IR subset | Use existing Python arithmetic/array oracles and browser semantics-model work where applicable. Test width/sign/wrap, short-circuiting, function scope, dynamic bounds and fault order against real C and direct binaries; seed and retain minimized counterexamples. Shared frontend agreement alone is insufficient. |
+| Next, M2 analysis | Conservative range and function-contract analysis | Begin with bounded induction variables and simple pre/postconditions (syntax undecided). Positive proof cases and overflow/branch/call counterexamples; unknown remains checked. Demonstrate equivalent stdout/fault behavior and no omitted necessary guards across targets before optimization. |
+| After evidence | Explicit resource contracts and bounded execution profiles | Specify units for logical work, stack/memory, output and host limits separately. Exercise exactly-at-limit, over-limit, overflow, cancellation, fault and recovery. Preserve defaults and ceilings; no source-declared privilege escalation. |
+| After memory/API design | Small reusable libraries and capability-scoped systems APIs | Reuse existing library work; define effects, lifetime/ownership, memory layout, ABI and permissions before general pointers/MMIO. Reject unauthorized operations and invalid imports; test failure/recovery as well as happy path. |
+| Measurement-led | Native optimization | Benchmark same algorithm/inputs/semantics and output, with compiler/version/CPU and build/run costs reported separately. Prove each transformation retains trap ordering, wrapping and resource guarantees. Revert or defer if no measurable benefit. |
+| Longer-term | Selective mechanized verification, then wider targets | Choose one property and small trusted base first (e.g., integer lowering or array-range checker). State theorem, assumptions and unsupported cases; only call the proved component verified. Additional architectures require their own ABI and real execution evidence. |
+
+### Resource and privilege model: questions before syntax
+
+Current numeric caps and runtime restrictions remain in force. They are
+prototype policy, not an immutable language identity, and source step
+estimates are not CPU cycles, wall time, or a bound on external I/O.
+A future configurable budget must be capped by trusted target policy and
+checked/charged by the compiler or runtime; changing a declaration must
+never grant extra permissions. Default to no change until tests and actual
+workload measurements justify a larger profile. Preserve exact overflow
+semantics in budget arithmetic, include call expansion and memory/stack
+cost, and account for external calls. Compare guard instrumentation cost
+with static proofs and runtime supervision; no mandatory fuel mechanism
+without evidence. Existing bounded Ring3 HKEX limits and x2APIC timeout
+are separate from host Linux execution and from kernel mode.
+
+One language and shared typed IR can support differing capabilities: a
+bounded pure computation profile, ordinary application APIs, and narrowly
+authorized privileged APIs. These are proposed policy distinctions, not
+new syntax or current safety guarantees. Kernel schedulers/event loops may
+need persistent execution; verify bounded per-event work, yield/progress,
+interrupt safety and recovery rather than requiring the entire kernel to
+terminate. Never allow a root tag or self-declared capability to confer
+privilege. Keep checked APIs and unsafe/trusted boundaries visible and
+separately reviewed. No general raw-pointer or concurrency model is chosen.
+
+### Evaluation plan: measure, then change
+
+Reuse [M2-UX12](M2_FUNCTION_EVAL.md), [M2-UX13](M2_MODEL_TRIALS.md), the
+existing task corpus in [agent-evals](../agent-evals/README.md), and the
+language ergonomics protocol in [M2_LANGUAGE_ERGONOMICS.md](M2_LANGUAGE_ERGONOMICS.md).
+Do not create a second harness or add a model service for this proposal.
+The current evaluator compares restricted pure-integer functions in HTMLK
+and Python; adding C/Rust requires separate semantics-matched graders and
+isolation review, not relabeling current scores. The current public tasks
+are development fixtures, not a held-out dataset.
+
+- First freeze a small matched baseline with the same input domains, output
+  budgets and repair allowance. Record documented/undocumented and first-shot/
+  feedback conditions separately. Use multiple model sizes and repeated
+  trials where authorized, record actual provider/model/reasoning settings and
+  unsupported metadata, and preserve incomplete runs. Balance task order and
+  use independent hidden cases including boundaries and negative controls.
+- Report pass@1 compile and functional success separately, final success after
+  capped repairs, wrong-output/timeout/refusal/infra counts, source bytes,
+  provider tokens and latency with coverage, and compiler/resource violations.
+  Use paired task-level results and uncertainty, not a superiority claim from
+  a handful of samples. Keep human studies separate and matched.
+- The two owner-supplied Gemini examples and Pickle Fibonacci demonstration
+  motivate exploratory regression work in [PR #172](https://github.com/Eun-si123/html-kernel-os/pull/172).
+  Rule 30 had a type error; the PRNG compiled but used two incorrect decimal
+  SplitMix64 constants. These illustrate compilation versus semantic accuracy,
+  not controlled model comparisons. The original sources and repairs are
+  proposed as fixtures in that PR, not assumed merged here.
+- Before a new optimization or generation constraint, freeze a baseline and
+  acceptance criteria, then compare the same cases. If legal code is rejected,
+  functional accuracy drops, or safety becomes weaker, retain the old path.
+  Never run untrusted model-produced binaries outside the approved isolated
+  grader. No provider calls, credentials, spending, or model trials are
+  authorized by this design document alone.
+
+Non-goals for this proposal: wholesale language redesign; a second parser;
+mandatory AI runtime; replacing the current roadmap; claiming a complete
+formal verification framework, a general-purpose OS, a secure sandbox, or
+C/Rust/Python superiority. Review these directions against measured progress
+before adopting new syntax, budget profiles, compiler dependencies, or APIs.
