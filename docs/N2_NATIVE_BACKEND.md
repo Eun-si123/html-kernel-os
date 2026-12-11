@@ -124,7 +124,7 @@ division-fault code.
 | Encoder correctness | `objdump -D -b binary -m i386:x86-64` decodes every byte of `.text` with no `(bad)` and full coverage; hand-checked instruction byte tables | independent disassembler |
 | Reproducibility | byte-identical rebuild, identical bytes from another working directory, changed source → changed bytes and changed output | local execution |
 | Fail closed | `kernel`/`user` targets, Ring3 halt codes and unknown IR nodes are refused with a diagnostic | unit tests |
-| CI | `Validate prototype` run on the pull request (see the PR checks; exact run ID recorded there) | CI |
+| CI | PR [#163](https://github.com/Eun-si123/html-kernel-os/pull/163): `Validate prototype` (including the `objdump` round-trip and the `gcc` differential test), CodeQL, Gitleaks and Agent standards integrity checks | CI |
 
 **Not obtained, and not claimed:** kernel object, Limine ISO, BIOS/UEFI boot,
 CPL3/Ring3 HKEX execution, x2APIC timeout or reclaim, physical hardware, browser
