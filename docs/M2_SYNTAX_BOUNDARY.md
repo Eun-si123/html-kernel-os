@@ -156,6 +156,7 @@ whole. No invalid input is accepted silently — each case raises
 | No output statement | `<kernel><onboot><halt/></onboot></kernel>` | `at least one <print> is required` |
 | Entry point without root | `<onboot>...</onboot>` | positioned `<onboot> is not allowed under <None>` |
 | Two roots / two entrypoints | two `<kernel>` elements | positioned `only one x86_64 <kernel> or <program> root is supported` / `only one <onboot> is allowed` |
+| Unsupported architecture | `<kernel arch="arm64">` | positioned at the root `unsupported <kernel> arch 'arm64'; only x86_64 is supported` |
 | Element inside `<print>` | `<print>x<if ...>` | positioned `<if> is not allowed under <print>` |
 | Loose text | `loose text` inside `<onboot>` | positioned `text is only allowed inside <print>` |
 | Statement after `<halt/>` | `<halt/><print>y</print>` | positioned `no statements are allowed after <halt/>` |

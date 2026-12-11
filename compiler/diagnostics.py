@@ -62,7 +62,7 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if "only complete <!--" in message or "comments within <print>" in message:
         return "HK107_COMMENT", ("Close every comment with -->; comments may sit between "
                                  "statements but never inside <print>.")
-    if "only supported" in message and "arch" in message:
+    if "arch" in message and "x86_64" in message:
         return "HK104_ARCH", 'Start with <kernel arch="x86_64">.'
     if "user target requires" in message or "user output" in message:
         return "HK210_USER_TARGET", (
@@ -70,6 +70,8 @@ def hint_for(message: str) -> tuple[str, str | None]:
             "at most eight report syscalls.")
     if "halt code is only valid" in message:
         return "HK211_TARGET", 'Use <halt/> on kernel/Linux or --target user for <halt code="7"/>.'
+    if "cannot be a symlink" in message:
+        return "HK003_FILE", "Pass the real file path; htmlk never follows a symlink."
     if "source exceeds" in message or "too many" in message or "exceeds" in message:
         return "HK301_BOUNDS", "Reduce input size, nesting, loop count, or static output budget."
     if "invalid expression" in message:

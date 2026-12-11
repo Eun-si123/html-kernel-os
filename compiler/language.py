@@ -201,8 +201,11 @@ class KernelParser(HTMLParser):
         if unknown or missing:
             fail(node, f"invalid attributes on <{tag}>; unknown={sorted(unknown)}, missing={sorted(missing)}")
         if canonical == "kernel":
-            if self.root_seen or pairs.get("arch", "x86_64") != "x86_64":
+            if self.root_seen:
                 fail(node, "only one x86_64 <kernel> or <program> root is supported")
+            if pairs.get("arch", "x86_64") != "x86_64":
+                fail(node, f"unsupported <{tag}> arch {pairs['arch']!r}; "
+                           "only x86_64 is supported")
             self.root_seen = True
             self.root_form = tag
         elif canonical == "onboot":

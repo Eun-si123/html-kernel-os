@@ -244,6 +244,24 @@ fails closed through the shared version-1 diagnostic document. Local Python
 and CLI tests; actual QEMU boots and any measured usability study remain
 separate gates. [Formatter contract](LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-issue-104-development-branch).
 
+**M2-UX18 error catalog `htmlk explain` (Issue #104, development branch):**
+`scripts/htmlk_explain.py` holds one entry per emitted `HK*` code and
+`htmlk explain CODE|--list [--json]` serves it to a beginner at a terminal or
+an agent parsing JSON: what the code means, why it happens, what to write
+instead, the related codes and documents, and a **minimal failing example next
+to a minimal fixed example**. For a source error both examples are real HTMLK
+programs compiled by the same typed compiler, and the entry records the exact
+line, column and hint the failing program produces. An unknown code is
+`HK005_EXPLAIN` through the shared version-1 failure document; `explain` never
+compiles, builds, runs or writes anything. `tests/test_htmlk_explain.py`
+reproduces every failing example's code/position/hint, accepts every fixed
+example through the same tool, and requires every `HK###` literal under
+`compiler/` and `scripts/` to be explained. Two diagnostics were made
+reachable for it: the root `arch` rejection is now its own message mapped to
+`HK104_ARCH`, and a symlink source maps to `HK003_FILE`. Local Python and CLI
+tests; exact PR CI, merge and any usability study remain separate gates.
+[Error catalog](LANGUAGE_HUMAN_AGENT.md#m2-ux18-error-catalog-htmlk-explain-issue-104).
+
 **M2-UX16 first-run starters and one failure contract (merged PR #165; exact PR-head CI and newest main CI PASS):**
 `htmlk starters` and `htmlk new` ship five templates from `examples/starters/`
 that the canonical compiler verifies for every target they declare before a

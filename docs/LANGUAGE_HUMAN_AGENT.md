@@ -520,6 +520,83 @@ a library application and is reported unless `--fragment` is used. This is
 layout evidence only: it is not a QEMU boot, not a native execution proof and
 not a measured usability study.
 
+## M2-UX18 error catalog: `htmlk explain` (Issue #104)
+
+A diagnostic code is only useful if the reader knows what to write instead.
+`htmlk explain` answers that from one catalog that is checked against the real
+tools, for a beginner at a terminal and for an agent reading JSON alike.
+
+```sh
+python3 scripts/htmlk.py explain --list            # every code, one line each
+python3 scripts/htmlk.py explain HK101_TAG         # one explanation, two examples
+python3 scripts/htmlk.py explain HK101             # the numeric prefix also resolves
+python3 scripts/htmlk.py explain HK301 --json      # version-1 structured record
+```
+
+Each explanation gives the meaning in plain language, the situations that
+produce it, the fix, the related codes and the documents, plus a **minimal
+failing example and a minimal fixed example**. For a source error both are real
+HTMLK programs compiled by the same typed compiler that `check`, `run` and
+`build` use, and the entry records the exact `line`, `column` and `hint` the
+failing program produces. The failing example is short on purpose: it isolates
+one mistake, so the message can only be about that mistake.
+
+| category | codes |
+| --- | --- |
+| input | `HK002_UTF8`, `HK003_FILE` |
+| language | `HK100_COMPILE`, `HK101_TAG`, `HK102_ATTRS`, `HK103_NESTING`, `HK104_ARCH`, `HK105_TEXT`, `HK106_DOCUMENT`, `HK107_COMMENT`, `HK201_EXPR`, `HK202_TYPE`, `HK301_BOUNDS` |
+| target | `HK210_USER_TARGET`, `HK211_TARGET` |
+| tooling | `HK004_TEMPLATE`, `HK005_EXPLAIN`, `HK006_DEST`, `HK007_FMT`, `HK008_FMT_EQUIV`, `HK009_FMT_WRITE`, `HK310_TOOLCHAIN` |
+| editor | `HK900_PROTOCOL` |
+
+`HK100_COMPILE` is the deliberate generic code: the compiler rejected the
+source but no more specific category matched, so the message and caret name the
+rule (a statement after `<halt/>`, an undefined variable, two integer types
+mixed without a conversion). A classified failure always uses its own code.
+
+`--json` for one code returns `schema_version`, `ok`, `code`, `title`,
+`category`, `severity`, `explain` (`meaning`, `causes`, `fix`, `related`,
+`docs`) and `fix_example` (`failing`, `fixed`, `verified_by`). Each example has
+a stable key set - `kind`, `description`, `target`, `source`, `bytes_hex`,
+`command`, `produces` (`code`, `line`, `column`, `hint`) and `accepts` - with
+`null` where a field does not apply. `--list --json` returns
+`schema_version`, `ok`, `count` and `codes` (`code`, `title`, `category`,
+`has_source_example`).
+
+An unknown code is a tooling misuse, not a source error: it is reported as
+`HK005_EXPLAIN` through the same version-1 failure document every other
+command uses, with the closest codes in the hint. `explain` never compiles,
+builds, runs or writes anything, so it is safe on a machine with no toolchain
+and never changes a file.
+
+### How the examples stay true
+
+`tests/test_htmlk_explain.py` is the gate, and CI runs it on every change. For
+every documented code it
+
+1. reproduces the failing example and requires **that** code, line, column and
+   hint (a raw-bytes, command or editor-protocol example is driven through the
+   same CLI or LSP subprocess);
+2. accepts the fixed example with the same tool, or requires the fixed example
+   to compile cleanly for its declared target;
+3. scans `compiler/` and `scripts/` for `HK###` literals and requires every one
+   of them to be explained, so a new diagnostic cannot ship undocumented.
+
+A code without an explanation, an example whose position drifts, or a hint that
+no longer matches `compiler/diagnostics.py` fails the suite instead of teaching
+a wrong fix. `HK104_ARCH` used to share one message with a duplicate-root
+rejection and was therefore unreachable; the parser now names the unsupported
+`arch` at the root element, so the diagnostic, its hint and this explanation
+agree.
+
+```sh
+python3 -m unittest tests.test_htmlk_explain -v
+python3 scripts/htmlk.py explain --list --json | python3 -m json.tool
+```
+
+This is documentation and tooling evidence: it adds no grammar, executes no
+program and is not a measured usability study.
+
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies
