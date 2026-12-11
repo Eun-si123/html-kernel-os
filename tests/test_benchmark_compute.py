@@ -24,6 +24,30 @@ class ComputeBenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ABI'):
             bench.function_bytes(mismatch)
 
+    def test_new_workload_reference_and_group_boundaries(self):
+        for name, expected in (("branch",16332692676644036005), ("array",3153664568040185299), ("calls",14315735986755901996)):
+            with self.subTest(name=name):
+                self.assertEqual(bench.oracle(20261212,50000,name),expected)
+                text=(bench.FIX/f'{name}.html').read_text()
+                helpers=('step',) if name=='calls' else ()
+                self.assertGreater(len(bench.function_bytes(text,helpers=helpers)),0)
+        text=(bench.FIX/'calls.html').read_text()
+        with self.assertRaises(ValueError): bench.function_bytes(text)
+        bad=text.replace('(a ^ b) * 3 + 11400714819323198485','a / b')
+        with self.assertRaisesRegex(RuntimeError,'outside code or data'):
+            bench.function_bytes(bad,helpers=('step',))
+        with self.assertRaises(ValueError): bench.run(17,3,42,True,'branch')
+        with self.assertRaises(ValueError): bench.run(17,3,42,False,'missing')
+
+    @unittest.skipUnless(HOST and all(shutil.which(x) for x in ('gcc','objcopy')), 'native toolchain unavailable')
+    def test_new_workload_real_execution(self):
+        for name in ('branch','array','calls'):
+            with self.subTest(name=name):
+                result=bench.run(17,3,42,False,name)
+                self.assertEqual(result['workload'],name)
+                self.assertEqual(result['checksum'],bench.oracle(42,17,name))
+                self.assertEqual(set(result['backends']),{'direct','gcc'})
+
     @unittest.skipUnless(HOST and all(shutil.which(x) for x in ('gcc','objcopy')), 'native toolchain unavailable')
     def test_actual_two_backend_execution(self):
         result=bench.run(17,3,42,False)

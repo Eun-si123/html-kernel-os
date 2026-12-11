@@ -1,0 +1,16 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <let name="v" type="u64" value="x"/>
+    <repeat times="64">
+      <set name="v" value="step(v, v &gt;&gt; 17)"/>
+    </repeat>
+    <return value="v"/>
+  </function>
+  <function name="step" params="a:u64, b:u64" returns="u64">
+    <return value="(a ^ b) * 3 + 11400714819323198485"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>

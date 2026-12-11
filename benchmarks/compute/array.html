@@ -1,0 +1,18 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <array name="a" type="u64" length="4"/>
+    <store name="a" index="0" value="x"/>
+    <store name="a" index="1" value="x ^ 11400714819323198485"/>
+    <repeat times="64">
+      <store name="a" index="2" value="a[0] + a[1]"/>
+      <store name="a" index="3" value="a[2] ^ (a[1] &gt;&gt; 7)"/>
+      <store name="a" index="0" value="a[3] * 3"/>
+      <store name="a" index="1" value="a[2] ^ (a[0] &gt;&gt; 11)"/>
+    </repeat>
+    <return value="a[0] ^ a[1]"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>
