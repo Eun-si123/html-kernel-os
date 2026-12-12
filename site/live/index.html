@@ -8,7 +8,7 @@
 <meta name="description" content="HTML 코드로 만든 실제 Ring3 프로그램과 x86-64 커널을 브라우저에서 부팅하는 M5 실행실.">
 <title>M5 실행실 — HTML Kernel OS</title>
 <link rel="stylesheet" href="../styles.css?v=20261212-workbench1">
-<link rel="stylesheet" href="./live.css?v=20261212-workbench1">
+<link rel="stylesheet" href="./live.css?v=20261212-fmtexplain1">
 <script type="module" src="./live.js"></script>
 <script type="module" src="./editor.mjs"></script>
 <script type="module" src="./grammar.mjs"></script>
@@ -79,7 +79,10 @@
         <summary>실제 Python 컴파일러로 브라우저에서 C와 x86-64 기계어 생성 (실험) <span>WebAssembly · ISO 생성 아님</span></summary>
         <div class="fold-body">
           <p>버튼을 누르면 고정 버전 외부 Pyodide 실행 파일을 받아 Web Worker 안에서 저장소의 <strong>동일한 Python 컴파일러</strong>를 실행해. 소스는 컴파일러에 데이터로만 전달하며 서버로 직접 업로드하지 않아. 하지만 외부 CDN 코드 의존성이 있으므로 민감한 원본에는 사용하지 않는 편이 안전해.</p>
+          <p><strong>서식 정리와 오류 해설도 같은 정식 모듈이야.</strong> 저장소의 <code>scripts/htmlk_fmt.py</code>·<code>scripts/htmlk_explain.py</code>를 게시된 바이트 그대로 실행해. 서식 정리는 <strong>의미가 같다는 검증을 통과한 경우에만</strong> 편집기를 바꾸고, 오류 해설은 컴파일러가 실제로 보고한 <code>HK…</code> 코드에만 붙어.</p>
           <div class="browser-compiler-actions"><button id="browser-compile" type="button">실제 HTMLK → C 컴파일</button><button id="browser-save-c" type="button" disabled>생성된 C 저장</button><button id="browser-save-hkex" type="button" disabled>생성된 x86-64 HKEX 저장</button></div>
+          <div class="browser-compiler-actions browser-format-actions"><button id="browser-format" type="button">소스 서식 정리 (fmt)</button><button id="browser-format-undo" type="button" disabled>서식 되돌리기</button></div>
+          <p id="browser-format-status" class="browser-format-status" role="status" aria-live="polite">정식 <code>htmlk fmt</code>는 소스를 바꾸기 전에 문장 트리와 생성 C 해시가 같은지 검증해. 버튼을 누르기 전에는 편집기를 건드리지 않아.</p>
           <p id="browser-compile-status" role="status" aria-live="polite">컴파일러 준비 전</p>
           <pre id="browser-compiler-output" role="region" aria-label="실제 컴파일러 진단 또는 생성된 C 코드" tabindex="0"></pre>
           <p id="browser-hkex-status" class="browser-hkex-status" role="status" aria-live="polite">기계어 생성도 버튼을 누른 뒤에만 실행돼.</p>
@@ -91,7 +94,7 @@
             <pre id="browser-listing" class="machine-listing-view" role="region" aria-label="생성된 x86-64 기계어 해독 목록" tabindex="0">컴파일하면 생성된 실제 바이트를 해독해 여기에 보여줘.</pre>
             <div class="browser-compiler-actions"><button id="browser-save-listing" type="button" disabled>해독 목록 저장</button><button id="browser-reproduce" type="button">로컬 재현 명령 복사</button></div>
             <code id="browser-reproduce-command" class="editor-command"></code>
-            <ol id="browser-diagnostics" class="diagnostic-list" aria-label="컴파일러 진단과 원본 위치"></ol>
+            <ol id="browser-diagnostics" class="diagnostic-list" aria-label="컴파일러 진단·해설과 원본 위치"></ol>
           </section>
         </div></details>
     </section>

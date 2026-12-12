@@ -1,8 +1,9 @@
-/* M2-UX7-A + M2-UX7-C1 + M2-UX7-C2: real canonical Python→C and real x86-64
- * HKEX in the browser. Shows diagnostics, downloads and a decoded listing of
- * actual bytes, NEVER simulated native output. The generated HKEX is real
- * machine code, but the page still cannot load it into the guest (no ISO build
- * or upload path), so no guest execution is implied.
+/* M2-UX7-A + M2-UX7-C1 + M2-UX7-C2 + M2-UX7-D: real canonical Python→C and
+ * real x86-64 HKEX in the browser, plus the canonical formatter and error
+ * catalog. Shows diagnostics with their catalog meaning/fix, downloads and a
+ * decoded listing of actual bytes, NEVER simulated native output. The generated
+ * HKEX is real machine code, but the page still cannot load it into the guest
+ * (no ISO build or upload path), so no guest execution is implied.
  */
 import {sourceState, SOURCE_LIMIT, EXPORT_FILENAME} from './editor.mjs';
 import {validateHkex, MAX_CODE_BYTES} from './x86.mjs';
@@ -70,6 +71,11 @@ export function setupBrowserCompiler(doc = document) {
   const reproduce = doc.getElementById('browser-reproduce');
   const reproduceCommandView = doc.getElementById('browser-reproduce-command');
 
+  /* M2-UX7-D panel: optional so an older cached page still compiles. */
+  const format = doc.getElementById('browser-format');
+  const formatStatus = doc.getElementById('browser-format-status');
+  const formatUndo = doc.getElementById('browser-format-undo');
+
   let worker = null;
   let timeout = null;
   let currentId = 0;
@@ -78,6 +84,11 @@ export function setupBrowserCompiler(doc = document) {
   let compiledListing = null;
   let compiledImageSha = null;
   let snapshot = null;
+  /* The exact source replaced by the last successful format, so the visitor
+   * can take it back instead of losing what they wrote. */
+  let lastFormatSource = null;
+  let appliedFormatText = null;
+  let applyingFormat = false;
 
   const clearPanel = () => {
     compiledListing = null;
@@ -100,7 +111,7 @@ export function setupBrowserCompiler(doc = document) {
     editor.setSelectionRange(offset, offset);
   };
 
-  const renderDiagnostics = issues => {
+  const renderDiagnostics = (issues, guidance) => {
     if (!diagnostics) return;
     diagnostics.replaceChildren();
     if (!Array.isArray(issues) || !issues.length) return;
@@ -115,6 +126,38 @@ export function setupBrowserCompiler(doc = document) {
           ' · 편집기에서 위치 보기';
         button.addEventListener('click', () => selectInEditor(frame.line, frame.column));
         item.append(button);
+      }
+      /* M2-UX7-D: meaning and fix come from the published canonical
+       * scripts/htmlk_explain.py catalog, not from text written here. A code the
+       * catalog does not hold shows only the compiler's own diagnostic. */
+      const explain = guidance && typeof guidance === 'object' && issue && issue.code ?
+        guidance[String(issue.code)] : null;
+      if (explain) {
+        const box = doc.createElement('div');
+        box.className = 'diagnostic-explain';
+        const head = doc.createElement('p');
+        head.className = 'diagnostic-explain-head';
+        head.textContent = '무슨 뜻이야: ' + String(explain.title || explain.code || '');
+        box.append(head);
+        if (explain.meaning) {
+          const meaning = doc.createElement('p');
+          meaning.className = 'diagnostic-explain-meaning';
+          meaning.textContent = String(explain.meaning);
+          box.append(meaning);
+        }
+        if (explain.fix) {
+          const fix = doc.createElement('p');
+          fix.className = 'diagnostic-explain-fix';
+          fix.textContent = '고치는 법: ' + String(explain.fix);
+          box.append(fix);
+        }
+        if (Array.isArray(explain.related) && explain.related.length) {
+          const related = doc.createElement('p');
+          related.className = 'diagnostic-explain-related';
+          related.textContent = '관련 코드: ' + explain.related.map(String).join(', ');
+          box.append(related);
+        }
+        item.append(box);
       }
       const body = doc.createElement('pre');
       body.className = 'diagnostic-frame';
@@ -166,6 +209,7 @@ export function setupBrowserCompiler(doc = document) {
     if (worker) worker.terminate();
     worker = null;
     compile.disabled = false;
+    if (format) format.disabled = false;
   };
   const invalidate = () => {
     const active = !!worker;
@@ -181,6 +225,13 @@ export function setupBrowserCompiler(doc = document) {
     imageStatus.textContent = '현재 소스는 브라우저에서 아직 기계어로 컴파일되지 않았어.';
     if (active) status.textContent = '소스가 변경되어 이전 컴파일을 취소했어.';
     else status.textContent = '현재 소스는 브라우저에서 아직 컴파일되지 않았어.';
+    /* The saved pre-format text stays available until the visitor really
+     * changes the text it was replaced with; a compile press is not an edit. */
+    if (!applyingFormat && lastFormatSource !== null && editor.value !== appliedFormatText) {
+      lastFormatSource = null;
+      appliedFormatText = null;
+      if (formatUndo) formatUndo.disabled = true;
+    }
   };
   editor.addEventListener('input',invalidate);
 
@@ -196,11 +247,16 @@ export function setupBrowserCompiler(doc = document) {
     } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
   };
 
-  compile.addEventListener('click', () => {
+  /* One opt-in Worker run per explicit action: a Worker is never reused across
+   * a source edit, and `format` never writes the editor on its own. */
+  const startAction = action => {
+    const formatting = action === 'format';
     invalidate();
     const state = sourceState(editor.value);
     if (!state.valid || state.bytes > SOURCE_LIMIT) {
       status.textContent = '1..4096바이트의 유효한 HTMLK 원본만 검사할 수 있어.';
+      if (formatting && formatStatus)
+        formatStatus.textContent = '소스가 비었거나 ' + SOURCE_LIMIT + '바이트를 넘어 서식을 정리하지 않았어.';
       return;
     }
     if (!window.Worker || !window.crypto?.subtle) {
@@ -210,10 +266,18 @@ export function setupBrowserCompiler(doc = document) {
     snapshot = editor.value;
     const id = ++currentId;
     compile.disabled = true;
-    status.textContent = '실제 Python 컴파일러 다운로드 및 실행 준비 중…';
-    imageStatus.textContent = '원본 컴파일이 끝난 뒤 실제 x86-64 기계어를 생성해.';
+    if (format) format.disabled = true;
+    status.textContent = formatting ?
+      '실제 Python 포매터(htmlk fmt) 준비 중…' :
+      '실제 Python 컴파일러 다운로드 및 실행 준비 중…';
+    imageStatus.textContent = formatting ?
+      '서식 정리는 기계어를 만들지 않아.' :
+      '원본 컴파일이 끝난 뒤 실제 x86-64 기계어를 생성해.';
+    if (formatting && formatStatus)
+      formatStatus.textContent = '정식 htmlk_fmt로 서식만 정리하고, 의미가 같다는 검증을 통과한 경우에만 편집기를 바꿔.';
     try {
-      worker = new Worker(WORKER_URL, {type:'module',name:'htmlk-typed-compiler'});
+      worker = new Worker(WORKER_URL, {type:'module',
+        name: formatting ? 'htmlk-canonical-formatter' : 'htmlk-typed-compiler'});
     } catch (error) {
       cleanup();
       status.textContent = '컴파일러 Worker 시작 실패: ' + String(error?.message || error).slice(0,180);
@@ -231,63 +295,138 @@ export function setupBrowserCompiler(doc = document) {
     worker.onmessage = async event => {
       const message = event.data || {};
       if (id !== currentId || message.requestId !== id || editor.value !== snapshot) return;
+      if (message.action && message.action !== action) return;
       if (message.type === 'progress') {
         const known = {
           'pyodide-loading':'고정 버전 Pyodide WebAssembly 다운로드·시작 중…',
           'compiler-source-verifying':'GitHub Pages에서 실제 Python 컴파일러 소스 해시 검증 중…',
           'authoritative-compiler-loaded':'컴파일러 로딩 완료 · 같은 타깃의 C 코드 생성 중…',
           'native-image-building':'같은 원본의 실제 x86-64 기계어 생성 중…',
+          'formatter-running':'정식 Python 포매터로 서식 정리·의미 보존 검증 중…',
         };
         if (known[message.stage]) status.textContent = known[message.stage];
       } else if (message.type === 'error') {
-        fail('컴파일러 실패: ' + String(message.message || '알 수 없음').slice(0,350));
+        fail((formatting ? '포매터 실패: ' : '컴파일러 실패: ') +
+             String(message.message || '알 수 없음').slice(0,350));
       } else if (message.type === 'result') {
-        cleanup();
-        if (!message.ok) {
-          output.textContent = formatDiagnostics(message.diagnostics);
-          renderDiagnostics(message.diagnostics);
-          status.textContent = '실제 Python 컴파일러가 HTMLK 소스를 거부했어. C/기계어는 생성되지 않았어.';
-          imageStatus.textContent = '원본이 거부되어 기계어도 생성되지 않았어.';
-          if (listingStatus) listingStatus.textContent = '컴파일 오류로 기계어가 없어 해독할 바이트가 없어.';
-          return;
-        }
-        if (typeof message.c !== 'string' || message.c.length > 131072 ||
-            !/^[a-f0-9]{64}$/.test(message.generated_c_sha256 || '')) {
-          status.textContent = '컴파일러의 잘못된 결과를 거부했어.';
-          return;
-        }
-        compiledC = message.c;
-        output.textContent = compiledC;
-        renderDiagnostics(null);
-        saveC.disabled = false;
-        status.textContent = '실제 HTMLK → C 컴파일 성공 · SHA-256: ' +
-          message.generated_c_sha256 + ' · ISO는 아직 생성되지 않았어.';
-        const image = message.hkex;
-        if (image instanceof Uint8Array) {
-          const checked = validateHkex(image);
-          const expected = String(message.hkex_sha256 || '');
-          if (!checked.ok || image.length > MAX_CODE_BYTES + 32 ||
-              !/^[a-f0-9]{64}$/.test(expected) ||
-              await browserDigest(image) !== expected) {
-            compiledHkex = null;
-            saveHkex.disabled = true;
-            imageStatus.textContent = '브라우저가 만든 기계어 이미지를 자체 검증에서 거부했어.';
-            return;
-          }
-          compiledHkex = image;
-          saveHkex.disabled = false;
-          imageStatus.textContent = formatMachineImage(message) +
-            ' · 이 이미지는 실제 x86-64 코드지만 브라우저 게스트에 넣어 실행하는 경로는 아직 없어.';
-          showListing(checked.code, message.layout, message.hkex_sha256);
-        } else {
-          compiledHkex = null;
-          saveHkex.disabled = true;
-          imageStatus.textContent = formatMachineImage(message);
-        }
+        if (formatting) applyFormatResult(message);
+        else await applyCompileResult(message);
       }
     };
-    worker.postMessage({requestId:id,source:snapshot});
-  });
+    worker.postMessage({requestId:id,source:snapshot,action});
+  };
+
+  /* Canonical `htmlk fmt` finished: replace the editor only with verified text,
+   * refuse everything else and say why, exactly as the CLI does. */
+  const applyFormatResult = message => {
+    cleanup();
+    if (!message.ok) {
+      output.textContent = formatDiagnostics(message.diagnostics);
+      renderDiagnostics(message.diagnostics, message.explain);
+      status.textContent = '실제 Python 포매터가 소스를 거부했어. 편집기 내용은 바꾸지 않았어.';
+      imageStatus.textContent = '서식이 적용되지 않아 기계어도 생성되지 않았어.';
+      if (listingStatus) listingStatus.textContent = '서식 실패로 해독할 바이트가 없어.';
+      if (formatStatus)
+        formatStatus.textContent = '정식 htmlk fmt 검증을 통과하지 못해 편집기를 수정하지 않았어. 아래 진단과 해설을 봐.';
+      return;
+    }
+    const formatted = message.formatted;
+    const state = typeof formatted === 'string' ? sourceState(formatted) : {valid:false,bytes:0};
+    if (!state.valid) {
+      status.textContent = '포매터 결과를 적용하지 않았어.';
+      if (formatStatus)
+        formatStatus.textContent = '정리된 소스가 ' + SOURCE_LIMIT +
+          '바이트 제한을 넘거나 비어 있어 편집기를 그대로 두었어.';
+      return;
+    }
+    if (formatted === snapshot) {
+      status.textContent = '실제 Python 포매터: 이미 정식 서식이야.';
+      if (formatStatus)
+        formatStatus.textContent = '이미 정식 서식이야. 바뀐 것이 없어 (' + state.bytes + '바이트).';
+      return;
+    }
+    lastFormatSource = snapshot;
+    appliedFormatText = formatted;
+    if (formatUndo) formatUndo.disabled = false;
+    applyingFormat = true;
+    try {
+      editor.value = formatted;
+      /* Same path as typing: the byte counter and every stale artifact follow. */
+      editor.dispatchEvent(new Event('input', {bubbles:true}));
+    } finally { applyingFormat = false; }
+    status.textContent = '실제 Python 포매터로 서식을 정리했어. 이 소스는 아직 컴파일되지 않았어.';
+    if (formatStatus) {
+      const targets = Array.isArray(message.targets) && message.targets.length ?
+        ' · 검증 타깃 ' + message.targets.join('·') : '';
+      formatStatus.textContent = '정식 서식 적용: ' + message.source_bytes + ' → ' +
+        message.formatted_bytes + '바이트 · 문장 트리와 생성 C 해시가 같다는 검증 통과' +
+        targets + '. 되돌리려면 서식 되돌리기를 눌러.';
+    }
+  };
+
+  const applyCompileResult = async message => {
+    cleanup();
+    if (!message.ok) {
+      output.textContent = formatDiagnostics(message.diagnostics);
+      renderDiagnostics(message.diagnostics, message.explain);
+      status.textContent = '실제 Python 컴파일러가 HTMLK 소스를 거부했어. C/기계어는 생성되지 않았어.';
+      imageStatus.textContent = '원본이 거부되어 기계어도 생성되지 않았어.';
+      if (listingStatus) listingStatus.textContent = '컴파일 오류로 기계어가 없어 해독할 바이트가 없어.';
+      return;
+    }
+    if (typeof message.c !== 'string' || message.c.length > 131072 ||
+        !/^[a-f0-9]{64}$/.test(message.generated_c_sha256 || '')) {
+      status.textContent = '컴파일러의 잘못된 결과를 거부했어.';
+      return;
+    }
+    compiledC = message.c;
+    output.textContent = compiledC;
+    renderDiagnostics(null);
+    saveC.disabled = false;
+    status.textContent = '실제 HTMLK → C 컴파일 성공 · SHA-256: ' +
+      message.generated_c_sha256 + ' · ISO는 아직 생성되지 않았어.';
+    const image = message.hkex;
+    if (image instanceof Uint8Array) {
+      const checked = validateHkex(image);
+      const expected = String(message.hkex_sha256 || '');
+      if (!checked.ok || image.length > MAX_CODE_BYTES + 32 ||
+          !/^[a-f0-9]{64}$/.test(expected) ||
+          await browserDigest(image) !== expected) {
+        compiledHkex = null;
+        saveHkex.disabled = true;
+        imageStatus.textContent = '브라우저가 만든 기계어 이미지를 자체 검증에서 거부했어.';
+        return;
+      }
+      compiledHkex = image;
+      saveHkex.disabled = false;
+      imageStatus.textContent = formatMachineImage(message) +
+        ' · 이 이미지는 실제 x86-64 코드지만 브라우저 게스트에 넣어 실행하는 경로는 아직 없어.';
+      showListing(checked.code, message.layout, message.hkex_sha256);
+    } else {
+      compiledHkex = null;
+      saveHkex.disabled = true;
+      imageStatus.textContent = formatMachineImage(message);
+    }
+  };
+
+  compile.addEventListener('click', () => startAction('compile'));
+  if (format) format.addEventListener('click', () => startAction('format'));
+  if (formatUndo) {
+    formatUndo.addEventListener('click', () => {
+      if (lastFormatSource === null) return;
+      const restored = lastFormatSource;
+      lastFormatSource = null;
+      appliedFormatText = null;
+      formatUndo.disabled = true;
+      applyingFormat = true;
+      try {
+        editor.value = restored;
+        editor.dispatchEvent(new Event('input', {bubbles:true}));
+      } finally { applyingFormat = false; }
+      status.textContent = '서식 정리를 되돌렸어. 처음 쓰던 소스 그대로야.';
+      if (formatStatus) formatStatus.textContent = '서식 정리를 되돌렸어. 컴파일 결과도 비워졌어.';
+    });
+  }
 
   saveC.addEventListener('click', () => {
     if (!compiledC || editor.value !== snapshot) return;
