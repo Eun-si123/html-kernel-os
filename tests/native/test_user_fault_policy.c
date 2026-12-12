@@ -328,5 +328,200 @@ int main(void) {
     trap.saved_main_rsp=0;
     assert(!htmlk_m5_bad_trap_stack_owned(3U,&trap));
     assert(!htmlk_m5_bad_trap_stack_owned(1U,NULL));
+
+    /* M5-E3-S: an owned CPL3 task may transfer control outside the verified
+     * image. Only the zero-filled tail of its own read-only code page and, when
+     * the CPU cannot mark it non-executable, its private stack page hold code
+     * the CPU really executes; only the two architectural CPL3 instruction
+     * fetch page faults count as a refused fetch. None of these gates inspects
+     * the saved user RSP, which may be valid or already poisoned. */
+    assert(!htmlk_m5_code_tail_rip(user_base,64U));
+    assert(!htmlk_m5_code_tail_rip(user_base+63U,64U));
+    assert(htmlk_m5_code_tail_rip(user_base+64U,64U));
+    assert(htmlk_m5_code_tail_rip(user_base+4095U,64U));
+    assert(!htmlk_m5_code_tail_rip(user_base+4096U,64U));
+    assert(!htmlk_m5_code_tail_rip(user_base-1U,64U));
+    assert(!htmlk_m5_code_tail_rip(0U,64U));
+    assert(!htmlk_m5_code_tail_rip(UINT64_C(0xffffffff80000000),64U));
+    assert(!htmlk_m5_code_tail_rip(user_base+64U,0U));
+    assert(!htmlk_m5_code_tail_rip(user_base+64U,4096U));
+    assert(htmlk_m5_exec_stack_rip(HTMLK_M4_USER_STACK-4096U,true));
+    assert(htmlk_m5_exec_stack_rip(HTMLK_M4_USER_STACK-1U,true));
+    assert(!htmlk_m5_exec_stack_rip(HTMLK_M4_USER_STACK-4097U,true));
+    assert(!htmlk_m5_exec_stack_rip(HTMLK_M4_USER_STACK,true));
+    assert(!htmlk_m5_exec_stack_rip(user_base,true));
+    assert(!htmlk_m5_exec_stack_rip(HTMLK_M4_USER_STACK-1U,false)); /* NX active */
+    assert(htmlk_m5_refused_user_fetch(0x14U,0x1000U,0x1000U));
+    assert(htmlk_m5_refused_user_fetch(0x15U,UINT64_C(0xffffffff80000000),
+                                       UINT64_C(0xffffffff80000000)));
+    assert(!htmlk_m5_refused_user_fetch(0x14U,0x1000U,0x1001U));
+    assert(!htmlk_m5_refused_user_fetch(0x15U,0x1000U,0x1001U));
+    for (unsigned e=0;e<256U;++e) {
+        if (e!=0x14U && e!=0x15U)
+            assert(!htmlk_m5_refused_user_fetch(e,0x2000U,0x2000U));
+    }
+    struct htmlk_m5_bad_noerr_owner tail = ud;
+    tail.rip=user_base+64U;      /* first byte past the verified image */
+    tail.code_bytes=64U;
+    tail.user_rsp=0U;            /* poisoned stack */
+    tail.frame_address=tail.tss_rsp0-40U;
+    tail.rflags=0x202U; tail.live_frames=6U; tail.expected_if=true;
+    tail.active_cr3=tail.owned_cr3; tail.saved_cr3=0x3000U;
+    tail.saved_main_rsp=UINT64_C(0xffff800000300000);
+    tail.has_active_app=true; tail.already_terminated=false;
+    assert(htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.user_rsp=HTMLK_M4_USER_STACK-16U;  /* a valid stack is owned here too */
+    assert(htmlk_m5_offimage_noerr_owned(&tail,false));
+    assert(!htmlk_m5_bad_noerr_stack_owned(&tail)); /* strict gate unchanged */
+    tail.user_rsp=0U;
+    tail.rip=user_base;
+    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* in image: not here */
+    tail.rip=user_base+4096U;
+    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* stack page, NX on */
+    tail.rip=UINT64_C(0xffffffff80000000);
+    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* supervisor half */
+    tail.rip=HTMLK_M4_USER_STACK-8U;
+    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* NX: fetch refused */
+    assert(htmlk_m5_offimage_noerr_owned(&tail,true));   /* no NX: exec stack */
+    tail.rip=user_base+64U;
+    tail.cs=8U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));tail.cs=0x2bU;
+    tail.ss=0x10U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));tail.ss=0x33U;
+    tail.frame_address-=8U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.frame_address+=8U;
+    tail.active_cr3=tail.saved_cr3;
+    assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.active_cr3=tail.owned_cr3;
+    tail.live_frames=5U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.live_frames=6U;
+    tail.has_active_app=false;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.has_active_app=true;
+    tail.already_terminated=true;
+    assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.already_terminated=false;
+    tail.expected_if=false;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.expected_if=true;
+    tail.rflags|=UINT64_C(1)<<17;
+    assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.rflags=0x202U;
+    tail.saved_main_rsp=0U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.saved_main_rsp=UINT64_C(0xffff800000300000);
+    tail.code_bytes=0U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.code_bytes=64U;
+    assert(!htmlk_m5_offimage_noerr_owned(NULL,false));
+    assert(!htmlk_m5_offimage_noerr_owned(NULL,true));
+    struct htmlk_m5_bad_gp_owner gpt = gp;
+    gpt.frame.rip=user_base+64U; gpt.frame.code_bytes=64U;
+    gpt.frame.user_rsp=0U; gpt.frame.cs=0x2bU; gpt.frame.ss=0x33U;
+    gpt.frame.rflags=0x202U; gpt.frame.live_frames=6U; gpt.frame.expected_if=true;
+    gpt.frame.has_active_app=true; gpt.frame.already_terminated=false;
+    gpt.frame.active_cr3=gpt.frame.owned_cr3; gpt.frame.saved_cr3=0x3000U;
+    gpt.frame.saved_main_rsp=UINT64_C(0xffff800000300000);
+    gpt.frame.frame_address=gpt.frame.tss_rsp0-40U;
+    gpt.error_word_address=gpt.frame.tss_rsp0-48U;
+    gpt.error_code=0U;
+    assert(htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
+    assert(htmlk_m5_offimage_gp_owned(&gpt,false)); /* valid RSP is owned */
+    gpt.frame.user_rsp=0U;
+    gpt.error_code=0x8U;assert(htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.error_code=1U;assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.error_code=0U;
+    gpt.error_word_address+=8U;assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.error_word_address-=16U;assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.error_word_address+=8U;
+    gpt.frame.frame_address=gpt.frame.tss_rsp0-48U;
+    assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.frame_address=gpt.frame.tss_rsp0-40U;
+    gpt.frame.rip=user_base+63U;assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.rip=user_base+4096U;assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.rip=user_base+64U;
+    gpt.frame.cs=8U;assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.cs=0x2bU;
+    gpt.frame.live_frames=5U;assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.live_frames=6U;
+    gpt.frame.already_terminated=true;
+    assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.already_terminated=false;
+    gpt.frame.has_active_app=false;
+    assert(!htmlk_m5_offimage_gp_owned(&gpt,false));
+    gpt.frame.has_active_app=true;
+    assert(!htmlk_m5_offimage_gp_owned(NULL,false));
+    assert(!htmlk_m5_offimage_gp_owned(NULL,true));
+    struct htmlk_m5_bad_pf_owner off = pf;
+    off.ist2_top=UINT64_C(0xffff800000200000);
+    off.frame.tss_rsp0=off.ist2_top;
+    off.frame.frame_address=off.ist2_top-40U;
+    off.error_word_address=off.ist2_top-48U;
+    off.frame.rip=user_base+64U; off.frame.code_bytes=64U;
+    off.frame.cs=0x2bU; off.frame.ss=0x33U; off.frame.rflags=0x202U;
+    off.frame.user_rsp=0U; off.frame.live_frames=6U; off.frame.expected_if=true;
+    off.frame.has_active_app=true; off.frame.already_terminated=false;
+    off.frame.active_cr3=off.frame.owned_cr3; off.frame.saved_cr3=0x3000U;
+    off.frame.saved_main_rsp=UINT64_C(0xffff800000300000);
+    off.error_code=4U; off.cr2=0U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* code-tail data fault */
+    off.error_code=6U; off.cr2=UINT64_C(0xffffffff80001000);
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* CR2 is not bounded */
+    off.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* a valid RSP is owned */
+    off.frame.user_rsp=0U;
+    off.cr2=0U;
+    for (unsigned e=0;e<256U;++e) {
+        off.error_code=e;
+        const bool data_form = e==4U || e==5U || e==6U || e==7U;
+        assert(htmlk_m5_offimage_pf_owned(&off,false)==data_form);
+    }
+    off.frame.rip=UINT64_C(0xffffffff80000000);
+    off.cr2=off.frame.rip; off.error_code=0x15U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* present, supervisor */
+    off.frame.rip=UINT64_C(0xffff800000000000);
+    off.cr2=off.frame.rip; off.error_code=0x14U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* not present at all */
+    off.cr2+=1U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* RIP != CR2 */
+    off.cr2=off.frame.rip;
+    off.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.user_rsp=0U;
+    /* A data fault inside the verified image stays with the strict gates: this
+     * gate owns out-of-image executable bytes only. (A fetch fault with an
+     * in-image RIP==CR2 cannot happen because that page is executable.) */
+    off.frame.rip=user_base+3U; off.error_code=4U; off.cr2=0U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.rip=user_base+64U; off.error_code=4U; off.cr2=0U;
+    off.ist2_top+=16U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.ist2_top-=16U;
+    off.frame.tss_rsp0+=16U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.tss_rsp0-=16U;
+    off.frame.frame_address-=8U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.frame_address+=8U;
+    off.error_word_address-=8U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.error_word_address+=8U;
+    off.frame.cs=8U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.cs=0x2bU;
+    off.frame.ss=0x10U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.ss=0x33U;
+    off.frame.active_cr3=off.frame.saved_cr3;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.active_cr3=off.frame.owned_cr3;
+    off.frame.live_frames=5U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.live_frames=6U;
+    off.frame.has_active_app=false;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.has_active_app=true;
+    off.frame.already_terminated=true;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.already_terminated=false;
+    off.frame.expected_if=false;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.expected_if=true;
+    off.frame.code_bytes=0U;assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.code_bytes=64U;
+    off.frame.rip=HTMLK_M4_USER_STACK-8U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* NX: fetch refused */
+    assert(htmlk_m5_offimage_pf_owned(&off,true));   /* no NX: exec stack */
+    off.frame.rip=user_base+64U;
+    assert(!htmlk_m5_bad_pf_stack_owned(&off));      /* strict gates unchanged */
+    assert(!htmlk_m5_nx_stack_fault_owned(&off));
+    assert(!htmlk_m5_offimage_pf_owned(NULL,false));
+    assert(!htmlk_m5_offimage_pf_owned(NULL,true));
     puts("M5-E1 USER EXCEPTION FRAME/CR3/SEL/ERR GUARDS PASS");
 }

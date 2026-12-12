@@ -132,6 +132,12 @@ __attribute__((interrupt)) static void vector_0(struct interrupt_frame *f) {
                                            f->rip, f->cs, f->rflags,
                                            f->rsp, f->ss))
         htmlk_m4_user_return();
+    /* M5-E3-S: a task that branched into the zero-filled tail of its own
+     * executable code page still faults as itself. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_offimage_noerr(0U, (uintptr_t)f, f->rip, f->cs,
+                                        f->rflags, f->rsp, f->ss))
+        htmlk_m4_user_return();
 #endif
     panic(0, f->rip, 0);
 }
@@ -150,6 +156,11 @@ __attribute__((interrupt)) static void vector_1(struct interrupt_frame *f) {
         htmlk_m5_accept_bad_user_rsp_trap(1U,(uintptr_t)f,
                                           f->rip,f->cs,f->rflags,
                                           f->rsp,f->ss))
+        htmlk_m4_user_return();
+    /* M5-E3-S: same code-page-tail ownership for a trap-class #DB. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_offimage_noerr(1U, (uintptr_t)f, f->rip, f->cs,
+                                        f->rflags, f->rsp, f->ss))
         htmlk_m4_user_return();
 #endif
     panic(1, f->rip, 0);
@@ -173,6 +184,11 @@ __attribute__((interrupt)) static void vector_3(struct interrupt_frame *f) {
         htmlk_m5_accept_bad_user_rsp_trap(3U,(uintptr_t)f,
                                           f->rip,f->cs,f->rflags,
                                           f->rsp,f->ss))
+        htmlk_m4_user_return();
+    /* M5-E3-S: same code-page-tail ownership for a trap-class #BP. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_offimage_noerr(3U, (uintptr_t)f, f->rip, f->cs,
+                                        f->rflags, f->rsp, f->ss))
         htmlk_m4_user_return();
 #endif
     panic(3, f->rip, 0);
@@ -199,6 +215,11 @@ __attribute__((interrupt)) static void vector_6(struct interrupt_frame *f) {
         htmlk_m5_accept_bad_user_rsp_noerr(6U, (uintptr_t)f,
                                         f->rip, f->cs, f->rflags,
                                         f->rsp, f->ss))
+        htmlk_m4_user_return();
+    /* M5-E3-S: same code-page-tail ownership for #UD. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_offimage_noerr(6U, (uintptr_t)f, f->rip, f->cs,
+                                        f->rflags, f->rsp, f->ss))
         htmlk_m4_user_return();
 #endif
     panic(6, f->rip, 0);
@@ -249,6 +270,14 @@ __attribute__((interrupt)) static void vector_13(struct interrupt_frame *f, unsi
                                         f->rip, f->cs, f->rflags,
                                         f->rsp, f->ss, (uint64_t)code))
         htmlk_m4_user_return();
+    /* M5-E3-S: #GP raised while executing the code-page tail keeps the same
+     * RSP0-48 error word / RSP0-40 frame layout. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_offimage_gp((uintptr_t)f,
+                                     (uintptr_t)f - sizeof(uint64_t),
+                                     f->rip, f->cs, f->rflags,
+                                     f->rsp, f->ss, (uint64_t)code))
+        htmlk_m4_user_return();
 #endif
 #if defined(HTMLK_M4_D2_FAULT) && defined(HTMLK_M4_D2_A_GP)
     struct htmlk_m4_d1_irq_frame *d2_survivor =
@@ -287,6 +316,16 @@ __attribute__((interrupt)) static void vector_14(struct interrupt_frame *f, unsi
                                         (uintptr_t)f - sizeof(uint64_t),
                                         f->rip, f->cs, f->rflags,
                                         f->rsp, f->ss, (uint64_t)code, m5_cr2))
+        htmlk_m4_user_return();
+    /* M5-E3-S: an owned CPL3 task that jumped into the zero-filled tail of its
+     * code page, or whose instruction fetch the CPU itself refused, still
+     * faults as itself on IST2. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_tss_on_page_fault_stack(current_rsp) &&
+        htmlk_m5_accept_offimage_pf((uintptr_t)f,
+                                     (uintptr_t)f - sizeof(uint64_t),
+                                     f->rip, f->cs, f->rflags,
+                                     f->rsp, f->ss, (uint64_t)code, m5_cr2))
         htmlk_m4_user_return();
 #endif
 #ifdef HTMLK_M3_PAGING_RECOVER_TEST
@@ -335,6 +374,11 @@ __attribute__((interrupt)) static void vector_16(struct interrupt_frame *f) {
         htmlk_m5_accept_bad_user_rsp_fpu((uintptr_t)f,
                                           f->rip, f->cs, f->rflags,
                                           f->rsp, f->ss))
+        htmlk_m4_user_return();
+    /* M5-E3-S: same code-page-tail ownership for #MF. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_offimage_noerr(16U, (uintptr_t)f, f->rip, f->cs,
+                                        f->rflags, f->rsp, f->ss))
         htmlk_m4_user_return();
 #endif
     panic(16, f->rip, 0);

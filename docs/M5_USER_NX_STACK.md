@@ -25,6 +25,20 @@ CPL3 selectors and flags, exact error code and CR2 == RIP within the
 private stack. It never dereferences the untrusted RIP/RSP, maps the
 faulting page, or retries the instruction. Only the offending app retires.
 
+## M5-E3-S — the rest of the out-of-image family (2026-12-12)
+
+This gate covers the *fetch* of stack code while NX is active. The
+complementary cases are owned by three new M5-E3-S proofs instead of a
+widened code-RIP guard: a fault whose saved RIP is in the zero-filled
+tail of the task's own executable code page (the tail is really
+executable, see [M5-E3-S off-image gate](M5_USER_OFFIMAGE.md)), a refused
+CPL3 instruction fetch (error 0x14/0x15 with RIP == CR2) aimed at an
+unmapped private or supervisor address, and — only on a CPU that cannot
+mark the private stack non-executable — a fault while executing bytes on
+that stack, which is the `-nx` configuration described above. Every
+property of this NX gate is unchanged, including its exact error word and
+CR2 window, and the new proofs are tried only after it has rejected.
+
 ## Verification
 
 ```sh
@@ -35,6 +49,10 @@ python3 -m unittest tests.test_user_fault_policy -v
 Actual QEMU: same stack routine succeeds with CPU model qemu64,-nx;
 on NX-capable configurations, one no-timer and three x2APIC boots
 interleave two true NX faults, healthy programs and timer termination.
+The same script also proves the M5-E3-S out-of-image cases (code-page
+tail #PF/#GP with valid and poisoned user RSP, refused fetch into the
+supervisor half, and the executed stack UD2 on `-nx`) and the legacy
+M5-C1 fail-stop.
 Both UART and debugcon report exact recovery and reclamation counts.
 Host GCC UBSan O0/O3 checks all 128 low error codes, stack boundaries,
 wrong CR3/selectors, frame offsets, stale owner and unmatched RIP/CR2.
