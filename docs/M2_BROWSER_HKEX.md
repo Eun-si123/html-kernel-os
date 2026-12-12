@@ -1,10 +1,12 @@
-# M2-UX7-C1/C2 — real in-browser HTMLK → x86-64 HKEX code generation
+# M2-UX7-C1/C2/D — real in-browser HTMLK → x86-64 HKEX code generation
 
 **Issue #112 stage 2 (a real browser-side native object), bounded and honest.**
 The GitHub Pages Worker now produces a genuine x86-64 machine-code image from
-the visitor's HTML source, and C2 reads that image back as a verified
-instruction listing. It still does **not** produce an ISO, and it still
-cannot put the new image into the guest (see [What is still missing](#what-is-still-missing)).
+the visitor's HTML source, C2 reads that image back as a verified instruction
+listing, and D formats the editor source and explains real diagnostics with the
+repository's own `htmlk fmt` and `htmlk explain`. It still does **not** produce
+an ISO, and it still cannot put the new image into the guest (see
+[What is still missing](#what-is-still-missing)).
 
 ## Pipeline
 
@@ -73,6 +75,77 @@ The panel is worded as decoding, not execution: the listing header, the status
 line and the page text all say the bytes were read back, and that the image
 still cannot be run in the guest.
 
+## M2-UX7-D — canonical `htmlk fmt` and `htmlk explain` in the workbench
+
+D answers the two questions a visitor has *before* compiling: "can this editor
+write the canonical layout?" and "what does this error code mean and what do I
+write instead?". Both answers come from the repository's own Python, executed
+inside the same Pyodide Worker — the page carries no second formatter and no
+hand-written error text.
+
+```
+site/live/index.html       Format button + undo + its own status line
+site/live/compile.mjs      one opt-in Worker run per action (compile | format)
+site/live/compiler-worker.mjs  published canonical modules -> /htmlk, then
+                           htmlk_fmt.format_source / htmlk_explain.explain_document
+```
+
+### What Pages publishes
+
+`scripts/build_public_browser_compiler.py` now exports two more supplemental
+entries (byte-for-byte, with SHA-256 and byte length in `manifest.json`); the
+Worker fetches each one, verifies hash **and** length, and writes it to the
+same flat layout Pyodide sees:
+
+| manifest key | published file | import name |
+| --- | --- | --- |
+| `scripts/htmlk_fmt.py` | `compiler/htmlk_fmt.py` | `htmlk_fmt` |
+| `scripts/htmlk_check.py` | `compiler/htmlk_check.py` | `htmlk_check` |
+| `scripts/htmlk_report.py` | `compiler/htmlk_report.py` | `htmlk_report` |
+| `scripts/htmlk_explain.py` | `compiler/htmlk_explain.py` | `htmlk_explain` |
+
+The six canonical compiler modules and the two IR entries are unchanged, and the
+manifest is still schema 2. The browser path only calls pure functions
+(`format_source`, `resolve`, `explain_document`); the file/process/subprocess
+code inside those modules belongs to their CLI and is never reached here. No
+stage of this path writes the editor, the network or the guest on its own.
+
+### Format (fail-closed)
+
+The **소스 서식 정리 (fmt)** button requests `htmlk_fmt.format_source(source,
+target='user')` in the Worker — the same call `htmlk fmt` makes. The source is
+replaced only when all of the following hold:
+
+1. the canonical front end parses it and the `user` target compiles it;
+2. the reformatted text reparses to the identical statement/function tree;
+3. generated C is byte-identical for **every** target that accepted the
+   original (here `linux` and `user`);
+4. formatting the result again changes nothing (idempotent);
+5. the Worker verifies the returned bytes' length and SHA-256, and the page
+   re-checks the `1..4096` UTF-8 byte budget before touching the editor.
+
+Anything else leaves the editor exactly as the visitor wrote it and shows the
+same version-1 diagnostic the CLI would print. The page keeps the pre-format
+text behind **서식 되돌리기** until the visitor edits again, and formatting never
+starts from an empty or oversized editor.
+
+### Explain (the reported code, from the catalog)
+
+When a compile or a format is refused, the Worker calls
+`htmlk_explain.resolve(code)` + `explain_document(...)` for the codes it just
+reported and returns, per code, the catalog's `title`, `meaning`, `fix` and
+`related`. The page renders that block directly under the line/column/caret
+jump button for each diagnostic; a code the catalog cannot resolve simply shows
+the compiler's own message and hint, never an invented fix. The catalog text is
+shown verbatim (it is written in English like the compiler's own messages) with
+Korean labels (`무슨 뜻이야`, `고치는 법`, `관련 코드`); paraphrasing it in the page
+would be a second, drifting source of truth.
+
+Each button starts its own Worker and is bounded by the existing 90 s timeout;
+editing the source terminates it, exactly as for compilation. The two actions
+are mutually exclusive, so a format result can never overwrite a newer compile
+result or the reverse.
+
 ## What the generated image is
 
 | Property | Value |
@@ -109,6 +182,10 @@ compiler's own depth budget, floats, and any host/network/file I/O.
 | DIFFERENTIAL (CI, GNU objdump) | same test, `-b binary -m i386:x86-64 -M intel` on the executable range | instruction boundaries **and** mnemonics identical to binutils for all 1,567 decoded instructions; skips only when no objdump is installed |
 | DIAGNOSTICS (CI) | same test, real `HK101_TAG` from the canonical Python compiler | frame line/column/caret match the diagnostic, the hint is preserved, an out-of-range line is refused |
 | BROWSER (local Chromium, 2026-12-12) | headless Chromium against a locally served `site/`: real Pyodide Worker, default editor template | `이미지 SHA-256: 7089af04…` (identical to the offline build), listing `33개 명령 · 코드 124바이트 · 분기/호출 대상 3곳 · int 0x80 4건`, four named syscalls, downloaded `.hke` byte-identical, broken source → `HK101_TAG` frame and the jump button placed the caret at byte 147 of the editor |
+| FMT/EXPLAIN UNIT (CI) | `tests/test_public_browser_compiler.py::BrowserFormatterExplainTests` (7 tests) | the four published files are byte-identical with matching SHA-256/length; they import by bare name in an isolated interpreter that sees only the Worker's `/htmlk` layout; `format_source` is idempotent, refuses broken/short/incomplete source, and keeps generated C identical for `linux` and `user`; every diagnostic code the workbench can report resolves in the catalog; the Worker's embedded Python glue really formats and explains |
+| PAGE CONTROLLER (CI, stubbed Worker) | same test file, minimal DOM + canned Worker replies | a verified result replaces the editor (`120 → 127바이트` case included), undo restores the exact pre-format text, a refused source is left untouched while its catalog `meaning`/`fix` renders between the jump button and the source frame |
+| PYODIDE (local, 2026-12-12) | real Pyodide 0.29.5 (CPython 3.13 WASM) under Node 24, loading the files the Pages bundler publishes, then the Worker's own glue | messy source → `changed=true`, `linux·user`, 120 → 127 bytes; broken source → `HK101_TAG` at 3:5 with the catalog title/meaning/fix returned (so `htmlk_explain` imports and runs inside Pyodide) |
+| BROWSER (local Chromium, 2026-12-12) | headless Chromium on `site/` + `build/browser-compiler` (`/compiler/htmlk_fmt.py` … HTTP 200), real Worker | Format applied `120 → 127바이트 · 검증 타깃 linux·user`, undo restored the original, broken source kept the editor byte-identical and showed `무슨 뜻이야 / 고치는 법 / 관련 코드` directly under the jump button (caret at byte 147), and compilation still produced the unchanged `7089af04…` image |
 | CPU (optional local) | `scripts/test_browser_hkex_cpu.py` — Unicorn 2.1.4, QEMU's CPU core, with the kernel's exact two-page layout | 5 fixtures executed instruction by instruction; reports/text/exit exact; unmapped absolute access detected |
 | DIFFERENTIAL (local) | 300 randomised typed programs (`u32/u64/i32/i64`, `+ - * / % & \| ^ << >>`, division traps) compared against an independent Python model of the language semantics | 300/300 identical on real executed machine code |
 | GUEST (CI, `qemu64,+x2apic`) | `scripts/test_browser_hkex_qemu.py`, invoked from the existing TinyCC-proof step: builds the ISO with `--user-app-js-proof`, boots it, and also boots a GCC image of the same source | exact COM1 `M5_F2_USER_TEXT=` / `M5_C_USER_VALUE=` bytes, exit status, exit OK, six frames reclaimed, live shell; GCC and browser images differ in bytes yet give identical guest output; mismatched/tampered images refused before ISO creation |
@@ -201,6 +278,17 @@ missing) and the missing `movabs` naming for 64-bit immediates.
 * **Scope of the language.** Anything the front end cannot type-check is not
   compiled, and the backend rejects IR it does not implement rather than
   producing different semantics.
+* **Formatting is limited to complete `user` programs.** The button formats what
+  this page can compile (`target='user'`); a partial source or a library
+  application that only `htmlk bundle` completes is refused with the compiler's
+  own diagnostic — run `htmlk fmt --fragment` on the desktop for those.
+* **One Worker per press.** Formatting, compiling and explaining each start a
+  new Worker (a source edit terminates it), so a visitor who presses two buttons
+  pays the Pyodide start twice; the CDN response is cached by the browser, but
+  the latency and peak memory of that on a low-RAM phone are still unmeasured.
+* **The catalog is shown verbatim.** Guidance is the canonical English text of
+  `scripts/htmlk_explain.py` under Korean labels. A Korean catalog would have to
+  live in and be verified by that module, not be retyped in the page.
 
 **Relationship to #118.** Issue #118 N2 landed a direct x86-64 emitter for
 the **Linux** target (`compiler/native_x86.py`, [N2 backend](N2_NATIVE_BACKEND.md));

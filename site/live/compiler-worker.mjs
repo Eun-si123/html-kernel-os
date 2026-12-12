@@ -1,9 +1,12 @@
-/* M2-UX7-A + M2-UX7-C1 experimental, REAL canonical HTMLK -> C and x86-64 HKEX.
+/* M2-UX7-A + M2-UX7-C1 + M2-UX7-D experimental, REAL canonical HTMLK -> C and
+ * x86-64 HKEX, plus the canonical formatter and error catalog.
  * The actual Python compiler sources are copied byte-for-byte by Pages CI.
  * The typed IR is exported by the SAME Python front end and lowered to real
- * x86-64 machine code by ./x86.mjs inside this Worker. No JS language parser,
- * no fabricated output, no ISO and no guest loading of the new image.
- * Only start a new worker when the user explicitly asks to compile.
+ * x86-64 machine code by ./x86.mjs inside this Worker. `format` and the
+ * diagnosis guidance run the repository's own scripts/htmlk_fmt.py and
+ * scripts/htmlk_explain.py, published unchanged, so the page never carries a
+ * second parser, formatter or hand-written error explanation.
+ * Only start a new worker when the user explicitly asks to compile or format.
  * Pyodide comes from a PINNED versioned CDN (network/trust limitation).
  */
 import { compileIrToHkex, validateHkex, MAX_CODE_BYTES } from './x86.mjs';
@@ -18,7 +21,11 @@ const FILES = ['__init__.py','numeric_types.py','language.py',
                'function_codegen.py','htmlk.py','diagnostics.py'];
 /* Exported front end + IR serialiser: the same canonical bytes the offline
  * proof uses, so the browser cannot diverge from `scripts/build_browser_hkex.py`. */
-const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','scripts/ir_export.py':'ir_export.py'};
+const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','scripts/ir_export.py':'ir_export.py',
+  /* M2-UX7-D: the canonical formatter, its shared report layer and the error
+   * catalog are published unchanged and imported flat from /htmlk/scripts. */
+  'scripts/htmlk_fmt.py':'htmlk_fmt.py','scripts/htmlk_check.py':'htmlk_check.py',
+  'scripts/htmlk_report.py':'htmlk_report.py','scripts/htmlk_explain.py':'htmlk_explain.py'};
 const hex = bytes => Array.from(bytes, n => n.toString(16).padStart(2,'0')).join('');
 async function digest(bytes) { return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))); }
 function report(requestId, stage) { self.postMessage({type:'progress',requestId,stage}); }
@@ -110,6 +117,34 @@ sys.path.insert(0, '/htmlk')
 sys.path.insert(0, '/htmlk/scripts')
 from compiler.diagnostics import check_with_c
 import json
+
+
+def _browser_guidance(codes):
+    """Meaning and fix from the canonical htmlk_explain catalog.
+
+    A code the catalog cannot resolve is simply absent: the real compiler
+    diagnostic is what the page must show first, never an invented fix.
+    """
+    try:
+        import htmlk_explain
+    except Exception:
+        return {}
+    guidance = {}
+    for code in codes:
+        if not isinstance(code, str) or code in guidance:
+            continue
+        try:
+            document = htmlk_explain.explain_document(htmlk_explain.resolve(code))
+        except Exception:
+            continue
+        explain = document.get('explain') or {}
+        guidance[code] = {'code': document.get('code'),
+                          'title': document.get('title'),
+                          'category': document.get('category'),
+                          'meaning': explain.get('meaning'),
+                          'fix': explain.get('fix'),
+                          'related': list(explain.get('related') or [])}
+    return guidance
 `;
 
 const PYTHON_COMPILE = `
@@ -127,9 +162,62 @@ _browser_ir_json = to_json(export_source(_htmlk_source))
 _browser_ir_json
 `;
 
+/* Canonical `htmlk fmt`, fail-closed: htmlk_fmt.format_source either proves the
+ * reformatted source means the same thing (identical statement tree and
+ * generated C for every accepting target) or raises, and then the editor is
+ * left exactly as the visitor wrote it. */
+const PYTHON_FORMAT = `
+import hashlib
+import htmlk_fmt
+from htmlk_report import failure_report
+try:
+    _fmt_formatted = htmlk_fmt.format_source(_htmlk_source, target='user')
+except Exception as _fmt_error:
+    _htmlk_out = json.dumps(
+        failure_report(_htmlk_source, target='user',
+                       file='editor://htmlk-program.html', error=_fmt_error),
+        ensure_ascii=False, separators=(',', ':'))
+else:
+    _fmt_text = _fmt_formatted.text
+    _htmlk_out = json.dumps(
+        {'schema_version': 1, 'ok': True, 'file': 'editor://htmlk-program.html',
+         'target': 'user', 'changed': _fmt_formatted.changed,
+         'targets': list(_fmt_formatted.targets),
+         'source_sha256': hashlib.sha256(_htmlk_source.encode('utf-8')).hexdigest(),
+         'formatted_sha256': hashlib.sha256(_fmt_text.encode('utf-8')).hexdigest(),
+         'source_bytes': len(_htmlk_source.encode('utf-8')),
+         'formatted_bytes': len(_fmt_text.encode('utf-8')),
+         'semantics_verified': True, 'idempotent': True,
+         'formatted': _fmt_text},
+        ensure_ascii=False, separators=(',', ':'))
+_htmlk_out
+`;
+
+/* The same catalog, for the codes a real compile or format just reported. */
+const PYTHON_EXPLAIN = `
+json.dumps(_browser_guidance(json.loads(_htmlk_codes_json)),
+           ensure_ascii=False, separators=(',', ':'))
+`;
+
+function explainGuidance(py, diagnostics) {
+  const codes = diagnostics.slice(0, 8)
+    .map(item => item && item.code)
+    .filter(code => typeof code === 'string');
+  if (!codes.length) return {};
+  try {
+    py.globals.set('_htmlk_codes_json', JSON.stringify(codes));
+    try { return JSON.parse(py.runPython(PYTHON_EXPLAIN)); }
+    finally { py.runPython('_htmlk_codes_json = None'); }
+  } catch (error) {
+    /* Guidance is an enrichment; it can never replace or hide the diagnostic. */
+    return {};
+  }
+}
+
 self.onmessage = async event => {
-  const {requestId,source} = event.data || {};
-  if (!Number.isSafeInteger(requestId) || requestId < 1 || typeof source !== 'string') return;
+  const {requestId,source,action = 'compile'} = event.data || {};
+  if (!Number.isSafeInteger(requestId) || requestId < 1 || typeof source !== 'string' ||
+      (action !== 'compile' && action !== 'format')) return;
   const bytes = new TextEncoder().encode(source);
   if (!bytes.length || bytes.length > MAX_EDITOR_BYTES) {
     self.postMessage({type:'error',requestId,message:'소스 크기가 1..4096 UTF-8 바이트 범위를 벗어남'});
@@ -145,14 +233,30 @@ self.onmessage = async event => {
     let text;
     let irText = null;
     try {
-      text = py.runPython(PYTHON_COMPILE);
-      if (JSON.parse(text).ok) {
-        report(requestId,'native-image-building');
-        irText = py.runPython(PYTHON_IR);
+      if (action === 'format') {
+        report(requestId,'formatter-running');
+        text = py.runPython(PYTHON_FORMAT);
+      } else {
+        text = py.runPython(PYTHON_COMPILE);
+        if (JSON.parse(text).ok) {
+          report(requestId,'native-image-building');
+          irText = py.runPython(PYTHON_IR);
+        }
       }
     } finally { py.runPython('_htmlk_source = None'); }
     const outcome = JSON.parse(text);
-    if (outcome.ok) {
+    if (!outcome.ok) {
+      if (!Array.isArray(outcome.diagnostics)) throw Error('컴파일러 진단 형식 오류');
+      outcome.explain = explainGuidance(py,outcome.diagnostics);
+    } else if (action === 'format') {
+      const formatted = outcome.formatted;
+      if (typeof formatted !== 'string' || !formatted ||
+          new TextEncoder().encode(formatted).byteLength > MAX_EDITOR_BYTES ||
+          !/^[a-f0-9]{64}$/.test(outcome.formatted_sha256 || '') ||
+          await digest(new TextEncoder().encode(formatted)) !== outcome.formatted_sha256) {
+        throw Error('포매터 결과 길이/해시 검증 실패');
+      }
+    } else {
       if (typeof outcome.c !== 'string' ||
           new TextEncoder().encode(outcome.c).byteLength > MAX_OUTPUT_BYTES ||
           await digest(new TextEncoder().encode(outcome.c)) !== outcome.generated_c_sha256) {
@@ -182,10 +286,8 @@ self.onmessage = async event => {
         outcome.hkex = null;
         outcome.hkex_error = String(backend?.message || backend).slice(0, 300);
       }
-    } else if (!Array.isArray(outcome.diagnostics)) {
-      throw Error('컴파일러 진단 형식 오류');
     }
-    self.postMessage({type:'result',requestId,...outcome});
+    self.postMessage({type:'result',requestId,action,...outcome});
   } catch (error) {
     self.postMessage({type:'error',requestId,message:String(error?.message || error).slice(0,350)});
   }

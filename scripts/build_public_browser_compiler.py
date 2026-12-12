@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Copy the actual Python HTMLK compiler and a hash manifest for browser WASM.
 
-Only the six explicitly listed public-safe Python modules are exported.
+Only the six explicitly listed public-safe Python modules are exported as the
+compiler package; the supplemental entries are the same repository's IR
+serialiser, formatter, report layer and error catalog, published unchanged.
 The worker loads these unchanged bytes in Pyodide's private virtual FS.
 """
 from __future__ import annotations
@@ -19,6 +21,14 @@ COMPILER_FILES = ('__init__.py', 'numeric_types.py', 'language.py',
 SUPPLEMENTAL_FILES = {
     'compiler/ir.py': ('ir.py', 'compiler/ir.py'),
     'scripts/ir_export.py': ('ir_export.py', 'scripts/ir_export.py'),
+    # M2-UX7-D: the /live/ workbench formats source and explains real
+    # diagnostics with the repository's own formatter and error catalog, so
+    # those modules (and the shared report layer they import) are published
+    # byte-for-byte too. They are pure Python and add no browser-only path.
+    'scripts/htmlk_fmt.py': ('htmlk_fmt.py', 'scripts/htmlk_fmt.py'),
+    'scripts/htmlk_check.py': ('htmlk_check.py', 'scripts/htmlk_check.py'),
+    'scripts/htmlk_report.py': ('htmlk_report.py', 'scripts/htmlk_report.py'),
+    'scripts/htmlk_explain.py': ('htmlk_explain.py', 'scripts/htmlk_explain.py'),
 }
 MAX_COMPILER_FILE = 100_000
 
