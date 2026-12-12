@@ -467,7 +467,7 @@ unchanged; its `HK310_TOOLCHAIN` hint still claimed a C toolchain for
 "native build/run", which after this PR was wrong and is corrected in the
 section below.
 
-## Issue #104 follow-up — the `HK310_TOOLCHAIN` hint now matches `--native` (this PR)
+## Issue #104 follow-up — the `HK310_TOOLCHAIN` hint now matches `--native` (merged PR #194)
 
 PR #191 recorded one inconsistency in its own body: the generated-C toolchain
 failure said *"Native build/run needs the x86-64 C toolchain"*, which after
@@ -490,11 +490,13 @@ hint in the human `  hint:` line, and then runs `--native` on that same empty
 `tests/test_htmlk_developer_cli.py` runs 25 tests with the same 7
 generated-C/`gcc` failures as `main` `57f3c32` (that sandbox has no C
 toolchain), `tests/test_htmlk_explain.py` 14 OK, `tests/test_htmlk_check_cli.py`
-9 OK / 1 pre-existing `gcc` error. Exact PR-head CI and the merge are recorded in
-this PR. **Not** changed and **not** claimed: the separate
+9 OK / 1 pre-existing `gcc` error. PR head `f6e1670` passed `Validate prototype`
+`48948824198`, `CodeQL` `48948824165`, dependency review `48948824150`,
+`Agent standards integrity` `48948824153` and `Gitleaks` `48948824429`; merged as
+PR #194, squash `a69144f`. **Not** changed and **not** claimed: the separate
 `htmlk explain HK310_TOOLCHAIN` catalog entry in `scripts/htmlk_explain.py` still
 carries the older "building or running a native artifact" wording (`meaning` and
-`fix`), because that file is outside this PR's four allowed paths; it is a
+`fix`), because that file was outside that change's four allowed paths; it is a
 two-line follow-up, not a behaviour difference — `explain` only describes the
 code and never emits it.
 
@@ -714,13 +716,20 @@ evidence of native execution. See [website system](WEBSITE_DESIGN.md).
 ## 2026-12-12 merge-commit CI note (why some push runs read `cancelled`)
 
 Each of these PRs was squash-merged, and a push run on a merge commit is a
-snapshot of `main` at that instant. Four of them (#187 `f789829`, #188
-`2cb220e`, #192 `9dff873`, #193 `eceba9f`) had workflow runs cancelled by the
-next push under the workflow concurrency group — `Validate prototype`
-`48939323704`, `48940126339`, `48946234070`, `48946219285`, plus `Gitleaks`
-`48946219331` and `CodeQL` `48946219375` for #193. A cancelled run is not a
-failure and not a pass. The newest `main` head `57f3c32`, which contains all
-seven merges (#185, #187, #188, #189, #190, #191, #192, #193), then passed all
+snapshot of `main` at that instant. Five of them (#187 `f789829`, #188
+`2cb220e`, #192 `9dff873`, #193 `eceba9f`, #194 `a69144f`) had workflow runs
+cancelled by the next push under the workflow concurrency group — `Validate
+prototype` `48939323704`, `48940126339`, `48946234070`, `48946219285` and
+`48949757311` (for `a69144f`), plus `Gitleaks` `48946219331` and `CodeQL`
+`48946219375` for #193. At `a69144f` the other four workflows still succeeded
+(`Gitleaks` `48949757253`, `CodeQL` `48949757292`, `Publish HTML Kernel OS
+browser boot lab` `48949757298`, `Agent standards integrity` `48949757223`).
+A cancelled run is not a failure and not a pass. The `main` head `57f3c32`,
+which contains #185, #187, #188, #189, #190, #191, #192 and #193, passed all
 five `main` workflows: `Validate prototype` `48946528868`, `CodeQL`
 `48946528878`, `Gitleaks` `48946528835`, `Publish HTML Kernel OS browser boot
-lab` `48946528912` and `Agent standards integrity` `48946528961`.
+lab` `48946528912` and `Agent standards integrity` `48946528961`; and the head
+`c93432d` (#194–#197 merged) passed all five again — `Validate prototype`
+`48951380605`, `CodeQL` `48951380608`, `Gitleaks` `48951380602`, `Publish HTML
+Kernel OS browser boot lab` `48951380607` and `Agent standards integrity`
+`48951380601`.
