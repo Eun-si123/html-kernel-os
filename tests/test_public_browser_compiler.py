@@ -595,6 +595,20 @@ const formatted = {value: editor.value,
   main: nodes['browser-compile-status'].textContent,
   undo: nodes['browser-format-undo'].disabled};
 
+// A compile press is not an edit: the pre-format text is still undoable.
+nodes['browser-compile'].click();
+await wait(120);
+const undoAfterCompile = nodes['browser-format-undo'].disabled;
+
+// A real edit does drop it, so undo can never discard newer work.
+editor.value = editor.value + '\n';
+editor.dispatchEvent({type: 'input'});
+const undoAfterEdit = nodes['browser-format-undo'].disabled;
+
+// Format once more and take it back: the visitor's exact text returns.
+editor.value = data.messy;
+nodes['browser-format'].click();
+await wait(50);
 nodes['browser-format-undo'].click();
 await wait(50);
 const undone = {value: editor.value,
@@ -619,7 +633,8 @@ const compiled = {saveC: nodes['browser-save-c'].disabled,
   output: nodes['browser-compiler-output'].textContent,
   diagnostics: diagnostics.children.length};
 
-process.stdout.write(JSON.stringify({formatted, undone, refused, compiled, lastRequest}));
+process.stdout.write(JSON.stringify({formatted, undoAfterCompile, undone, undoAfterEdit,
+  refused, compiled, lastRequest}));
 '''
 
 
@@ -870,8 +885,15 @@ class BrowserFormatterExplainTests(unittest.TestCase):
                 'broken': BROKEN_SOURCE,
                 'template': self.editor_template(),
                 'replies': {
-                    # The first format press succeeds, the second one is refused.
+                    # The first two format presses succeed, the third is refused.
                     'format': [
+                        {
+                            'type': 'result', 'ok': True, 'schema_version': 1, 'changed': True,
+                            'formatted': FORMATTED_SOURCE,
+                            'source_bytes': len(MESSY_SOURCE.encode()),
+                            'formatted_bytes': len(FORMATTED_SOURCE.encode()),
+                            'targets': ['linux', 'user'],
+                        },
                         {
                             'type': 'result', 'ok': True, 'schema_version': 1, 'changed': True,
                             'formatted': FORMATTED_SOURCE,
@@ -912,9 +934,13 @@ class BrowserFormatterExplainTests(unittest.TestCase):
             self.assertEqual(outcome['formatted']['value'], FORMATTED_SOURCE)
             self.assertIn('정식 서식 적용', outcome['formatted']['status'])
             self.assertFalse(outcome['formatted']['undo'])
+            self.assertFalse(outcome['undoAfterCompile'],
+                             'a compile press must not discard the undo')
             self.assertEqual(outcome['undone']['value'], MESSY_SOURCE)
             self.assertTrue(outcome['undone']['undo'])
             self.assertIn('되돌렸', outcome['undone']['status'])
+            self.assertTrue(outcome['undoAfterEdit'],
+                            'a real edit must drop the stale pre-format text')
             # A refused source is shown, explained, and left untouched.
             self.assertEqual(outcome['refused']['value'], BROKEN_SOURCE)
             self.assertIn('HK101_TAG', outcome['refused']['output'])

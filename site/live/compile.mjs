@@ -87,6 +87,7 @@ export function setupBrowserCompiler(doc = document) {
   /* The exact source replaced by the last successful format, so the visitor
    * can take it back instead of losing what they wrote. */
   let lastFormatSource = null;
+  let appliedFormatText = null;
   let applyingFormat = false;
 
   const clearPanel = () => {
@@ -224,10 +225,11 @@ export function setupBrowserCompiler(doc = document) {
     imageStatus.textContent = '현재 소스는 브라우저에서 아직 기계어로 컴파일되지 않았어.';
     if (active) status.textContent = '소스가 변경되어 이전 컴파일을 취소했어.';
     else status.textContent = '현재 소스는 브라우저에서 아직 컴파일되지 않았어.';
-    /* A real edit after formatting makes the saved pre-format text stale: an
-     * undo button that silently discarded later edits would be a trap. */
-    if (!applyingFormat && lastFormatSource !== null) {
+    /* The saved pre-format text stays available until the visitor really
+     * changes the text it was replaced with; a compile press is not an edit. */
+    if (!applyingFormat && lastFormatSource !== null && editor.value !== appliedFormatText) {
       lastFormatSource = null;
+      appliedFormatText = null;
       if (formatUndo) formatUndo.disabled = true;
     }
   };
@@ -344,6 +346,7 @@ export function setupBrowserCompiler(doc = document) {
       return;
     }
     lastFormatSource = snapshot;
+    appliedFormatText = formatted;
     if (formatUndo) formatUndo.disabled = false;
     applyingFormat = true;
     try {
@@ -413,6 +416,7 @@ export function setupBrowserCompiler(doc = document) {
       if (lastFormatSource === null) return;
       const restored = lastFormatSource;
       lastFormatSource = null;
+      appliedFormatText = null;
       formatUndo.disabled = true;
       applyingFormat = true;
       try {
