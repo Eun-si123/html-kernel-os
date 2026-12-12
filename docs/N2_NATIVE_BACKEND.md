@@ -22,7 +22,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 | Path | Role |
 | --- | --- |
 | [../compiler/native_x86.py](../compiler/native_x86.py) | Encoder, IR→machine-code lowering, ELF64 packaging, CLI |
-| [../tests/test_native_backend.py](../tests/test_native_backend.py) | 27 unit/execution tests (artifact shape, semantics, faults, determinism, disassembly, fail-closed boundaries) |
+| [../tests/test_native_backend.py](../tests/test_native_backend.py) | 64 unit/execution tests (artifact shape, semantics, faults, determinism, disassembly, fail-closed boundaries, and the §9–§11 optimization ledgers) |
 | [../scripts/test_native_linux.py](../scripts/test_native_linux.py) | Human-runnable proof: native vs unchanged C backend on every Linux example |
 
 No existing compiler module was modified: the typed IR
@@ -63,7 +63,7 @@ carries rather than re-derived at emission time:
 | `CompareIR` | `CMP` plus `SETcc`/`MOVZX`, signed vs unsigned condition chosen from `operand_type`; as an `if`/`while` test it becomes the exit branch directly, without materialising `0`/`1` (§10) |
 | `BoolOpIR` | short-circuit branches, result materialised as `0`/`1` |
 | `NotIR` | `XOR rax, 1` |
-| `ArrayLoadIR`, `StoreIR` | `index*8` addressing off `rbp`; runtime bounds `CMP index, length; JB ok` → fault, static indices proven by the front end skip the check |
+| `ArrayLoadIR`, `StoreIR` | `index*8` addressing off `rbp`; runtime bounds `CMP index, length; JB ok` → fault, static indices proven by the front end skip the check; a statically indexed element that a register home holds (§11) is a register move in either direction |
 | `ArrayDeclIR` | `LEA rdi, [rbp+disp]; MOV ecx, length; XOR eax,eax; REP STOSQ` |
 | `IfIR` | `TEST RAX, RAX; JZ` with an optional `else` block, or a fused comparison branch (§10) |
 | `RepeatIR` (`<repeat>`, `<for>`) | hidden 8-byte counter slot, `CMP counter, count; JAE end`, index binding = `first + counter` |
@@ -159,13 +159,17 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
 
 * **Small fixed-home register allocation, no expression-level allocator.** Only
   the entry block's and a function's own top-level scalar bindings can live in
-  `R12`–`R15` (§9); everything else — arrays, nested declarations, loop indices,
-  loop counters and expression temporaries — still round-trips through stack
-  slots, so there is no general register allocation, no constant folding and no
-  scheduling. Operand placement is decided per instruction (§10), which removes
-  the spill pair around a commutative operation and the boolean a comparison
-  test used to materialise, but it does not reorder or hoist anything. Runtime
-  speed is claimed only where §9 and §10 measure it, workload by workload.
+  `R12`–`R15` (§9), and only the statically indexed elements of a qualifying
+  array can live in `R12`–`R15`/`RBX` (§11). Everything else — array elements
+  with a computed index, nested declarations, loop indices, loop counters and
+  expression temporaries — still round-trips through stack slots, so there is
+  no general register allocation, no live-range analysis, no spilling policy,
+  no constant folding and no scheduling. Operand placement is decided per
+  instruction (§10), which removes the spill pair around a commutative
+  operation and the boolean a comparison test used to materialise, and adjacent
+  store-to-load forwarding (§11) removes a reload that follows its own store,
+  but nothing is reordered or hoisted. Runtime speed is claimed only where
+  §9–§11 measure it, workload by workload.
 * **I/O error reporting differs.** The C path's `main` returns non-zero when
   `fflush`/`ferror` reports a failed stdout write. The native path retries short
   writes but exits `0` even if a write ultimately failed (it only stops
@@ -461,3 +465,163 @@ operators and `not` still materialise a boolean, non-commutative operands still
 spill through the expression stack, and `calls` shows no gain. The measured gap
 to GCC is not closed by this slice, and no whole-program, kernel, Ring3, QEMU or
 physical-hardware performance claim is made here.
+
+## 11. N2.7 — statically indexed array elements in registers, and adjacent store-to-load forwarding
+
+Linux only, delivered on top of N2.5/N2.6 ([#189](https://github.com/Eun-si123/html-kernel-os/pull/189),
+[#192](https://github.com/Eun-si123/html-kernel-os/pull/192), merges `4501e0b`,
+`9dff873`). No IR, ABI, budget, workflow, site or LSP change. The Ring3 and
+kernel emitters are not touched: their artifacts identify as N3.0/N4.0 and stay
+byte-identical (§11.3).
+
+This is the item N2.6 left open for the array workload (§10.4), and it is also
+the honest answer to it: the two decisions below remove the array function's
+memory traffic entirely and shrink the corpus, but they do **not** move the
+measured time on any of the four compute fixtures on this host (§11.3).
+
+### 11.1 Rule
+
+Two decisions, both taken from the IR shape alone and both valid only where the
+program's own rules make them unobservable.
+
+* **Statically indexed elements live in registers.** An `<array>` element
+  already occupies one 8-byte frame slot, and a literal index reaches it with a
+  fixed displacement, so every store to it and every read of it is a memory
+  operation on a slot that usually carries a loop value. Element `e` of an array
+  declared in this body becomes a candidate when (a) *every* access to that
+  array in the body is statically proven and literal, and (b) `e`'s weighted
+  access count — the statement's loop multiplier, the same weight
+  `_register_locals` uses — is at least two. Candidates are ranked by that
+  count, then by declaration order, then by element index, and take the first
+  registers of `ARRAY_REGISTERS = R12, R13, R14, R15, RBX` that no scalar home
+  already owns; §9 keeps `R12`–`R15` for scalars first, so scalar selection is
+  unchanged. `RBX` is reached only when a hot array needs a fifth home, which is
+  the case §10.4 measured a merely homed loop counter could not repay — a
+  scalarized element removes a store, a load and the loop-carried dependency
+  through both. Every element without a home keeps its slot, and the array's
+  slot block stays reserved either way, so no other binding's displacement
+  moves. A computed index addresses an arbitrary element and a register cannot
+  be indexed, so one such access keeps the whole array in memory. This is a
+  fixed home per element with no live-range analysis: two elements never share
+  a home, and two bindings never share a home.
+* **Adjacent store-to-load forwarding.** After a store of `RAX` to a location (a
+  scalar's slot or home, or a static array element) and after any load of such a
+  location into `RAX`, the emitter records that `RAX` holds that location's
+  value *together with the current code length*. A later load of the same
+  location into `RAX` is dropped when the emitted code has not grown since.
+  Code length never shrinks, so any instruction in between — a branch, a call, a
+  push, a comparison — ends the fact by construction, and no individual write to
+  `RAX` has to be tracked to keep the rule sound. What it removes is the pair a
+  statement boundary used to leave behind: `MOV R12, RAX` (the store) followed
+  by `MOV RAX, R12` (the next statement's reload of the same value).
+
+### 11.2 Fail-closed behaviour
+
+Both decisions sit behind the same Linux-only `_optimize_operands` flag the
+N2.2/N2.4/N2.5/N2.6 work uses: element selection is only consulted when the
+frame builder is asked for register locals, and `_forwarded_load` refuses to
+answer when the flag is off, so a Ring3 or kernel image cannot reach either.
+`test_ring3_and_kernel_emission_never_runs_these_passes` makes
+`_array_element_homes` raise and still requires both artifacts to build
+unchanged, and the gate itself is pinned by a direct `_forwarded_load` check on a
+Ring3 generator.
+
+`_static_element` is now the single predicate every static array access goes
+through — load, store, N2.6 leaf operand, and the N2.2 literal-offset path — so
+a shape that is not a proven literal access keeps the general indexed lowering
+with its runtime bounds check instead of being encoded by guess. An
+out-of-range literal is still refused by the front end, and an element record
+that contradicts the array type raises rather than emitting. Evaluation order
+and fault order are unchanged: the stored value is still evaluated (and may
+fault) before any store, the discarded literal index still cannot fault, a
+dynamic access never sees a register home, and the zero-divisor and
+array-bounds paths are byte-identical to N2.6 in the tests that reach them. An
+array whose every element is homed skips its `REP STOSQ` zero fill — its slot
+block is then never addressed — while a partially homed array keeps the fill and
+zeroes its homes with `XOR r, r`.
+
+### 11.3 Evidence
+
+**Instruction mix** of the extracted `mix` function of the
+[compute fixtures](../benchmarks/compute/README.md), Linux emitter, before →
+after. "Frame memory" counts instructions that read or write a frame slot.
+
+| Workload | `.text` bytes | instructions | frame memory |
+| --- | ---: | ---: | ---: |
+| `mix` | 162 → 156 | 39 → 37 | 5 → 5 |
+| `branch` | 132 → 132 | 32 → 32 | 5 → 5 |
+| `array` | 182 → 170 | 45 → 51 | 19 → 3 |
+| `calls` | 177 → 177 | 47 → 47 | 9 → 9 |
+
+`array` is the workload the change is about: its loop body drops from 19 to 17
+instructions and from 18 frame accesses to one, which is the loop counter. The
+function's instruction count still rises by six because it now saves and
+restores five callee-saved registers and zeroes four element homes once per
+call. `branch` and `calls` hold no qualifying array and no adjacent
+store-to-load pair, so their bytes are unchanged — which is what makes them the
+control for the timing below.
+
+**Timing** (TSC ticks per call, 100,000 calls, invariant TSC, CPU 2 affinity,
+ABBA, 3 repeats per placement and 16 code placements 4 bytes apart, median over
+placements). `branch` and `calls` are byte-identical between the two revisions,
+so their rows are the noise band of this protocol, not a change.
+
+| Workload | N2.6 | N2.7 | ratio | placements faster |
+| --- | ---: | ---: | ---: | ---: |
+| `mix` | 627.4 | 627.3 | 1.000 | 8/16 |
+| `branch` | 505.8 | 508.0 | 1.002 | 7/16 |
+| `array` | 353.2 | 349.7 | 0.996 | 9/16 |
+| `calls` | 292.6 | 293.5 | 1.003 | 6/16 |
+
+**The result is that no workload moves.** Per-placement ratios span 0.960–1.014
+for `array` and 0.947–1.037 for the byte-identical controls, so a 0.996 median
+with 9 of 16 placements ahead is indistinguishable from noise. The memory
+traffic is gone, but on this host it was not what bounded the loop: the array
+fixture's 64-round body is a chain of four dependent arithmetic operations per
+round, and store-to-load forwarding in the store buffer had already hidden the
+slot accesses behind it. This is reported as measured, not as a speedup. No GCC
+column exists here either (the measurement host has no C toolchain); the
+repository harness and the `gcc -O2` differential run in CI, which checks
+behaviour, not speed.
+
+**Artifacts.** The 23 accepted Linux example images rebuild: `.text` 9,886 →
+9,811 bytes (−0.76%), ELF bytes −64 in total, 13 images changed (11 smaller, 2
+larger by 6 and 2 `.text` bytes, neither of which grows its ELF) and 10
+byte-identical. The two that grow are programs that touch each array element
+once or twice and run the code once, the case where a home costs its zero fill
+and its save/restore and saves nothing back. All 6 accepted Ring3 HKEX user
+images and all 19 kernel objects that build stay byte-identical.
+
+**Differential against the pass being off.** 500 generated programs (300 with a
+single array at 2–8 elements over `u64`/`u32`/`i64`/`i32`, literal and computed
+indices, loops, shifts and comparisons; 200 with two arrays, `break`/`continue`,
+a shadowing array in each branch of an `if`/`else`, and a `while` whose test
+reads an element) were compiled twice — once normally, once with
+`_register_locals`, `_array_element_homes` and `_forwarded_load` disabled — and
+executed. Exit status, stdout and stderr matched in all 500.
+
+**Regression tests** (`tests/test_native_backend.py`, section "N2.7"):
+selection of the four homes plus `RBX` and the sixth element staying in memory,
+scalar homes never taken, one computed index keeping the whole array in memory,
+determinism and the default-off frame, the exact `MOV R12, RAX` / forwarded
+reload bytes, the full-home `REP STOSQ` skip against a partially homed array
+that keeps it, an adjacent store/load pair dropped while a distant one comes
+back (both an intervening store and an intervening load), Ring3/kernel immunity,
+the compute fixture against an independent Python oracle, a 12-case random
+matrix compared with the reference build, shadowed and branch-local arrays,
+`break`/`continue` through homed elements, and both runtime faults (exit 65 and
+66 with their stderr markers).
+
+### 11.4 Not claimed
+
+This is not scalar replacement of aggregates in general: an array with any
+computed index keeps every element in memory, an element accessed fewer than
+twice keeps its slot, more than five hot elements lose their homes past the
+fifth, and the array's slot block is still reserved even when no element uses
+it, so frames do not shrink. The forwarding rule sees only the instruction
+immediately after its own store; a reload separated by any instruction is not
+forwarded, and nothing is forwarded across a label or a branch. There is still
+no live-range analysis, no spilling policy, no constant folding, no copy
+propagation and no scheduling. No timing improvement is claimed, and no
+whole-program, kernel, Ring3, QEMU or physical-hardware performance claim is
+made here.

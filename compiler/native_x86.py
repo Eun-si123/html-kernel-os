@@ -75,8 +75,8 @@ if __package__:
         ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, PrintTextIR,
-        PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StoreIR, Target,
-        Type, UnaryIR, UnaryOp, VarIR, WhileIR, lower,
+        PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StmtIR, StoreIR,
+        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, lower,
     )
     from .language import CompileError
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
@@ -84,8 +84,8 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, PrintTextIR,
-        PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StoreIR, Target,
-        Type, UnaryIR, UnaryOp, VarIR, WhileIR, lower,
+        PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StmtIR, StoreIR,
+        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, lower,
     )
     from language import CompileError
 
@@ -172,6 +172,20 @@ R12, R13, R14, R15 = 12, 13, 14, 15
 # this backend writes them, so a value kept here survives any call and any
 # call-free expression lowering (which uses RAX/RCX/RDX and R8-R11 only).
 LOCAL_REGISTERS = (R12, R13, R14, R15)
+
+# Homes for statically indexed array elements (N2.7), in allocation order. The
+# four scalar homes come first so scalar selection is unchanged; the fifth is
+# RBX, the last callee-saved integer register this backend leaves free. An
+# element that stays in a register across a loop removes the store-to-load
+# round trip on the loop-carried value, which is worth the ABI-visible
+# save/restore that a merely homed loop counter was not (N2.6, §10.4).
+ARRAY_REGISTERS = (R12, R13, R14, R15, RBX)
+
+# Every register a frame may keep a language value in that the System V AMD64
+# ABI already requires the callee to preserve. Helpers and inlined bodies this
+# backend emits use RAX/RCX/RDX/RSI/RDI and R8-R11 only, so nothing here is
+# clobbered by a call.
+CALLEE_SAVED_HOMES = (RBX, R12, R13, R14, R15)
 
 # System V AMD64 integer argument registers, in order. The language allows at
 # most four parameters, so the vector-register and stack-argument cases of the
@@ -639,6 +653,12 @@ class _Frame:
     # qualifying top-level scalar locals of a Linux entry block or function
     # (R12-R15, see ``_register_locals``).
     registers: dict[int, int] | None = None
+    # Per declared array, one entry per element: the register that holds it, or
+    # ``None`` for an element that keeps its stack slot (see
+    # ``_array_element_homes``). The array's slot block stays allocated either
+    # way, so a partially selected array mixes homes and slots without moving
+    # any other binding's displacement.
+    elements: dict[int, tuple[int | None, ...]] | None = None
 
     @property
     def size(self) -> int:
@@ -661,10 +681,25 @@ class _Frame:
 
     def stored_registers(self) -> tuple[int, ...]:
         """Callee-saved registers this frame uses, in push order."""
-        if not self.registers:
-            return ()
-        return tuple(sorted({reg for reg in self.registers.values()
-                             if reg in LOCAL_REGISTERS}))
+        used = set(self.registers.values()) if self.registers else set()
+        for homes in (self.elements or {}).values():
+            used.update(reg for reg in homes if reg is not None)
+        return tuple(sorted(reg for reg in used if reg in CALLEE_SAVED_HOMES))
+
+    def element_homes(self, array_id: int) -> tuple[int | None, ...] | None:
+        """Register homes of one array's elements, or None when it has none."""
+        if not self.elements:
+            return None
+        return self.elements.get(array_id)
+
+    def element_home(self, array_id: int, index: int) -> int | None:
+        """The register holding element ``index`` of ``array_id``, if any."""
+        homes = self.element_homes(array_id)
+        if not homes:
+            return None
+        if not 0 <= index < len(homes):  # pragma: no cover - internal invariant
+            raise AssertionError(f"array element {index} has no home record")
+        return homes[index]
 
     def slot(self, binding_id: int) -> int:
         if self.registers is not None and binding_id in self.registers:
@@ -741,10 +776,107 @@ def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
             for index, binding_id in enumerate(selected[:len(LOCAL_REGISTERS)])}
 
 
+def _array_element_homes(
+        statements: tuple, taken: set[int]) -> dict[int, tuple[int | None, ...]]:
+    """Home the hottest statically indexed array elements in registers.
+
+    An ``<array>`` element already lives one per 8-byte frame slot and a literal
+    index reaches it with a fixed displacement, so each store and each read is
+    a memory operation on a slot that typically holds a loop-carried value.
+    Keeping such an element in a callee-saved register removes that round trip:
+    it is the same data the C compiler's scalar replacement of aggregates keeps
+    in a register, reached here with one fixed home per element.
+
+    An array qualifies only when *every* access to it in this body is
+    statically proven and literal. A computed index addresses an arbitrary
+    element -- including one that would be homed -- and a register cannot be
+    indexed, so an array with any such access keeps all of its slots.
+    Element ``e`` is a candidate when its weighted access count (the statement's
+    loop multiplier, the same weight ``_register_locals`` uses) is at least two:
+    one access cannot repay the home. Candidates are ranked by that count, then
+    by declaration order, then by element index, and take the first registers
+    of ``ARRAY_REGISTERS`` that do not already hold a scalar local; the rest
+    keep their slots. Nothing here shares a home between two elements: like
+    ``_register_locals`` this is a fixed home per element with no live-range
+    analysis, so it never needs to prove that two elements do not interfere.
+    """
+    declared: list = []
+    counts: dict[int, list[int]] = {}
+    computed: set[int] = set()          # arrays with at least one non-literal access
+
+    def note_access(array, index: ExprIR, bounds: BoundsRule, weight: int) -> None:
+        length = array.type.length
+        counts.setdefault(array.id, [0] * length)
+        if (bounds is not BoundsRule.STATIC_IN_RANGE
+                or not isinstance(index, LiteralIR)
+                or not 0 <= index.value < length):
+            computed.add(array.id)
+            return
+        counts[array.id][index.value] += weight
+
+    def note_expr(expr: ExprIR, weight: int) -> None:
+        if isinstance(expr, ArrayLoadIR):
+            note_access(expr.array, expr.index, expr.bounds, weight)
+        for child in expr.children():
+            note_expr(child, weight)
+
+    def note_statements(nodes) -> None:
+        for node in nodes:
+            if not isinstance(node, StmtIR):
+                # A shape this backend has no encoding for is refused by
+                # ``_emit_stmt``; the analysis passes over it instead of
+                # inventing a weight for it.
+                continue
+            weight = max(1, node.weight)
+            if isinstance(node, ArrayDeclIR):
+                declared.append(node.binding)
+            elif isinstance(node, PrintValueIR):
+                note_expr(node.value, weight)
+            elif isinstance(node, (LetIR, SetIR)):
+                note_expr(node.value, weight)
+            elif isinstance(node, StoreIR):
+                note_access(node.array, node.index, node.bounds, weight)
+                note_expr(node.value, weight)
+            elif isinstance(node, IfIR):
+                note_expr(node.test, weight)
+                note_statements(node.body)
+                note_statements(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR):
+                    note_expr(node.test, weight)
+                note_statements(node.body)
+            elif isinstance(node, ReturnIR):
+                note_expr(node.value, weight)
+
+    note_statements(statements)
+    by_id = {binding.id: binding for binding in declared}
+    ranked: list[tuple[int, int, int, int]] = []
+    for order, binding in enumerate(declared):
+        if binding.id in computed:
+            continue
+        per_element = counts.get(binding.id)
+        if not per_element:  # pragma: no cover - a declaration with no access
+            continue
+        for index, weight in enumerate(per_element):
+            if weight >= 2:
+                ranked.append((-weight, order, index, binding.id))
+    ranked.sort()
+    free = [reg for reg in ARRAY_REGISTERS if reg not in taken]
+    homes: dict[int, list[int | None]] = {}
+    for position, (_, _, index, binding_id) in enumerate(ranked):
+        if position >= len(free):
+            break
+        length = by_id[binding_id].type.length
+        homes.setdefault(binding_id, [None] * length)[index] = free[position]
+    return {binding_id: tuple(values) for binding_id, values in homes.items()}
+
+
 def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False) -> _Frame:
     """Reserve a slot per binding and per bounded loop, in source order."""
     registers = _register_locals(statements, params) if register_locals else None
+    elements = (_array_element_homes(statements, set(registers.values()))
+                if register_locals else None)
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
     top = 0
@@ -775,7 +907,7 @@ def _make_frame(statements: tuple, params: tuple = (),
                 walk(node.body)
 
     walk(statements)
-    return _Frame(slots, temps, top, registers)
+    return _Frame(slots, temps, top, registers, elements)
 
 
 # --------------------------------------------------------------------------
@@ -869,8 +1001,27 @@ class _CodeGen:
         self._data_index: dict[bytes, int] = {}
         self._loops: list[tuple[int, int]] = []
         self._return_label: int | None = None
+        # Last location whose value RAX was just shown to hold, together with
+        # the code length at that moment (see ``_forwarded_load``).
+        self._forward: tuple[tuple, int] | None = None
         self.frame_bytes = 0
         self.entry_size = 0
+
+    # -- adjacent store-to-load forwarding (N2.7) -------------------------
+    def _note_forward(self, key: tuple) -> None:
+        """Record that RAX now holds the value of ``key`` and nothing else ran."""
+        self._forward = (key, self.asm.size())
+
+    def _forwarded_load(self, key: tuple) -> bool:
+        """True when loading ``key`` into RAX would reload the value already there.
+
+        The fact is only trusted while the emitted code has not grown since it
+        was recorded. Code length never shrinks, so an intervening instruction
+        -- any instruction, including a branch, a call or a push -- invalidates
+        it by construction; no write to RAX has to be tracked individually.
+        """
+        return (self._optimize_operands and self._forward is not None
+                and self._forward[0] == key and self._forward[1] == self.asm.size())
 
     # -- bookkeeping -----------------------------------------------------
     def _helper(self, name: str) -> int:
@@ -1086,15 +1237,25 @@ class _CodeGen:
         elif isinstance(node, LetIR):
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
+            self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, SetIR):
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
+            self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, ArrayDeclIR):
             length = node.binding.type.length
-            asm.lea(RDI, frame.slot(node.binding.id))
-            asm.mov_ri(RCX, length, bits=32)
-            asm.mov_ri(RAX, 0, bits=32)
-            asm.rep_stosq()                       # zero-initialise, like the C path
+            homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
+                          if home is not None)
+            # A partially homed array still zeroes its slot block, exactly as
+            # the C path does; an array whose every element is homed has no slot
+            # left to address, so the block is never read and is skipped.
+            if len(homes) < length:
+                asm.lea(RDI, frame.slot(node.binding.id))
+                asm.mov_ri(RCX, length, bits=32)
+                asm.mov_ri(RAX, 0, bits=32)
+                asm.rep_stosq()                       # zero-initialise, like the C path
+            for home in homes:
+                asm.alu_rr(_ALU["xor"], home, home)   # XOR r, r: 3 bytes, no flags live
         elif isinstance(node, StoreIR):
             self._emit_store(node, frame)
         elif isinstance(node, IfIR):
@@ -1160,24 +1321,60 @@ class _CodeGen:
         asm.mov_ri(RAX, SYS_REPORT_TEXT, bits=32)
         asm.int80()
 
-    def _literal_array_slot(self, array, index: ExprIR, bounds: BoundsRule,
-                            frame: _Frame) -> int | None:
-        """Use a fixed frame offset only for an already proven literal index."""
+    def _static_element(self, array, index: ExprIR, bounds: BoundsRule,
+                        frame: _Frame) -> tuple[str, int] | None:
+        """Resolve a statically proven literal element to its home or its slot.
+
+        Returns ``("home", register)`` for an element kept in a register by
+        ``_array_element_homes``, ``("slot", displacement)`` for one that kept
+        its stack slot, and ``None`` for an access that needs the general
+        indexed lowering (any computed index, which still carries its runtime
+        bounds check).
+        """
         if not (self._optimize_operands and bounds is BoundsRule.STATIC_IN_RANGE
                 and isinstance(index, LiteralIR)):
             return None
         if not 0 <= index.value < array.type.length:
             raise NativeBackendError("native backend: inconsistent literal array bounds")
-        return frame.slot(array.id) + 8 * index.value
+        home = frame.element_home(array.id, index.value)
+        if home is not None:
+            return ("home", home)
+        return ("slot", frame.slot(array.id) + 8 * index.value)
+
+    def _load_element(self, dst: int, location: tuple[str, int]) -> None:
+        """Load an already resolved static element into ``dst``."""
+        kind, value = location
+        if kind == "home":
+            if dst != value:
+                self.asm.mov_rr(dst, value)
+        else:
+            self.asm.mov_load(dst, value)
+
+    def _emit_element_load(self, key: tuple, dst: int,
+                           location: tuple[str, int]) -> None:
+        """Load a static element, forwarding a load into RAX when it is redundant."""
+        if dst != RAX:
+            self._load_element(dst, location)
+            return
+        if self._forwarded_load(key):
+            return
+        self._load_element(dst, location)
+        self._note_forward(key)
 
     def _emit_store(self, node: StoreIR, frame: _Frame) -> None:
         asm = self.asm
-        slot = self._literal_array_slot(node.array, node.index, node.bounds, frame)
-        if slot is not None:
+        location = self._static_element(node.array, node.index, node.bounds, frame)
+        if location is not None:
             # The discarded literal index cannot fault. The value still must
             # be evaluated (and may fault) before any store takes place.
             self._emit_expr(node.value, frame)
-            asm.mov_store(slot, RAX)
+            kind, value = location
+            if kind == "home":
+                if value != RAX:
+                    asm.mov_rr(value, RAX)
+            else:
+                asm.mov_store(value, RAX)
+            self._note_forward(("element", node.array.id, node.index.value))
             return
         self._emit_expr(node.index, frame)
         if node.bounds is BoundsRule.RUNTIME_CHECKED:
@@ -1258,11 +1455,16 @@ class _CodeGen:
         if isinstance(expr, LiteralIR):
             asm.mov_ri(RAX, expr.value)
         elif isinstance(expr, VarIR):
-            frame.load(asm, RAX, expr.binding.id)
+            binding_id = expr.binding.id
+            key = ("scalar", binding_id)
+            if not self._forwarded_load(key):
+                frame.load(asm, RAX, binding_id)
+                self._note_forward(key)
         elif isinstance(expr, ArrayLoadIR):
-            slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
-            if slot is not None:
-                asm.mov_load(RAX, slot)
+            location = self._static_element(expr.array, expr.index, expr.bounds, frame)
+            if location is not None:
+                self._emit_element_load(
+                    ("element", expr.array.id, expr.index.value), RAX, location)
                 return
             self._emit_expr(expr.index, frame)
             if expr.bounds is BoundsRule.RUNTIME_CHECKED:
@@ -1302,14 +1504,15 @@ class _CodeGen:
 
         A literal, a resolved scalar local (slot or register home) and an array
         element with a statically proven literal index each cost exactly one
-        load: no call, no fault, no other register touched. That is what makes
-        such an operand fit either side of a commutative instruction.
+        load -- from a slot or from a register -- with no call, no fault and no
+        other register touched. That is what makes such an operand fit either
+        side of a commutative instruction.
         """
         if isinstance(expr, (LiteralIR, VarIR)):
             return True
         return (isinstance(expr, ArrayLoadIR)
-                and self._literal_array_slot(expr.array, expr.index,
-                                             expr.bounds, frame) is not None)
+                and self._static_element(expr.array, expr.index,
+                                         expr.bounds, frame) is not None)
 
     def _emit_leaf(self, expr: ExprIR, frame: _Frame, reg: int) -> bool:
         """Load a leaf operand straight into ``reg``; False when not a leaf."""
@@ -1321,9 +1524,9 @@ class _CodeGen:
             frame.load(asm, reg, expr.binding.id)
             return True
         if isinstance(expr, ArrayLoadIR):
-            slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
-            if slot is not None:
-                asm.mov_load(reg, slot)
+            location = self._static_element(expr.array, expr.index, expr.bounds, frame)
+            if location is not None:
+                self._load_element(reg, location)
                 return True
         return False
 
