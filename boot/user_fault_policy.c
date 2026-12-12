@@ -196,3 +196,83 @@ bool htmlk_m5_nx_stack_fault_owned(const struct htmlk_m5_bad_pf_owner *ctx) {
            ctx->cr2 >= HTMLK_M4_USER_BASE + UINT64_C(4096) &&
            ctx->cr2 < HTMLK_M4_USER_STACK;
 }
+
+/* M5-E3-S / 1: the executable tail of the task's own code page.
+ *
+ * The verified HKEX image occupies only the head of one private read-only
+ * executable page; the loader zero-fills the remainder of that page. The CPU
+ * does not know the image length, so a CPL3 branch into the tail really fetches
+ * and executes those bytes. A fault there is still the owning task's own fault.
+ * Exactly the tail is admitted here: an in-image RIP belongs to the strict and
+ * bad-user-RSP gates already, and no address outside the code page (the private
+ * hole, the stack page, the supervisor half) is ever admitted by this rule. */
+bool htmlk_m5_code_tail_rip(uint64_t rip, uint64_t code_bytes) {
+    if (code_bytes == 0 || code_bytes > HTMLK_HKE_MAX_CODE_BYTES ||
+        rip < HTMLK_M4_USER_BASE ||
+        rip - HTMLK_M4_USER_BASE >= UINT64_C(4096))
+        return false;
+    return rip - HTMLK_M4_USER_BASE >= code_bytes;
+}
+
+/* M5-E3-S / 2: the private stack page holds code only when the CPU cannot mark
+ * it non-executable (no NX). On an NX CPU the fetch itself faults first and the
+ * dedicated NX-stack gate owns it, so this range must never be admitted there.
+ * The stack page is the one page directly below the trusted stack top. */
+bool htmlk_m5_exec_stack_rip(uint64_t rip, bool stack_executable) {
+    return stack_executable &&
+           rip >= HTMLK_M4_USER_STACK - UINT64_C(4096) &&
+           rip < HTMLK_M4_USER_STACK;
+}
+
+/* M5-E3-S / 3: the only two architectural CPL3 instruction-fetch page faults.
+ * Not-present fetch is 0x14 (P=0,W=0,U=1,I=1) and a present but supervisor or
+ * non-executable page is 0x15. A fetch fault saves the fetch address itself as
+ * RIP, so RIP must equal CR2; no data access is involved and no reserved-bit
+ * form (0x1c/0x1d) is admitted. */
+bool htmlk_m5_refused_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2) {
+    return (error == UINT64_C(0x14) || error == UINT64_C(0x15)) && rip == cr2;
+}
+
+/* No-error-code vector with an owned out-of-image executable RIP: the same
+ * exact five-qword TSS.RSP0 frame and owner state as the strict gates, but the
+ * saved user RSP is deliberately not inspected (valid or already poisoned). */
+bool htmlk_m5_offimage_noerr_owned(const struct htmlk_m5_bad_noerr_owner *ctx,
+                                   bool stack_executable) {
+    return ctx && cpu_owner_valid(ctx) &&
+           ctx->frame_address == ctx->tss_rsp0 - UINT64_C(40) &&
+           (htmlk_m5_code_tail_rip(ctx->rip, ctx->code_bytes) ||
+            htmlk_m5_exec_stack_rip(ctx->rip, stack_executable));
+}
+
+/* #GP keeps its error word at RSP0-48 and its five-word frame at RSP0-40.
+ * The admitted error words are the same privileged-instruction (0) and legacy
+ * selector forms as the strict #GP gate. */
+bool htmlk_m5_offimage_gp_owned(const struct htmlk_m5_bad_gp_owner *ctx,
+                                bool stack_executable) {
+    if (!ctx || !cpu_owner_valid(&ctx->frame) ||
+        ctx->frame.tss_rsp0 < UINT64_C(48) ||
+        (ctx->error_code != 0U &&
+         !htmlk_m5_gp_selector_error(ctx->error_code)) ||
+        ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
+        ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
+        ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))
+        return false;
+    return htmlk_m5_code_tail_rip(ctx->frame.rip, ctx->frame.code_bytes) ||
+           htmlk_m5_exec_stack_rip(ctx->frame.rip, stack_executable);
+}
+
+/* #PF is delivered to IST2. Two off-image forms are owned: a refused CPL3
+ * instruction fetch (any target address, error 0x14/0x15, RIP == CR2) and a
+ * data fault raised by the task's own out-of-image executable bytes (error
+ * 4..7). Such a data fault's CR2 is whatever address those bytes addressed, so
+ * it is not bounded here; the out-of-image executable RIP is the provenance. */
+bool htmlk_m5_offimage_pf_owned(const struct htmlk_m5_bad_pf_owner *ctx,
+                                bool stack_executable) {
+    if (!pf_frame_owned(ctx)) return false;
+    if (htmlk_m5_refused_user_fetch(ctx->error_code, ctx->frame.rip, ctx->cr2))
+        return true;
+    return (ctx->error_code == 4U || ctx->error_code == 5U ||
+            ctx->error_code == 6U || ctx->error_code == 7U) &&
+           (htmlk_m5_code_tail_rip(ctx->frame.rip, ctx->frame.code_bytes) ||
+            htmlk_m5_exec_stack_rip(ctx->frame.rip, stack_executable));
+}

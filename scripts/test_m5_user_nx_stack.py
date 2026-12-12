@@ -1,18 +1,33 @@
-"""M5-E3-N: actual CPU execute denial on the private writable stack."""
+"""M5-E3-N/S: stack execute denial and owned out-of-image control transfers.
+
+E3-N proves that a CPL3 instruction fetch on the private writable stack is
+refused once NX is active. E3-S adds the rest of the same family: an owned CPL3
+task can transfer control outside the verified HKEX image - into the zero-filled
+tail of its own executable code page, into an unmapped private address or into
+the supervisor half - and fault there. Those faults belong to that task alone,
+so the offending task retires and the live UART shell keeps running.
+"""
 import os
 from pathlib import Path
 import shutil
 import tempfile
-from test_boot import ROOT
+from test_boot import ROOT, boot
 from test_m5_interactive_run import exercise, HTML
 from test_m5_user_fault_recovery import build as plain
 from test_m5_user_timeout import build as timed_build, CPU, SPIN_TRACE
+from test_m5_user_loader import make_iso as make_legacy
 from build_user_image import build as build_image
 
 GOOD=b"M5_RUN_DONE\n"
 FAULT=b"M5_ERR_USER_FAULT\n"
 NX=b"M5_E3_USER_NX_STACK_RETIRED\n"
+TAIL=b"M5_E3_USER_OFFIMAGE_PF_RETIRED\n"
+GP_TAIL=b"M5_E3_USER_OFFIMAGE_GP_RETIRED\n"
+FETCH=b"M5_E3_USER_OFFIMAGE_FETCH_RETIRED\n"
+OFFIMAGE_EXEC=b"M5_E3_USER_OFFIMAGE_EXEC_RETIRED\n"
 HEADER=".section .text\n.global htmlk_user_program_start\nhtmlk_user_program_start:\n"
+END='.section .note.GNU-stack,"",@progbits\n'
+HANDSHAKE=' movq $0x1234,%rdi\n xorl %eax,%eax\n int $0x80\n'
 # A one-byte RET routine on our own stack; on the baseline it executes
 # successfully. On the NX build the actual instruction fetch must fault.
 BODY=""" movb $0xc3,-16(%rsp)
@@ -30,6 +45,30 @@ BODY=""" movb $0xc3,-16(%rsp)
  ud2
 .section .note.GNU-stack,"",@progbits
 """
+# 0x00 0x00 in the zero-filled tail of the own code page: with RAX=0 the CPU
+# raises a real CPL3 data #PF while the saved RIP is past the verified image.
+TAIL_APP=HEADER+HANDSHAKE+(
+    ' xorq %rax,%rax\n leaq 1f(%rip),%rbx\n addq $32,%rbx\n jmp *%rbx\n'
+    '1:\n ud2\n')+END
+# Same tail bytes, but the saved user RSP is already destroyed.
+TAIL_NULL_APP=HEADER+HANDSHAKE+(
+    ' xorq %rax,%rax\n leaq 1f(%rip),%rbx\n addq $32,%rbx\n xorq %rsp,%rsp\n'
+    ' jmp *%rbx\n1:\n ud2\n')+END
+# A non-canonical data address in the same tail bytes is a real CPL3 #GP(0),
+# which keeps the RSP0-48 error word / RSP0-40 frame layout.
+GP_TAIL_APP=HEADER+HANDSHAKE+(
+    ' movabs $0x8000000000000000,%rax\n leaq 1f(%rip),%rbx\n'
+    ' addq $32,%rbx\n jmp *%rbx\n1:\n ud2\n')+END
+# A branch into the supervisor half is refused by the CPU at instruction fetch
+# (error word 0x14), so no data address is ever touched.
+FETCH_APP=HEADER+HANDSHAKE+(
+    ' movabs $0xffff800000000000,%rbx\n jmp *%rbx\n ud2\n')+END
+# A UD2 written onto the own writable stack page and executed there. With NX the
+# fetch itself faults (E3-N); without NX the CPU executes it and raises #UD with
+# a saved RIP inside the private stack page.
+STACK_UD_APP=HEADER+HANDSHAKE+(
+    ' subq $32,%rsp\n movb $0x0f,(%rsp)\n movb $0x0b,1(%rsp)\n'
+    ' movq %rsp,%rbx\n jmp *%rbx\n')+END
 
 def main():
     with tempfile.TemporaryDirectory(prefix="htmlk-nx-stack-") as td:
@@ -37,31 +76,69 @@ def main():
         cache=Path(os.environ.get("HTMLK_CACHE_DIR",str(ROOT/"build/.cache")))
         root=work/"romfs"
         shutil.copytree(ROOT/"examples/romfs",root)
-        asm=work/"stack.S"
-        asm.write_text(HEADER+BODY)
-        build_image(asm,root/"stack.hke")
+        apps=(("stack",HEADER+BODY),("tail",TAIL_APP),
+              ("tail-null",TAIL_NULL_APP),("gptail",GP_TAIL_APP),
+              ("fetch",FETCH_APP),("stackud",STACK_UD_APP))
+        for name,body in apps:
+            asm=work/(name+".S")
+            asm.write_text(body)
+            build_image(asm,root/(name+".hke"))
+        # The timer build keeps its own copy: the executable-stack fixture is
+        # only meaningful on the no-NX CPU model and the ROMFS holds 16 files.
+        root_timed=work/"romfs-timed"
+        shutil.copytree(root,root_timed)
+        (root_timed/"stackud.hke").unlink()
         for timed in (False,True):
             iso=work/("timed.iso" if timed else "plain.iso")
-            (timed_build if timed else plain)(ROOT/"examples/kernel.html",iso,work,cache,"--romfs-root",str(root))
+            (timed_build if timed else plain)(ROOT/"examples/kernel.html",iso,work,
+                cache,"--romfs-root",str(root_timed if timed else root))
             if not timed:
-                # Same binary, actual CPU advertises no NX capability.
+                # Same binary, actual CPU advertises no NX capability: the RET on
+                # the stack really runs, and only the out-of-image gate stops the
+                # stack-resident UD2 from destroying the shell.
                 log,uart=exercise(iso,[(b"run /stack.hke\r",GOOD),
+                    (b"run /stackud.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
                     (b"exit\r",b"M5_CONSOLE_EXIT\n"+HTML)],HTML,cpu="qemu64,-nx")
                 for data in (log,uart):
-                    assert data.count(b"M5_C_USER_VALUE=2026\n")==1 and NX not in data,data
-                print("M5-E3-N CPU without NX retains legacy execution (not protected)",flush=True)
+                    # /stack.hke really ran its own stack byte and then a healthy
+                    # program ran again; the stack-resident UD2 retired instead.
+                    assert data.count(b"M5_C_USER_VALUE=2026\n")==2 and NX not in data,data
+                    assert data.count(OFFIMAGE_EXEC)==1,data
+                    assert data.count(FAULT)==1,data
+                    assert b"M3_EXCEPTION" not in data,data
+                print("M5-E3-N/S CPU without NX executes stack code; owned #UD on the"
+                      " stack page retires, shell survives",flush=True)
             cmds=[(b"run /stack.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
-                  (b"run /stack.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD)]
+                  (b"run /tail.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
+                  (b"run /tail-null.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
+                  (b"run /gptail.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
+                  (b"run /fetch.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD)]
             if timed:
                 cmds += [(b"run /apps/spin.hke\r",SPIN_TRACE),(b"run /apps/hello.hke\r",GOOD)]
             cmds += [(b"exit\r",b"M5_CONSOLE_EXIT\n"+HTML)]
             for attempt in range(3 if timed else 1):
                 log,uart=exercise(iso,cmds,HTML,cpu=CPU if timed else None)
                 for data in (log,uart):
-                    assert data.count(NX)==2 and data.count(FAULT)==2,data
-                    assert data.count(b"M5_E_FAULT_FRAMES_RECLAIMED\n")==2,data
-                    assert data.count(b"M5_C_USER_VALUE=2026\n")==2+int(timed),data
-                    assert data.count(b"M5_C_USER_FRAMES_RECLAIMED\n")==2+int(timed),data
+                    assert data.count(NX)==1,data
+                    assert data.count(TAIL)==2,data
+                    assert data.count(GP_TAIL)==1 and data.count(FETCH)==1,data
+                    assert data.count(OFFIMAGE_EXEC)==0,data
+                    assert data.count(FAULT)==5,data
+                    assert data.count(b"M5_E_FAULT_FRAMES_RECLAIMED\n")==5,data
+                    assert data.count(b"M5_C_USER_VALUE=2026\n")==5+int(timed),data
+                    assert data.count(b"M5_C_USER_FRAMES_RECLAIMED\n")==5+int(timed),data
                     assert data.count(b"M5_E2_TIMEOUT_FRAMES_RECLAIMED\n")==int(timed),data
-                print(f"M5-E3-N actual NX stack fetch denied, shell survives timed={timed} run={attempt+1} PASS",flush=True)
+                    assert b"M3_EXCEPTION" not in data,data
+                    assert data.endswith(b"M5_CONSOLE_EXIT\n"+HTML),data
+                print(f"M5-E3-N/S actual NX stack denial, code-tail #PF/#GP and refused"
+                      f" fetch retire, shell survives timed={timed} run={attempt+1} PASS",flush=True)
+        # The retirement stays opt-in: the same code-tail program outside the
+        # guarded shell still fail-stops the whole kernel.
+        legacy=work/"legacy-tail.iso"
+        make_legacy(ROOT/"examples/kernel.html",legacy,work,cache,
+                    "--user-app-source",str(work/"tail.S"))
+        code,log=boot(legacy,timeout=18)
+        assert code==45 and "M3_EXCEPTION V=0E" in log,(code,log)
+        assert "M5_RUN_DONE" not in log and TAIL.decode().strip() not in log,(code,log)
+        print("M5-E3-S LEGACY M5-C1 CODE-TAIL #PF REMAINS FAIL-STOP EXIT45",flush=True)
 if __name__=="__main__":main()

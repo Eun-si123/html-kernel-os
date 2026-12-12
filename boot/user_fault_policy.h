@@ -57,4 +57,33 @@ struct htmlk_m5_bad_pf_owner {
 bool htmlk_m5_bad_pf_stack_owned(const struct htmlk_m5_bad_pf_owner *ctx);
 /* Caller must prove NX is active for this owned private stack page. */
 bool htmlk_m5_nx_stack_fault_owned(const struct htmlk_m5_bad_pf_owner *ctx);
+/* M5-E3-S: a proven-owned CPL3 task can transfer control outside the verified
+ * HKEX image and still fault as itself. Two byte ranges can hold code the CPU
+ * will really execute there: the zero-filled tail of the task's own read-only
+ * code page, and, only when the CPU cannot mark the private stack non-executable
+ * (no NX), that private stack page. A CPL3 instruction fetch the CPU refuses
+ * (#PF with the I bit set and saved RIP == CR2) is the same kind of
+ * self-inflicted transfer, and it may target the unmapped private space or the
+ * supervisor half.
+ *
+ * These gates are published separately instead of widening the strict in-image
+ * RIP bound or the bad-user-RSP proofs, and none of them inspects the saved user
+ * RSP: it may be valid or poisoned and is never dereferenced. Frame position,
+ * CPL3 selectors, RFLAGS, the live owned task, six frames, the active private
+ * CR3 and the trusted supervisor return remain the same proofs. */
+bool htmlk_m5_code_tail_rip(uint64_t rip, uint64_t code_bytes);
+bool htmlk_m5_exec_stack_rip(uint64_t rip, bool stack_executable);
+bool htmlk_m5_refused_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2);
+/* Exact five-qword TSS.RSP0 frame for a no-error-code vector with an owned
+ * out-of-image executable RIP. */
+bool htmlk_m5_offimage_noerr_owned(const struct htmlk_m5_bad_noerr_owner *ctx,
+                                   bool stack_executable);
+/* #GP at TSS.RSP0, error word at RSP0-48, out-of-image executable RIP. */
+bool htmlk_m5_offimage_gp_owned(const struct htmlk_m5_bad_gp_owner *ctx,
+                                bool stack_executable);
+/* #PF on IST2, error word at IST2-48: an out-of-image executable RIP with a
+ * data fault (error 4..7) or a refused CPL3 instruction fetch (0x14/0x15 with
+ * RIP == CR2). */
+bool htmlk_m5_offimage_pf_owned(const struct htmlk_m5_bad_pf_owner *ctx,
+                                bool stack_executable);
 #endif
