@@ -374,7 +374,7 @@ dependency review passed on the exact PR head `7ecdbbf` and on merge commit
 `34ff150` in `main`; a QEMU boot of a formatted program and any measured
 human/agent usability study remain separate gates.
 
-### M2-UX18 — error catalog `htmlk explain` (Issue #104, development branch)
+### M2-UX18 — error catalog `htmlk explain` (merged PR #173; wired into the LSP by PR #186)
 
 `python3 scripts/htmlk.py explain <CODE|--list> [--json]` explains one
 `HK*` diagnostic without compiling anything: the meaning in plain language,
@@ -395,5 +395,67 @@ document). `tests/test_htmlk_explain.py` (14 tests) verifies all 23 codes and
 scans `compiler/` and `scripts/` so an emitted `HK*` literal cannot ship
 unexplained. Two existing codes became reachable: the root `arch` rejection
 now has its own message (`HK104_ARCH`), and a symlink source is `HK003_FILE`.
-Exact-head PR CI, merge and any QEMU or usability evidence remain separate
-gates.
+Merged as PR #173; PR #186 then exposed the same catalog through the editor
+protocol (see the section below), and any QEMU or measured usability evidence
+remains a separate gate.
+
+## M2-UX5 continuation — canonical `fmt`/`explain` in the editor protocol, and `--native` in the unified CLI (PR #186 merged; this PR; Issues #104 / #118)
+
+Two gaps are closed without a second parser, a second formatter, a second
+diagnostic catalog or a second native backend.
+
+**Editor protocol uses the canonical tools (PR #186, merged `cfb5097`).**
+`textDocument/formatting` returns one exact full-document UTF-16 edit that is
+built only after `scripts.htmlk_fmt.format_source` re-proves the typed tree, the
+per-target generated C and idempotence; a diagnostic's
+`textDocument/codeAction` and hover return the `htmlk explain` catalog's
+meaning and fix; the `htmlk.explain` request returns the version-1 explanation
+document. Fail-closed contract: `null` (no edit) for anything the canonical
+front-end does not parse **and** for anything the active target does not
+compile, `[]` only for an already canonical document, and new bounds of 64
+characters per diagnostic code, 1600 per hover explanation and 8 code actions
+per request. `tests/test_htmlk_lsp.py` **22 tests** (13 pre-existing plus 9 new
+real-subprocess protocol tests), `Validate prototype`, `CodeQL`, `Gitleaks`,
+`Agent standards integrity` and dependency review passed on the exact PR head
+`f8a8a29` (rebased on `main` `db2d293`). That PR was limited to three paths, so
+`docs/STATUS.md` was not touched there; this section records it.
+
+**The one CLI can drive the direct x86-64 backend (Issues #104 / #118).**
+`python3 scripts/htmlk.py check|build|run ... --native` selects
+`compiler/native_x86.py` instead of generated C, with the same version-1 result
+document on both paths. `--target linux` (default, and `run`) emits and executes
+a static ELF64 executable, `--target user` emits the Ring3 `HKEX` image, and
+`--target kernel` emits the relocatable ELF64 object defining `kernel_main`
+(`--qemu-test-exit` mirrors `scripts/build_boot.py --test-exit` and is refused
+outside that combination). No C source is produced and no C compiler,
+assembler or linker is invoked for any of the three. The HKEX bytes are exactly
+those `scripts/build_boot.py --user-app-native-proof` regenerates before it
+grants the HTML user syscall ABI, and a `kernel` build without `--native` keeps
+its previous refusal — `htmlk` never creates an ISO and never boots a kernel.
+`check --native` returns the same `native` record the matching build produces,
+so a check predicts the exact bytes. Failures stay normal version-1
+diagnostics (`ok: false`, no artifact) and never retry through C: a source with
+eight 64-element `u64` arrays is refused by the Ring3 packager for exceeding the
+single 4 KiB user stack page even though the generated-C path compiles it.
+
+Local evidence (this sandbox has **no** C toolchain, which is itself part of the
+point): `python3 -m unittest tests.test_htmlk_developer_cli -q` → **24 tests**,
+of which the 9 new `--native` tests PASS and the 7 generated-C tests need `gcc`
+(they run in CI). Every `--native` test runs with a stand-in `PATH` whose `gcc`,
+`ld`, `readelf`, `objdump` and `as` fail and record a marker, so a pass proves
+the C path was not used and the refused case proves no C retry; they execute the
+built Linux ELF (`3`, `3`, `3`, `4294967296`), compare HKEX bytes with
+`compiler/native_x86.py --target user`, and read the kernel object's ELF header
+(`ET_REL`, `EM_X86_64`, `kernel_main`) instead of running it. For
+`examples/human-agent-hello.html` the CLI produced a 520-byte Linux ELF (181
+`.text` bytes, entry `0x400150`, attestation offset 176) and a 207-byte HKEX
+(175 code bytes, FNV-1a `c2bddee0`); for `examples/kernel.html` a 1248-byte
+kernel object (`.text` 143, `.rodata` 191, 2 `R_X86_64_PC32` relocations, 1256
+bytes with `--qemu-test-exit`). `python3 -m unittest discover -s scripts -p
+'test_*.py'` 49 tests OK, `agent_feature_map.py validate` 43 features,
+`roadmap.py --check` and `check_docs.py` pass. Exact PR-head CI, the merge
+commit and the newest `main` CI run are recorded in the PR. **Not** claimed: a
+native Linux run is not a QEMU boot, an HKEX image is not a CPL3 execution, a
+kernel object is not a Limine ISO, and physical hardware remains NOT RUN; these
+stay the existing QEMU and `build_boot.py` gates. The generated-C path and its
+`HK310_TOOLCHAIN` hint are unchanged.
