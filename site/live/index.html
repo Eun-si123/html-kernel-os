@@ -84,6 +84,15 @@
           <pre id="browser-compiler-output" role="region" aria-label="실제 컴파일러 진단 또는 생성된 C 코드" tabindex="0"></pre>
           <p id="browser-hkex-status" class="browser-hkex-status" role="status" aria-live="polite">기계어 생성도 버튼을 누른 뒤에만 실행돼.</p>
           <p>이 단계는 실제 생성 C 코드, 실제 x86-64 HKEX 바이트와 해시·오류 진단을 제공해. <strong>이미지에는 위치 독립 코드만 들어가고 커널의 레지스터 전용 int 0x80 ABI만 사용해.</strong> 다만 ISO 생성과, 만든 이미지를 브라우저 게스트에 넣어 실행하는 경로는 아직 없어. 실제 CPU 부팅에는 위의 검증된 로컬 빌드 절차를 사용해.</p>
+          <section class="machine-listing" aria-labelledby="machine-listing-title">
+            <h3 id="machine-listing-title">실제 기계어 해독 목록 <span>decoded bytes · not execution</span></h3>
+            <p class="machine-listing-lede">생성된 <strong>실제 바이트</strong>를 한 명령씩 해독해. 지원하지 않는 인코딩을 만나면 추측하지 않고 목록 전체를 거부해. 목록은 실행 결과가 아니야.</p>
+            <p id="browser-listing-status" role="status" aria-live="polite">기계어 목록 준비 전</p>
+            <pre id="browser-listing" class="machine-listing-view" role="region" aria-label="생성된 x86-64 기계어 해독 목록" tabindex="0">컴파일하면 생성된 실제 바이트를 해독해 여기에 보여줘.</pre>
+            <div class="browser-compiler-actions"><button id="browser-save-listing" type="button" disabled>해독 목록 저장</button><button id="browser-reproduce" type="button">로컬 재현 명령 복사</button></div>
+            <code id="browser-reproduce-command" class="editor-command"></code>
+            <ol id="browser-diagnostics" class="diagnostic-list" aria-label="컴파일러 진단과 원본 위치"></ol>
+          </section>
         </div></details>
     </section>
 

@@ -102,6 +102,50 @@
   overflow-wrap: anywhere;
 }
 
+/* --- decoded machine-code listing (M2-UX7-C2) ---------------------------- */
+
+.machine-listing { margin-top: 16px; padding: 14px 15px; border: 1px solid var(--rule); background: var(--paper); }
+.machine-listing h3 { margin-bottom: 6px; font-size: 13.5px; font-weight: 700; letter-spacing: -0.01em; }
+.machine-listing h3 span { margin-left: 6px; font: 700 10px var(--mono); letter-spacing: 0.05em; color: var(--accent); text-transform: uppercase; }
+.machine-listing-lede { font-size: 12px; line-height: 1.8; color: var(--muted); }
+.machine-listing-lede strong { color: var(--ink); }
+#browser-listing-status { margin: 8px 0; font: 11px/1.7 var(--mono); overflow-wrap: anywhere; }
+.machine-listing-view {
+  max-height: 320px;
+  min-height: 60px;
+  padding: 12px;
+  border: 1px solid var(--rule-ink);
+  background: var(--code-deep);
+  color: var(--code-ink);
+  font: 11px/1.55 var(--mono);
+  white-space: pre;
+  overflow: auto;
+  tab-size: 4;
+}
+.diagnostic-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.diagnostic-list li { display: grid; gap: 4px; }
+.diagnostic-jump {
+  justify-self: start;
+  padding: 6px 10px;
+  border: 1px solid var(--rule-ink);
+  background: var(--surface);
+  color: var(--ink);
+  font: 650 11.5px/1.4 var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+.diagnostic-jump:hover { border-color: var(--accent); color: var(--accent-dark); }
+.diagnostic-frame {
+  margin: 0;
+  padding: 9px 11px;
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+  color: var(--ink);
+  font: 11px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* --- local ISO import ---------------------------------------------------- */
 
 .local-import {

@@ -170,6 +170,10 @@ self.onmessage = async event => {
         const checked = validateHkex(image.image);
         if (!checked.ok) throw Error('생성된 HKEX 자체 검증 실패: ' + checked.reason);
         outcome.hkex = image.image;
+        /* Bounded debug side table for the page's machine-code listing. It is
+         * produced from the same emission pass as the bytes, never re-derived
+         * from the source, and it cannot change the image. */
+        outcome.layout = image.layout;
         outcome.hkex_sha256 = await digest(image.image);
         outcome.hkex_image_bytes = image.image_bytes;
         outcome.hkex_code_bytes = image.code_bytes;
