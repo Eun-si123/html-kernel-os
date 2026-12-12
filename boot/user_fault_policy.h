@@ -21,6 +21,13 @@ struct htmlk_m5_bad_noerr_owner {
 };
 bool htmlk_m5_bad_noerr_fault_vector(unsigned vector);
 bool htmlk_m5_bad_noerr_stack_owned(const struct htmlk_m5_bad_noerr_owner *ctx);
+/* #MF (x87 floating-point error, vector 16) is a fault-class, no-error-code
+ * exception delivered on TSS.RSP0 like #DE/#UD. It only becomes reachable
+ * once the task runs with CR0.NE set and an unmasked control word, so it
+ * gets its own classifier and its own owner entry point instead of widening
+ * the strictly two-vector #DE/#UD proof. */
+bool htmlk_m5_bad_fpu_fault_vector(unsigned vector);
+bool htmlk_m5_bad_fpu_stack_owned(const struct htmlk_m5_bad_noerr_owner *ctx);
 /* Only genuine trap-class no-error-code #DB/#BP with the correct
  * 40-byte TSS.RSP0 frame; CPU-saved RIP may be ONE past code end. */
 bool htmlk_m5_bad_trap_stack_owned(unsigned vector,

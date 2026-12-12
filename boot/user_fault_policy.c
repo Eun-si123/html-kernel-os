@@ -13,8 +13,10 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
         code_bytes == 0 || code_bytes > HTMLK_HKE_MAX_CODE_BYTES ||
         rip < HTMLK_M4_USER_BASE ||
         /* #DB/#BP are trap-class exceptions: saved RIP points *after*
-         * ICEBP/INT3, possibly one-past-the-last code byte. #DE and
-         * other fault-class vectors must refer to an executed code byte. */
+         * ICEBP/INT3, possibly one-past-the-last code byte. #DE, #UD and
+         * #MF and other fault-class vectors must refer to an executed
+         * code byte: #MF reports the x87/WAIT instruction that detected
+         * the pending error, never a not-yet-executed boundary. */
         ((vector == 1U || vector == 3U)
          ? rip - HTMLK_M4_USER_BASE > code_bytes
          : rip - HTMLK_M4_USER_BASE >= code_bytes) ||
@@ -26,7 +28,7 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
         user_cr3 == 0 || (user_cr3 & UINT64_C(4095)) != 0 ||
         current_cr3 != user_cr3) return false;
     if (vector == 0U || vector == 1U || vector == 3U ||
-        vector == 6U)
+        vector == 6U || vector == 16U)
         return error == 0;
     if (vector == 13U)
         /* Error 0 is the privileged-instruction form this gate has always
@@ -47,6 +49,12 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
  * error-code exceptions (#GP/#PF) use a different CPU frame size. */
 bool htmlk_m5_bad_noerr_fault_vector(unsigned vector) {
     return vector == 0U || vector == 6U;
+}
+
+/* #MF is the third fault-class, no-error-code vector. It is classified
+ * separately so the #DE/#UD proof keeps its exact two-vector contract. */
+bool htmlk_m5_bad_fpu_fault_vector(unsigned vector) {
+    return vector == 16U;
 }
 
 /* Shared strict provenance. Frame size/layout is checked separately by each
@@ -86,6 +94,14 @@ static bool bad_rsp_owner_valid(const struct htmlk_m5_bad_noerr_owner *c) {
 /* The original no-error-code proof still only accepts the exact five-word
  * frame and never enables #GP by itself. */
 bool htmlk_m5_bad_noerr_stack_owned(const struct htmlk_m5_bad_noerr_owner *c) {
+    return c && c->frame_address == c->tss_rsp0 - UINT64_C(40) &&
+           bad_rsp_owner_valid(c);
+}
+
+/* #MF: identical exact five-qword frame and bad-user-RSP owner contract,
+ * published as its own entry point so no other vector inherits it by
+ * accident and a reviewer can see the #MF gate independently. */
+bool htmlk_m5_bad_fpu_stack_owned(const struct htmlk_m5_bad_noerr_owner *c) {
     return c && c->frame_address == c->tss_rsp0 - UINT64_C(40) &&
            bad_rsp_owner_valid(c);
 }
