@@ -56,16 +56,16 @@ carries rather than re-derived at emission time:
 | `VarIR`, `LetIR`, `SetIR` | 8-byte stack slot per `Binding`, `MOV [rbp+disp32], r64`; a qualifying top-level scalar keeps its value in a callee-saved register instead (§9) |
 | `ConvertIR` | canonical form only: `MOVSXD rax, eax` (signed 32), `MOV eax, eax` (unsigned 32), no-op widening, `MOV RAX, RDX`-free truncation by width |
 | `UnaryIR` | `NEG`, `NOT`, identity, then 32-bit canonicalisation |
-| `BinaryIR` `+ - *` | `ADD`/`SUB`/`IMUL` then truncation to the IR width (wrap is the hardware result, never C UB) |
+| `BinaryIR` `+ - *` | `ADD`/`SUB`/`IMUL` then truncation to the IR width (wrap is the hardware result, never C UB); for the commutative operators a non-faulting single-load operand may be lowered after the nested one instead of being spilled (§10) |
 | `BinaryIR` `/ %` | explicit zero test → fault path; signed `INT_MIN / -1` → `NEG` (wraps to `INT_MIN`), `INT_MIN % -1` → `0`; otherwise `CQO; IDIV` / `XOR edx,edx; DIV` |
 | `BinaryIR` `<< >>` | `CMP count, width; JAE zero`, else `SHL`/`SHR` by `CL` |
 | `BinaryIR` bitwise | `AND`/`OR`/`XOR` then truncation |
-| `CompareIR` | `CMP` plus `SETcc`/`MOVZX`, signed vs unsigned condition chosen from `operand_type` |
+| `CompareIR` | `CMP` plus `SETcc`/`MOVZX`, signed vs unsigned condition chosen from `operand_type`; as an `if`/`while` test it becomes the exit branch directly, without materialising `0`/`1` (§10) |
 | `BoolOpIR` | short-circuit branches, result materialised as `0`/`1` |
 | `NotIR` | `XOR rax, 1` |
 | `ArrayLoadIR`, `StoreIR` | `index*8` addressing off `rbp`; runtime bounds `CMP index, length; JB ok` → fault, static indices proven by the front end skip the check |
 | `ArrayDeclIR` | `LEA rdi, [rbp+disp]; MOV ecx, length; XOR eax,eax; REP STOSQ` |
-| `IfIR` | `TEST rax, rax; JZ` with an optional `else` block |
+| `IfIR` | `TEST RAX, RAX; JZ` with an optional `else` block, or a fused comparison branch (§10) |
 | `RepeatIR` (`<repeat>`, `<for>`) | hidden 8-byte counter slot, `CMP counter, count; JAE end`, index binding = `first + counter` |
 | `WhileIR` | hidden counter slot ≤ `max`, test re-evaluated each iteration, `continue` → increment |
 | `BreakIR`, `ContinueIR` | `JMP` to the loop's end / advance label |
@@ -159,10 +159,13 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
 
 * **Small fixed-home register allocation, no expression-level allocator.** Only
   the entry block's and a function's own top-level scalar bindings can live in
-  `R12`–`R15` (§9); everything else — arrays, nested declarations, expression
-  temporaries — still round-trips through stack slots, so there is no general
-  register allocation, no constant folding and no scheduling. Runtime speed is
-  claimed only where §9 measures it, workload by workload.
+  `R12`–`R15` (§9); everything else — arrays, nested declarations, loop indices,
+  loop counters and expression temporaries — still round-trips through stack
+  slots, so there is no general register allocation, no constant folding and no
+  scheduling. Operand placement is decided per instruction (§10), which removes
+  the spill pair around a commutative operation and the boolean a comparison
+  test used to materialise, but it does not reorder or hoist anything. Runtime
+  speed is claimed only where §9 and §10 measure it, workload by workload.
 * **I/O error reporting differs.** The C path's `main` returns non-zero when
   `fflush`/`ferror` reports a failed stdout write. The native path retries short
   writes but exits `0` even if a write ultimately failed (it only stops
@@ -325,3 +328,136 @@ counters and expression temporaries still use slots, and there is no spilling
 policy, no live-range analysis and no profitability model beyond the read count.
 The measured gap to GCC is not closed by this slice, and no whole-program,
 kernel, Ring3, QEMU or physical-hardware performance claim is made here.
+
+## 10. N2.6 — operand placement and fused compare-and-branch
+
+Linux only, delivered on top of N2.5 ([#189](https://github.com/Eun-si123/html-kernel-os/pull/189),
+merge `4501e0b`). No IR, ABI, budget, workflow, site or LSP change. The Ring3
+and kernel emitters are not touched: their artifacts identify as N3.0/N4.0 and
+stay byte-identical (§10.3).
+
+### 10.1 Rule
+
+Two independent decisions, both taken per instruction from the IR shape alone
+and both valid only where the operands make them unobservable.
+
+* **Commutative leaf-first.** For `+`, `*`, `&`, `|` and `^`, if one operand is
+  a *single load* — a literal, a resolved scalar local, or an array element
+  with a statically proven literal index (the same `_is_leaf` predicate) — and
+  the other is a nested expression, the nested side is lowered first and the
+  leaf is loaded straight into `RCX` afterwards. A single load cannot fault,
+  cannot call and touches no other register, so lowering it second cannot
+  reorder a fault or an observable effect, and the result of a commutative
+  operation does not depend on which side was produced first. This removes the
+  `PUSH RAX` / `MOV RCX, RAX` / `POP RAX` round trip that used to keep a left
+  value alive across the right side's evaluation. Every non-commutative
+  operator (`-`, `/`, `%`, shifts) and both comparisons keep source order
+  unconditionally.
+* **Comparison into its branch.** An `IfIR` or `WhileIR` test that is a
+  `CompareIR` is emitted as its `CMP` plus the *inverse* condition branch to
+  the block's exit label. The boolean never reaches anywhere else, so
+  `SETcc` + `MOVZX EAX, AL` (and the `TEST RAX, RAX` the general path adds) were
+  pure overhead: three instructions and a dependency hop in the branch's own
+  chain. A comparison inside `and`/`or`/`not` is still a value and keeps the
+  materialising path, and both operands are still evaluated left to right with
+  a faulting left winning, exactly as before.
+
+### 10.2 Fail-closed behaviour
+
+Both passes are gated by the same Linux-only `_optimize_operands` flag the
+N2.2/N2.4/N2.5 operand work uses, so Ring3 and kernel emission cannot reach
+them; `test_ring3_and_kernel_emission_never_runs_these_passes` proves that by
+making the shared leaf loader raise and requiring both artifacts to build
+unchanged. `_is_leaf` and `_emit_leaf` are two halves of one predicate, so a
+construct that is not a single non-faulting load keeps the general spill path
+instead of being encoded by guess. Evaluation order, fault order, width
+normalisation and the zero-divisor/array-bounds paths are unchanged, and the
+tests assert the fault order around a swapped operand directly.
+
+### 10.3 Evidence
+
+**Instruction mix** of the extracted `mix` function of the
+[compute fixtures](../benchmarks/compute/README.md), Linux emitter, before →
+after. "Spill pair" counts `PUSH`/`POP` instructions other than the prologue's
+`RBP` and the callee-saved home save/restore.
+
+| Workload | `.text` bytes | instructions | spill pairs |
+| --- | ---: | ---: | ---: |
+| `mix` | 177 → 162 | 48 → 39 | 3 → 0 |
+| `branch` | 141 → 132 | 35 → 32 | 0 → 0 |
+| `array` | 192 → 182 | 51 → 45 | 2 → 0 |
+| `calls` | 177 → 177 | 47 → 47 | 2 → 2 |
+
+`calls` is unchanged because its argument list is lowered by the N2.4 inline
+whitelist, which still assigns `R8`–`R11` after all arguments are evaluated.
+
+**Timing** (TSC ticks per call, 100,000 calls, invariant TSC, CPU 2 affinity,
+ABBA, 3 repeats per placement and 16 code placements 4 bytes apart, median over
+placements). The placement sweep is not decoration: with byte-identical code
+the same sweep returns per-placement ratios of 0.96–1.03, so only a shift
+outside that band is reported as a change.
+
+| Workload | N2.5 | N2.6 | ratio | placements faster |
+| --- | ---: | ---: | ---: | ---: |
+| `mix` | 603.0 | 596.6 | 0.993 | 13/16 |
+| `branch` | 549.8 | 481.5 | 0.881 | 16/16 |
+| `array` | 357.2 | 350.2 | 0.980 | 13/16 |
+| `calls` | 277.8 | 280.3 | 1.001 | 7/16 |
+
+`branch` is the workload the change is about: its body is short enough that the
+comparison's materialised boolean sat in the loop-carried dependency chain, so
+removing it is worth 12% consistently at every placement. `mix` and `array`
+move by about the size of the operand spill they lose, and `calls` is unchanged.
+No workload is claimed to have closed the gap to GCC.
+
+**No GCC column on this host.** The measurement host has no C toolchain, so
+`scripts/benchmark_compute.py` (which needs `gcc`/`objcopy` for its driver) was
+not run; the direct side was timed with a hand-assembled driver that calls the
+byte-exact extracted function and checks an independent Python oracle checksum
+on every run. The GCC differential suite runs in CI. Reproduce on an allowed
+GCC host with isolated checkouts of the two revisions:
+
+```sh
+for workload in mix branch array calls; do
+  taskset -c 2 python3 scripts/benchmark_compute.py --workload "$workload" --htmlk-only \
+    --calls 50000 --trials 9 --out "/tmp/$workload.json"
+done
+```
+
+**Artifacts.** The 23 accepted Linux example images rebuild: `.text` 10,163 →
+9,886 bytes (−2.73%), ELF bytes −288 in total, 13 images changed and 10
+byte-identical, and no image grew. All 6 accepted Ring3 HKEX user images and all
+13 kernel objects are byte-identical.
+
+**Regression tests** (`tests/test_native_backend.py`, section "Operand-oriented
+lowering and fused compare-and-branch (N2.6)"): the emitted bytes of the
+leaf-first form and the 5-byte spill it removes, source order kept for every
+non-commutative operator, the exact 9-byte saving per fused comparison and its
+presence for both an `if` and a `while` test, comparisons under
+`and`/`or`/`not` unchanged, Ring3/kernel immunity, a randomized leaf-left matrix
+over both widths and both signednesses against a Python oracle, a statically
+indexed element as a leaf, fault order around a swapped operand (exit 65/66 with
+their stderr markers), all six comparisons over the signed/unsigned boundary
+values, and a fused `while` test that still honours `<max>`, `<continue>` and
+`<break>`.
+
+### 10.4 Not included, and measured
+
+A loop counter homed in `RBX` (the one callee-saved register the local
+selection leaves free) and a rotated `<repeat>` tail with one branch per
+iteration were both implemented and measured against this change, and neither
+is included: on the same protocol they moved `branch` by a further 3% and
+`array` by −2 to −3%, i.e. inside the placement variance above, while adding a
+frame-layout change and an ABI-visible save/restore. Loop counters, loop
+indices, nested declarations and arrays still use their slots, and array
+elements with a computed index still round-trip memory.
+
+### 10.5 What N2.6 does not claim
+
+This is still not a register allocator: there is no live-range analysis, no
+spilling policy, no constant folding, no copy propagation and no scheduling, and
+only the two instruction-level decisions above exist. Comparisons under boolean
+operators and `not` still materialise a boolean, non-commutative operands still
+spill through the expression stack, and `calls` shows no gain. The measured gap
+to GCC is not closed by this slice, and no whole-program, kernel, Ring3, QEMU or
+physical-hardware performance claim is made here.

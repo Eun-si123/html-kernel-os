@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import platform
+import random
 import re
 import shutil
 import struct
@@ -796,6 +797,197 @@ class NativeDisassemblyTests(unittest.TestCase):
         self.assertLess(len(without.text), len_with_division := len(with_division.text))
         self.assertLess(len(without.elf), len(with_division.elf))
         self.assertGreater(len_with_division, 0)
+
+
+# --------------------------------------------------------------------------
+# Operand-oriented lowering and fused compare-and-branch (N2.6)
+# --------------------------------------------------------------------------
+
+def _wrap(value: int, width: int, signed: bool) -> int:
+    """The language's canonical value: wrap at the width, then read signed."""
+    value &= (1 << width) - 1
+    if signed and value >= 1 << (width - 1):
+        value -= 1 << width
+    return value
+
+
+class NativeOperandLoweringEncodingTests(unittest.TestCase):
+    """What the two N2.6 passes actually emit, asserted byte by byte."""
+
+    def test_nested_commutative_operand_is_lowered_straight_into_rax(self):
+        fused = compile_source(program(
+            '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
+        # MOV RAX,R12 / SHR RAX,3 / MOV RCX,R12 / XOR RAX,RCX
+        self.assertIn(bytes.fromhex("4c89e048c1e8034c89e14831c8"), fused.text)
+        # The PUSH/POP pair that used to keep the left value alive is gone.
+        self.assertNotIn(bytes.fromhex("4c89e050"), fused.text)
+        with mock.patch.object(_CodeGen, "_is_leaf", return_value=False):
+            spilled = compile_source(program(
+                '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
+        # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 5 bytes longer.
+        self.assertEqual(len(spilled.text) - len(fused.text), 5)
+        self.assertEqual(fused.elf, compile_source(program(
+            '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>')).elf)
+
+    def test_non_commutative_operands_keep_their_source_order(self):
+        for symbol in ("-", "/", "%", "&lt;&lt;", "&gt;&gt;"):
+            with self.subTest(operator=symbol):
+                text = compile_source(program(
+                    f'<let name="x" type="u64" value="7"/>'
+                    f'<print value="x {symbol} (x &gt;&gt; 3)"/>')).text
+                # MOV RAX,R12 / PUSH RAX: the left value still goes to the
+                # expression stack before the right side is lowered.
+                self.assertIn(bytes.fromhex("4c89e050"), text)
+
+    def test_a_comparison_test_branches_without_materialising_a_boolean(self):
+        source = program(
+            '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
+            '<if test="a &lt; b"><print value="1"/><else><print value="0"/></else></if>')
+        fused = compile_source(source)
+        with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
+            materialised = compile_source(source)
+        # SETcc (3) + MOVZX EAX,AL (3) + TEST RAX,RAX (3) around the same CMP.
+        self.assertEqual(len(materialised.text) - len(fused.text), 9)
+        # The unsigned "not below" exit replaces SETB+MOVZX+TEST+JZ.
+        self.assertIn(bytes.fromhex("4839c80f83"), fused.text)
+        self.assertIn(bytes.fromhex("0f92"), materialised.text)
+        self.assertNotIn(bytes.fromhex("0f92"), fused.text)
+
+    def test_a_while_test_is_fused_into_its_exit_branch_too(self):
+        source = program(
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 3" max="3"><set name="i" value="i + 1"/></while>'
+            '<print value="i"/>')
+        fused = compile_source(source)
+        with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
+            materialised = compile_source(source)
+        self.assertEqual(len(materialised.text) - len(fused.text), 9)
+
+    def test_boolean_operators_and_not_still_materialise_their_comparisons(self):
+        for test in ("a &lt; b and b &lt; c", "a &lt; b or a &gt; c", "not (a &lt; b)"):
+            with self.subTest(test=test):
+                source = program(
+                    '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
+                    '<let name="c" type="u64" value="3"/>'
+                    f'<if test="{test}"><print value="1"/><else><print value="0"/></else></if>')
+                fused = compile_source(source)
+                with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
+                    materialised = compile_source(source)
+                # Neither form may change: a boolean operand is a value there.
+                self.assertEqual(fused.text, materialised.text)
+
+    def test_ring3_and_kernel_emission_never_runs_these_passes(self):
+        user_source = (EXAMPLES / "user-programs" / "html-hello.html").read_text(encoding="utf-8")
+        kernel_source = (EXAMPLES / "kernel.html").read_text(encoding="utf-8")
+        exploding = mock.Mock(side_effect=AssertionError("pass used off the Linux path"))
+        with mock.patch.object(_CodeGen, "_emit_leaf", exploding):
+            user = compile_user_source(user_source)
+            kernel = compile_kernel_source(kernel_source)
+        self.assertEqual(exploding.call_count, 0)
+        self.assertEqual(user.image, compile_user_source(user_source).image)
+        self.assertEqual(kernel.obj, compile_kernel_source(kernel_source).obj)
+
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "executes x86-64 Linux machine code")
+class NativeOperandLoweringExecutionTests(unittest.TestCase):
+    def execute(self, source: str) -> tuple[int, bytes, bytes]:
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        return result.returncode, result.stdout, result.stderr
+
+    def test_a_leaf_left_operand_matches_python_at_every_width_and_sign(self):
+        rng = random.Random(118)
+        # The language only allows bitwise operators on unsigned integers, so
+        # the signed run covers the arithmetic subset of the same rule.
+        shapes = (
+            ("a + (b * 3)", lambda a, b, w, s: _wrap(a + _wrap(b * 3, w, s), w, s)),
+            ("a * (b + 1)", lambda a, b, w, s: _wrap(a * _wrap(b + 1, w, s), w, s)),
+        )
+        unsigned_shapes = (
+            ("a ^ (b * 3)", lambda a, b, w, s: _wrap(a ^ _wrap(b * 3, w, s), w, s)),
+            ("a + (b ^ 7)", lambda a, b, w, s: _wrap(a + (b ^ 7), w, s)),
+            ("a &amp; (b | 5)", lambda a, b, w, s: _wrap(a & (b | 5), w, s)),
+            ("a | (b * b)", lambda a, b, w, s: _wrap(a | _wrap(b * b, w, s), w, s)),
+        )
+        for width in (64, 32):
+            for signed in (False, True):
+                kind = f"{'i' if signed else 'u'}{width}"
+                for _ in range(4):
+                    a = rng.getrandbits(width)
+                    b = rng.getrandbits(width)
+                    body = (f'<let name="a" type="{kind}" value="{_wrap(a, width, signed)}"/>'
+                            f'<let name="b" type="{kind}" value="{_wrap(b, width, signed)}"/>')
+                    expected = []
+                    for source, model in shapes + (() if signed else unsigned_shapes):
+                        body += f'<print value="{source}"/>'
+                        expected.append(_wrap(model(_wrap(a, width, signed),
+                                                    _wrap(b, width, signed), width, signed),
+                                              width, signed))
+                    with self.subTest(width=width, signed=signed, a=a, b=b):
+                        self.assertEqual(self.execute(program(body)),
+                                         (0, ("\n".join(map(str, expected)) + "\n").encode(),
+                                          b""))
+
+    def test_a_statically_indexed_element_is_a_leaf_operand_too(self):
+        body = ('<array name="t" type="u64" length="4"/>'
+                '<let name="b" type="u64" value="9"/>'
+                '<store name="t" index="1" value="5"/><store name="t" index="3" value="11"/>'
+                '<print value="t[1] + (b * 3)"/><print value="t[3] ^ (b * 2)"/>'
+                '<print value="b + (t[1] * t[3])"/>')
+        self.assertEqual(self.execute(program(body)), (0, b"32\n25\n64\n", b""))
+
+    def test_a_swapped_operand_still_evaluates_a_faulting_side_first(self):
+        base = ('<array name="t" type="u64" length="2"/><let name="z" type="u64" value="0"/>'
+                '<let name="i" type="u64" value="2"/>')
+        # A leaf left operand cannot fault, so a nested right side faults exactly
+        # as it did before; a faulting left operand still wins over the right.
+        self.assertEqual(self.execute(program(base + '<print value="1 + (10 / z)"/>')),
+                         (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))
+        self.assertEqual(self.execute(program(base + '<print value="t[0] + (10 / z)"/>')),
+                         (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))
+        self.assertEqual(self.execute(program(base + '<print value="1 + t[i]"/>')),
+                         (66, b"", b"HTMLK_ARRAY_BOUNDS\n"))
+        self.assertEqual(self.execute(program(base + '<print value="t[i] + (10 / z)"/>')),
+                         (66, b"", b"HTMLK_ARRAY_BOUNDS\n"))
+
+    def test_a_fused_branch_agrees_with_python_for_every_comparison(self):
+        cases = (("==", lambda x, y: x == y), ("!=", lambda x, y: x != y),
+                 ("&lt;", lambda x, y: x < y), ("&lt;=", lambda x, y: x <= y),
+                 ("&gt;", lambda x, y: x > y), ("&gt;=", lambda x, y: x >= y))
+        pairs = {
+            (64, False): (0, 1, 2 ** 63, 2 ** 64 - 1),
+            (32, True): (-(2 ** 31), -1, 0, 2 ** 31 - 1),
+            (32, False): (0, 1, 2 ** 31, 2 ** 32 - 1),
+            (64, True): (-(2 ** 63), -1, 0, 2 ** 63 - 1),
+        }
+        for (width, signed), values in pairs.items():
+            kind = f"{'i' if signed else 'u'}{width}"
+            for left in values:
+                for right in values:
+                    body = (f'<let name="a" type="{kind}" value="{left}"/>'
+                            f'<let name="b" type="{kind}" value="{right}"/>')
+                    expected = []
+                    for symbol, model in cases:
+                        body += (f'<if test="a {symbol} b"><print value="1"/>'
+                                 '<else><print value="0"/></else></if>')
+                        expected.append(int(model(left, right)))
+                    with self.subTest(width=width, signed=signed, left=left, right=right):
+                        self.assertEqual(self.execute(program(body)),
+                                         (0, ("\n".join(map(str, expected)) + "\n").encode(),
+                                          b""))
+
+    def test_a_fused_loop_test_keeps_bounded_iteration_and_break(self):
+        body = ('<let name="i" type="u64" value="0"/>'
+                '<while test="i &lt; 5" max="5"><set name="i" value="i + 1"/>'
+                '<if test="i == 3"><continue/></if>'
+                '<if test="i &gt; 3"><break/></if>'
+                '<print value="i"/></while><print value="i"/>')
+        self.assertEqual(self.execute(program(body)), (0, b"1\n2\n4\n", b""))
+
+    def test_a_faulting_comparison_operand_still_faults_before_the_branch(self):
+        body = ('<let name="z" type="u64" value="0"/><let name="v" type="u64" value="1"/>'
+                '<if test="v &lt; (10 / z)"><print value="1"/></if><print value="2"/>')
+        self.assertEqual(self.execute(program(body)), (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))
 
 
 if __name__ == "__main__":
