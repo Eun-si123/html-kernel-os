@@ -595,6 +595,19 @@ _UNSIGNED_COMPARE = {CompareOp.EQ: "e", CompareOp.NE: "ne", CompareOp.LT: "b",
 _BINARY_ALU = {BinaryOp.ADD: "add", BinaryOp.SUB: "sub", BinaryOp.AND: "and",
                BinaryOp.OR: "or", BinaryOp.XOR: "xor"}
 
+# Scalar binary operators whose result does not depend on operand order, so the
+# emitter may lower the nested side first when the other side is a single load.
+# Restricting the swap to these operators keeps every non-commutative case
+# (``-``, ``/``, ``%``, shifts, comparisons) on its source order unconditionally.
+_COMMUTATIVE_OPERATORS = frozenset({BinaryOp.ADD, BinaryOp.MUL, BinaryOp.AND,
+                                    BinaryOp.OR, BinaryOp.XOR})
+
+# Inverse of every condition code this backend can produce, used to lower a
+# comparison straight into the branch that consumes its boolean result.
+_INVERSE_CONDITION = {"e": "ne", "ne": "e", "b": "ae", "ae": "b",
+                      "be": "a", "a": "be", "l": "ge", "ge": "l",
+                      "le": "g", "g": "le"}
+
 _MOV_RAX_RDX = b"\x48\x89\xD0"   # MOV RAX, RDX
 
 
@@ -1087,9 +1100,10 @@ class _CodeGen:
         elif isinstance(node, IfIR):
             alternate = asm.label()
             end = asm.label()
-            self._emit_expr(node.test, frame)
-            asm.alu_rr(_ALU["test"], RAX, RAX)
-            asm.jcc(CONDITIONS["e"], alternate)
+            if not self._branch_if_false(node.test, frame, alternate):
+                self._emit_expr(node.test, frame)
+                asm.alu_rr(_ALU["test"], RAX, RAX)
+                asm.jcc(CONDITIONS["e"], alternate)
             self._emit_stmts(node.body, frame)
             if node.alternative:
                 asm.jmp(end)
@@ -1206,9 +1220,10 @@ class _CodeGen:
         asm.bind(head)
         asm.mem_cmp_imm(counter, node.max_iterations)
         asm.jcc(CONDITIONS["ae"], end)
-        self._emit_expr(node.test, frame)
-        asm.alu_rr(_ALU["test"], RAX, RAX)
-        asm.jcc(CONDITIONS["e"], end)
+        if not self._branch_if_false(node.test, frame, end):
+            self._emit_expr(node.test, frame)
+            asm.alu_rr(_ALU["test"], RAX, RAX)
+            asm.jcc(CONDITIONS["e"], end)
         self._loops.append((advance, end))
         self._emit_stmts(node.body, frame)
         self._loops.pop()
@@ -1282,26 +1297,46 @@ class _CodeGen:
             raise NativeBackendError(
                 f"native backend does not implement expression {type(expr).__name__}")
 
+    def _is_leaf(self, expr: ExprIR, frame: _Frame) -> bool:
+        """True for an operand that is a single non-faulting register load.
+
+        A literal, a resolved scalar local (slot or register home) and an array
+        element with a statically proven literal index each cost exactly one
+        load: no call, no fault, no other register touched. That is what makes
+        such an operand fit either side of a commutative instruction.
+        """
+        if isinstance(expr, (LiteralIR, VarIR)):
+            return True
+        return (isinstance(expr, ArrayLoadIR)
+                and self._literal_array_slot(expr.array, expr.index,
+                                             expr.bounds, frame) is not None)
+
+    def _emit_leaf(self, expr: ExprIR, frame: _Frame, reg: int) -> bool:
+        """Load a leaf operand straight into ``reg``; False when not a leaf."""
+        asm = self.asm
+        if isinstance(expr, LiteralIR):
+            asm.mov_ri(reg, expr.value)
+            return True
+        if isinstance(expr, VarIR):
+            frame.load(asm, reg, expr.binding.id)
+            return True
+        if isinstance(expr, ArrayLoadIR):
+            slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
+            if slot is not None:
+                asm.mov_load(reg, slot)
+                return True
+        return False
+
     def _emit_right_operand(self, expr: ExprIR, frame: _Frame) -> None:
         """Keep the left in RAX for a non-faulting scalar RHS.
 
-        Only a literal or resolved scalar local can be loaded directly into
-        RCX. All nested expressions retain the original left-to-right spill
-        path, including calls, checked array loads and faulting arithmetic.
+        Only a leaf (see ``_is_leaf``) can be loaded directly into RCX. All
+        nested expressions retain the original left-to-right spill path,
+        including calls, checked array loads and faulting arithmetic.
         """
         asm = self.asm
-        if self._optimize_operands:
-            if isinstance(expr, LiteralIR):
-                asm.mov_ri(RCX, expr.value)
-                return
-            if isinstance(expr, VarIR):
-                frame.load(asm, RCX, expr.binding.id)
-                return
-            if isinstance(expr, ArrayLoadIR):
-                slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
-                if slot is not None:
-                    asm.mov_load(RCX, slot)
-                    return
+        if self._optimize_operands and self._emit_leaf(expr, frame, RCX):
+            return
         asm.push(RAX)
         self._emit_expr(expr, frame)
         asm.mov_rr(RCX, RAX)
@@ -1320,6 +1355,23 @@ class _CodeGen:
 
     def _emit_binary(self, expr: BinaryIR, frame: _Frame) -> None:
         asm = self.asm
+        if (self._optimize_operands and expr.op in _COMMUTATIVE_OPERATORS
+                and self._is_leaf(expr.left, frame)
+                and not self._is_leaf(expr.right, frame)):
+            # The result of a commutative operation does not depend on operand
+            # order, and the left side here is a single load that cannot fault
+            # or call, so lowering the nested right side first is unobservable.
+            # It then lands in RAX directly instead of going through the
+            # PUSH/MOV/POP round trip that keeps a left value alive.
+            self._emit_expr(expr.right, frame)
+            if not self._emit_leaf(expr.left, frame, RCX):  # pragma: no cover
+                raise AssertionError("an operand checked as a leaf was not one")
+            if expr.op is BinaryOp.MUL:
+                asm.imul_rr(RAX, RCX)
+            else:
+                asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, RCX)
+            self._normalize(expr.type)
+            return
         self._emit_expr(expr.left, frame)
         # A literal cannot fault. Evaluate the left even for zero/overshift,
         # because it can fault (array access, division, function call).
@@ -1406,6 +1458,18 @@ class _CodeGen:
         asm.bind(done)
 
     def _emit_compare(self, expr: CompareIR, frame: _Frame) -> None:
+        condition = self._emit_compare_operands(expr, frame)
+        self.asm.setcc(SETCC[condition])
+        self.asm.movzx_eax_al()
+
+    def _emit_compare_operands(self, expr: CompareIR, frame: _Frame) -> str:
+        """Emit the CMP of a comparison and return its condition code name.
+
+        The operands keep source order (left first, so a faulting left still
+        wins) and the signed/unsigned table still comes from
+        ``operand_type``; only the materialisation of the 0/1 result is left
+        to the caller.
+        """
         asm = self.asm
         self._emit_expr(expr.left, frame)
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
@@ -1415,8 +1479,23 @@ class _CodeGen:
             self._emit_right_operand(expr.right, frame)
             asm.alu_rr(_ALU["cmp"], RAX, RCX)
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
-        asm.setcc(SETCC[table[expr.op]])
-        asm.movzx_eax_al()
+        return table[expr.op]
+
+    def _branch_if_false(self, expr: ExprIR, frame: _Frame, target: int) -> bool:
+        """Branch to ``target`` when ``expr`` is false, fused when possible.
+
+        A comparison lowers straight into the branch: its operands are still
+        evaluated in source order with the same fault behaviour, but the
+        boolean only ever reached this branch, so SETcc/MOVZX (and the TEST
+        the caller would otherwise add) were pure overhead -- three
+        instructions and a dependency hop in the branch's own chain.
+        Anything else returns False and the caller keeps the general path.
+        """
+        if not (self._optimize_operands and isinstance(expr, CompareIR)):
+            return False
+        condition = self._emit_compare_operands(expr, frame)
+        self.asm.jcc(CONDITIONS[_INVERSE_CONDITION[condition]], target)
+        return True
 
     def _emit_bool_op(self, expr: BoolOpIR, frame: _Frame) -> None:
         asm = self.asm
