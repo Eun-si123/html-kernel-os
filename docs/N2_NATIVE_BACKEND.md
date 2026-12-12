@@ -53,7 +53,7 @@ carries rather than re-derived at emission time:
 | IR node | x86-64 lowering |
 | --- | --- |
 | `LiteralIR` | `MOV r64, imm32` (sign-extended) or `MOV r64, imm64` for wide unsigned literals |
-| `VarIR`, `LetIR`, `SetIR` | 8-byte stack slot per `Binding`, `MOV [rbp+disp32], r64` |
+| `VarIR`, `LetIR`, `SetIR` | 8-byte stack slot per `Binding`, `MOV [rbp+disp32], r64`; a qualifying top-level scalar keeps its value in a callee-saved register instead (§9) |
 | `ConvertIR` | canonical form only: `MOVSXD rax, eax` (signed 32), `MOV eax, eax` (unsigned 32), no-op widening, `MOV RAX, RDX`-free truncation by width |
 | `UnaryIR` | `NEG`, `NOT`, identity, then 32-bit canonicalisation |
 | `BinaryIR` `+ - *` | `ADD`/`SUB`/`IMUL` then truncation to the IR width (wrap is the hardware result, never C UB) |
@@ -157,9 +157,12 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
 
 ## 6. Limits and known deviations
 
-* **No optimizer.** No register allocation beyond stack slots, no constant
-  folding, no scheduling. Runtime speed must not be claimed before matched
-  benchmarks exist.
+* **Small fixed-home register allocation, no expression-level allocator.** Only
+  the entry block's and a function's own top-level scalar bindings can live in
+  `R12`–`R15` (§9); everything else — arrays, nested declarations, expression
+  temporaries — still round-trips through stack slots, so there is no general
+  register allocation, no constant folding and no scheduling. Runtime speed is
+  claimed only where §9 measures it, workload by workload.
 * **I/O error reporting differs.** The C path's `main` returns non-zero when
   `fflush`/`ferror` reports a failed stdout write. The native path retries short
   writes but exits `0` even if a write ultimately failed (it only stops
@@ -209,3 +212,116 @@ python3 compiler/native_x86.py examples/kernel.html --target kernel --out x.o   
 python3 -m unittest tests.test_native_backend -v
 python3 scripts/test_native_linux.py                                        # needs gcc
 ```
+
+## 9. N2.5 — register-resident top-level scalar locals
+
+Linux only, delivered on top of N2.4 ([#185](https://github.com/Eun-si123/html-kernel-os/pull/185),
+merge `85a4722`). No IR, ABI, budget, workflow, site or LSP change. The Ring3
+and kernel emitters are not touched: their artifacts identify as N3.0/N4.0 and
+stay byte-identical (§9.3).
+
+### 9.1 Rule
+
+The rule is a fixed home per binding with no live-range analysis, so it cannot
+reason about interference and therefore never lets two bindings share a home.
+
+* **Candidate:** a *scalar* binding declared at the outermost block of the Linux
+  entry program or of a function — a parameter or a top-level `<let>`. Arrays,
+  nested `<let>` declarations, loop-index bindings and loop counters are never
+  candidates.
+* **Profit:** statically expanded reads ≥ 2, weighting each reference by the
+  statement's loop multiplier (`StmtIR.weight`, the same weight the canonical
+  work budget uses). A single read does not repay a save/restore pair.
+* **Home:** the first four qualifying candidates in source order become `R12`,
+  `R13`, `R14`, `R15`. Every other binding keeps its 8-byte stack slot, and the
+  frame is otherwise laid out exactly as before; a register-resident binding's
+  own slot is not allocated at all.
+
+### 9.2 Call safety and fail-closed behaviour
+
+`R12`–`R15` are callee-saved under System V AMD64, and every runtime helper and
+inlined body this backend emits uses only `RAX`/`RCX`/`RDX`/`RSI`/`RDI` and
+`R8`–`R11`, so a value kept there survives any call without extra spilling. An
+emitted function pushes the homes it uses *before* `PUSH RBP` (so this frame's
+slots keep their offsets) and pops them in reverse after `LEAVE`; `RSP` is
+balanced on every return path. The process entry never returns to a caller, so
+its own homes are not saved. `_Frame.store()` writes `RAX` to a binding's home
+and `VarIR` reads from it; `_Frame.slot()` raises for a register-resident
+binding, so a missed memory access fails closed in tests instead of reading a
+stale slot. Evaluation order, fault order, width normalisation and the
+zero-divisor/array-bounds paths are unchanged.
+
+### 9.3 Evidence
+
+**Instruction mix** of the extracted `mix` function of the
+[compute fixtures](../benchmarks/compute/README.md), Linux emitter, before →
+after. "Memory operands" counts instructions that read or write a frame slot.
+
+| Workload | `.text` bytes | instructions | memory operands |
+| --- | ---: | ---: | ---: |
+| `mix` | 184 → 177 | 46 → 48 | 16 → 5 |
+| `branch` | 144 → 141 | 33 → 35 | 12 → 5 |
+| `array` | 191 → 192 | 49 → 51 | 22 → 19 |
+| `calls` (`mix` + `step`) | 178 → 177 | 45 → 47 | 14 → 9 |
+
+A register move (3 bytes) replaces a 4-byte load or store, so `.text` shrinks
+while the instruction count rises slightly: the point of the change is fewer
+memory round-trips, not fewer instructions.
+
+**Timing** (TSC ticks per call, 50,000 calls, invariant TSC, CPU 2 affinity,
+ABBA, 3 repeats per placement and 16 code placements 4 bytes apart, median over
+placements). The placement sweep is not decoration: the *same* code moved by 8
+bytes in an earlier pilot varied by 9.2%, which is wider than this change.
+
+| Workload | N2.4 | N2.5 | ratio | placements faster |
+| --- | ---: | ---: | ---: | ---: |
+| `mix` | 625.9 | 628.1 | 1.006 | 4/16 |
+| `branch` | 585.8 | 555.2 | 0.949 | 15/16 |
+| `array` | 371.6 | 369.6 | 0.996 | 12/16 |
+| `calls` | 298.9 | 296.1 | 0.996 | 10/16 |
+
+Only the branch-heavy workload improves consistently (5.1%, 15/16 placements);
+`mix`, `array` and `calls` are unchanged inside the placement noise (±1%, 4–12
+wins out of 16). That is the honest result: on a loop whose carried value feeds
+a data-dependent branch, keeping it out of the slot removes a store-forwarding
+hop from the branch's dependency chain, while in the other workloads the multiply
+chain and the remaining slot accesses hide the difference.
+
+**No GCC column on this host.** The measurement host has no C toolchain, so the
+repository harness (`scripts/benchmark_compute.py`, which needs `gcc` and
+`objcopy` for its driver) could not be run; the direct side was timed with a
+hand-assembled driver that calls the byte-exact extracted function and checks an
+independent Python oracle checksum on every run. The GCC differential suite runs
+in CI. Reproduce the comparison on an allowed GCC host with isolated checkouts of
+the two revisions:
+
+```sh
+for workload in mix branch array calls; do
+  taskset -c 2 python3 scripts/benchmark_compute.py --workload "$workload" --htmlk-only \
+    --calls 50000 --trials 9 --out "/tmp/$workload.json"
+done
+```
+
+**Artifacts.** All 32 accepted Linux example images rebuild: `.text` 19,393 →
+19,066 bytes (−1.69%), ELF bytes −328 in total, 25 images changed and 7
+byte-identical, and no image grew. All 23 accepted Ring3 HKEX images are
+byte-identical, and the kernel object of `examples/kernel.html` is byte-identical
+(`test_ring3_and_kernel_artifacts_ignore_this_optimization` proves this by
+disabling the selection and comparing artifacts).
+
+**Regression tests** (`tests/test_native_backend.py`, section "Register-resident
+top-level scalar locals (N2.5)"): selection order and the four-register cap, the
+fifth binding staying in memory, arrays/nested declarations/single reads staying
+in slots, determinism and the default-off frame, the exact prologue/epilogue
+push/pop bytes, the entry's lack of save/restore, Ring3/kernel immunity, a 64-step
+multiply/add accumulator against a Python oracle, an entry home surviving a call
+whose own function uses homes, `while` with `i32` wrap semantics, shadowed and
+fifth bindings, and both runtime faults (exit 65 / 66 with their stderr markers).
+
+### 9.4 Not claimed
+
+This is not a register allocator: nested declarations, loop indices, loop
+counters and expression temporaries still use slots, and there is no spilling
+policy, no live-range analysis and no profitability model beyond the read count.
+The measured gap to GCC is not closed by this slice, and no whole-program,
+kernel, Ring3, QEMU or physical-hardware performance claim is made here.
