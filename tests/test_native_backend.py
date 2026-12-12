@@ -44,8 +44,9 @@ from compiler.ir import ArrayDeclIR, LetIR, lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
     BACKEND_ID, ELF_BASE, LOCAL_REGISTERS, NativeBackendError, NativeImage, R12,
-    R13, R14, R15, _CodeGen, _make_frame, _register_locals, build, build_hkex,
-    compile_kernel_source, compile_source, compile_user_source,
+    R13, R14, R15, RBX, _CodeGen, _array_element_homes, _make_frame,
+    _register_locals, build, build_hkex, compile_kernel_source, compile_source,
+    compile_user_source,
 )
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -815,26 +816,35 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
     """What the two N2.6 passes actually emit, asserted byte by byte."""
 
     def test_nested_commutative_operand_is_lowered_straight_into_rax(self):
-        fused = compile_source(program(
-            '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
-        # MOV RAX,R12 / SHR RAX,3 / MOV RCX,R12 / XOR RAX,RCX
-        self.assertIn(bytes.fromhex("4c89e048c1e8034c89e14831c8"), fused.text)
-        # The PUSH/POP pair that used to keep the left value alive is gone.
-        self.assertNotIn(bytes.fromhex("4c89e050"), fused.text)
-        with mock.patch.object(_CodeGen, "_is_leaf", return_value=False):
-            spilled = compile_source(program(
+        # N2.7's adjacent store-to-load forwarding would drop the reload of
+        # ``x`` right after its own ``<let>``; this test is about operand
+        # placement, so the two forms are compared with that pass held off.
+        with mock.patch.object(_CodeGen, "_forwarded_load", return_value=False):
+            fused = compile_source(program(
                 '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
-        # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 5 bytes longer.
-        self.assertEqual(len(spilled.text) - len(fused.text), 5)
-        self.assertEqual(fused.elf, compile_source(program(
-            '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>')).elf)
+            # MOV RAX,R12 / SHR RAX,3 / MOV RCX,R12 / XOR RAX,RCX
+            self.assertIn(bytes.fromhex("4c89e048c1e8034c89e14831c8"), fused.text)
+            # The PUSH/POP pair that used to keep the left value alive is gone.
+            self.assertNotIn(bytes.fromhex("4c89e050"), fused.text)
+            with mock.patch.object(_CodeGen, "_is_leaf", return_value=False):
+                spilled = compile_source(program(
+                    '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
+            # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 5 bytes longer.
+            self.assertEqual(len(spilled.text) - len(fused.text), 5)
+            self.assertEqual(fused.elf, compile_source(program(
+                '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>')).elf)
 
     def test_non_commutative_operands_keep_their_source_order(self):
         for symbol in ("-", "/", "%", "&lt;&lt;", "&gt;&gt;"):
             with self.subTest(operator=symbol):
-                text = compile_source(program(
+                source = program(
                     f'<let name="x" type="u64" value="7"/>'
-                    f'<print value="x {symbol} (x &gt;&gt; 3)"/>')).text
+                    f'<print value="x {symbol} (x &gt;&gt; 3)"/>')
+                # N2.7's adjacent store-to-load forwarding is held off: it
+                # would drop the reload of ``x`` that follows its own <let>,
+                # which is a separate decision from operand order.
+                with mock.patch.object(_CodeGen, "_forwarded_load", return_value=False):
+                    text = compile_source(source).text
                 # MOV RAX,R12 / PUSH RAX: the left value still goes to the
                 # expression stack before the right side is lowered.
                 self.assertIn(bytes.fromhex("4c89e050"), text)
@@ -992,3 +1002,285 @@ class NativeOperandLoweringExecutionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --------------------------------------------------------------------------
+# N2.7 — statically indexed array elements in registers, and adjacent
+# store-to-load forwarding
+# --------------------------------------------------------------------------
+
+def array_program(body: str) -> str:
+    return f"<program><main>{body}</main></program>"
+
+
+class NativeArrayElementSelectionTests(unittest.TestCase):
+    """Which elements earn a register home, and which keep their slot."""
+
+    def test_hot_elements_take_the_registers_scalar_homes_left_free(self):
+        source = array_program(
+            '<array name="a" type="u64" length="4"/>'
+            '<repeat times="64">'
+            '<store name="a" index="0" value="a[0] + 1"/>'
+            '<store name="a" index="1" value="a[1] + a[0]"/>'
+            '<store name="a" index="2" value="a[2] ^ a[1]"/>'
+            '<store name="a" index="3" value="a[3] + a[2]"/>'
+            '</repeat><print value="a[0]"/>')
+        bindings = top_level_bindings(source)
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True)
+        self.assertEqual(frame.registers, {})
+        self.assertEqual(frame.element_home(bindings["a"].id, 0), R12)
+        self.assertEqual(frame.element_home(bindings["a"].id, 1), R13)
+        self.assertEqual(frame.element_home(bindings["a"].id, 2), R14)
+        self.assertEqual(frame.element_home(bindings["a"].id, 3), R15)
+        # The slot block stays reserved, so no other binding moves.
+        self.assertLess(frame.slot(bindings["a"].id), 0)
+        self.assertEqual(frame.stored_registers(), (R12, R13, R14, R15))
+
+    def test_a_scalar_home_is_never_taken_away_from_an_element(self):
+        source = array_program(
+            '<let name="v" type="u64" value="1"/>'
+            '<array name="a" type="u64" length="2"/>'
+            '<repeat times="8"><set name="v" value="v * 3"/>'
+            '<store name="a" index="0" value="a[0] + v"/>'
+            '<store name="a" index="1" value="a[1] + a[0]"/></repeat>'
+            '<print value="v + a[0] + a[1]"/>')
+        bindings = top_level_bindings(source)
+        frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
+        self.assertEqual(frame.registers, {bindings["v"].id: R12})
+        # R12 is taken, so the two hot elements take the next free homes and
+        # RBX is only reached when the four R12-R15 homes are gone.
+        self.assertEqual(frame.element_home(bindings["a"].id, 0), R13)
+        self.assertEqual(frame.element_home(bindings["a"].id, 1), R14)
+
+    def test_five_hot_elements_reach_rbx_and_the_sixth_keeps_its_slot(self):
+        source = array_program(
+            '<array name="a" type="u64" length="6"/>'
+            '<repeat times="8">'
+            '<store name="a" index="0" value="a[0] + 1"/>'
+            '<store name="a" index="1" value="a[1] + a[0]"/>'
+            '<store name="a" index="2" value="a[2] + a[1]"/>'
+            '<store name="a" index="3" value="a[3] + a[2]"/>'
+            '<store name="a" index="4" value="a[4] + a[3]"/>'
+            '<store name="a" index="5" value="7"/>'
+            '</repeat><print value="a[0] + a[5]"/>')
+        bindings = top_level_bindings(source)
+        frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
+        self.assertEqual([frame.element_home(bindings["a"].id, index) for index in range(5)],
+                         [R12, R13, R14, R15, RBX])
+        # The sixth element ranks last and every home is already taken, so it
+        # keeps its slot.
+        self.assertIsNone(frame.element_home(bindings["a"].id, 5))
+        self.assertIn(RBX, frame.stored_registers())
+
+    def test_one_computed_index_keeps_the_whole_array_in_memory(self):
+        source = array_program(
+            '<array name="a" type="u64" length="4"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<repeat times="8"><store name="a" index="0" value="a[0] + 1"/>'
+            '<store name="a" index="1" value="a[1] + a[0]"/></repeat>'
+            '<while test="i &lt; 4" max="4"><store name="a" index="i" value="a[0]"/>'
+            '<set name="i" value="i + 1"/></while><print value="a[0]"/>')
+        bindings = top_level_bindings(source)
+        frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
+        # A register cannot be indexed: a dynamic store can reach any element.
+        self.assertIsNone(frame.element_homes(bindings["a"].id))
+
+    def test_selection_is_deterministic_and_off_by_default(self):
+        source = array_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<repeat times="4"><store name="a" index="0" value="a[0] + 1"/></repeat>'
+            '<print value="a[0]"/>')
+        entry = lower(source, target="linux").entry
+        self.assertEqual(_array_element_homes(entry, set()), _array_element_homes(entry, set()))
+        # Ring3 and kernel emission build frames without this selection.
+        self.assertIsNone(_make_frame(entry).elements)
+
+
+class NativeArrayElementEncodingTests(unittest.TestCase):
+    """What the two N2.7 decisions emit, asserted byte by byte."""
+
+    def test_a_homed_element_is_a_register_move_in_both_directions(self):
+        image = compile_source(array_program(
+            '<array name="a" type="u64" length="4"/>'
+            '<store name="a" index="3" value="123"/><print value="a[3]"/>'))
+        self.assertIn(bytes.fromhex("49 89 c4"), image.text)          # MOV R12, RAX
+        self.assertNotIn(bytes.fromhex("48 89 45 f8"), image.text)    # no slot store
+        # The reload right after the store is forwarded, not re-emitted.
+        self.assertNotIn(bytes.fromhex("4c 89 e0"), image.text)
+
+    def test_a_full_home_skips_the_zero_fill_and_a_partial_one_keeps_it(self):
+        full = compile_source(array_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="0" value="1"/><store name="a" index="1" value="2"/>'
+            '<print value="a[0]"/><print value="a[1]"/>'))
+        self.assertNotIn(bytes.fromhex("f3 48 ab"), full.text)        # REP STOSQ
+        self.assertIn(bytes.fromhex("4d 31 e4"), full.text)           # XOR R12, R12
+        partial = compile_source(array_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="0" value="1"/><store name="a" index="0" value="2"/>'
+            '<print value="a[1]"/>'))
+        # a[1] is read once and keeps its slot, so the block is still zeroed.
+        self.assertIn(bytes.fromhex("f3 48 ab"), partial.text)
+        self.assertIn(bytes.fromhex("48 8b 45 f8"), partial.text)     # MOV RAX, [rbp-8]
+
+    def test_an_adjacent_store_to_load_is_dropped_and_a_distant_one_is_not(self):
+        adjacent = compile_source(array_program(
+            '<let name="x" type="u64" value="7"/><print value="x"/>'))
+        self.assertNotIn(bytes.fromhex("48 8b 45 f8"), adjacent.text)
+        # Any instruction in between ends the fact: the reload comes back.
+        distant = compile_source(array_program(
+            '<let name="x" type="u64" value="7"/><let name="y" type="u64" value="x"/>'
+            '<print value="x"/>'))
+        self.assertIn(bytes.fromhex("4c 89 e0"), distant.text)       # MOV RAX, R12
+        # A store of a different location between them also ends it.
+        other = compile_source(array_program(
+            '<let name="x" type="u64" value="7"/><let name="y" type="u64" value="9"/>'
+            '<print value="y"/><print value="x"/>'))
+        self.assertIn(bytes.fromhex("48 8b 45 f8"), other.text)      # MOV RAX, [rbp-8]
+
+    def test_ring3_and_kernel_emission_never_runs_these_passes(self):
+        user_source = (EXAMPLES / "user-programs" / "html-hello.html").read_text(encoding="utf-8")
+        kernel_source = (EXAMPLES / "kernel.html").read_text(encoding="utf-8")
+        linux_source = (EXAMPLES / "array-kernel.html").read_text(encoding="utf-8")
+        exploding = mock.Mock(side_effect=AssertionError("pass used off the Linux path"))
+        with mock.patch("compiler.native_x86._array_element_homes", exploding):
+            user = compile_user_source(user_source)
+            kernel = compile_kernel_source(kernel_source)
+        self.assertEqual(exploding.call_count, 0)
+        self.assertEqual(user.image, compile_user_source(user_source).image)
+        self.assertEqual(kernel.obj, compile_kernel_source(kernel_source).obj)
+        # The same source on the Linux path does use both decisions.
+        plain = compile_source(linux_source)
+        with mock.patch("compiler.native_x86._array_element_homes", return_value={}), \
+             mock.patch.object(_CodeGen, "_forwarded_load", return_value=False):
+            unoptimized = compile_source(linux_source)
+        self.assertNotEqual(plain.text, unoptimized.text)
+        # A loop that keeps two elements hot repays the homes it takes.
+        hot = array_program('<array name="a" type="u64" length="2"/>'
+                            '<repeat times="8">'
+                            '<store name="a" index="0" value="a[0] + 1"/>'
+                            '<store name="a" index="1" value="a[1] ^ a[0]"/></repeat>'
+                            '<print value="a[0] + a[1]"/>')
+        with mock.patch("compiler.native_x86._array_element_homes", return_value={}), \
+             mock.patch.object(_CodeGen, "_forwarded_load", return_value=False):
+            hot_unoptimized = compile_source(hot)
+        self.assertLess(len(compile_source(hot).text), len(hot_unoptimized.text))
+        # The forwarding fact is gated by the same Linux-only flag.
+        generator = _CodeGen(lower(user_source, target="user"), ring3=True)
+        generator._forward = (("scalar", 1), generator.asm.size())
+        self.assertFalse(generator._forwarded_load(("scalar", 1)))
+
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "executes x86-64 Linux machine code")
+class NativeArrayElementExecutionTests(unittest.TestCase):
+    """Behaviour with and without the passes: the oracle and a reference build."""
+
+    @staticmethod
+    def reference(source: str) -> NativeImage:
+        """The same source with both N2.7 decisions switched off."""
+        with mock.patch("compiler.native_x86._register_locals", return_value={}), \
+             mock.patch("compiler.native_x86._array_element_homes", return_value={}), \
+             mock.patch.object(_CodeGen, "_forwarded_load", return_value=False):
+            return compile_source(source)
+
+    def execute(self, source: str) -> tuple[int, bytes, bytes]:
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        return result.returncode, result.stdout, result.stderr
+
+    def assert_matches_reference(self, source: str) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            new = run_image(compile_source(source), work, "new")
+            old = run_image(self.reference(source), work, "ref")
+        self.assertEqual((new.returncode, new.stdout, new.stderr),
+                         (old.returncode, old.stdout, old.stderr))
+        self.assertEqual(new.stderr, b"")
+
+    def test_the_compute_array_fixture_matches_an_independent_python_oracle(self):
+        mask = (1 << 64) - 1
+        seed = 20261212
+        a, b = seed, seed ^ 0x9E3779B97F4A7C15
+        for _ in range(64):
+            c = (a + b) & mask
+            d = c ^ (b >> 7)
+            a = (3 * d) & mask
+            b = c ^ (a >> 11)
+        source = (ROOT / "benchmarks" / "compute" / "array.html").read_text(encoding="utf-8")
+        self.assertEqual(self.execute(source)[:2], (0, f"{a ^ b}\n".encode()))
+
+    def test_a_random_array_matrix_matches_the_reference_build(self):
+        rng = random.Random(11827)
+        unsigned = ("+", "*", "^", "&amp;", "|", "&gt;&gt;", "&lt;&lt;")
+        for case in range(12):
+            length = rng.choice([2, 3, 4, 5])
+            kind = rng.choice(["u64", "u32", "i64", "i32"])
+            operators = unsigned if kind.startswith("u") else ("+", "*", "-")
+            pool = [0, 1, 3, 255, 2 ** 31 - 1]
+            if kind == "u64":
+                pool += [2 ** 63 - 1, 2 ** 64 - 1]
+            body = f'<array name="a" type="{kind}" length="{length}"/>'
+            for index in range(length):
+                body += f'<store name="a" index="{index}" value="{rng.choice(pool)}"/>'
+            body += '<repeat times="4">'
+            for _ in range(rng.randint(1, 3)):
+                target, first, second = (rng.randrange(length) for _ in range(3))
+                operator = rng.choice(operators)
+                if operator in ("&gt;&gt;", "&lt;&lt;"):
+                    body += (f'<store name="a" index="{target}" '
+                             f'value="a[{first}] {operator} {rng.choice([1, 3, 31])}"/>')
+                else:
+                    body += (f'<store name="a" index="{target}" '
+                             f'value="a[{first}] {operator} a[{second}]"/>')
+            body += '</repeat>'
+            if rng.random() < 0.5:
+                body += f'<let name="i" type="u64" value="0"/>'
+                body += (f'<while test="i &lt; {length}" max="{length}">'
+                         f'<store name="a" index="i" value="a[0] + a[{length - 1}]"/>'
+                         '<set name="i" value="i + 1"/></while>')
+            for index in range(length):
+                body += f'<print value="a[{index}]"/>'
+            with self.subTest(case=case, kind=kind, length=length):
+                self.assert_matches_reference(array_program(body))
+
+    def test_shadowed_and_branch_local_arrays_keep_their_own_homes(self):
+        source = array_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="0" value="4"/><store name="a" index="1" value="5"/>'
+            '<if test="a[0] &gt; 1">'
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="0" value="9"/><store name="a" index="1" value="a[0] + 1"/>'
+            '<print value="a[0] + a[1]"/><else>'
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="1" value="3"/><print value="a[1] * 2"/></else></if>'
+            '<print value="a[0] + a[1]"/>')
+        self.assertEqual(self.execute(source), (0, b"19\n9\n", b""))
+        self.assert_matches_reference(source)
+
+    def test_loops_with_break_and_continue_keep_the_homed_values(self):
+        body = ('<array name="a" type="u64" length="3"/>'
+                '<store name="a" index="0" value="0"/><store name="a" index="1" value="0"/>'
+                '<store name="a" index="2" value="0"/>'
+                '<repeat times="10"><store name="a" index="0" value="a[0] + 1"/>'
+                '<if test="a[0] == 2"><continue/></if>'
+                '<store name="a" index="1" value="a[1] + a[0]"/>'
+                '<if test="a[1] &gt; 20"><break/></if>'
+                '<store name="a" index="2" value="a[2] + 1"/></repeat>'
+                '<print value="a[0]"/><print value="a[1]"/><print value="a[2]"/>')
+        self.assertEqual(self.execute(array_program(body)), (0, b"7\n26\n5\n", b""))
+        self.assert_matches_reference(array_program(body))
+
+    def test_runtime_faults_and_bounds_traps_are_unchanged(self):
+        base = ('<array name="a" type="u64" length="2"/>'
+                '<store name="a" index="0" value="1"/><store name="a" index="0" value="2"/>'
+                '<let name="i" type="u64" value="5"/><let name="z" type="u64" value="0"/>')
+        self.assertEqual(self.execute(array_program(base + '<print value="a[i]"/>')),
+                         (66, b"", b"HTMLK_ARRAY_BOUNDS\n"))
+        self.assertEqual(self.execute(array_program(
+            base + '<store name="a" index="i" value="1"/><print value="a[0]"/>')),
+                         (66, b"", b"HTMLK_ARRAY_BOUNDS\n"))
+        self.assertEqual(self.execute(array_program(
+            base + '<store name="a" index="0" value="1 / z"/><print value="a[0]"/>')),
+                         (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))
+        self.assert_matches_reference(array_program(base + '<print value="a[0] + a[1]"/>'))
