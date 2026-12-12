@@ -3,8 +3,12 @@
 
 One authoritative compiler: this server performs NO parsing/code execution of
 its own. Diagnostics and metadata delegate to compiler.diagnostics.check and
-describe, which delegate to the real typed native compiler. Completion's
-*lexical cursor detection* is not a language/semantic parser.
+describe, which delegate to the real typed native compiler. Formatting
+(`textDocument/formatting`) delegates to the canonical `scripts.htmlk_fmt`
+verified-equivalent formatter and fix guidance (`htmlk.explain`,
+`textDocument/codeAction`, hover on a diagnostic) to the canonical
+`scripts.htmlk_explain` catalog, so the editor cannot drift from the CLI tools.
+Completion's *lexical cursor detection* is not a language/semantic parser.
 """
 from __future__ import annotations
 
@@ -17,12 +21,17 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from compiler.diagnostics import check, describe  # noqa: E402
-from compiler.language import MAX_SOURCE_BYTES  # noqa: E402
+from compiler.language import MAX_SOURCE_BYTES, CompileError  # noqa: E402
+from scripts.htmlk_explain import catalog_document, explain_document, resolve  # noqa: E402
+from scripts.htmlk_fmt import format_source  # noqa: E402
 
 MAX_MESSAGE_BYTES = 512 * 1024
 MAX_HEADER_BYTES = 4096
 MAX_DOCUMENTS = 16
 MAX_URI_LENGTH = 2048
+MAX_EXPLAIN_CODE = 64
+MAX_CODE_ACTIONS = 8
+MAX_EXPLANATION_CHARS = 1600
 TARGETS = {"linux", "user", "kernel"}
 
 
@@ -93,6 +102,34 @@ def utf16_column(text: str, index: int) -> int:
     return len(text[:index].encode("utf-16-le")) // 2
 
 
+def document_range(text: str) -> dict:
+    """The full-document TextEdit range, in LSP UTF-16 units.
+
+    `text.split("\n")` keeps a trailing empty line for a final newline, so the
+    end position is a real LSP position whether or not the document ends with
+    one. The column counts UTF-16 code units, never Python characters.
+    """
+    lines = text.split("\n")
+    last = lines[-1]
+    return {"start": {"line": 0, "character": 0},
+            "end": {"line": len(lines) - 1,
+                    "character": len(last.encode("utf-16-le")) // 2}}
+
+
+def explanation_markdown(entry) -> str:
+    """Bounded hover text for one catalog entry: meaning, fix, first causes."""
+    meaning = " ".join(entry.meaning.split())[:600]
+    fix = " ".join(entry.fix.split())[:400]
+    causes = "; ".join(" ".join(cause.split())[:200] for cause in entry.causes[:3])
+    value = (f"**HTML Kernel Language diagnostic `{entry.code}`**  \n"
+             f"{entry.title}  \n\n{meaning}  \n\n**Fix:** {fix}  \n")
+    if causes:
+        value += f"\n**Causes:** {causes}  \n"
+    value += (f"\n`python3 scripts/htmlk.py explain {entry.code}`"
+              + (f" · {entry.docs[0]}" if entry.docs else ""))
+    return value[:MAX_EXPLANATION_CHARS]
+
+
 def compiler_diagnostics(source: str, target: str, uri: str) -> list[dict]:
     result = check(source, target=target, file=uri)
     lines = source.splitlines()
@@ -121,6 +158,7 @@ class Server:
     def __init__(self, incoming, outgoing):
         self.incoming, self.outgoing = incoming, outgoing
         self.docs: dict[str, tuple[int, str | None]] = {}
+        self.diagnostics: dict[str, list[dict]] = {}
         self.target = "linux"
         self.initialized = False
         self.shutdown_requested = False
@@ -130,6 +168,12 @@ class Server:
         send_message(self.outgoing, msg)
 
     def publish(self, uri, version, diagnostics):
+        # The server's own last publication is the only source of code actions
+        # and diagnostic hover: a client-side stale copy is never explained.
+        if diagnostics and uri in self.docs:
+            self.diagnostics[uri] = diagnostics
+        else:
+            self.diagnostics.pop(uri, None)
         self.send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                    "params": {"uri": uri, "version": version, "diagnostics": diagnostics}})
 
@@ -208,13 +252,37 @@ class Server:
                 for attribute in self.grammar[tag]["attributes"]
                 if attribute.startswith(typed) and attribute not in used]
 
+    def diagnostic_at(self, uri, position):
+        """The published diagnostic a hover/position refers to, if any.
+
+        A diagnostic range is a single character, which is too small to aim at
+        with a mouse; a position anywhere on the diagnostic's line explains it.
+        """
+        row = position.get("line")
+        if not isinstance(row, int):
+            return None
+        for issue in self.diagnostics.get(uri, []):
+            start = issue.get("range", {}).get("start", {})
+            if start.get("line") == row:
+                return issue
+        return None
+
     def hover(self, params):
         uri = params.get("textDocument", {}).get("uri")
+        pos = params.get("position", {})
+        issue = self.diagnostic_at(uri, pos)
+        if issue is not None and isinstance(issue.get("code"), str):
+            try:
+                entry = resolve(issue["code"])
+            except ValueError:
+                entry = None
+            if entry is not None:
+                return {"contents": {"kind": "markdown",
+                                    "value": explanation_markdown(entry)}}
         record = self.docs.get(uri)
         if record is None or record[1] is None:
             return None
         lines = record[1].splitlines()
-        pos = params.get("position", {})
         row = pos.get("line", -1)
         if not isinstance(row, int) or not 0 <= row < len(lines):
             return None
@@ -232,6 +300,101 @@ class Server:
                     "Checked by the canonical compiler; not standard DOM HTML.")}}
         return None
 
+    def formatting(self, params):
+        """Fail-closed full-document formatting through the canonical formatter.
+
+        `format_source` refuses anything the one canonical front-end does not
+        parse and anything the active target does not compile, so an editor can
+        never receive a layout for a broken or not-yet-valid document. The
+        verification (identical typed tree, byte-identical C per accepting
+        target, idempotence) happens inside the formatter, not here.
+        """
+        uri = params.get("textDocument", {}).get("uri")
+        record = self.docs.get(uri)
+        if record is None or record[1] is None:
+            return None
+        source = record[1]
+        try:
+            formatted = format_source(source, target=self.target)
+        except (CompileError, ValueError):
+            return None
+        if not formatted.changed:
+            return []
+        return [{"range": document_range(source), "newText": formatted.text}]
+
+    def code_actions(self, params):
+        """Explainable quick-fix actions for the diagnostics this server published.
+
+        No action rewrites source: the catalog returns meaning and a fix the
+        author (or agent) applies, keeping the fail-closed contract intact.
+        """
+        uri = params.get("textDocument", {}).get("uri")
+        if uri not in self.docs:
+            return []
+        span = params.get("range") or {}
+        first = (span.get("start") or {}).get("line")
+        last = (span.get("end") or {}).get("line")
+        if not isinstance(first, int) or not isinstance(last, int):
+            return []
+        actions = []
+        for issue in self.diagnostics.get(uri, []):
+            row = issue.get("range", {}).get("start", {}).get("line")
+            code = issue.get("code")
+            if not isinstance(row, int) or not isinstance(code, str):
+                continue
+            if not min(first, last) <= row <= max(first, last):
+                continue
+            try:
+                entry = resolve(code)
+            except ValueError:
+                continue
+            actions.append({
+                "title": f"Explain {entry.code}: {entry.title}",
+                "kind": "quickfix",
+                "diagnostics": [issue],
+                "isPreferred": False,
+                "command": {"title": f"htmlk explain {entry.code}",
+                            "command": "htmlk.explain",
+                            "arguments": [entry.code]},
+            })
+            if len(actions) >= MAX_CODE_ACTIONS:
+                break
+        return actions
+
+    def explain(self, params):
+        """`htmlk.explain` custom request: the catalog document for one code."""
+        if params.get("list") is True:
+            return catalog_document()
+        code = params.get("code")
+        if not isinstance(code, str) or not code.strip() or len(code) > MAX_EXPLAIN_CODE:
+            raise ValueError("htmlk.explain needs one diagnostic code (e.g. HK101) "
+                             "or list:true")
+        try:
+            entry = resolve(code)
+        except ValueError as error:
+            hint = getattr(error, "hint", None)
+            text = str(error)
+            if hint:
+                text += ("" if text.endswith((".", "?", "!")) else ". ") + hint
+            raise ValueError(text) from None
+        return explain_document(entry)
+
+    def execute_command(self, params):
+        """The only two commands an editor or agent may execute here."""
+        command = params.get("command")
+        arguments = params.get("arguments", [])
+        if not isinstance(arguments, list):
+            raise ValueError("executeCommand arguments must be a list")
+        if command == "htmlk.describe":
+            if arguments:
+                raise ValueError("htmlk.describe takes no arguments")
+            return describe()
+        if command == "htmlk.explain":
+            if len(arguments) != 1:
+                raise ValueError("htmlk.explain takes one diagnostic code argument")
+            return self.explain({"code": arguments[0]})
+        raise ValueError("only htmlk.describe and htmlk.explain are supported")
+
     def on_message(self, message):
         method = message.get("method")
         request_id = message.get("id")
@@ -245,12 +408,15 @@ class Server:
                     raise ValueError("initializationOptions.target must be linux/user/kernel")
                 self.target = target
                 self.initialized = True
-                result = {"serverInfo": {"name": "htmlk-lsp", "version": "0.1.0"},
+                result = {"serverInfo": {"name": "htmlk-lsp", "version": "0.2.0"},
                           "capabilities": {"positionEncoding": "utf-16",
                                            "textDocumentSync": {"openClose": True, "change": 1},
                                            "completionProvider": {"triggerCharacters": ["<", " "]},
                                            "hoverProvider": True,
-                                           "executeCommandProvider": {"commands": ["htmlk.describe"]}}}
+                                           "documentFormattingProvider": True,
+                                           "codeActionProvider": {"codeActionKinds": ["quickfix"]},
+                                           "executeCommandProvider": {
+                                               "commands": ["htmlk.describe", "htmlk.explain"]}}}
             elif method == "shutdown":
                 self.shutdown_requested = True
                 result = None
@@ -295,10 +461,14 @@ class Server:
                 result = self.completion(params)
             elif method == "textDocument/hover":
                 result = self.hover(params)
+            elif method == "textDocument/formatting":
+                result = self.formatting(params)
+            elif method == "textDocument/codeAction":
+                result = self.code_actions(params)
+            elif method == "htmlk.explain":
+                result = self.explain(params)
             elif method == "workspace/executeCommand":
-                if params.get("command") != "htmlk.describe":
-                    raise ValueError("only htmlk.describe is supported")
-                result = describe()
+                result = self.execute_command(params)
             elif method in ("initialized", "$/cancelRequest", "$/setTrace"):
                 result = None
             else:
@@ -308,7 +478,8 @@ class Server:
                 return True
             if is_request:
                 self.send({"jsonrpc": "2.0", "id": request_id, "result": result})
-        except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError,
+                RecursionError) as exc:
             if is_request:
                 self.send({"jsonrpc": "2.0", "id": request_id,
                            "error": {"code": -32602, "message": str(exc)[:400]}})
