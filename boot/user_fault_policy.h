@@ -39,6 +39,21 @@ bool htmlk_m5_bad_trap_stack_owned(unsigned vector,
  * other non-zero error word (external events, IDT-bit forms, non-16-bit
  * values) remains fail-stop. */
 bool htmlk_m5_gp_selector_error(uint64_t error);
+/* CPL3 `int n` is a two-byte instruction, and every IDT gate this kernel does
+ * not publish for user calls raises the same #GP with a different architected
+ * error word: EXT=0, IDT=1, TI=0 and the IDT vector in bits 3..15
+ * (vector*8 + 2). A present-but-DPL0 gate (vector 0, vector 0x40) and a
+ * not-present gate (vector 0x81, vector 0xff) produce exactly this form, so it
+ * is self-inflicted user state, not kernel or external hardware state. Only
+ * bits 0..15 may carry it, the EXT external-event bit and the TI bit must stay
+ * clear, and the index is bounded to the 256 architected IDT vectors. */
+bool htmlk_m5_gp_idt_error(uint64_t error);
+/* The complete set of architected CPL3 #GP error forms: privilege/non-canonical
+ * address (0), legacy segment selector, and IDT gate index. Every other word
+ * (external-event, reserved/reserved-bit, 32-bit, non-canonical index) stays
+ * fail-stop. Callers must still prove frame position, CPL3 selectors, live
+ * ownership and private CR3 separately. */
+bool htmlk_m5_gp_user_error(uint64_t error);
 /* x86 #GP pushes an error word at RSP0-48; the five-word IRET frame
  * starts at RSP0-40 (as given to GCC's interrupt function). Never use
  * this separate error-code proof for #PF/IST2 or other exception vectors. */
