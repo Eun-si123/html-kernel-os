@@ -165,22 +165,75 @@ int main(void) {
         assert(htmlk_m5_gp_selector_error(selector_errors[i]));
         assert(htmlk_m5_bad_gp_stack_owned(&gp));
     }
-    const uint64_t fatal_error_words[] = {0U,1U,2U,3U,4U,5U,6U,7U,0x2bU,
+    const uint64_t fatal_error_words[] = {0U,1U,3U,4U,5U,6U,7U,0x2bU,
                                           0x10000U,UINT64_C(0xffffffffffffffff)};
     for (unsigned i=0;i<sizeof(fatal_error_words)/sizeof(fatal_error_words[0]);++i) {
         assert(!htmlk_m5_gp_selector_error(fatal_error_words[i]));
+        assert(!htmlk_m5_gp_idt_error(fatal_error_words[i]));
         if (fatal_error_words[i] != 0U) {
             gp.error_code=fatal_error_words[i];
             assert(!htmlk_m5_bad_gp_stack_owned(&gp));
         }
     }
     gp.error_code=0U;
-    /* The selector word is a #GP-only form: no other guarded vector takes it. */
+    /* M5-E3-U: every CPL3 `int n` gate fault is #GP with the IDT index word
+     * (EXT=0, IDT=1, TI=0, vector*8+2). Vector 0 is the present DPL0 #DE gate
+     * (`int $0`), vector 0x40/0xff are the timer/spurious gates when present,
+     * and every other vector is an unpublished gate; all are two-byte
+     * user-origin instructions and must retire only the calling task. */
+    for (unsigned vector=0;vector<=255U;++vector) {
+        const uint64_t idt_word=(uint64_t)vector*8U+2U;
+        assert(htmlk_m5_gp_idt_error(idt_word));
+        assert(!htmlk_m5_gp_selector_error(idt_word));
+        assert(htmlk_m5_gp_user_error(idt_word));
+        gp.error_code=idt_word;
+        assert(htmlk_m5_bad_gp_stack_owned(&gp));
+        /* The IDT form is #GP-only: no other guarded vector may take it. */
+        assert(!GOOD(0U,idt_word)); assert(!GOOD(6U,idt_word));
+        assert(!GOOD(14U,idt_word)); assert(GOOD(13U,idt_word));
+    }
+    /* The external-event bit, the TI bit, a 32-bit word and an index beyond the
+     * 256 architected vectors stay fail-stop. */
+    const uint64_t non_user_error_words[] = {0x3U,0x7fbU,0x7feU,0x802U,
+                                             0x10002U,0x1fffaU,
+                                             0x8000000000000002U,
+                                             UINT64_C(0xfffffffffffffffa)};
+    for (unsigned i=0;i<sizeof(non_user_error_words)/
+                        sizeof(non_user_error_words[0]);++i) {
+        assert(!htmlk_m5_gp_idt_error(non_user_error_words[i]));
+        assert(!htmlk_m5_gp_user_error(non_user_error_words[i]));
+        gp.error_code=non_user_error_words[i];
+        assert(!htmlk_m5_bad_gp_stack_owned(&gp));
+    }
+    gp.error_code=0U;
+    /* Exhaustive: every one of the 65536 16-bit error words is classified,
+     * and only the three architected user forms pass the real #GP gate. */
+    for (uint64_t word=0;word<=UINT64_C(0xffff);++word) {
+        const bool idt=htmlk_m5_gp_idt_error(word);
+        const bool sel=htmlk_m5_gp_selector_error(word);
+        assert(htmlk_m5_gp_user_error(word)==(word==0U || idt || sel));
+        if (idt) assert((word & UINT64_C(0x7))==UINT64_C(0x2) &&
+                        word<=UINT64_C(0x7fa));
+        if (!(word==0U || idt || sel)) {
+            gp.error_code=word;
+            assert(!htmlk_m5_bad_gp_stack_owned(&gp));
+        }
+    }
+    gp.error_code=0U;
+    /* The selector and IDT words are #GP-only forms: no other guarded vector
+     * takes them, and the strict policy admits exactly the three user forms
+     * (0, selector, IDT index) while every other word stays fail-stop. */
     assert(!GOOD(0U,0x10U)); assert(!GOOD(6U,0x10U));
     assert(!GOOD(14U,0x10U)); assert(GOOD(13U,0x10U));
     assert(GOOD(13U,0x18U)); assert(GOOD(13U,0xfff8U));
-    assert(!GOOD(13U,1U)); assert(!GOOD(13U,2U)); assert(!GOOD(13U,4U));
+    assert(!GOOD(13U,1U)); assert(!GOOD(13U,4U));
     assert(!GOOD(13U,0x10000U));
+    /* M5-E3-U: the CPL3 `int n` IDT index form is user-origin, so the strict
+     * #GP policy must admit it for every architected vector as well. */
+    for (unsigned vector=0;vector<=255U;++vector)
+        assert(GOOD(13U,(uint64_t)vector*8U+2U));
+    assert(!GOOD(13U,0x7fbU)); assert(!GOOD(13U,0x802U));
+    assert(!GOOD(13U,0x1fffaU));
 
     /* M5-E3-H: #PF has an ERROR word and MUST use trusted IST2 (not RSP0).
      * The shared owner gate alone never substitutes for exact IST2 frame. */

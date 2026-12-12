@@ -33,8 +33,9 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
     if (vector == 13U)
         /* Error 0 is the privileged-instruction form this gate has always
          * admitted; a legacy selector error word is a second, equally
-         * user-origin form that must not fail-stop the shell. */
-        return error == 0 || htmlk_m5_gp_selector_error(error);
+         * user-origin form that must not fail-stop the shell; a CPL3
+         * `int n` gate fault adds the IDT index form. */
+        return htmlk_m5_gp_user_error(error);
     if (vector == 14U)
         return (error & 4U) != 0U && (error & ~UINT64_C(0x7f)) == 0;
     return false;
@@ -136,15 +137,36 @@ bool htmlk_m5_gp_selector_error(uint64_t error) {
            (error & UINT64_C(0xfff8)) != 0;
 }
 
+/* CPL3 `int n` with a gate this kernel does not publish for user calls: the
+ * CPU reports the gate it could not use as vector*8 + 2 (EXT=0, IDT=1, TI=0).
+ * A present-but-DPL0 gate and a not-present gate are the same two-byte
+ * instruction, so both are owned user state and neither may fail-stop the
+ * shell. Exactly bits 0..15, the low three bits are 0b010, and the index stays
+ * inside the 256 architected IDT vectors; the external-event bit (EXT) and the
+ * TI bit, a 32-bit word, and an out-of-range index stay fail-stop. */
+bool htmlk_m5_gp_idt_error(uint64_t error) {
+    return (error & ~UINT64_C(0xffff)) == 0 &&
+           (error & UINT64_C(0x7)) == UINT64_C(0x2) &&
+           error <= (UINT64_C(255) * UINT64_C(8)) + UINT64_C(2);
+}
+
+/* The three architected user-origin #GP error-word forms. Deliberately a
+ * union and not a widening of either single-form predicate: a caller can still
+ * ask for exactly one form, and every word outside this union stays fatal. */
+bool htmlk_m5_gp_user_error(uint64_t error) {
+    return error == 0U || htmlk_m5_gp_selector_error(error) ||
+           htmlk_m5_gp_idt_error(error);
+}
+
 /* CPU #GP pushes an extra 8-byte error word BEFORE five IRET words.
  * GCC passes f pointing at the first IRET word (RIP), NOT the error code.
  * Require both exact words relative to the *trusted* TSS.RSP0, plus a CPU
- * error word that is either 0 (privileged instruction/address form) or a
- * legacy selector form proven by htmlk_m5_gp_selector_error(). */
+ * error word that is one of the three architected user-origin forms proven
+ * by htmlk_m5_gp_user_error(): privilege/address 0, legacy selector, or the
+ * IDT index of a CPL3 `int n` gate fault (M5-E3-U). */
 bool htmlk_m5_bad_gp_stack_owned(const struct htmlk_m5_bad_gp_owner *ctx) {
     if (!ctx || ctx->frame.tss_rsp0 < UINT64_C(48) ||
-        (ctx->error_code != 0U &&
-         !htmlk_m5_gp_selector_error(ctx->error_code)) ||
+        !htmlk_m5_gp_user_error(ctx->error_code) ||
         ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
         ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
         ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))
@@ -245,14 +267,13 @@ bool htmlk_m5_offimage_noerr_owned(const struct htmlk_m5_bad_noerr_owner *ctx,
 }
 
 /* #GP keeps its error word at RSP0-48 and its five-word frame at RSP0-40.
- * The admitted error words are the same privileged-instruction (0) and legacy
- * selector forms as the strict #GP gate. */
+ * The admitted error words are the same three architected user-origin forms as
+ * the strict #GP gate: privilege/address 0, legacy selector, IDT index. */
 bool htmlk_m5_offimage_gp_owned(const struct htmlk_m5_bad_gp_owner *ctx,
                                 bool stack_executable) {
     if (!ctx || !cpu_owner_valid(&ctx->frame) ||
         ctx->frame.tss_rsp0 < UINT64_C(48) ||
-        (ctx->error_code != 0U &&
-         !htmlk_m5_gp_selector_error(ctx->error_code)) ||
+        !htmlk_m5_gp_user_error(ctx->error_code) ||
         ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
         ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
         ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))

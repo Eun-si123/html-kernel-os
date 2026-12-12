@@ -30,6 +30,8 @@ from test_m5_user_bad_ud_stack import BAD_USER_STACKS
 MARKER=b'M5_E3_USER_GP_BAD_RSP_RETIRED\n'
 SELECTOR_MARKER=b'M5_E3_USER_GP_SEL_BAD_RSP_RETIRED\n'
 STRICT_SELECTOR=b'M5_E_USER_GP_SEL\n'
+IDT_MARKER=b'M5_E3_USER_GP_IDT_BAD_RSP_RETIRED\n'
+STRICT_IDT=b'M5_E_USER_GP_IDT\n'
 FAULT=b'M5_ERR_USER_FAULT\n'
 RECLAIM=b'M5_E_FAULT_FRAMES_RECLAIMED\n'
 GOOD=b'M5_C_USER_FRAMES_RECLAIMED\n'
@@ -153,6 +155,50 @@ def main()->None:
         assert 'M3_ERROR=0x0000000000000010' in log,log
         assert 'M5_E_USER_GP_SEL' not in log and 'M5_RUN_DONE' not in log
         print('M5-E3-P LEGACY NON-OPT-IN GDT SELECTOR #GP REMAINS FAIL-STOP EXIT45',flush=True)
+
+        # M5-E3-U: a CPL3 `int n` targeting a gate the kernel does not publish
+        # for user calls raises a genuine #GP whose error word is the IDT index
+        # (EXT=0, IDT=1, vector*8+2). It used to take the whole UART shell down
+        # (exit 45, M3_EXCEPTION V=0D) from a two-byte instruction. Vector 0 is
+        # the present DPL0 #DE gate, 0x40 and 0xff are unpublished in this
+        # no-timer build, so all three are real CPU gate faults.
+        idt_root=work/'romfs-idt'
+        shutil.copytree(ROOT/'examples/romfs',idt_root)
+        for name,body in (('int0',' int $0\n'),('int40',' int $0x40\n'),
+                          ('intff',' int $0xff\n')):
+            write_app(work/(name+'.S'),body+' ud2\n',idt_root/(f'idt-{name}.hke'))
+        write_app(work/'idtnull.S',' xorq %rsp,%rsp\n int $0xff\n',
+                  idt_root/'idt-null.hke')
+        idt_iso=work/'idt.iso'
+        build_no_timer(ROOT/'examples/kernel.html',idt_iso,work,cache,
+                       '--romfs-root',str(idt_root),
+                       '--user-app-html',str(ROOT/'examples/user-programs/html-message.html'))
+        idt_actions=[]
+        for name,marker in (('int0',STRICT_IDT),('int40',STRICT_IDT),
+                            ('intff',STRICT_IDT),('null',IDT_MARKER)):
+            idt_actions.extend(((f'run /idt-{name}.hke\r'.encode(),FAULT),
+                                (b'run /apps/hello.hke\r',expected_good)))
+        idt_actions.append((b'exit\r',b'M5_CONSOLE_EXIT\n'+HTML))
+        trace,uart=exercise(idt_iso,idt_actions,HTML)
+        assert trace.count(STRICT_IDT)==3,trace
+        assert trace.count(IDT_MARKER)==1,trace
+        assert trace.count(STRICT_SELECTOR)==0 and trace.count(SELECTOR_MARKER)==0,trace
+        assert trace.count(MARKER)==0,trace
+        assert trace.count(FAULT)==4 and trace.count(GOOD)==4,trace
+        assert trace.count(expected_good)==4,(trace,uart)
+        assert uart.count(TEXT)==4 and uart.count(FAULT)==4,(trace,uart)
+        assert b'M3_EXCEPTION' not in trace,trace
+        print('M5-E3-U E1 REAL CPL3 int $0/$0x40/$0xff GATE #GP (IDT ERROR WORD) '
+              'RETIRES ONLY THE TASK, INTACT AND POISONED RSP, UART RERUN PASS',flush=True)
+        # Same two-byte instruction without the opt-in guard stays fail-stop.
+        idt_legacy=work/'idt-legacy.iso'
+        make_legacy(ROOT/'examples/kernel.html',idt_legacy,work,cache,
+                    '--user-app-source',str(work/'intff.S'))
+        code,log=boot(idt_legacy,timeout=18)
+        assert code==45 and 'M3_EXCEPTION V=0D' in log,(code,log)
+        assert 'M3_ERROR=0x00000000000007FA' in log,log
+        assert 'M5_E_USER_GP_IDT' not in log and 'M5_RUN_DONE' not in log,(code,log)
+        print('M5-E3-U LEGACY M5-C1 int $0xff GATE #GP REMAINS FAIL-STOP EXIT45',flush=True)
     print('M5-E3-G/P FULL ACTUAL CPU TRUSTED #GP FRAME/OWNER AND SELECTOR '
           'ERROR-WORD RECOVERY ACCEPTANCE PASS')
 
