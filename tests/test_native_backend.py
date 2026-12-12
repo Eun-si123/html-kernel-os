@@ -36,13 +36,15 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from compiler.htmlk import compile_html
-from compiler.ir import lower
+from compiler.ir import ArrayDeclIR, LetIR, lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
-    BACKEND_ID, ELF_BASE, NativeBackendError, NativeImage, build, build_hkex,
-    compile_source,
+    BACKEND_ID, ELF_BASE, LOCAL_REGISTERS, NativeBackendError, NativeImage, R12,
+    R13, R14, R15, _CodeGen, _make_frame, _register_locals, build, build_hkex,
+    compile_kernel_source, compile_source, compile_user_source,
 )
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -268,6 +270,201 @@ class NativeExecutionTests(unittest.TestCase):
             self.assertNotEqual(original.stdout, changed.stdout)
             self.assertIn(b"\n17\n", changed.stdout)
             self.assertIn(b"\n14\n", original.stdout)
+
+
+# --------------------------------------------------------------------------
+# Register-resident top-level scalar locals (N2.5)
+# --------------------------------------------------------------------------
+
+def top_level_bindings(source: str) -> dict:
+    """Top-level binding name -> Binding, in source order, for a Linux program."""
+    entry = lower(source, target="linux").entry
+    return {node.binding.name: node.binding for node in entry
+            if isinstance(node, (LetIR, ArrayDeclIR))}
+
+
+class NativeRegisterLocalSelectionTests(unittest.TestCase):
+    def test_four_top_level_scalars_in_source_order_and_the_rest_in_memory(self):
+        source = program(
+            '<let name="a" value="1" type="u64"/><let name="b" value="2" type="u64"/>'
+            '<let name="c" value="3" type="u64"/><let name="d" value="4" type="u64"/>'
+            '<let name="e" value="5" type="u64"/>'
+            '<print value="a + b + c + d"/><print value="a + b + c + d"/>'
+            '<print value="e"/><print value="e"/>')
+        bindings = top_level_bindings(source)
+        frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
+        self.assertEqual(frame.registers,
+                         {bindings["a"].id: R12, bindings["b"].id: R13,
+                          bindings["c"].id: R14, bindings["d"].id: R15})
+        # A fifth qualifying binding keeps its slot: the register set is fixed.
+        self.assertNotIn(bindings["e"].id, frame.registers)
+        self.assertLess(frame.slot(bindings["e"].id), 0)
+        # A register-resident binding has no slot to consult by mistake.
+        with self.assertRaises(AssertionError):
+            frame.slot(bindings["a"].id)
+
+    def test_arrays_nested_declarations_and_single_reads_keep_their_slots(self):
+        source = program(
+            '<array name="arr" type="u64" length="2"/>'
+            '<let name="total" value="0" type="u64"/>'
+            '<let name="once" value="7" type="u64"/>'
+            '<repeat times="4"><let name="inner" value="1" type="u64"/>'
+            '<set name="total" value="total + inner"/>'
+            '<store name="arr" index="0" value="total"/></repeat>'
+            '<print value="arr[0]"/><print value="once"/>')
+        bindings = top_level_bindings(source)
+        frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
+        # ``total`` is read inside the loop (weight 4); the array, the nested
+        # ``inner`` and the once-read ``once`` are not selected.
+        self.assertEqual(frame.registers, {bindings["total"].id: R12})
+        for name in ("arr", "once"):
+            self.assertLess(frame.slot(bindings[name].id), 0)
+
+    def test_selection_is_deterministic_and_off_by_default(self):
+        source = program(
+            '<let name="v" value="1" type="u64"/>'
+            '<repeat times="4"><set name="v" value="v * 3"/></repeat>'
+            '<print value="v"/>')
+        entry = lower(source, target="linux").entry
+        self.assertEqual(_register_locals(entry), _register_locals(entry))
+        self.assertEqual(list(_register_locals(entry).values()), list(LOCAL_REGISTERS)[:1])
+        # The frame builder registers locals only when the caller asks for it,
+        # which is what keeps Ring3 and kernel emission byte-identical.
+        self.assertIsNone(_make_frame(entry).registers)
+
+
+class NativeRegisterLocalEncodingTests(unittest.TestCase):
+    FUNCTION = ('<program><function name="f" params="x:u64" returns="u64">'
+                '<let name="t" value="0" type="u64"/>'
+                '<repeat times="4"><set name="t" value="t + x"/></repeat>'
+                '<return value="t"/></function>'
+                '<main><print value="f(2)"/></main></program>')
+
+    def test_function_prologue_and_epilogue_save_the_homes_it_uses(self):
+        ir = lower(self.FUNCTION, target="linux")
+        generator = _CodeGen(ir)
+        generator.run()
+        function = ir.functions[0]
+        frame = _make_frame(function.body, function.params, register_locals=True)
+        saved = frame.stored_registers()
+        self.assertEqual(saved, (R12, R13))          # parameter x, then local t
+        code = bytes(generator.asm.code)
+        start = generator.asm._labels[generator._function_labels["f"]]
+        prologue = b"".join(bytes([0x41, 0x50 | (reg & 7)]) for reg in saved)
+        self.assertEqual(code[start:start + len(prologue) + 4],
+                         prologue + b"\x55\x48\x89\xe5")
+        end = min((generator.asm._labels[label] for label in generator._helper_labels.values()),
+                  default=len(code))
+        epilogue = (b"\xc9"
+                    + b"".join(bytes([0x41, 0x58 | (reg & 7)]) for reg in reversed(saved))
+                    + b"\xc3")
+        self.assertEqual(code[end - len(epilogue):end], epilogue)
+
+    def test_entry_does_not_save_registers_it_cannot_return_to(self):
+        ir = lower(self.FUNCTION, target="linux")
+        generator = _CodeGen(ir)
+        generator.run()
+        entry_frame = _make_frame(ir.entry, register_locals=True)
+        self.assertEqual(entry_frame.registers, {})
+        start = generator.asm._labels[generator._entry_label]
+        self.assertEqual(bytes(generator.asm.code[start:start + 4]), b"\x55\x48\x89\xe5")
+
+    def test_ring3_and_kernel_artifacts_ignore_this_optimization(self):
+        linux_source = (EXAMPLES / "math-kernel.html").read_text(encoding="utf-8")
+        user_source = (EXAMPLES / "user-programs" / "html-hello.html").read_text(encoding="utf-8")
+        kernel_source = (EXAMPLES / "kernel.html").read_text(encoding="utf-8")
+        with mock.patch("compiler.native_x86._register_locals", return_value={}):
+            plain_linux = compile_source(linux_source)
+            plain_user = compile_user_source(user_source)
+            plain_kernel = compile_kernel_source(kernel_source)
+        self.assertNotEqual(plain_linux.text, compile_source(linux_source).text)
+        self.assertEqual(plain_user.image, compile_user_source(user_source).image)
+        self.assertEqual(plain_kernel.obj, compile_kernel_source(kernel_source).obj)
+
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "executes x86-64 Linux machine code")
+class NativeRegisterLocalExecutionTests(unittest.TestCase):
+    def execute(self, source: str) -> tuple[int, bytes]:
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        self.assertEqual(result.stderr, b"")
+        return result.returncode, result.stdout
+
+    def test_loop_accumulator_matches_an_independent_python_oracle(self):
+        source = program(
+            '<let name="v" value="7" type="u64"/><repeat times="64">'
+            '<set name="v" value="(v * 6364136223846793005 + 1442695040888963407)"/>'
+            '</repeat><print value="v"/>')
+        value = 7
+        mask = (1 << 64) - 1
+        for _ in range(64):
+            value = (value * 6364136223846793005 + 1442695040888963407) & mask
+        self.assertEqual(self.execute(source), (0, f"{value}\n".encode()))
+
+    def test_entry_home_survives_a_call_that_uses_its_own_homes(self):
+        source = ('<program><function name="step" params="x:u64" returns="u64">'
+                  '<let name="t" value="x" type="u64"/>'
+                  '<repeat times="3"><set name="t" value="t * 2 + 1"/></repeat>'
+                  '<return value="t"/></function>'
+                  '<main><let name="v" value="3" type="u64"/><repeat times="5">'
+                  '<set name="v" value="step(v)"/><set name="v" value="v + 1"/>'
+                  '</repeat><print value="v"/></main></program>')
+        ir = lower(source, target="linux")
+        # Both frames really are register-homed, so the check below is about
+        # call safety rather than about a program that happens to use slots.
+        self.assertTrue(_make_frame(ir.entry, register_locals=True).registers)
+        self.assertTrue(_make_frame(ir.functions[0].body, ir.functions[0].params,
+                                    register_locals=True).registers)
+
+        def step(x: int) -> int:
+            for _ in range(3):
+                x = x * 2 + 1
+            return x
+
+        value = 3
+        for _ in range(5):
+            value = step(value) + 1
+        self.assertEqual(self.execute(source), (0, f"{value}\n".encode()))
+
+    def test_while_loop_and_narrow_signed_semantics_are_unchanged(self):
+        source = program(
+            '<let name="a" value="2147483647" type="i32"/>'
+            '<let name="i" value="0" type="u64"/>'
+            '<while test="i &lt; 4" max="4"><set name="a" value="a * 2"/>'
+            '<set name="i" value="i + 1"/></while><print value="a"/>')
+        ir = lower(source, target="linux")
+        self.assertTrue(_make_frame(ir.entry, register_locals=True).registers)
+        self.assertEqual(self.execute(source), (0, b"-16\n"))
+
+    def test_shadowed_and_fifth_bindings_keep_their_values(self):
+        source = program(
+            '<let name="x" value="1" type="u64"/>'
+            '<let name="a" value="1" type="u64"/><let name="b" value="2" type="u64"/>'
+            '<let name="c" value="3" type="u64"/><let name="d" value="4" type="u64"/>'
+            '<let name="e" value="5" type="u64"/>'
+            '<repeat times="2"><let name="x" value="10" type="u64"/><print value="x"/>'
+            '<set name="a" value="a + b"/><set name="b" value="b + c"/></repeat>'
+            '<print value="x"/><print value="a + b + c + d + e"/>')
+        self.assertEqual(self.execute(source), (0, b"10\n10\n1\n28\n"))
+
+    def test_faults_are_preserved_with_register_homes(self):
+        divide = program(
+            '<let name="v" value="8" type="u64"/><let name="z" value="0" type="u64"/>'
+            '<repeat times="4"><set name="v" value="v + z"/></repeat>'
+            '<print value="v / z"/>')
+        bounds = program(
+            '<array name="a" type="u64" length="2"/><let name="i" value="2" type="u64"/>'
+            '<let name="total" value="0" type="u64"/>'
+            '<repeat times="3"><set name="total" value="total + 1"/></repeat>'
+            '<print value="a[i]"/>')
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            divided = run_source(divide, work)
+            checked = run_source(bounds, work)
+        self.assertEqual((divided.returncode, divided.stdout, divided.stderr),
+                         (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))
+        self.assertEqual((checked.returncode, checked.stdout, checked.stderr),
+                         (66, b"", b"HTMLK_ARRAY_BOUNDS\n"))
 
 
 # --------------------------------------------------------------------------

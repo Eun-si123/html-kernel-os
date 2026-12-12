@@ -165,6 +165,13 @@ DATA_ALIGN = 8
 # x86-64 register numbers (their encoding, not their ABI names).
 RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI = 0, 1, 2, 3, 4, 5, 6, 7
 R8, R9, R10, R11 = 8, 9, 10, 11
+R12, R13, R14, R15 = 12, 13, 14, 15
+
+# Homes for register-resident scalar locals, in allocation order. These are
+# callee-saved under System V AMD64, and no helper or inlined body emitted by
+# this backend writes them, so a value kept here survives any call and any
+# call-free expression lowering (which uses RAX/RCX/RDX and R8-R11 only).
+LOCAL_REGISTERS = (R12, R13, R14, R15)
 
 # System V AMD64 integer argument registers, in order. The language allows at
 # most four parameters, so the vector-register and stack-argument cases of the
@@ -614,7 +621,10 @@ class _Frame:
     slots: dict[int, int]
     temps: dict[int, int]
     top: int
-    # Only small, call-free inline expressions have register-backed bindings.
+    # Bindings whose value lives in a register instead of a stack slot: either
+    # the parameters of a small call-free inline expression (R8-R11), or the
+    # qualifying top-level scalar locals of a Linux entry block or function
+    # (R12-R15, see ``_register_locals``).
     registers: dict[int, int] | None = None
 
     @property
@@ -628,7 +638,24 @@ class _Frame:
         elif dst != reg:
             asm.mov_rr(dst, reg)
 
+    def store(self, asm: _Assembler, binding_id: int) -> None:
+        """Write RAX back to a binding's home: its slot, or its register."""
+        reg = self.registers.get(binding_id) if self.registers is not None else None
+        if reg is None:
+            asm.mov_store(self.slot(binding_id), RAX)
+        elif reg != RAX:
+            asm.mov_rr(reg, RAX)
+
+    def stored_registers(self) -> tuple[int, ...]:
+        """Callee-saved registers this frame uses, in push order."""
+        if not self.registers:
+            return ()
+        return tuple(sorted({reg for reg in self.registers.values()
+                             if reg in LOCAL_REGISTERS}))
+
     def slot(self, binding_id: int) -> int:
+        if self.registers is not None and binding_id in self.registers:
+            raise AssertionError(f"binding {binding_id} is register-resident")
         try:
             return self.slots[binding_id]
         except KeyError:  # pragma: no cover - internal invariant
@@ -641,12 +668,76 @@ class _Frame:
             raise AssertionError("loop node has no counter slot") from None
 
 
-def _make_frame(statements: tuple, params: tuple = ()) -> _Frame:
+def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
+    """Home the qualifying top-level scalar bindings in callee-saved registers.
+
+    A binding qualifies when it is a scalar (never an array) declared at the
+    outermost block of the entry program or of a function -- a parameter or a
+    top-level ``<let>`` -- and is read at least twice in the statically
+    expanded program (each reference weighted by the statement's loop
+    multiplier, the same weight the work budget uses). One read does not repay
+    the save/restore pair. A nested declaration is never selected: two nested
+    bindings could share a home only under a live-range analysis this emitter
+    deliberately does not perform, so those keep their stack slots.
+
+    Allocation is by source order, up to ``LOCAL_REGISTERS``; every other
+    binding keeps its slot, so frames and behaviour outside the selection are
+    unchanged. This is a fixed home per binding, not a register allocator over
+    the expression tree.
+    """
+    candidates: list[int] = [binding.id for binding in params
+                             if not isinstance(binding.type, ArrayType)]
+    for node in statements:
+        if isinstance(node, LetIR) and not isinstance(node.binding.type, ArrayType):
+            candidates.append(node.binding.id)
+    if not candidates:
+        return {}
+    wanted = set(candidates)
+    reads: dict[int, int] = {}
+
+    def note_expr(expr: ExprIR, weight: int) -> None:
+        if isinstance(expr, VarIR) and expr.binding.id in wanted:
+            reads[expr.binding.id] = reads.get(expr.binding.id, 0) + weight
+        for child in expr.children():
+            note_expr(child, weight)
+
+    def note_statements(nodes) -> None:
+        for node in nodes:
+            weight = max(1, node.weight)
+            if isinstance(node, PrintValueIR):
+                note_expr(node.value, weight)
+            elif isinstance(node, (LetIR, SetIR)):
+                note_expr(node.value, weight)
+            elif isinstance(node, StoreIR):
+                note_expr(node.index, weight)
+                note_expr(node.value, weight)
+            elif isinstance(node, IfIR):
+                note_expr(node.test, weight)
+                note_statements(node.body)
+                note_statements(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR):
+                    note_expr(node.test, weight)
+                note_statements(node.body)
+            elif isinstance(node, ReturnIR):
+                note_expr(node.value, weight)
+
+    note_statements(statements)
+    selected = [binding_id for binding_id in candidates if reads.get(binding_id, 0) >= 2]
+    return {binding_id: LOCAL_REGISTERS[index]
+            for index, binding_id in enumerate(selected[:len(LOCAL_REGISTERS)])}
+
+
+def _make_frame(statements: tuple, params: tuple = (),
+                *, register_locals: bool = False) -> _Frame:
     """Reserve a slot per binding and per bounded loop, in source order."""
+    registers = _register_locals(statements, params) if register_locals else None
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
     top = 0
     for binding in params:
+        if registers is not None and binding.id in registers:
+            continue
         top += 8
         slots[binding.id] = -top
 
@@ -654,9 +745,11 @@ def _make_frame(statements: tuple, params: tuple = ()) -> _Frame:
         nonlocal top
         for node in nodes:
             if isinstance(node, (LetIR, ArrayDeclIR)):
-                size = node.binding.type.length * 8 if isinstance(node.binding.type, ArrayType) else 8
-                top += size
-                slots[node.binding.id] = -top
+                homed = registers is not None and node.binding.id in registers
+                if not homed:
+                    size = node.binding.type.length * 8 if isinstance(node.binding.type, ArrayType) else 8
+                    top += size
+                    slots[node.binding.id] = -top
             elif isinstance(node, RepeatIR) and node.index is not None:
                 top += 8
                 slots[node.index.id] = -top
@@ -669,7 +762,7 @@ def _make_frame(statements: tuple, params: tuple = ()) -> _Frame:
                 walk(node.body)
 
     walk(statements)
-    return _Frame(slots, temps, top)
+    return _Frame(slots, temps, top, registers)
 
 
 # --------------------------------------------------------------------------
@@ -790,9 +883,13 @@ class _CodeGen:
     # -- program and functions -------------------------------------------
     def _emit_entry(self) -> None:
         asm = self.asm
-        frame = _make_frame(self.program.entry)
+        frame = _make_frame(self.program.entry,
+                            register_locals=self._optimize_operands)
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
+        # The process entry never returns to a caller, so its own use of the
+        # callee-saved local homes needs no save/restore; the functions it
+        # calls save and restore the ones they use.
         asm.push(RBP)
         asm.mov_rr(RBP, RSP)
         if frame.size:
@@ -908,18 +1005,29 @@ class _CodeGen:
 
     def _emit_function(self, function) -> None:
         asm = self.asm
-        frame = _make_frame(function.body, function.params)
+        frame = _make_frame(function.body, function.params,
+                            register_locals=self._optimize_operands)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
                 f"function {function.name!r} has more parameters than this backend supports")
         asm.bind(self._function_labels[function.name])
+        saved = frame.stored_registers()
+        # Saved in the caller's frame (above this frame's RBP) so the frame's
+        # slots stay exactly where ``_make_frame`` put them; the epilogue pops
+        # them in reverse after LEAVE restores RSP.
+        for reg in saved:
+            asm.push(reg)
         asm.push(RBP)
         asm.mov_rr(RBP, RSP)
         if frame.size:
             asm.add_ri32(RSP, -frame.size)
         for index, param in enumerate(function.params):
-            asm.mov_store(frame.slot(param.id), ARGUMENT_REGISTERS[index])
+            reg = frame.registers.get(param.id) if frame.registers is not None else None
+            if reg is None:
+                asm.mov_store(frame.slot(param.id), ARGUMENT_REGISTERS[index])
+            else:
+                asm.mov_rr(reg, ARGUMENT_REGISTERS[index])
         outer_loops, outer_return = self._loops, self._return_label
         self._loops = []
         self._return_label = asm.label()
@@ -930,6 +1038,8 @@ class _CodeGen:
         asm.mov_ri(RAX, 0, bits=32)
         asm.bind(self._return_label)
         asm.leave()
+        for reg in reversed(saved):
+            asm.pop(reg)
         asm.ret()
         self._loops, self._return_label = outer_loops, outer_return
 
@@ -962,10 +1072,10 @@ class _CodeGen:
                 asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
         elif isinstance(node, LetIR):
             self._emit_expr(node.value, frame)
-            asm.mov_store(frame.slot(node.binding.id), RAX)
+            frame.store(asm, node.binding.id)
         elif isinstance(node, SetIR):
             self._emit_expr(node.value, frame)
-            asm.mov_store(frame.slot(node.binding.id), RAX)
+            frame.store(asm, node.binding.id)
         elif isinstance(node, ArrayDeclIR):
             length = node.binding.type.length
             asm.lea(RDI, frame.slot(node.binding.id))
