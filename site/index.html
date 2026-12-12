@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f4f4ef" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#151a17" media="(prefers-color-scheme: dark)">
-<meta name="description" content="HTML 형태의 시스템 언어로 실제 x86-64 커널을 생성하고 부팅하는 공개 실험. 코드, 검증 기록, 브라우저 부팅 체험을 살펴보세요.">
+<meta name="description" content="HTML 태그 문법으로 쓴 프로그램을 x86-64 기계어로 컴파일해 커널로 부팅하는 실험. 실제 빌드 경로, 검증된 출력, 마일스톤별 근거와 한계.">
 <title>프로젝트 — HTML Kernel OS</title>
-<link rel="stylesheet" href="./styles.css?v=20261209-unified1">
+<link rel="stylesheet" href="./styles.css?v=20261212-workbench1">
 <script src="./app.js" defer></script>
 </head>
 <body id="top">
@@ -29,173 +29,253 @@
   </header>
 
   <main id="main">
-    <section class="page-head hero" aria-labelledby="hero-title">
-      <div class="hero-copy">
-        <p class="eyebrow">PAGE 01 · 프로젝트 / Overview</p>
-        <h1 id="hero-title"><u>HTML</u>로 쓴 코드가 커널을 부팅한다.</h1>
-        <p class="lede">웹페이지를 운영체제처럼 꾸미는 프로젝트가 아니야. HTML 형태의 새 언어를 네이티브 코드로 컴파일해 <strong>실제 x86-64 커널을 부팅</strong>하는 실험이야.</p>
-        <div class="actions">
-          <a class="btn primary" href="./play.html">부팅 체험실 열기 <span aria-hidden="true">↗</span></a>
-          <a class="btn secondary" href="./live/">M5 실행실 <span aria-hidden="true">↗</span></a>
-          <a class="text-link" href="https://github.com/Eun-si123/html-kernel-os" target="_blank" rel="noopener noreferrer">소스 코드 살펴보기 ↗</a>
+    <section class="bench" aria-labelledby="bench-title">
+      <div class="bench-copy">
+        <p class="kicker"><b>Eun-si123/html-kernel-os</b> · x86-64 · Limine 12.11.1 · QEMU BIOS</p>
+        <h1 id="bench-title">HTML Kernel OS</h1>
+        <p class="thesis">HTML 태그 문법으로 쓴 프로그램을 실제 x86-64 기계어로 옮겨 커널로 부팅하는 실험. 표준 HTML이 아니라 별도로 정의한 타입 지정 시스템 언어이고, 브라우저 화면을 꾸미는 프로젝트가 아니다. 문법과 한계는 저장소 문서가 기준이다.</p>
+        <div class="bench-actions">
+          <a class="btn primary" href="./play.html">Boot Lab — 브라우저에서 부팅</a>
+          <a class="btn secondary" href="./live/">M5 실행실 — 소스 편집·CPU 실행</a>
+          <a class="text-link" href="https://github.com/Eun-si123/html-kernel-os" target="_blank" rel="noopener noreferrer">저장소 ↗</a>
         </div>
-        <p class="meta-line"><span class="status-square" aria-hidden="true"></span> HTML → x86-64 ISO <span class="sep">/</span> QEMU 로컬 검증 성공 <span class="sep">/</span> 웹 브라우저 부팅 확인 <span class="sep">/</span> 실기기 미검증</p>
+        <dl class="spec">
+          <div><dt>target</dt><dd>x86-64 · Limine 12.11.1 · BIOS 부팅 ISO</dd></div>
+          <div><dt>language</dt><dd>u32/u64/i32/i64 · 경계 검사 배열 · 함수 · if/else · repeat/while · 정수 나눗셈</dd></div>
+          <div><dt>verified</dt><dd>QEMU BIOS 부팅 (COM1 0x3f8 · debugcon 0xe9) · Chromium v86 부팅 · CPL3 Ring3 실행</dd></div>
+          <div><dt>not run</dt><dd>물리 PC · UEFI · SMP · 쓰기 가능한 디스크</dd></div>
+        </dl>
       </div>
-      <div class="specimen" aria-label="HTML 커널 소스와 실제 부팅 메시지">
-        <div class="specimen-head">
-          <span>FIG. 01</span><span>source / kernel.html</span><span class="specimen-square" aria-hidden="true"></span>
-        </div>
-        <div class="specimen-code">
-          <div class="specimen-note">SOURCE · RESTRICTED HTML DIALECT</div>
-          <pre><code><span class="code-tag">&lt;kernel</span> arch="x86_64"<span class="code-tag">&gt;</span>
-  <span class="code-tag">&lt;onboot&gt;</span>
-    <span class="code-tag">&lt;print&gt;</span>Hello from HTML Kernel!<span class="code-tag">&lt;/print&gt;</span>
-    <span class="code-tag">&lt;halt/&gt;</span>
-  <span class="code-tag">&lt;/onboot&gt;</span>
-<span class="code-tag">&lt;/kernel&gt;</span></code></pre>
-        </div>
-        <div class="specimen-flow"><span>HTML SOURCE</span><span aria-hidden="true">→</span><span>C / GCC</span><span aria-hidden="true">→</span><span>ELF / ISO</span><span aria-hidden="true">→</span><span>BOOT</span></div>
-        <div class="specimen-result">
-          <span class="specimen-result-label">COM1 / ACTUAL SERIAL OUTPUT</span>
-          <code><span class="cursor-square" aria-hidden="true"></span>Hello from HTML Kernel!</code>
-          <span class="specimen-result-foot">Verified with native QEMU BIOS boot</span>
-        </div>
-      </div>
+      <figure class="evidence">
+        <figcaption><span>QEMU BIOS</span><span>examples/kernel.html</span></figcaption>
+        <pre><code><span class="caret" aria-hidden="true"></span>Hello from HTML Kernel!
+Native code, not a browser.</code></pre>
+        <p>부팅한 커널이 COM1 0x3f8과 debugcon 0xe9로 내보낸 바이트를 그대로 옮겼다. <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/test_boot.py" target="_blank" rel="noopener noreferrer">scripts/test_boot.py</a>가 원본 소스와 값을 바꾼 소스를 각각 부팅해 출력이 실제로 달라지는지 확인한다 (종료 코드 33).</p>
+      </figure>
     </section>
 
-    <section class="facts" aria-label="프로젝트 현황">
-      <div><span>01 / LANGUAGE</span><strong>HTML-shaped</strong><small>표준 HTML이 아닌 별도 시스템 언어</small></div>
-      <div><span>02 / TARGET</span><strong>x86-64</strong><small>Limine 기반 ISO</small></div>
-      <div><span>03 / VERIFIED</span><strong>QEMU + Web</strong><small>실제 부팅·COM1 출력 확인</small></div>
-      <div><span>04 / DEVELOPMENT</span><strong>M2 / Partial</strong><small>완성된 OS는 아직 아님</small></div>
-    </section>
-
-    <section class="section" id="about" aria-labelledby="about-title">
-      <div class="section-head">
-        <p class="section-id">01 / 접근 <span>the approach</span></p>
-        <h2 id="about-title">마크업에서 머신 코드까지.</h2>
-        <p class="lede">HTML의 익숙한 태그 구조를 가져오되, 목적은 화면 표시가 아니라 <em>실행</em>이야. 이미 구현된 것과 앞으로 구현할 것을 분리해 공개하고 있어.</p>
+    <section class="section" id="pipeline" aria-labelledby="pipeline-title">
+      <div class="sec-head">
+        <h2 id="pipeline-title">빌드 경로</h2>
+        <p>같은 타입 검사 프런트엔드(N0 IR)에서 두 갈래가 나온다. 직접 기계어 경로(N2–N4)는 C 컴파일러·어셈블러·링커 없이 x86-64 바이트를 내고, 생성 C + GCC 경로는 기준선으로 남아 두 결과를 서로 대조한다. 경로가 늘어난 만큼 “무엇을 어떻게 확인했는지”를 타깃별로 적어 둔다.</p>
       </div>
-      <div class="steps">
-        <article><span class="step-index">01 <span aria-hidden="true">/</span> WRITE</span><h3>언어를 작성한다</h3><p><code>&lt;kernel&gt;</code>과 <code>&lt;onboot&gt;</code>부터 시작해, 현재는 정수 자료형·함수·조건문·반복문도 사용할 수 있어.</p></article>
-        <article><span class="step-index">02 <span aria-hidden="true">/</span> COMPILE</span><h3>네이티브 코드로 바꾼다</h3><p>컴파일러가 문법과 타입을 검증해 C 코드를 생성하고, GCC와 Limine으로 x86-64 부팅 이미지를 만들어.</p></article>
-        <article><span class="step-index">03 <span aria-hidden="true">/</span> VERIFY</span><h3>부팅으로 확인한다</h3><p>QEMU와 브라우저 에뮬레이터가 실제 ISO를 실행해. 소스를 바꾸면 출력도 바뀌는지 자동으로 검증해.</p></article>
+      <div class="table-wrap">
+        <table class="matrix pipeline" aria-label="타깃별 emitter, 산출물, 검증 근거">
+          <thead>
+            <tr><th scope="col">target</th><th scope="col">emitter</th><th scope="col">산출물</th><th scope="col">확인한 것</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">kernel<small>N4</small></th>
+              <td data-label="emitter">직접 기계어 → ELF64 <code>ET_REL</code></td>
+              <td data-label="산출물"><code>kernel.elf</code> → Limine ISO</td>
+              <td data-label="확인한 것">BIOS QEMU에서 커널 예제 13개 + 변조 소스 + fault 경로가 C 커널과 동일한 debugcon 출력·종료 코드(33/35/37). 링크된 <code>.text</code>가 방출된 바이트를 그대로 담는지까지 확인</td>
+            </tr>
+            <tr>
+              <th scope="row">user<small>N3</small></th>
+              <td data-label="emitter">직접 기계어 → HKEX 한 페이지</td>
+              <td data-label="산출물">4 KiB PIE 이미지 · <code>int 0x80</code> ABI</td>
+              <td data-label="확인한 것">CPL3에서 실제 실행. <code>M5_*</code> report·exit 이벤트와 종료 코드가 기존 C/HKEX 경로와 동일. 동적 0 나눗셈·범위 초과 인덱스는 syscall 99로 실패하고 셸이 살아남음</td>
+            </tr>
+            <tr>
+              <th scope="row">linux<small>N2</small></th>
+              <td data-label="emitter">직접 기계어 → 정적 ELF64</td>
+              <td data-label="산출물">사용자 실행 파일</td>
+              <td data-label="확인한 것">Linux 예제 23개에서 stdout·종료 코드가 <code>gcc -O2</code> C 백엔드와 일치. 최대 이미지 1752바이트</td>
+            </tr>
+            <tr>
+              <th scope="row">기준선<small>C / GCC</small></th>
+              <td data-label="emitter">생성 C → GCC</td>
+              <td data-label="산출물">ELF · ISO</td>
+              <td data-label="확인한 것">위 세 경로의 대조 기준. TinyCC·브라우저 Pyodide도 같은 프런트엔드를 재사용한다</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="cmd">
+        <p>로컬 확인 — Python 3만 있으면 첫 줄부터</p>
+        <pre><code><span class="cmd-comment"># 타입·문법 검사, 아티팩트를 만들지 않는다</span>
+python3 scripts/htmlk_check.py examples/human-agent-hello.html --target linux
+
+<span class="cmd-comment"># 생성 C + GCC로 커널 ISO 빌드 (Limine, gcc, xorriso 필요)</span>
+python3 scripts/build_boot.py --out build/html-kernel.iso
+
+<span class="cmd-comment"># 같은 소스를 직접 기계어 경로(N4)로 빌드</span>
+python3 scripts/build_boot.py --source examples/kernel.html --out build/native.iso --kernel-native</code></pre>
       </div>
     </section>
 
     <section class="section" id="code" aria-labelledby="code-title">
-      <div class="section-head">
-        <p class="section-id">02 / 소스 <span>source / output</span></p>
-        <h2 id="code-title">코드가 가장 정확한 설명이다.</h2>
-        <p class="lede">실제 HTML 형태의 커널 소스와 C 출력 방식의 개념적 일부를 비교해 봐. 코드는 읽기 전용이고, 실행은 <a class="inline-link" href="./play.html">부팅 체험실</a>에서 가능해.</p>
+      <div class="sec-head">
+        <h2 id="code-title">소스와 생성 C</h2>
+        <p>가장 짧은 예제 하나를 그대로 옮겼다. <code>&lt;let&gt;</code>·<code>&lt;repeat&gt;</code>·<code>&lt;print&gt;</code>만 쓰고, 이 한 파일이 Linux·커널·Ring3 세 타깃에서 모두 검사된다. 왼쪽이 원문, 오른쪽이 커널 타깃으로 뽑은 생성 C이며 커널 런타임과 이어지는 <code>kernel_main</code>까지 들어 있다. 실행은 <a class="inline-link" href="./play.html">부팅 체험실</a>에서 한다.</p>
       </div>
       <div class="editor">
         <div class="editor-header">
           <div class="tabs" role="tablist" aria-label="코드 선택">
-            <button class="tab active" type="button" id="tab-html" role="tab" aria-controls="panel-html" aria-selected="true" data-tab="html">kernel.html</button>
-            <button class="tab" type="button" id="tab-c" role="tab" aria-controls="panel-c" aria-selected="false" data-tab="c" tabindex="-1">C outline</button>
+            <button class="tab active" type="button" id="tab-html" role="tab" aria-controls="panel-html" aria-selected="true" data-tab="html">human-agent-hello.html</button>
+            <button class="tab" type="button" id="tab-c" role="tab" aria-controls="panel-c" aria-selected="false" data-tab="c" tabindex="-1">generated C</button>
           </div>
           <span>READ-ONLY PREVIEW</span>
         </div>
         <div id="panel-html" role="tabpanel" aria-labelledby="tab-html">
-          <pre><code>&lt;kernel arch="x86_64"&gt;
+          <pre><code>&lt;!-- HTML Kernel language: the SAME typed source checks for Linux, kernel, and Ring3. --&gt;
+&lt;kernel arch="x86_64"&gt;
   &lt;onboot&gt;
-    &lt;print&gt;Hello from HTML Kernel!&lt;/print&gt;
-    &lt;print&gt;Native code, not a browser.&lt;/print&gt;
+    &lt;let name="count" type="u64" value="3"/&gt;
+    &lt;repeat times="3"&gt;
+      &lt;print value="count"/&gt;
+    &lt;/repeat&gt;
+    &lt;print value="4294967296"/&gt;
     &lt;halt/&gt;
   &lt;/onboot&gt;
 &lt;/kernel&gt;</code></pre>
         </div>
         <div id="panel-c" role="tabpanel" aria-labelledby="tab-c" hidden>
-          <pre><code>/* Illustrative outline, not exact generated C */
-static inline void outb(unsigned char value) {
-  __asm__ volatile ("outb %0, %1" :
-    : "a"(value), "Nd"((unsigned short)0xE9));
+          <pre><code>/* 생성 C 150줄 중 발췌 — 산술·나눗셈·시프트 helper 생략 */
+static inline void outb(unsigned char v) {
+  io_outb(0xe9, v); /* QEMU debugcon */
+  io_outb(0x3f8, v); /* COM1 */
+#ifdef HTMLK_FB_CONSOLE
+  htmlk_fb_putchar(v); /* real mapped Limine RGB framebuffer */
+#endif
 }
+/* … */
 void kernel_main(void) {
-  /* Compiler-generated output bytes on 0xE9 / COM1 */
+  serial_init();
+  uint64_t htmlk_v_count = UINT64_C(3);
+  (void)htmlk_v_count;
+  for (uint64_t htmlk_loop_0 = 0; htmlk_loop_0 &lt; UINT64_C(3); ++htmlk_loop_0) {
+    htmlk_print_u64(htmlk_v_count);
+  }
+  htmlk_print_u64(UINT64_C(4294967296));
+#ifdef HTMLK_FB_TEST
+  extern void htmlk_fb_verify_probe(void);
+  htmlk_fb_verify_probe();
+#endif
+#ifdef HTMLK_QEMU_TEST_EXIT
+  /* Only test kernels write deterministic QEMU success port. */
+  __asm__ volatile ("outb %0, %1" : : "a"((unsigned char)0x10),
+                    "Nd"((unsigned short)0xf4));
+#endif
   __asm__ volatile ("cli");
   for (;;) __asm__ volatile ("hlt");
 }</code></pre>
         </div>
-        <div class="editor-footer"><span>COM1 + debugcon 0xE9 <span class="sep">/</span> C outline은 설명용 발췌</span><button type="button" id="copy-code">코드 복사</button></div>
+        <div class="editor-footer"><span>examples/human-agent-hello.html · 같은 소스의 Linux 출력 3 3 3 4294967296</span><button type="button" id="copy-code">코드 복사</button></div>
       </div>
-      <p class="note"><strong>검증 범위</strong> — HTML형 소스의 실제 x86-64 컴파일·QEMU 부팅 외에도 제한된 ROMFS, 시리얼 명령 입력, 보호된 Ring 3 사용자 프로그램 실행과 메모리 회수를 검증했어. <a href="./live/">공개 M5 웹 실행실</a>에서도 Chromium으로 네이티브 사용자 프로그램 2회 실행·종료 코드 7·메모리 회수를 직접 확인했어. 다만 범용 앱 실행, 임의 코드 보안 격리, 쓰기 가능한 디스크, 실기기 부팅은 아직 구현·검증되지 않았어.</p>
     </section>
 
     <section class="section" id="roadmap" aria-labelledby="roadmap-title">
-      <div class="section-head">
-        <p class="section-id">03 / 로드맵 <span>development record</span></p>
-        <h2 id="roadmap-title">어디까지 작동하나.</h2>
-        <p class="lede">작동하는 기능, 진행 중인 언어 확장, 아직 없는 운영체제 기능을 정확히 구분해. <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">전체 M0–M6 로드맵 ↗</a></p>
+      <div class="sec-head">
+        <h2 id="roadmap-title">마일스톤</h2>
+        <p>완료 기준을 통과한 것만 통과로 적는다. 근거의 원본은 <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/STATUS.md" target="_blank" rel="noopener noreferrer">docs/STATUS.md</a>와 <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">docs/ROADMAP.md</a>이고, 이 표는 그 요약이다.</p>
       </div>
-      <div class="milestones">
-        <div><span class="milestone-no">M0</span><section><h3>파서와 네이티브 코드 생성</h3><p>HTML 형태의 제한된 구문을 검증하고 x86-64 오브젝트를 생성</p></section><span class="badge done">구현됨</span></div>
-        <div><span class="milestone-no">M1</span><section><h3>실제 커널 부팅</h3><p>Limine ISO 생성, QEMU BIOS 및 Chromium 기반 웹 부팅 검증</p></section><span class="badge done">검증됨</span></div>
-        <div><span class="milestone-no">M2</span><section><h3>프로그래밍 언어 확장</h3><p>정수 4종, 함수, 조건문, 반복문, 비트 연산 구현. 모듈·자료구조는 진행 중</p></section><span class="badge partial">부분 구현</span></div>
-        <div><span class="milestone-no">M3</span><section><h3>메모리·CPU 예외</h3><p>4KiB 페이지 할당, 사유 CR3, #PF/#GP 복구 실험과 소유권 검증을 실제 QEMU에서 확인</p></section><span class="badge partial">제한적 검증</span></div>
-        <div><span class="milestone-no">M4</span><section><h3>스케줄링·Ring 3 격리</h3><p>제한된 단일 CPU 환경에서 타이머 인터럽트, 사용자·커널 권한 분리 및 오류 격리 검증</p></section><span class="badge partial">범위 한정 구현</span></div>
-        <div><span class="milestone-no">M5</span><section><h3>읽기 전용 파일·명령·HTML 사용자 프로그램</h3><p>ROMFS, COM1 명령, 별도 실행 파일 로딩·64비트 출력·종료 코드·프레임 회수. <a href="./live/">M5 실행실에서 직접 보기 ↗</a></p></section><span class="badge partial">진행 중·실행 가능</span></div>
-        <div><span class="milestone-no">M6</span><section><h3>실기기·운영 안정화</h3><p>물리 PC·UEFI·SMP·범용 드라이버 검증은 아직 하지 않았음</p></section><span class="badge open">미검증</span></div>
+      <div class="table-wrap">
+        <table class="matrix milestones" aria-label="M0–M6 마일스톤 상태">
+          <thead>
+            <tr><th scope="col">id</th><th scope="col">완료 기준</th><th scope="col">상태</th><th scope="col">근거</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row"><span class="milestone-no">M0</span></th>
+              <td data-label="완료 기준">HTML → 프리스탠딩 x86-64 오브젝트</td>
+              <td data-label="상태"><span class="state done">통과</span></td>
+              <td data-label="근거">파서 positive/negative 테스트, 생성 C <code>-Werror</code> 컴파일, ELF 오브젝트 형식 검사</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="milestone-no">M1</span></th>
+              <td data-label="완료 기준">HTML에서 나온 코드가 실제로 부팅</td>
+              <td data-label="상태"><span class="state done">통과</span></td>
+              <td data-label="근거">Limine ISO를 headless QEMU BIOS로 부팅. 원본·값을 바꾼 소스가 서로 다른 출력을 내는지까지 확인</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="milestone-no">M2</span></th>
+              <td data-label="완료 기준">읽을 수 있는 핵심 언어</td>
+              <td data-label="상태"><span class="state partial">부분</span></td>
+              <td data-label="근거">정수 폭 4종, 경계 검사 배열, 함수·재귀, if/else, repeat/while, 나눗셈이 QEMU·Linux에서 검증됨. struct·모듈·측정된 사용성 평가는 미완</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="milestone-no">M3</span></th>
+              <td data-label="완료 기준">메모리와 예외 처리</td>
+              <td data-label="상태"><span class="state partial">제한 통과</span></td>
+              <td data-label="근거">Limine 메모리 맵·HHDM, 소유권 있는 물리 프레임, 사설 CR3 4 KiB 매핑, 실제 #PF 1회 복구, TSS/IST 비상 스택</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="milestone-no">M4</span></th>
+              <td data-label="완료 기준">스케줄링과 특권 분리</td>
+              <td data-label="상태"><span class="state partial">제한 통과</span></td>
+              <td data-label="근거">단일 vCPU에서 x2APIC 타이머로 선점되는 Ring3 태스크 2개, 태스크별 CR3·TSS.RSP0, fault 낸 쪽만 회수하고 생존자는 계속 실행</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="milestone-no">M5</span></th>
+              <td data-label="완료 기준">최소한 쓸 수 있는 운영 환경</td>
+              <td data-label="상태"><span class="state partial">진행 중</span></td>
+              <td data-label="근거">읽기 전용 ROMFS, 실제 COM1 명령 입력, Ring3 프로그램 <code>run</code>, syscall/fault/timeout 복구, 혼합 수명주기 스트레스까지 병합. 범위를 넓힌 보안 리뷰는 남음</td>
+            </tr>
+            <tr>
+              <th scope="row"><span class="milestone-no">M6</span></th>
+              <td data-label="완료 기준">실기기·안정성</td>
+              <td data-label="상태"><span class="state open">미검증</span></td>
+              <td data-label="근거">물리 PC·UEFI·SMP·범용 드라이버: 정해진 하드웨어에서 재현 가능한 로그가 아직 없다</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
+      <p class="limits"><strong>검증 범위</strong> — HTML형 소스의 실제 x86-64 컴파일과 QEMU 로컬 검증 성공, Chromium(v86) 부팅, 공개 M5 웹 실행실에서의 Ring3 실행·종료 코드·프레임 회수까지 확인했다. 그 밖의 범용 앱 실행, 임의 코드 샌드박스, 쓰기 가능한 디스크, SMP·UEFI, 실기기 부팅은 아직 구현·검증되지 않았어.</p>
     </section>
 
     <section class="section" id="docs" aria-labelledby="docs-title">
-      <div class="section-head">
-        <p class="section-id">04 / 문서 <span>documentation</span></p>
-        <h2 id="docs-title">근거는 문서에 있다.</h2>
-        <p class="lede">사이트에서 주장하는 모든 상태에는 저장소 문서가 대응해. 무엇을 먼저 읽으면 되는지 묶어 뒀어.</p>
+      <div class="sec-head">
+        <h2 id="docs-title">문서</h2>
+        <p>사이트에 적힌 상태는 모두 저장소 문서와 CI 기록에 대응한다. 처음이면 검증 상태 → 언어 → 네이티브 백엔드 순으로 읽으면 된다.</p>
       </div>
-      <div class="doc-index">
-        <div class="doc-group">
+      <div class="docs">
+        <div class="docgroup">
           <h3>검증</h3>
           <ul>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/STATUS.md">검증 상태</a><small>STATUS.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/VALIDATION.md">테스트 방법</a><small>VALIDATION.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_WEB_BOOT_JOURNAL.md">부팅 기록 근거</a><small>M5_WEB_BOOT_JOURNAL.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_HTML_U64_OUTPUT.md">M5 64비트 출력</a><small>M5_HTML_U64_OUTPUT.md</small></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/STATUS.md" target="_blank" rel="noopener noreferrer">검증 상태</a><code>docs/STATUS.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/VALIDATION.md" target="_blank" rel="noopener noreferrer">테스트 기준</a><code>docs/VALIDATION.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_WEB_BOOT_JOURNAL.md" target="_blank" rel="noopener noreferrer">부팅 기록 근거</a><code>docs/M5_WEB_BOOT_JOURNAL.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_PROCESS_LIFECYCLE_STRESS.md" target="_blank" rel="noopener noreferrer">M5 수명주기 스트레스</a><code>docs/M5_PROCESS_LIFECYCLE_STRESS.md</code></li>
           </ul>
         </div>
-        <div class="doc-group">
+        <div class="docgroup">
           <h3>언어</h3>
           <ul>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_DESIGN.md">언어 설계</a><small>LANGUAGE_DESIGN.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_HUMAN_AGENT.md">사람·에이전트 문법</a><small>LANGUAGE_HUMAN_AGENT.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_LANGUAGE_CONTRACT.md">언어 계약</a><small>M2_LANGUAGE_CONTRACT.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_PUBLIC_LANGUAGE_GRAMMAR.md">공개 문법 JSON</a><small>M2_PUBLIC_LANGUAGE_GRAMMAR.md</small></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_HUMAN_AGENT.md" target="_blank" rel="noopener noreferrer">사람·에이전트 문법</a><code>docs/LANGUAGE_HUMAN_AGENT.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_DESIGN.md" target="_blank" rel="noopener noreferrer">언어 설계</a><code>docs/LANGUAGE_DESIGN.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_LANGUAGE_CONTRACT.md" target="_blank" rel="noopener noreferrer">언어 계약</a><code>docs/M2_LANGUAGE_CONTRACT.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_PUBLIC_LANGUAGE_GRAMMAR.md" target="_blank" rel="noopener noreferrer">공개 문법 JSON</a><code>docs/M2_PUBLIC_LANGUAGE_GRAMMAR.md</code></li>
           </ul>
         </div>
-        <div class="doc-group">
+        <div class="docgroup">
+          <h3>네이티브 백엔드</h3>
+          <ul>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/NATIVE_BACKEND.md" target="_blank" rel="noopener noreferrer">백엔드 개요</a><code>docs/NATIVE_BACKEND.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/N2_NATIVE_BACKEND.md" target="_blank" rel="noopener noreferrer">N2 · Linux ELF</a><code>docs/N2_NATIVE_BACKEND.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/N3_NATIVE_BACKEND.md" target="_blank" rel="noopener noreferrer">N3 · Ring3 HKEX</a><code>docs/N3_NATIVE_BACKEND.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/N4_NATIVE_BACKEND.md" target="_blank" rel="noopener noreferrer">N4 · 커널 오브젝트</a><code>docs/N4_NATIVE_BACKEND.md</code></li>
+          </ul>
+        </div>
+        <div class="docgroup">
           <h3>구조·계획</h3>
           <ul>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ARCHITECTURE.md">아키텍처</a><small>ARCHITECTURE.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ROADMAP.md">로드맵</a><small>ROADMAP.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/DECISIONS.md">결정 기록</a><small>DECISIONS.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/PROJECT_RISKS.md">알려진 위험</a><small>PROJECT_RISKS.md</small></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">아키텍처</a><code>docs/ARCHITECTURE.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ROADMAP.md" target="_blank" rel="noopener noreferrer">로드맵</a><code>docs/ROADMAP.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/DECISIONS.md" target="_blank" rel="noopener noreferrer">결정 기록</a><code>docs/DECISIONS.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/PROJECT_RISKS.md" target="_blank" rel="noopener noreferrer">알려진 위험</a><code>docs/PROJECT_RISKS.md</code></li>
           </ul>
         </div>
-        <div class="doc-group">
+        <div class="docgroup">
           <h3>웹·실행</h3>
           <ul>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/WEBSITE_DESIGN.md">사이트 설계</a><small>WEBSITE_DESIGN.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_WEB_EDITOR.md">브라우저 편집기</a><small>M2_WEB_EDITOR.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_WEB_LIVE.md">M5 실행실</a><small>M5_WEB_LIVE.md</small></li>
-            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_BROWSER_COMPILER_C.md">브라우저 컴파일러</a><small>M2_BROWSER_COMPILER_C.md</small></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/WEBSITE_DESIGN.md" target="_blank" rel="noopener noreferrer">사이트 설계</a><code>docs/WEBSITE_DESIGN.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_WEB_EDITOR.md" target="_blank" rel="noopener noreferrer">브라우저 편집기</a><code>docs/M2_WEB_EDITOR.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_WEB_LIVE.md" target="_blank" rel="noopener noreferrer">M5 실행실</a><code>docs/M5_WEB_LIVE.md</code></li>
+            <li><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_BROWSER_COMPILER_C.md" target="_blank" rel="noopener noreferrer">브라우저 컴파일러</a><code>docs/M2_BROWSER_COMPILER_C.md</code></li>
           </ul>
         </div>
-      </div>
-    </section>
-
-    <section class="closing" aria-labelledby="closing-title">
-      <div>
-        <p class="eyebrow">OPEN SOURCE / WORK IN PROGRESS</p>
-        <h2 id="closing-title">실험의 전 과정은 공개돼 있어.</h2>
-        <p>성공한 실험도, 남은 한계도. 소스·테스트·기술 문서를 GitHub에서 확인할 수 있어.</p>
-      </div>
-      <div class="closing-actions">
-        <a class="btn primary" href="https://github.com/Eun-si123/html-kernel-os" target="_blank" rel="noopener noreferrer">저장소 열기 ↗</a>
-        <a class="btn secondary" href="./play.html">부팅 체험실 ↗</a>
-        <a class="btn secondary" href="./live/">M5 실행실 ↗</a>
       </div>
     </section>
   </main>
