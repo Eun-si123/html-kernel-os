@@ -1,6 +1,10 @@
 # HTML Kernel Language — one syntax for humans and AI agents
 
 **M2-UX1 merged in PR #103; M2-UX2 one-command CLI and reproducible Ring3 ABI merged in PR #106. M2-UX3 app-friendly root aliases passed actual native QEMU and PR #107 exact-head CI/Gitleaks and merged.**
+The same CLI also drives the direct x86-64 backend (Issue #118) with `--native`,
+so `check`, `build` and `run` can produce a Linux ELF, a Ring3 `HKEX` image or a
+kernel object without generated C; the `--native` section below states the
+exact commands, result shape and fail-closed rules.
 A useful programming language should be understandable from its source,
 provide actionable feedback to a beginner, and give an agent a **stable
 machine-readable contract**. A browser-looking demo or a larger list of tags
@@ -600,6 +604,83 @@ python3 scripts/htmlk.py explain --list --json | python3 -m json.tool
 This is documentation and tooling evidence: it adds no grammar, executes no
 program and is not a measured usability study.
 
+## Direct native backend in the one CLI: `htmlk --native` (Issues #104 / #118)
+
+The unified CLI can drive the **direct x86-64 backend**
+(`compiler/native_x86.py`, Issue #118 N2/N3/N4) instead of the generated-C path.
+`--native` is accepted by `check`, `build` and `run`; every other command
+refuses it with the argument-parser misuse status `2` instead of ignoring it.
+
+```sh
+python3 scripts/htmlk.py check app.html --native --target user     # would the Ring3 packager accept it?
+python3 scripts/htmlk.py run   app.html --native                   # real machine code, real Linux process
+python3 scripts/htmlk.py build app.html --native --out app         # static ELF64 executable
+python3 scripts/htmlk.py build app.html --native --target user  --out app.hke
+python3 scripts/htmlk.py build app.html --native --target kernel --out app.o
+python3 scripts/htmlk.py build app.html --native --target kernel --qemu-test-exit --out app-test.o
+```
+
+| `--target` | artifact | encoded by | executed by `htmlk` |
+| --- | --- | --- | --- |
+| `linux` (default) | static ELF64 executable: one R+X `PT_LOAD`, `PT_NOTE` attestation | this repository, byte by byte | `run --native` only |
+| `user` | `HKEX` image: 32-byte header + one ≤4 KiB position-independent code page | this repository, byte by byte | never; the kernel's CPL3 loader loads it |
+| `kernel` | relocatable ELF64 object defining `kernel_main` | this repository, byte by byte | never; a boot image needs `scripts/build_boot.py` |
+
+No C source is produced and no C compiler, assembler or linker is invoked on
+the HTMLK code for any of the three targets. `--qemu-test-exit` mirrors
+`scripts/build_boot.py --test-exit` by additionally writing QEMU's
+isa-debug-exit port (0x10 success, 0x11/0x12 fault), and is refused outside
+`--native --target kernel`. A `kernel` build **without** `--native` keeps the
+old refusal — `htmlk` never creates an ISO and never boots a privileged kernel
+— while `--native --target kernel` writes only the object that
+`scripts/build_boot.py --kernel-native` links, and the HKEX from
+`--native --target user` is the exact byte image
+`scripts/build_boot.py --user-app-native-proof` regenerates before it grants
+the HTML user syscall ABI.
+
+### One result shape, whichever code generator ran
+
+`build` and `run` now report the same keys on both paths, so an agent does not
+branch on the backend to read a result: `schema_version`, `ok`, `target` and,
+on `build`, `artifact`, `bytes`, `sha256`; on `run`, `exit_code`, `stdout`,
+`stderr`. Both add `codegen` (`native` or `generated-c`), `backend` (the direct
+backend id, `null` on the C path) and `generated_c_sha256` (`null` whenever no
+C was generated — an explicit `null`, not a missing key). `native` carries what
+identifies the exact image: `source_sha256`, `artifact_sha256`, `bytes`,
+`backend`, plus `entry`/`text_bytes`/`data_bytes` for Linux,
+`code_bytes`/`code_checksum` (FNV-1a) for HKEX, and
+`text_bytes`/`rodata_bytes`/`relocations`/`entry_symbol`/`test_exit` for the
+kernel object. `check --native` returns those same facts without writing
+anything, and its `native` record is exactly the one the matching build
+reports, so "checked" predicts the bytes.
+
+### Fail-closed, never a quiet fallback
+
+- A source the canonical front end accepts but the packager cannot encode is a
+  normal version-1 failure (`ok: false`, the compiler's own message, no
+  artifact). For example eight 64-element `u64` arrays fit the generated-C
+  Ring3 image but need more than the single 4 KiB user stack page the native
+  packager must respect, and the diagnostic names that limit.
+- `--native` never retries through C: the direct path needs no `gcc`, `ld` or
+  `readelf`, so a machine without a C toolchain can still check, build and run
+  real programs. `HK310_TOOLCHAIN` belongs to the generated-C path only.
+- Destination rules are unchanged: an existing file needs `--force`, a symlink
+  is never replaced, and nothing is published unless the whole build succeeded.
+
+```sh
+python3 -m unittest tests.test_htmlk_developer_cli -v
+```
+
+The CLI tests run every `--native` case with a stand-in `PATH` whose `gcc`,
+`ld`, `readelf`, `objdump` and `as` fail and record a marker, so a passing
+native test also proves the C path was not used and the failing one proves no C
+retry happened. They execute the built Linux ELF, compare the HKEX bytes with
+`compiler/native_x86.py --target user`, and read the ELF header of the kernel
+object instead of executing it. A native Linux run is **not** a QEMU boot, an
+HKEX image is **not** a CPL3 execution and a kernel object is **not** a Limine
+ISO: those remain the existing QEMU and `build_boot.py` gates, and physical
+hardware is still NOT RUN.
+
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies
@@ -646,6 +727,6 @@ derived from the compiler tables and is checked against
 `tests/test_compiler_semantics.py`, so a new tag or attribute that is not
 documented and exercised fails the test suite.
 
-## M2-UX5 editor LSP integration (merged PR #109; actual subprocess protocol + CI PASS)
+## M2-UX5 editor LSP integration (merged PR #109; canonical `fmt` and `explain` wired in by PR #186)
 
-`scripts/htmlk_lsp.py` exposes bounded standard stdio LSP diagnostics using the existing typed compiler and real grammar tables. Editors receive UTF-16-safe positions, typo hints, attribute/tag completion, hover and the `htmlk.describe` schema for agents. It never builds or runs executable code and does not include a packaged IDE plugin. [Protocol/setup/evidence](M2_LANGUAGE_LSP.md).
+`scripts/htmlk_lsp.py` exposes bounded standard stdio LSP diagnostics using the existing typed compiler and real grammar tables. Editors receive UTF-16-safe positions, typo hints, attribute/tag completion, hover and the `htmlk.describe` schema for agents. Merged PR #186 adds the canonical tools without a second implementation: `textDocument/formatting` returns one full-document edit produced by `scripts.htmlk_fmt.format_source` (typed tree, per-target generated C and idempotence re-proved before the edit exists), a diagnostic's `textDocument/codeAction` and hover return the `htmlk explain` catalog's meaning and fix, and the `htmlk.explain` request returns the version-1 explanation document. The server still never builds or runs executable code and ships no packaged IDE plugin. [Protocol/setup/evidence](M2_LANGUAGE_LSP.md).

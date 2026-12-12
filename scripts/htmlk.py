@@ -3,6 +3,13 @@
 
 All builds use the real shared compiler. 'run' executes a *Linux userspace*
 binary on the host; it NEVER boots or runs a kernel on the host.
+
+`--native` (accepted by check, build and run) selects the direct x86-64
+backend in ``compiler/native_x86.py`` instead of generated C: a static Linux
+ELF64 executable, a Ring3 ``HKEX`` image or a relocatable kernel object,
+encoded byte by byte in this repository with no C compiler, assembler or
+linker on the path (Issue #118 N2/N3/N4). It either succeeds or fails closed:
+a command that was asked for ``--native`` never falls back to C.
 """
 from __future__ import annotations
 
@@ -38,6 +45,9 @@ from htmlk_starters import (  # noqa: E402
 MAX_RUN_OUTPUT = 16384
 BUILD_TIMEOUT = 30
 RUN_TIMEOUT = 10
+# Package magic per target, so a mislabelled artifact is refused instead of
+# published: one static ELF64 executable, one HKEX user image, one ELF64 object.
+NATIVE_MAGIC = {"linux": b"\x7fELF", "user": b"HKEX", "kernel": b"\x7fELF"}
 
 
 def gcc_linux(source: str, dest: Path) -> str:
@@ -60,8 +70,13 @@ def gcc_linux(source: str, dest: Path) -> str:
     return hashlib.sha256(generated.encode("utf-8")).hexdigest()
 
 
-def native_artifact(source: str, *, target: str, tempdir: Path) -> tuple[Path, str]:
-    """Produce only inside a temporary directory; publish after whole success."""
+def generated_c_artifact(source: str, *, target: str,
+                         tempdir: Path) -> tuple[Path, dict]:
+    """The generated-C path: produce only inside a temporary directory.
+
+    The returned facts are the same keys the direct backend reports, so an
+    agent reads one build record whichever code generator ran.
+    """
     snapshot = tempdir / "input.html"
     snapshot.write_text(source, encoding="utf-8")
     if target == "linux":
@@ -79,7 +94,73 @@ def native_artifact(source: str, *, target: str, tempdir: Path) -> tuple[Path, s
         raise ValueError("only Linux executable and native Ring3 HKEX builds are supported")
     if not artifact.is_file() or not artifact.stat().st_size:
         raise RuntimeError("compiler did not produce an executable artifact")
-    return artifact, digest
+    return artifact, {"codegen": "generated-c", "backend": None,
+                      "generated_c_sha256": digest, "native": None}
+
+
+def native_backend():
+    """The direct x86-64 backend, imported only when `--native` asks for it."""
+    try:
+        from compiler import native_x86
+    except (ImportError, OSError) as error:  # pragma: no cover - repository defect
+        raise RuntimeError(
+            "the direct native backend is unavailable: " + str(error)) from error
+    return native_x86
+
+
+def native_encode(source: str, *, target: str,
+                  test_exit: bool = False) -> tuple[bytes, bool, dict]:
+    """Encode already checked source as machine code, writing nothing.
+
+    `check --native` and a real `--native` build share this one call, so the
+    limits an agent verifies are the limits the artifact obeys. A target the
+    backend cannot package raises here; nothing is rebuilt through C instead.
+    """
+    backend = native_backend()
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    if target == "linux":
+        image = backend.compile_source(source)
+        data, executable = image.elf, True
+        facts = {"backend": image.backend, "entry": image.entry,
+                 "text_bytes": len(image.text), "data_bytes": len(image.data),
+                 "attestation_offset": image.attestation_offset}
+    elif target == "user":
+        image = backend.compile_user_source(source)
+        data, executable = image.image, False
+        facts = {"backend": image.backend, "code_bytes": image.code_length,
+                 "code_checksum": f"{image.code_checksum:08x}"}
+    elif target == "kernel":
+        image = backend.compile_kernel_source(source, test_exit=test_exit)
+        data, executable = image.obj, False
+        facts = {"backend": image.backend, "text_bytes": len(image.text),
+                 "rodata_bytes": len(image.rodata),
+                 "relocations": len(image.relocations),
+                 "entry_symbol": image.entry_symbol, "test_exit": test_exit}
+    else:  # pragma: no cover - argparse restricts --target
+        raise ValueError(f"the direct native backend has no {target!r} package")
+    if image.source_sha256 != digest:
+        raise RuntimeError("the direct backend did not attest the exact checked "
+                           "source bytes")
+    if not data.startswith(NATIVE_MAGIC[target]):
+        raise RuntimeError(f"the direct backend produced a {target} artifact "
+                           "without its package magic")
+    facts.update(source_sha256=digest,
+                 artifact_sha256=hashlib.sha256(data).hexdigest(), bytes=len(data))
+    return data, executable, facts
+
+
+def native_artifact(source: str, *, target: str, tempdir: Path,
+                    test_exit: bool = False) -> tuple[Path, dict]:
+    """Stage the direct backend's bytes in the temporary directory."""
+    data, executable, facts = native_encode(source, target=target,
+                                            test_exit=test_exit)
+    artifact = tempdir / ("program.hke" if target == "user" else
+                          "program.o" if target == "kernel" else "program")
+    artifact.write_bytes(data)
+    if executable:
+        artifact.chmod(0o755)
+    return artifact, {"codegen": "native", "backend": facts["backend"],
+                      "generated_c_sha256": None, "native": facts}
 
 
 def result_error(error: Exception, *, target: str | None, json_mode: bool,
@@ -129,12 +210,21 @@ def main() -> int:
         p = sub.add_parser(cmd)
         p.add_argument("source", help="UTF-8 HTML Kernel Language source file")
         p.add_argument("--json", action="store_true", help="Machine-readable result")
+        p.add_argument(
+            "--native", action="store_true",
+            help="Use the direct x86-64 backend instead of generated C: a static "
+                 "Linux ELF, a Ring3 HKEX image, or a relocatable kernel object")
         if cmd in ("check", "build"):
             p.add_argument("--target", choices=("kernel", "linux", "user"),
                            default="linux" if cmd == "check" else "linux")
         if cmd == "build":
             p.add_argument("--out", required=True, type=Path, help="Output file")
             p.add_argument("--force", action="store_true", help="Overwrite existing output")
+            p.add_argument(
+                "--qemu-test-exit", action="store_true",
+                help="--native --target kernel only: also write QEMU's "
+                     "isa-debug-exit port (0x10/0x11/0x12), like "
+                     "scripts/build_boot.py --test-exit")
     bundler = sub.add_parser("bundle", help="Combine explicitly selected function libraries into one checked HTMLK source")
     bundler.add_argument("source", help="UTF-8 HTMLK application or kernel source")
     bundler.add_argument("--library", action="append", required=True, help="Explicit HTMLK function-fragment file; repeat up to eight times")
@@ -161,6 +251,27 @@ def main() -> int:
         help="Explain one diagnostic code with a compiler-verified failing and fixed example")
     add_explain_arguments(explainer)
     args = ap.parse_args()
+    if getattr(args, "qemu_test_exit", False) and not (
+            args.native and getattr(args, "target", None) == "kernel"):
+        ap.error("--qemu-test-exit requires --native --target kernel")
+
+    if args.command == "check" and args.native:
+        checked: str | None = None
+        try:
+            checked = read_source(args.source)
+            _, _, facts = native_encode(checked, target=args.target)
+        except (OSError, UnicodeError, ValueError, RuntimeError) as error:
+            return result_error(error, target=args.target, json_mode=args.json,
+                                file=args.source, source=checked)
+        report = {"schema_version": 1, "ok": True, "file": args.source,
+                  "target": args.target, "source_sha256": facts["source_sha256"],
+                  "generated_c_sha256": None, "diagnostics": [],
+                  "codegen": "native", "backend": facts["backend"],
+                  "native": facts}
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True) if args.json else
+              f"OK {args.source} [{args.target}] — source valid; direct x86-64 "
+              f"machine code encoded in memory (no artifact)")
+        return 0
 
     if args.command == "fmt":
         return run_fmt(args)
@@ -250,7 +361,7 @@ def main() -> int:
 
     target = "linux" if args.command == "run" else args.target
     source = None
-    if target == "kernel":
+    if target == "kernel" and not args.native:
         return result_error(ValueError(
             "kernel artifacts must be built as ISO using scripts/build_boot.py; "
             "never execute privileged kernels on the host"),
@@ -262,24 +373,36 @@ def main() -> int:
                 raise FileExistsError("refusing to overwrite existing destination " +
                                       str(args.out))
         with tempfile.TemporaryDirectory(prefix="htmlk-cli-") as root:
-            executable, c_hash = native_artifact(source, target=target,
-                                                  tempdir=Path(root))
+            if args.native:
+                artifact, codegen = native_artifact(
+                    source, target=target, tempdir=Path(root),
+                    test_exit=getattr(args, "qemu_test_exit", False))
+            else:
+                artifact, codegen = generated_c_artifact(
+                    source, target=target, tempdir=Path(root))
             if args.command == "build":
-                atomic_copy(executable, args.out, overwrite=args.force)
+                atomic_copy(artifact, args.out, overwrite=args.force)
                 report = {
                     "schema_version": 1, "ok": True, "target": target,
                     "artifact": str(args.out), "bytes": args.out.stat().st_size,
                     "sha256": hashlib.sha256(args.out.read_bytes()).hexdigest(),
-                    "generated_c_sha256": c_hash,
+                    **codegen,
                 }
                 if args.json:
                     print(json.dumps(report, sort_keys=True))
                 else:
-                    print(f"Built {args.out} ({target}, {report['bytes']} bytes)")
+                    how = ("direct x86-64 machine code, no C compiler" if args.native
+                           else "generated C")
+                    print(f"Built {args.out} ({target}, {report['bytes']} bytes, {how})")
                 return 0
+            if target != "linux":
+                # Defense in depth: only a Linux userspace executable may run on
+                # this host. A kernel object or HKEX image is built, never run.
+                raise ValueError("only a Linux userspace executable runs here; "
+                                 "kernel and Ring3 artifacts are built, not executed")
             # Only vetted generated Linux userspace code runs here, not kernel
             # binaries or imported HKEX. This is NOT an OS-level sandbox.
-            done = subprocess.run([str(executable)], cwd=root,
+            done = subprocess.run([str(artifact)], cwd=root,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=RUN_TIMEOUT,
                                   check=False)
@@ -291,7 +414,7 @@ def main() -> int:
                     "target": "linux", "exit_code": done.returncode,
                     "stdout": done.stdout.decode("utf-8", errors="replace"),
                     "stderr": done.stderr.decode("utf-8", errors="replace"),
-                    "generated_c_sha256": c_hash,
+                    **codegen,
                 }, ensure_ascii=False, sort_keys=True))
             else:
                 sys.stdout.buffer.write(done.stdout)
