@@ -1,0 +1,1460 @@
+{
+  "schema": 1,
+  "base": "db2d29381d8dc9313653ed54739c58d17a4bb851",
+  "order": [
+    "before-a",
+    "after-a",
+    "after-b",
+    "before-b"
+  ],
+  "measurement": [
+    {
+      "schema": 1,
+      "scope": "same native driver, timed function calls only; no process startup or printing",
+      "base": "db2d29381d8dc9313653ed54739c58d17a4bb851",
+      "host": {
+        "cpu": "AMD Ryzen 5 5625U with Radeon Graphics",
+        "microcode": "0xa500012",
+        "kernel": "7.0.0-48-generic",
+        "python": "3.14.4",
+        "affinity": [
+          2
+        ],
+        "governor": "powersave",
+        "min_khz": "1110828",
+        "max_khz": "4390414",
+        "load_before": [
+          4.23046875,
+          4.14892578125,
+          4.51416015625
+        ],
+        "load_after": [
+          4.23046875,
+          4.14892578125,
+          4.51416015625
+        ]
+      },
+      "flags": {
+        "gcc": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto",
+          "-Dmain=htmlk_fixture_main"
+        ],
+        "driver": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "g++": [
+          "-std=c++20",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "rustc": [
+          "--edition=2021",
+          "--crate-type=lib",
+          "--emit=obj",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "panic=abort",
+          "-D",
+          "warnings"
+        ]
+      },
+      "tools": {
+        "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "objcopy": "GNU objcopy (GNU Binutils for Ubuntu) 2.46"
+      },
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "f6031557b6a8a60156ba6a1150ffac788eb07a6cd2e28d3256d4cd4376c624cb",
+        "benchmarks/compute/calls.html": "aa82f0af6edc8baa23759f85a1d935addada1c3b1085d92d97248ff0cce1a5bc",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "9f4f87e2005b931d5d438e2e79a8c7929a6fe635c1d410bfd2eabc8f5b1ce033",
+        "compiler/function_codegen.py": "9d106ce5db329cf19480534b65db25f0e0d003b4571fc59d7e3b101f5dc18e5e",
+        "compiler/htmlk.py": "6107ba480f7908e8d87c5ce13f62a335ee8918f598a6efd99be4f839a9b879a3",
+        "compiler/ir.py": "9af588a30a564a9125bc2fc6d308c26ad64795c4b8b243085a143e0a076ebc35",
+        "compiler/language.py": "f5de987abc03b3f2da330d0db78014a67e1f19351db420efbdd7e532330f558b",
+        "compiler/native_x86.py": "9c2cc463b72b887ee67b3acf53754821dafc52803eff7226597fba9690681213",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "native_function_bytes": 155,
+      "native_function_sha256": "e3f4a49f1da5beecf4b7cb871c414eed534f0348702d8e7b842e0d216815be2d",
+      "workload": "calls",
+      "seed": 20261212,
+      "calls": 50000,
+      "rounds_per_call": 64,
+      "trials": 9,
+      "checksum": 14315735986755901996,
+      "backends": {
+        "direct": {
+          "samples": [
+            {
+              "wall_ns": 11589487,
+              "cpu_ns": 11588055
+            },
+            {
+              "wall_ns": 11928073,
+              "cpu_ns": 11926620
+            },
+            {
+              "wall_ns": 11868961,
+              "cpu_ns": 11867579
+            },
+            {
+              "wall_ns": 11426872,
+              "cpu_ns": 11425610
+            },
+            {
+              "wall_ns": 7764202,
+              "cpu_ns": 7763041
+            },
+            {
+              "wall_ns": 8710077,
+              "cpu_ns": 8708555
+            },
+            {
+              "wall_ns": 11974249,
+              "cpu_ns": 11972867
+            },
+            {
+              "wall_ns": 11807677,
+              "cpu_ns": 11806435
+            },
+            {
+              "wall_ns": 11137369,
+              "cpu_ns": 11136127
+            }
+          ],
+          "median_wall_ns": 11589487,
+          "median_cpu_ns": 11588055
+        },
+        "gcc": {
+          "samples": [
+            {
+              "wall_ns": 3047846,
+              "cpu_ns": 3046654
+            },
+            {
+              "wall_ns": 3220260,
+              "cpu_ns": 3218818
+            },
+            {
+              "wall_ns": 3072312,
+              "cpu_ns": 3071101
+            },
+            {
+              "wall_ns": 3073264,
+              "cpu_ns": 3072002
+            },
+            {
+              "wall_ns": 3068435,
+              "cpu_ns": 3067263
+            },
+            {
+              "wall_ns": 3075769,
+              "cpu_ns": 3074487
+            },
+            {
+              "wall_ns": 3046163,
+              "cpu_ns": 3044992
+            },
+            {
+              "wall_ns": 3063186,
+              "cpu_ns": 3061983
+            },
+            {
+              "wall_ns": 3053477,
+              "cpu_ns": 3052315
+            }
+          ],
+          "median_wall_ns": 3068435,
+          "median_cpu_ns": 3067263
+        }
+      }
+    },
+    {
+      "schema": 1,
+      "scope": "same native driver, timed function calls only; no process startup or printing",
+      "base": "db2d29381d8dc9313653ed54739c58d17a4bb851",
+      "host": {
+        "cpu": "AMD Ryzen 5 5625U with Radeon Graphics",
+        "microcode": "0xa500012",
+        "kernel": "7.0.0-48-generic",
+        "python": "3.14.4",
+        "affinity": [
+          2
+        ],
+        "governor": "powersave",
+        "min_khz": "1110828",
+        "max_khz": "4390414",
+        "load_before": [
+          4.6376953125,
+          4.2578125,
+          4.53662109375
+        ],
+        "load_after": [
+          4.58642578125,
+          4.25341796875,
+          4.53369140625
+        ]
+      },
+      "flags": {
+        "gcc": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto",
+          "-Dmain=htmlk_fixture_main"
+        ],
+        "driver": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "g++": [
+          "-std=c++20",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "rustc": [
+          "--edition=2021",
+          "--crate-type=lib",
+          "--emit=obj",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "panic=abort",
+          "-D",
+          "warnings"
+        ]
+      },
+      "tools": {
+        "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "objcopy": "GNU objcopy (GNU Binutils for Ubuntu) 2.46"
+      },
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "f6031557b6a8a60156ba6a1150ffac788eb07a6cd2e28d3256d4cd4376c624cb",
+        "benchmarks/compute/calls.html": "aa82f0af6edc8baa23759f85a1d935addada1c3b1085d92d97248ff0cce1a5bc",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "9f4f87e2005b931d5d438e2e79a8c7929a6fe635c1d410bfd2eabc8f5b1ce033",
+        "compiler/function_codegen.py": "9d106ce5db329cf19480534b65db25f0e0d003b4571fc59d7e3b101f5dc18e5e",
+        "compiler/htmlk.py": "6107ba480f7908e8d87c5ce13f62a335ee8918f598a6efd99be4f839a9b879a3",
+        "compiler/ir.py": "9af588a30a564a9125bc2fc6d308c26ad64795c4b8b243085a143e0a076ebc35",
+        "compiler/language.py": "f5de987abc03b3f2da330d0db78014a67e1f19351db420efbdd7e532330f558b",
+        "compiler/native_x86.py": "5e202df764aab8ece41cda794e9759c320f10edbd0c5908d8f76e9275a2088ad",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "native_function_bytes": 178,
+      "native_function_sha256": "1192001c772aae4faf0dbb3e1837f335d1a36ba258fc4b1360054afed42d984d",
+      "workload": "calls",
+      "seed": 20261212,
+      "calls": 50000,
+      "rounds_per_call": 64,
+      "trials": 9,
+      "checksum": 14315735986755901996,
+      "backends": {
+        "direct": {
+          "samples": [
+            {
+              "wall_ns": 5040273,
+              "cpu_ns": 5025456
+            },
+            {
+              "wall_ns": 4618572,
+              "cpu_ns": 4617451
+            },
+            {
+              "wall_ns": 4691940,
+              "cpu_ns": 4690668
+            },
+            {
+              "wall_ns": 5840585,
+              "cpu_ns": 5838791
+            },
+            {
+              "wall_ns": 4838395,
+              "cpu_ns": 4836722
+            },
+            {
+              "wall_ns": 5421468,
+              "cpu_ns": 5420216
+            },
+            {
+              "wall_ns": 4877949,
+              "cpu_ns": 4876757
+            },
+            {
+              "wall_ns": 4608213,
+              "cpu_ns": 4606971
+            },
+            {
+              "wall_ns": 4543923,
+              "cpu_ns": 4542730
+            }
+          ],
+          "median_wall_ns": 4838395,
+          "median_cpu_ns": 4836722
+        },
+        "gcc": {
+          "samples": [
+            {
+              "wall_ns": 3051924,
+              "cpu_ns": 3050762
+            },
+            {
+              "wall_ns": 3044240,
+              "cpu_ns": 3037688
+            },
+            {
+              "wall_ns": 3028410,
+              "cpu_ns": 3027248
+            },
+            {
+              "wall_ns": 3029953,
+              "cpu_ns": 3028851
+            },
+            {
+              "wall_ns": 3049430,
+              "cpu_ns": 3048057
+            },
+            {
+              "wall_ns": 3193479,
+              "cpu_ns": 3192087
+            },
+            {
+              "wall_ns": 3195494,
+              "cpu_ns": 3193721
+            },
+            {
+              "wall_ns": 3041245,
+              "cpu_ns": 3040042
+            },
+            {
+              "wall_ns": 3087691,
+              "cpu_ns": 3086389
+            }
+          ],
+          "median_wall_ns": 3049430,
+          "median_cpu_ns": 3048057
+        }
+      }
+    },
+    {
+      "schema": 1,
+      "scope": "same native driver, timed function calls only; no process startup or printing",
+      "base": "db2d29381d8dc9313653ed54739c58d17a4bb851",
+      "host": {
+        "cpu": "AMD Ryzen 5 5625U with Radeon Graphics",
+        "microcode": "0xa500012",
+        "kernel": "7.0.0-48-generic",
+        "python": "3.14.4",
+        "affinity": [
+          2
+        ],
+        "governor": "powersave",
+        "min_khz": "1110828",
+        "max_khz": "4390414",
+        "load_before": [
+          4.58642578125,
+          4.25341796875,
+          4.53369140625
+        ],
+        "load_after": [
+          4.58642578125,
+          4.25341796875,
+          4.53369140625
+        ]
+      },
+      "flags": {
+        "gcc": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto",
+          "-Dmain=htmlk_fixture_main"
+        ],
+        "driver": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "g++": [
+          "-std=c++20",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "rustc": [
+          "--edition=2021",
+          "--crate-type=lib",
+          "--emit=obj",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "panic=abort",
+          "-D",
+          "warnings"
+        ]
+      },
+      "tools": {
+        "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "objcopy": "GNU objcopy (GNU Binutils for Ubuntu) 2.46"
+      },
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "f6031557b6a8a60156ba6a1150ffac788eb07a6cd2e28d3256d4cd4376c624cb",
+        "benchmarks/compute/calls.html": "aa82f0af6edc8baa23759f85a1d935addada1c3b1085d92d97248ff0cce1a5bc",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "9f4f87e2005b931d5d438e2e79a8c7929a6fe635c1d410bfd2eabc8f5b1ce033",
+        "compiler/function_codegen.py": "9d106ce5db329cf19480534b65db25f0e0d003b4571fc59d7e3b101f5dc18e5e",
+        "compiler/htmlk.py": "6107ba480f7908e8d87c5ce13f62a335ee8918f598a6efd99be4f839a9b879a3",
+        "compiler/ir.py": "9af588a30a564a9125bc2fc6d308c26ad64795c4b8b243085a143e0a076ebc35",
+        "compiler/language.py": "f5de987abc03b3f2da330d0db78014a67e1f19351db420efbdd7e532330f558b",
+        "compiler/native_x86.py": "5e202df764aab8ece41cda794e9759c320f10edbd0c5908d8f76e9275a2088ad",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "native_function_bytes": 178,
+      "native_function_sha256": "1192001c772aae4faf0dbb3e1837f335d1a36ba258fc4b1360054afed42d984d",
+      "workload": "calls",
+      "seed": 20261212,
+      "calls": 50000,
+      "rounds_per_call": 64,
+      "trials": 9,
+      "checksum": 14315735986755901996,
+      "backends": {
+        "direct": {
+          "samples": [
+            {
+              "wall_ns": 5172642,
+              "cpu_ns": 5170838
+            },
+            {
+              "wall_ns": 4871517,
+              "cpu_ns": 4870345
+            },
+            {
+              "wall_ns": 5259225,
+              "cpu_ns": 5257942
+            },
+            {
+              "wall_ns": 4967678,
+              "cpu_ns": 4966245
+            },
+            {
+              "wall_ns": 4534746,
+              "cpu_ns": 4533573
+            },
+            {
+              "wall_ns": 5489746,
+              "cpu_ns": 5488334
+            },
+            {
+              "wall_ns": 4542941,
+              "cpu_ns": 4541689
+            },
+            {
+              "wall_ns": 5013733,
+              "cpu_ns": 5012101
+            },
+            {
+              "wall_ns": 4546447,
+              "cpu_ns": 4545345
+            }
+          ],
+          "median_wall_ns": 4967678,
+          "median_cpu_ns": 4966245
+        },
+        "gcc": {
+          "samples": [
+            {
+              "wall_ns": 3078735,
+              "cpu_ns": 3077482
+            },
+            {
+              "wall_ns": 3031405,
+              "cpu_ns": 3030243
+            },
+            {
+              "wall_ns": 3036174,
+              "cpu_ns": 3034993
+            },
+            {
+              "wall_ns": 3010828,
+              "cpu_ns": 3009695
+            },
+            {
+              "wall_ns": 3040533,
+              "cpu_ns": 3039321
+            },
+            {
+              "wall_ns": 3038880,
+              "cpu_ns": 3037748
+            },
+            {
+              "wall_ns": 3024332,
+              "cpu_ns": 3023180
+            },
+            {
+              "wall_ns": 3038299,
+              "cpu_ns": 3037126
+            },
+            {
+              "wall_ns": 3052966,
+              "cpu_ns": 3049239
+            }
+          ],
+          "median_wall_ns": 3038299,
+          "median_cpu_ns": 3037126
+        }
+      }
+    },
+    {
+      "schema": 1,
+      "scope": "same native driver, timed function calls only; no process startup or printing",
+      "base": "db2d29381d8dc9313653ed54739c58d17a4bb851",
+      "host": {
+        "cpu": "AMD Ryzen 5 5625U with Radeon Graphics",
+        "microcode": "0xa500012",
+        "kernel": "7.0.0-48-generic",
+        "python": "3.14.4",
+        "affinity": [
+          2
+        ],
+        "governor": "powersave",
+        "min_khz": "1110828",
+        "max_khz": "4390414",
+        "load_before": [
+          4.58642578125,
+          4.25341796875,
+          4.53369140625
+        ],
+        "load_after": [
+          4.58642578125,
+          4.25341796875,
+          4.53369140625
+        ]
+      },
+      "flags": {
+        "gcc": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto",
+          "-Dmain=htmlk_fixture_main"
+        ],
+        "driver": [
+          "-std=c11",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "g++": [
+          "-std=c++20",
+          "-O2",
+          "-Wall",
+          "-Wextra",
+          "-Werror",
+          "-fno-lto"
+        ],
+        "rustc": [
+          "--edition=2021",
+          "--crate-type=lib",
+          "--emit=obj",
+          "-C",
+          "opt-level=2",
+          "-C",
+          "panic=abort",
+          "-D",
+          "warnings"
+        ]
+      },
+      "tools": {
+        "gcc": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+        "objcopy": "GNU objcopy (GNU Binutils for Ubuntu) 2.46"
+      },
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "f6031557b6a8a60156ba6a1150ffac788eb07a6cd2e28d3256d4cd4376c624cb",
+        "benchmarks/compute/calls.html": "aa82f0af6edc8baa23759f85a1d935addada1c3b1085d92d97248ff0cce1a5bc",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "9f4f87e2005b931d5d438e2e79a8c7929a6fe635c1d410bfd2eabc8f5b1ce033",
+        "compiler/function_codegen.py": "9d106ce5db329cf19480534b65db25f0e0d003b4571fc59d7e3b101f5dc18e5e",
+        "compiler/htmlk.py": "6107ba480f7908e8d87c5ce13f62a335ee8918f598a6efd99be4f839a9b879a3",
+        "compiler/ir.py": "9af588a30a564a9125bc2fc6d308c26ad64795c4b8b243085a143e0a076ebc35",
+        "compiler/language.py": "f5de987abc03b3f2da330d0db78014a67e1f19351db420efbdd7e532330f558b",
+        "compiler/native_x86.py": "9c2cc463b72b887ee67b3acf53754821dafc52803eff7226597fba9690681213",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "native_function_bytes": 155,
+      "native_function_sha256": "e3f4a49f1da5beecf4b7cb871c414eed534f0348702d8e7b842e0d216815be2d",
+      "workload": "calls",
+      "seed": 20261212,
+      "calls": 50000,
+      "rounds_per_call": 64,
+      "trials": 9,
+      "checksum": 14315735986755901996,
+      "backends": {
+        "direct": {
+          "samples": [
+            {
+              "wall_ns": 11599446,
+              "cpu_ns": 11597994
+            },
+            {
+              "wall_ns": 11375526,
+              "cpu_ns": 11374265
+            },
+            {
+              "wall_ns": 10470218,
+              "cpu_ns": 10468886
+            },
+            {
+              "wall_ns": 11376407,
+              "cpu_ns": 11375156
+            },
+            {
+              "wall_ns": 10267117,
+              "cpu_ns": 10265895
+            },
+            {
+              "wall_ns": 11375626,
+              "cpu_ns": 11374254
+            },
+            {
+              "wall_ns": 8673007,
+              "cpu_ns": 8665063
+            },
+            {
+              "wall_ns": 10385900,
+              "cpu_ns": 10384668
+            },
+            {
+              "wall_ns": 10188569,
+              "cpu_ns": 10186426
+            }
+          ],
+          "median_wall_ns": 10470218,
+          "median_cpu_ns": 10468886
+        },
+        "gcc": {
+          "samples": [
+            {
+              "wall_ns": 3040222,
+              "cpu_ns": 3039010
+            },
+            {
+              "wall_ns": 3055310,
+              "cpu_ns": 3053908
+            },
+            {
+              "wall_ns": 3475018,
+              "cpu_ns": 3473375
+            },
+            {
+              "wall_ns": 3047816,
+              "cpu_ns": 3035232
+            },
+            {
+              "wall_ns": 3045773,
+              "cpu_ns": 3044260
+            },
+            {
+              "wall_ns": 3059999,
+              "cpu_ns": 3058677
+            },
+            {
+              "wall_ns": 3040704,
+              "cpu_ns": 3039431
+            },
+            {
+              "wall_ns": 3035734,
+              "cpu_ns": 3034581
+            },
+            {
+              "wall_ns": 3040964,
+              "cpu_ns": 3039822
+            }
+          ],
+          "median_wall_ns": 3045773,
+          "median_cpu_ns": 3039822
+        }
+      }
+    }
+  ],
+  "artifacts_before": {
+    "linux:examples/algorithms/fibonacci.html": {
+      "bytes": 1270,
+      "sha256": "d3c9e8d852887181f36fae47184a40a1b31e00b72a8f05b53cb6f4c448a1e56d",
+      "text_bytes": 841
+    },
+    "kernel:examples/algorithms/fibonacci.html": {
+      "bytes": 2400,
+      "sha256": "22a591b4b30bcc7c593d4a532155c22114aace0c925af4487be8c7897a3d303d",
+      "text_bytes": null
+    },
+    "linux:examples/algorithms/monte-carlo-pi.html": {
+      "bytes": 2156,
+      "sha256": "49bd1e68aa542b02eb044609ce7203c6efcb4e8e2833c3dd7dd91e068502a1f3",
+      "text_bytes": 1681
+    },
+    "user:examples/algorithms/monte-carlo-pi.html": {
+      "bytes": 2545,
+      "sha256": "0fc3d748c80dde615d7cddf40a17da577fbd25f18c19e1e7f0ba5fc8127739c4",
+      "text_bytes": null
+    },
+    "linux:examples/algorithms/rule30.html": {
+      "bytes": 2836,
+      "sha256": "d4bf2da2a947b0c2b61276080a0b140c91f1d2ea7330939c6882acbaf80a6942",
+      "text_bytes": 2339
+    },
+    "kernel:examples/algorithms/rule30.html": {
+      "bytes": 4752,
+      "sha256": "0e618d06910f90cc33f2a689df47f9432e8beb01ba3fae25ba1709e01a769811",
+      "text_bytes": null
+    },
+    "linux:examples/algorithms/xoshiro256.html": {
+      "bytes": 3717,
+      "sha256": "92bb9d34c96240c2b497f08ca2c40da69101b0621a2409a018ec8063aa393e5c",
+      "text_bytes": 2965
+    },
+    "linux:examples/array-kernel.html": {
+      "bytes": 908,
+      "sha256": "31f46d819883019a7da1f6abc379133fdbea291dd2930f6c7728603fbcc07d3a",
+      "text_bytes": 520
+    },
+    "user:examples/array-kernel.html": {
+      "bytes": 691,
+      "sha256": "fd675b33ae8cc1246fe02790a203c43ede866beddfc68db20a7bbb9707661090",
+      "text_bytes": null
+    },
+    "kernel:examples/array-kernel.html": {
+      "bytes": 1944,
+      "sha256": "a441bc97a837f1e2ae0a59d563a88cc01c37e7b5aab11e5cf969a2b3f882628e",
+      "text_bytes": null
+    },
+    "linux:examples/block-locals.html": {
+      "bytes": 888,
+      "sha256": "7d043aa73349fe1c1c4a137166b04043ac79245d79c9915df345503fb091b8da",
+      "text_bytes": 552
+    },
+    "user:examples/block-locals.html": {
+      "bytes": 777,
+      "sha256": "40c7c0aa1ed782aad7b7cb041e2752969dbc827bb67d64171d6435a0df5eadc7",
+      "text_bytes": null
+    },
+    "linux:examples/branch-budget.html": {
+      "bytes": 704,
+      "sha256": "358fa38dfbe0eec23f83ee271c8f4b41fb80780583844d87a71af38dc23212a5",
+      "text_bytes": 364
+    },
+    "user:examples/branch-budget.html": {
+      "bytes": 458,
+      "sha256": "b80d45faec30e92016e375138aef93a830e0393257e1d64e845470b065325eef",
+      "text_bytes": null
+    },
+    "linux:examples/division-kernel.html": {
+      "bytes": 1451,
+      "sha256": "998ed06f38edf95f4eae2af03ee817345a527ad2c04f813c4f4eb2150a107c48",
+      "text_bytes": 1047
+    },
+    "kernel:examples/division-kernel.html": {
+      "bytes": 2312,
+      "sha256": "c89139354852a5f9f033d9d18bec77f17bae2a30394f552e6d076ab9de4615ef",
+      "text_bytes": null
+    },
+    "linux:examples/else-kernel.html": {
+      "bytes": 1107,
+      "sha256": "89f37417ff62583631bdcd5073cd436a2e53553c4f63f204372b6bf420984645",
+      "text_bytes": 683
+    },
+    "kernel:examples/else-kernel.html": {
+      "bytes": 2208,
+      "sha256": "84a91f83febe43b33cb124fd31f7d83baa3c00b198472e745e7248fa483042ab",
+      "text_bytes": null
+    },
+    "linux:examples/ergonomic-program.html": {
+      "bytes": 771,
+      "sha256": "72370872531666f86379366792a4051009bcfa0090ecdfed898c84070c28c2c1",
+      "text_bytes": 410
+    },
+    "user:examples/ergonomic-program.html": {
+      "bytes": 429,
+      "sha256": "97f0204603430e4a7205a7dc0745bafc219db5ccf76760b70ed5d989ef8bdd85",
+      "text_bytes": null
+    },
+    "linux:examples/framebuffer-kernel.html": {
+      "bytes": 672,
+      "sha256": "1b491a51688f64061b1a4afe5fd26a1db6ac5c748e9f4c549c920c1a174621a4",
+      "text_bytes": 257
+    },
+    "user:examples/framebuffer-kernel.html": {
+      "bytes": 291,
+      "sha256": "fd645e76e6da16c1b3cf6142eca505014f295495b92febdebd372fb7ed0641ab",
+      "text_bytes": null
+    },
+    "kernel:examples/framebuffer-kernel.html": {
+      "bytes": 1520,
+      "sha256": "22f904e256abb72143b9c86fa9aabfe20a19f5aaaad5c208b35eafa9b89e8751",
+      "text_bytes": null
+    },
+    "linux:examples/functions-kernel.html": {
+      "bytes": 896,
+      "sha256": "5cc008befae3f145ea1e85c733086f5a4acf2276ef8379ef8f1a6b9f1e06c136",
+      "text_bytes": 516
+    },
+    "kernel:examples/functions-kernel.html": {
+      "bytes": 1768,
+      "sha256": "25e38ba64aa7e8ab23f26f75dda01ed398da8e5ba956a7f91ad5ac777e57940f",
+      "text_bytes": null
+    },
+    "linux:examples/human-agent-hello.html": {
+      "bytes": 520,
+      "sha256": "3c80465f598f57ca29ede3d9085356939c875d52c6dee44186fc2a0788bd3c66",
+      "text_bytes": 183
+    },
+    "user:examples/human-agent-hello.html": {
+      "bytes": 207,
+      "sha256": "2e550851ae8ee1eda4f19fe5a6cf2ebc86aa49e2a77af7d6f582e68355c259d5",
+      "text_bytes": null
+    },
+    "kernel:examples/human-agent-hello.html": {
+      "bytes": 1216,
+      "sha256": "407f99835f79363785776258ebf90ef8684cec1a15cb8050241922a0e8cbee1b",
+      "text_bytes": null
+    },
+    "linux:examples/human-agent-program.html": {
+      "bytes": 568,
+      "sha256": "56020855563779d4cd98a71ba4b90b6f5d7c02de8cbded90284f05e84020cee6",
+      "text_bytes": 225
+    },
+    "user:examples/human-agent-program.html": {
+      "bytes": 267,
+      "sha256": "db7eeb2f4549d906e7d95347734eb4b90a45ad34b5946b392d6091767bd60b35",
+      "text_bytes": null
+    },
+    "linux:examples/inferred-let.html": {
+      "bytes": 568,
+      "sha256": "ab15edca423f5be108d5272614e7c196bc13ba4866f5172e0a8498341cd88a7c",
+      "text_bytes": 232
+    },
+    "user:examples/inferred-let.html": {
+      "bytes": 300,
+      "sha256": "ddc438dc6e85835b5c0605373b5c1127c4241732d81c4399ff4185e0dd8d6aea",
+      "text_bytes": null
+    },
+    "linux:examples/kernel.html": {
+      "bytes": 516,
+      "sha256": "7a62467594100a356c20efcc258a737ca1080557fa7b7d86b9d4cb2c4f7b99d2",
+      "text_bytes": 123
+    },
+    "user:examples/kernel.html": {
+      "bytes": 198,
+      "sha256": "48bdec18cd619a5e8fc99d0e705f241a27b01bca2f9e3b5a1aa7fd2cda6ab278",
+      "text_bytes": null
+    },
+    "kernel:examples/kernel.html": {
+      "bytes": 1256,
+      "sha256": "bd057fcb3be8893dab1af60c3a6d1f3a658fe34fda2eb3d5ebfcdc235eead03e",
+      "text_bytes": null
+    },
+    "linux:examples/m2-exercises-kernel.html": {
+      "bytes": 1254,
+      "sha256": "3860372c2ad6c630936a83ce495cb3f79e5ad54fee17ea9aba557c8f857fd66f",
+      "text_bytes": 863
+    },
+    "user:examples/m2-exercises-kernel.html": {
+      "bytes": 1120,
+      "sha256": "ca4383949647f6e6599ac31e6c15c9eac8e710b3e0675ab8d27ae0d412d9755e",
+      "text_bytes": null
+    },
+    "kernel:examples/m2-exercises-kernel.html": {
+      "bytes": 2528,
+      "sha256": "feab176426486ea2bea0cc22eb63320ed4586cfa227525d14e97e6ba55ce23bc",
+      "text_bytes": null
+    },
+    "linux:examples/math-kernel.html": {
+      "bytes": 722,
+      "sha256": "88fb32b94957bf93f88acf325100db805d99f87c8fbfbd6339c489dce6fb4109",
+      "text_bytes": 338
+    },
+    "user:examples/math-kernel.html": {
+      "bytes": 396,
+      "sha256": "075be8b63b00cac517e8f6445259ae28fe298a97abfd4a0bcafc9bb32698be99",
+      "text_bytes": null
+    },
+    "kernel:examples/math-kernel.html": {
+      "bytes": 1544,
+      "sha256": "b8405eca0e867369973c220264d1abb1a0cd4a05ea738583bcddd49c94e42d96",
+      "text_bytes": null
+    },
+    "linux:examples/scoped-functions-kernel.html": {
+      "bytes": 830,
+      "sha256": "09f6363ca019f689f27f1f80c89265181fde473b29f8bcebeab3e606479f7c4d",
+      "text_bytes": 433
+    },
+    "kernel:examples/scoped-functions-kernel.html": {
+      "bytes": 1688,
+      "sha256": "95926f4434ed59556759d6a6b45d9ad0ec0e5811e07cd9aac4a06deed43c52cc",
+      "text_bytes": null
+    },
+    "linux:examples/signed-bits-kernel.html": {
+      "bytes": 1448,
+      "sha256": "5dcba60d945f722257d97dfe480748ca45db27e0ab2cf5542774107196b9abd1",
+      "text_bytes": 1016
+    },
+    "kernel:examples/signed-bits-kernel.html": {
+      "bytes": 2528,
+      "sha256": "5bfb0fe5868ca85f25c4f4a71a9c4b2803f62cba5350447141f944aa1fb67210",
+      "text_bytes": null
+    },
+    "linux:examples/starters/choose.html": {
+      "bytes": 520,
+      "sha256": "4ee22041433170e0fad986cc43143aa92385ea23dc9a7dbc823c8aed4949cd66",
+      "text_bytes": 184
+    },
+    "user:examples/starters/choose.html": {
+      "bytes": 231,
+      "sha256": "9664a6843d98ba37360430ebef8a86e12390efa76b75d4ea7545fecca19515e6",
+      "text_bytes": null
+    },
+    "linux:examples/starters/count.html": {
+      "bytes": 528,
+      "sha256": "8924c953fde6a78537bf026921d0d1750c488a0bbb9602c2574b819a3b6bb63f",
+      "text_bytes": 189
+    },
+    "user:examples/starters/count.html": {
+      "bytes": 233,
+      "sha256": "0af3969e8b975d77bd4b031b5d61482b19d01abb136ca55b830f8b780e2e558d",
+      "text_bytes": null
+    },
+    "linux:examples/starters/hello.html": {
+      "bytes": 472,
+      "sha256": "aac212cf445fd687fe581f983b51906549a1556394e100c48da75b8d4c01a9ae",
+      "text_bytes": 133
+    },
+    "user:examples/starters/hello.html": {
+      "bytes": 146,
+      "sha256": "e0ce360aa0571a1a904a5a952b67ae3625fbd07f4cc0521ced3fd0aad37103e8",
+      "text_bytes": null
+    },
+    "linux:examples/starters/kernel.html": {
+      "bytes": 520,
+      "sha256": "e60e902012ff3043b6ef9fa156021c7ac42f91bb85caa6c6edc2389c5dad8fc4",
+      "text_bytes": 177
+    },
+    "user:examples/starters/kernel.html": {
+      "bytes": 204,
+      "sha256": "1153abed8f78418cddc28cc6308d5f39e4894c1d41b631bb8d001a07613f5256",
+      "text_bytes": null
+    },
+    "kernel:examples/starters/kernel.html": {
+      "bytes": 1208,
+      "sha256": "cb526df14ee33c76e4351cd96b1917425fdef00d3df848b374d741d80ce06659",
+      "text_bytes": null
+    },
+    "linux:examples/starters/total.html": {
+      "bytes": 771,
+      "sha256": "9281f3b6a7294fe3daca0ef1bf1c970c00f8cf46b0d7e2db64ebd3de9133273b",
+      "text_bytes": 410
+    },
+    "user:examples/starters/total.html": {
+      "bytes": 429,
+      "sha256": "97f0204603430e4a7205a7dc0745bafc219db5ccf76760b70ed5d989ef8bdd85",
+      "text_bytes": null
+    },
+    "linux:examples/u32-kernel.html": {
+      "bytes": 951,
+      "sha256": "465b57033ef6d4e29130dea46de7c56c408ae843f6a0f2bc65d9211000b25ad3",
+      "text_bytes": 560
+    },
+    "kernel:examples/u32-kernel.html": {
+      "bytes": 1928,
+      "sha256": "ed5f3523dbbb715257ee3f5f2e358c663247f7c9425f2287c6cb4ddc5e0df5dd",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-hello.html": {
+      "bytes": 568,
+      "sha256": "cf622cdb962595b265ca187b050d96dcf5b8be12606cbc002eaf48b2cffe62fc",
+      "text_bytes": 226
+    },
+    "user:examples/user-programs/html-hello.html": {
+      "bytes": 291,
+      "sha256": "209520cc6e8442fdef0a6651822c51d27fc7b177b0c5054cc28e0e10b8a4b53e",
+      "text_bytes": null
+    },
+    "kernel:examples/user-programs/html-hello.html": {
+      "bytes": 1304,
+      "sha256": "d0c6d28acd6bd4a65f5ff7ece8c497f41cc8650b2b4d6f93ccc39ebe585fe007",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-i64-report.html": {
+      "bytes": 672,
+      "sha256": "d616c89481805d9e4b7eed6b8c20d6d3feec245db0e542db00223d98feceac81",
+      "text_bytes": 332
+    },
+    "user:examples/user-programs/html-i64-report.html": {
+      "bytes": 293,
+      "sha256": "d45eabf92f07945a67f444cdf703a91b89d35e84250ba1cb27d1e445b82eb9be",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-message.html": {
+      "bytes": 467,
+      "sha256": "7a908e38e4fc1f4937874ca43f95db6b430e389c8ebffe174cce2f96a06bdba2",
+      "text_bytes": 103
+    },
+    "user:examples/user-programs/html-message.html": {
+      "bytes": 154,
+      "sha256": "f1d6a9e6543adedf198f31789b9b79b8a08f3d7b3398b6d572f9702f1e7fc6d9",
+      "text_bytes": null
+    },
+    "kernel:examples/user-programs/html-message.html": {
+      "bytes": 1144,
+      "sha256": "70c4a84495a10d2291c4cf77aedb33450975e32a2751465ef8018fdd4b3def08",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-multireport.html": {
+      "bytes": 581,
+      "sha256": "9a1f6884259665c2e674e11fbe7354d0d3516be048418f50b027620bdfe7a07c",
+      "text_bytes": 237
+    },
+    "user:examples/user-programs/html-multireport.html": {
+      "bytes": 197,
+      "sha256": "0ab71e72fe27e7e5b08b3d1d4745a0f5a8e83066e9083c339b5828b93913ea3e",
+      "text_bytes": null
+    },
+    "kernel:examples/user-programs/html-multireport.html": {
+      "bytes": 1280,
+      "sha256": "c48eb9c4989c0a85ce3d1e18fcf2364d9cfd8ad672db838417ade3c91d4eb394",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-tcc-stress.html": {
+      "bytes": 797,
+      "sha256": "270395d0720c3c5c04623e702fea25806f99a32f877fd058c405d34de8df7695",
+      "text_bytes": 439
+    },
+    "user:examples/user-programs/html-tcc-stress.html": {
+      "bytes": 483,
+      "sha256": "2f6d4013d4d550ba7713fca010f82e1eb593a4fe5bdaa060314496c34aa892f0",
+      "text_bytes": null
+    },
+    "user:examples/user-programs/html-u64-report.html": {
+      "bytes": 196,
+      "sha256": "4ff7ed2e5f45f5f9cb2abdb0cbc797c15c5f840fc96d5d310673c3a66662f6e9",
+      "text_bytes": null
+    },
+    "linux:examples/while-kernel.html": {
+      "bytes": 985,
+      "sha256": "fdeddc816698a97b7fd381a1fc09b0807b20e7ef6b6f8bb17ae036b9a950050b",
+      "text_bytes": 606
+    },
+    "kernel:examples/while-kernel.html": {
+      "bytes": 1920,
+      "sha256": "04513e4d92b2c65b81371ffd1c517f82229ce6c5039bc64d02a699fc753ba214",
+      "text_bytes": null
+    }
+  },
+  "artifacts_after": {
+    "linux:examples/algorithms/fibonacci.html": {
+      "bytes": 1270,
+      "sha256": "daac856f13a526319869ff1a6fde2c963606dc6a7e1aa376ff1c89983b255c07",
+      "text_bytes": 841
+    },
+    "kernel:examples/algorithms/fibonacci.html": {
+      "bytes": 2400,
+      "sha256": "22a591b4b30bcc7c593d4a532155c22114aace0c925af4487be8c7897a3d303d",
+      "text_bytes": null
+    },
+    "linux:examples/algorithms/monte-carlo-pi.html": {
+      "bytes": 2236,
+      "sha256": "375f5ad8158bc550e47488c6d802a3f5fc1c15eb99f4b2bbab7480b57d89afe1",
+      "text_bytes": 1765
+    },
+    "user:examples/algorithms/monte-carlo-pi.html": {
+      "bytes": 2545,
+      "sha256": "0fc3d748c80dde615d7cddf40a17da577fbd25f18c19e1e7f0ba5fc8127739c4",
+      "text_bytes": null
+    },
+    "linux:examples/algorithms/rule30.html": {
+      "bytes": 2836,
+      "sha256": "1ddb009734c808979819eea262011e40046ba531d1a1ca86614696f8f088f1dd",
+      "text_bytes": 2339
+    },
+    "kernel:examples/algorithms/rule30.html": {
+      "bytes": 4752,
+      "sha256": "0e618d06910f90cc33f2a689df47f9432e8beb01ba3fae25ba1709e01a769811",
+      "text_bytes": null
+    },
+    "linux:examples/algorithms/xoshiro256.html": {
+      "bytes": 3805,
+      "sha256": "b203f631cc40d3335c3f981524e6e279079b652b2f50dc1bc35d5b4c34526ac4",
+      "text_bytes": 3049
+    },
+    "linux:examples/array-kernel.html": {
+      "bytes": 908,
+      "sha256": "68258c7fad0da7be93ffcdfe1cf854a846b95d9246ef33237a89b17bab384dbf",
+      "text_bytes": 520
+    },
+    "user:examples/array-kernel.html": {
+      "bytes": 691,
+      "sha256": "fd675b33ae8cc1246fe02790a203c43ede866beddfc68db20a7bbb9707661090",
+      "text_bytes": null
+    },
+    "kernel:examples/array-kernel.html": {
+      "bytes": 1944,
+      "sha256": "a441bc97a837f1e2ae0a59d563a88cc01c37e7b5aab11e5cf969a2b3f882628e",
+      "text_bytes": null
+    },
+    "linux:examples/block-locals.html": {
+      "bytes": 888,
+      "sha256": "99d3561dec278ad97f6035ea5d6892a364077355b8cb3598968a40c1e2aa23e5",
+      "text_bytes": 552
+    },
+    "user:examples/block-locals.html": {
+      "bytes": 777,
+      "sha256": "40c7c0aa1ed782aad7b7cb041e2752969dbc827bb67d64171d6435a0df5eadc7",
+      "text_bytes": null
+    },
+    "linux:examples/branch-budget.html": {
+      "bytes": 704,
+      "sha256": "329723a7fcdd60b9bae92a96665d537307f8cd903e4c1695f890980d21ccc1d6",
+      "text_bytes": 364
+    },
+    "user:examples/branch-budget.html": {
+      "bytes": 458,
+      "sha256": "b80d45faec30e92016e375138aef93a830e0393257e1d64e845470b065325eef",
+      "text_bytes": null
+    },
+    "linux:examples/division-kernel.html": {
+      "bytes": 1451,
+      "sha256": "d818af2b3f6fe37ce6604866f1ce850818ebe0c9d39ad9764afef7aefb3b7ef2",
+      "text_bytes": 1047
+    },
+    "kernel:examples/division-kernel.html": {
+      "bytes": 2312,
+      "sha256": "c89139354852a5f9f033d9d18bec77f17bae2a30394f552e6d076ab9de4615ef",
+      "text_bytes": null
+    },
+    "linux:examples/else-kernel.html": {
+      "bytes": 1107,
+      "sha256": "8705618a8c7dd66cc363e5ad8355d6ba0436974be421d80a75787ef14b261c14",
+      "text_bytes": 683
+    },
+    "kernel:examples/else-kernel.html": {
+      "bytes": 2208,
+      "sha256": "84a91f83febe43b33cb124fd31f7d83baa3c00b198472e745e7248fa483042ab",
+      "text_bytes": null
+    },
+    "linux:examples/ergonomic-program.html": {
+      "bytes": 771,
+      "sha256": "05de493f48e4a87552d7c1f0d5525abfa363228dff38e0dbb8e6ae88dcfda626",
+      "text_bytes": 410
+    },
+    "user:examples/ergonomic-program.html": {
+      "bytes": 429,
+      "sha256": "97f0204603430e4a7205a7dc0745bafc219db5ccf76760b70ed5d989ef8bdd85",
+      "text_bytes": null
+    },
+    "linux:examples/framebuffer-kernel.html": {
+      "bytes": 672,
+      "sha256": "e2a43b86ebc4e66a69dcdd7e881df332a91779560ecebc0666e6d04e79a6fdc6",
+      "text_bytes": 257
+    },
+    "user:examples/framebuffer-kernel.html": {
+      "bytes": 291,
+      "sha256": "fd645e76e6da16c1b3cf6142eca505014f295495b92febdebd372fb7ed0641ab",
+      "text_bytes": null
+    },
+    "kernel:examples/framebuffer-kernel.html": {
+      "bytes": 1520,
+      "sha256": "22f904e256abb72143b9c86fa9aabfe20a19f5aaaad5c208b35eafa9b89e8751",
+      "text_bytes": null
+    },
+    "linux:examples/functions-kernel.html": {
+      "bytes": 912,
+      "sha256": "7a4eabb8c97db8d5adc29905ef67f647f12f2320766e201e37c1b7be661d38ba",
+      "text_bytes": 530
+    },
+    "kernel:examples/functions-kernel.html": {
+      "bytes": 1768,
+      "sha256": "25e38ba64aa7e8ab23f26f75dda01ed398da8e5ba956a7f91ad5ac777e57940f",
+      "text_bytes": null
+    },
+    "linux:examples/human-agent-hello.html": {
+      "bytes": 520,
+      "sha256": "d4d63794cc234822718b70291c68e5f349d4956e6d98eae4b2470e2b5cf2a8a6",
+      "text_bytes": 183
+    },
+    "user:examples/human-agent-hello.html": {
+      "bytes": 207,
+      "sha256": "2e550851ae8ee1eda4f19fe5a6cf2ebc86aa49e2a77af7d6f582e68355c259d5",
+      "text_bytes": null
+    },
+    "kernel:examples/human-agent-hello.html": {
+      "bytes": 1216,
+      "sha256": "407f99835f79363785776258ebf90ef8684cec1a15cb8050241922a0e8cbee1b",
+      "text_bytes": null
+    },
+    "linux:examples/human-agent-program.html": {
+      "bytes": 568,
+      "sha256": "27edfd7cabe2f3596503c12a35202037c6ecbc91bb0f90e24de7908aac27b3d5",
+      "text_bytes": 228
+    },
+    "user:examples/human-agent-program.html": {
+      "bytes": 267,
+      "sha256": "db7eeb2f4549d906e7d95347734eb4b90a45ad34b5946b392d6091767bd60b35",
+      "text_bytes": null
+    },
+    "linux:examples/inferred-let.html": {
+      "bytes": 568,
+      "sha256": "6a5e3bc4189c88dc9b89894f67d2a73aef11f816ced19eb5de8b1c7352ab2f53",
+      "text_bytes": 232
+    },
+    "user:examples/inferred-let.html": {
+      "bytes": 300,
+      "sha256": "ddc438dc6e85835b5c0605373b5c1127c4241732d81c4399ff4185e0dd8d6aea",
+      "text_bytes": null
+    },
+    "linux:examples/kernel.html": {
+      "bytes": 516,
+      "sha256": "e9bfb2f1a15a125fefecf39e0bbe3222dc301bd665186be535a3886479912cbb",
+      "text_bytes": 123
+    },
+    "user:examples/kernel.html": {
+      "bytes": 198,
+      "sha256": "48bdec18cd619a5e8fc99d0e705f241a27b01bca2f9e3b5a1aa7fd2cda6ab278",
+      "text_bytes": null
+    },
+    "kernel:examples/kernel.html": {
+      "bytes": 1256,
+      "sha256": "bd057fcb3be8893dab1af60c3a6d1f3a658fe34fda2eb3d5ebfcdc235eead03e",
+      "text_bytes": null
+    },
+    "linux:examples/m2-exercises-kernel.html": {
+      "bytes": 1254,
+      "sha256": "9747a92ff78dad0efcda540221d12ffb0a49dcf0e06fb720fd931eaeae62feea",
+      "text_bytes": 863
+    },
+    "user:examples/m2-exercises-kernel.html": {
+      "bytes": 1120,
+      "sha256": "ca4383949647f6e6599ac31e6c15c9eac8e710b3e0675ab8d27ae0d412d9755e",
+      "text_bytes": null
+    },
+    "kernel:examples/m2-exercises-kernel.html": {
+      "bytes": 2528,
+      "sha256": "feab176426486ea2bea0cc22eb63320ed4586cfa227525d14e97e6ba55ce23bc",
+      "text_bytes": null
+    },
+    "linux:examples/math-kernel.html": {
+      "bytes": 722,
+      "sha256": "15f9422d51c0a5ddcaf3edc97f9fa1198cfed586175a720ffb4aac3cc258d5b3",
+      "text_bytes": 338
+    },
+    "user:examples/math-kernel.html": {
+      "bytes": 396,
+      "sha256": "075be8b63b00cac517e8f6445259ae28fe298a97abfd4a0bcafc9bb32698be99",
+      "text_bytes": null
+    },
+    "kernel:examples/math-kernel.html": {
+      "bytes": 1544,
+      "sha256": "b8405eca0e867369973c220264d1abb1a0cd4a05ea738583bcddd49c94e42d96",
+      "text_bytes": null
+    },
+    "linux:examples/scoped-functions-kernel.html": {
+      "bytes": 830,
+      "sha256": "7c6c9533d3635c16515aa23d61f2f73fe05b5dd26ab1b0c3b3c28fa104919148",
+      "text_bytes": 433
+    },
+    "kernel:examples/scoped-functions-kernel.html": {
+      "bytes": 1688,
+      "sha256": "95926f4434ed59556759d6a6b45d9ad0ec0e5811e07cd9aac4a06deed43c52cc",
+      "text_bytes": null
+    },
+    "linux:examples/signed-bits-kernel.html": {
+      "bytes": 1464,
+      "sha256": "e30d5125ee7f63e2b5d38b63480a6b0c35b0f20cbf98914fb2a6aee55388fdc4",
+      "text_bytes": 1029
+    },
+    "kernel:examples/signed-bits-kernel.html": {
+      "bytes": 2528,
+      "sha256": "5bfb0fe5868ca85f25c4f4a71a9c4b2803f62cba5350447141f944aa1fb67210",
+      "text_bytes": null
+    },
+    "linux:examples/starters/choose.html": {
+      "bytes": 520,
+      "sha256": "c91b9add4963d3145adc6abc72009dfc2955544f6776e65af9d24e9679987278",
+      "text_bytes": 184
+    },
+    "user:examples/starters/choose.html": {
+      "bytes": 231,
+      "sha256": "9664a6843d98ba37360430ebef8a86e12390efa76b75d4ea7545fecca19515e6",
+      "text_bytes": null
+    },
+    "linux:examples/starters/count.html": {
+      "bytes": 528,
+      "sha256": "480af2e9b8b7b945e6730eb810352476d37bfda0b9d8af3d773c600220568e77",
+      "text_bytes": 189
+    },
+    "user:examples/starters/count.html": {
+      "bytes": 233,
+      "sha256": "0af3969e8b975d77bd4b031b5d61482b19d01abb136ca55b830f8b780e2e558d",
+      "text_bytes": null
+    },
+    "linux:examples/starters/hello.html": {
+      "bytes": 472,
+      "sha256": "96cb94bc5654cf29264367befa15e9b3c48da1332486b8930007340612f407e1",
+      "text_bytes": 133
+    },
+    "user:examples/starters/hello.html": {
+      "bytes": 146,
+      "sha256": "e0ce360aa0571a1a904a5a952b67ae3625fbd07f4cc0521ced3fd0aad37103e8",
+      "text_bytes": null
+    },
+    "linux:examples/starters/kernel.html": {
+      "bytes": 520,
+      "sha256": "8a48beac7474080637dffc7d8d08bb9931e34f0a877db5f61d8eea4c9e40daf2",
+      "text_bytes": 177
+    },
+    "user:examples/starters/kernel.html": {
+      "bytes": 204,
+      "sha256": "1153abed8f78418cddc28cc6308d5f39e4894c1d41b631bb8d001a07613f5256",
+      "text_bytes": null
+    },
+    "kernel:examples/starters/kernel.html": {
+      "bytes": 1208,
+      "sha256": "cb526df14ee33c76e4351cd96b1917425fdef00d3df848b374d741d80ce06659",
+      "text_bytes": null
+    },
+    "linux:examples/starters/total.html": {
+      "bytes": 771,
+      "sha256": "15747cc18f40fbcfbdd99e9aada83203df2d60b67073afe7f66e325c60c52aa8",
+      "text_bytes": 410
+    },
+    "user:examples/starters/total.html": {
+      "bytes": 429,
+      "sha256": "97f0204603430e4a7205a7dc0745bafc219db5ccf76760b70ed5d989ef8bdd85",
+      "text_bytes": null
+    },
+    "linux:examples/u32-kernel.html": {
+      "bytes": 959,
+      "sha256": "4e47743b555e69f5276ca98f95487052926cba52d8e7a38b4cfe7297059212ce",
+      "text_bytes": 563
+    },
+    "kernel:examples/u32-kernel.html": {
+      "bytes": 1928,
+      "sha256": "ed5f3523dbbb715257ee3f5f2e358c663247f7c9425f2287c6cb4ddc5e0df5dd",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-hello.html": {
+      "bytes": 568,
+      "sha256": "d67f9cd2d0dff3b54ea1d722589c5cee43ab76d4f8747a403816ea296072038d",
+      "text_bytes": 229
+    },
+    "user:examples/user-programs/html-hello.html": {
+      "bytes": 291,
+      "sha256": "209520cc6e8442fdef0a6651822c51d27fc7b177b0c5054cc28e0e10b8a4b53e",
+      "text_bytes": null
+    },
+    "kernel:examples/user-programs/html-hello.html": {
+      "bytes": 1304,
+      "sha256": "d0c6d28acd6bd4a65f5ff7ece8c497f41cc8650b2b4d6f93ccc39ebe585fe007",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-i64-report.html": {
+      "bytes": 680,
+      "sha256": "1edc51bd1d35a66db38b38cf8caa223bad277b2b75757e7248e9aaf4cb4c8b2e",
+      "text_bytes": 337
+    },
+    "user:examples/user-programs/html-i64-report.html": {
+      "bytes": 293,
+      "sha256": "d45eabf92f07945a67f444cdf703a91b89d35e84250ba1cb27d1e445b82eb9be",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-message.html": {
+      "bytes": 467,
+      "sha256": "5b034932b87550360305accec67e2ee76ea24f4632b911e3fcede87e04c5ff19",
+      "text_bytes": 103
+    },
+    "user:examples/user-programs/html-message.html": {
+      "bytes": 154,
+      "sha256": "f1d6a9e6543adedf198f31789b9b79b8a08f3d7b3398b6d572f9702f1e7fc6d9",
+      "text_bytes": null
+    },
+    "kernel:examples/user-programs/html-message.html": {
+      "bytes": 1144,
+      "sha256": "70c4a84495a10d2291c4cf77aedb33450975e32a2751465ef8018fdd4b3def08",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-multireport.html": {
+      "bytes": 581,
+      "sha256": "947e7d5cc93d8795d875d1444fb99f6e1bac073b7044397b940cefa5ec2cd4e4",
+      "text_bytes": 237
+    },
+    "user:examples/user-programs/html-multireport.html": {
+      "bytes": 197,
+      "sha256": "0ab71e72fe27e7e5b08b3d1d4745a0f5a8e83066e9083c339b5828b93913ea3e",
+      "text_bytes": null
+    },
+    "kernel:examples/user-programs/html-multireport.html": {
+      "bytes": 1280,
+      "sha256": "c48eb9c4989c0a85ce3d1e18fcf2364d9cfd8ad672db838417ade3c91d4eb394",
+      "text_bytes": null
+    },
+    "linux:examples/user-programs/html-tcc-stress.html": {
+      "bytes": 797,
+      "sha256": "8e4dbceae8d879b31a0e6ae757dbcef1e506aebe195a5b615f4fad603c07933a",
+      "text_bytes": 439
+    },
+    "user:examples/user-programs/html-tcc-stress.html": {
+      "bytes": 483,
+      "sha256": "2f6d4013d4d550ba7713fca010f82e1eb593a4fe5bdaa060314496c34aa892f0",
+      "text_bytes": null
+    },
+    "user:examples/user-programs/html-u64-report.html": {
+      "bytes": 196,
+      "sha256": "4ff7ed2e5f45f5f9cb2abdb0cbc797c15c5f840fc96d5d310673c3a66662f6e9",
+      "text_bytes": null
+    },
+    "linux:examples/while-kernel.html": {
+      "bytes": 985,
+      "sha256": "5ee2eeaa5d145f562541eab70d35dfa8914aa24ee4899643fbdc7e413f766887",
+      "text_bytes": 606
+    },
+    "kernel:examples/while-kernel.html": {
+      "bytes": 1920,
+      "sha256": "04513e4d92b2c65b81371ffd1c517f82229ce6c5039bc64d02a699fc753ba214",
+      "text_bytes": null
+    }
+  }
+}

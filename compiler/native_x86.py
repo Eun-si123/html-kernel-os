@@ -89,7 +89,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     )
     from language import CompileError
 
-BACKEND_ID = "htmlk-native-x86-64-n2.3"
+BACKEND_ID = "htmlk-native-x86-64-n2.4"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
 KERNEL_BACKEND_ID = "htmlk-native-x86-64-n4.0"
 
@@ -614,10 +614,19 @@ class _Frame:
     slots: dict[int, int]
     temps: dict[int, int]
     top: int
+    # Only small, call-free inline expressions have register-backed bindings.
+    registers: dict[int, int] | None = None
 
     @property
     def size(self) -> int:
         return (self.top + 15) // 16 * 16
+
+    def load(self, asm: _Assembler, dst: int, binding_id: int) -> None:
+        reg = self.registers.get(binding_id) if self.registers is not None else None
+        if reg is None:
+            asm.mov_load(dst, self.slot(binding_id))
+        elif dst != reg:
+            asm.mov_rr(dst, reg)
 
     def slot(self, binding_id: int) -> int:
         try:
@@ -667,6 +676,39 @@ def _make_frame(statements: tuple, params: tuple = ()) -> _Frame:
 # Code generation
 # --------------------------------------------------------------------------
 
+def _small_inline_expression(function) -> ExprIR | None:
+    """A tiny, non-faulting return-only expression over scalar parameters.
+
+    No calls, local declarations, array reads, division or control flow in
+    the callee. Every actual argument is still evaluated once in source order.
+    Keep this whitelist narrow: scratch parameter registers must survive every
+    permitted expression lowering. The normal function remains emitted.
+    """
+    if len(function.body) != 1 or not isinstance(function.body[0], ReturnIR):
+        return None
+    value = function.body[0].value
+    params = {p.id for p in function.params}
+    remaining = 12
+
+    def visit(expr: ExprIR) -> bool:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0:
+            return False
+        if isinstance(expr, LiteralIR):
+            return True
+        if isinstance(expr, VarIR):
+            return expr.binding.id in params
+        if isinstance(expr, (ConvertIR, UnaryIR)):
+            return all(visit(child) for child in expr.children())
+        if isinstance(expr, BinaryIR) and (expr.op in _BINARY_ALU or expr.op in (
+                BinaryOp.MUL, BinaryOp.SHL, BinaryOp.SHR)):
+            return all(visit(child) for child in expr.children())
+        return False
+
+    return value if visit(value) else None
+
+
 class _CodeGen:
     """Lower one typed program into x86-64 machine code.
 
@@ -689,6 +731,12 @@ class _CodeGen:
         self.asm = _Assembler(compact_frame=self._optimize_operands)
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
+        self._inline_functions = {}
+        if self._optimize_operands:
+            for function in program.functions:
+                value = _small_inline_expression(function)
+                if value is not None:
+                    self._inline_functions[function.name] = (function.params, value)
         self._exit_label = self.asm.label()
         self._entry_label = self.asm.label()
         self._helper_labels: dict[str, int] = {}
@@ -1085,7 +1133,7 @@ class _CodeGen:
         if isinstance(expr, LiteralIR):
             asm.mov_ri(RAX, expr.value)
         elif isinstance(expr, VarIR):
-            asm.mov_load(RAX, frame.slot(expr.binding.id))
+            frame.load(asm, RAX, expr.binding.id)
         elif isinstance(expr, ArrayLoadIR):
             slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
             if slot is not None:
@@ -1137,7 +1185,7 @@ class _CodeGen:
                 asm.mov_ri(RCX, expr.value)
                 return
             if isinstance(expr, VarIR):
-                asm.mov_load(RCX, frame.slot(expr.binding.id))
+                frame.load(asm, RCX, expr.binding.id)
                 return
             if isinstance(expr, ArrayLoadIR):
                 slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
@@ -1284,9 +1332,21 @@ class _CodeGen:
         for argument in expr.args:
             self._emit_expr(argument, frame)
             asm.push(RAX)
-        for index in reversed(range(len(expr.args))):
-            asm.pop(ARGUMENT_REGISTERS[index])
-        asm.call(self._function_labels[expr.name])
+        inline = self._inline_functions.get(expr.name)
+        if inline is not None:
+            params, value = inline
+            # Arguments have all been evaluated before assigning these
+            # caller-saved registers. Whitelisted bodies cannot call or
+            # clobber R8..R11; nested argument calls have already finished.
+            regs = (R8, R9, R10, R11)
+            for index in reversed(range(len(expr.args))):
+                asm.pop(regs[index])
+            inline_frame = _Frame({}, {}, 0, {p.id: regs[i] for i, p in enumerate(params)})
+            self._emit_expr(value, inline_frame)
+        else:
+            for index in reversed(range(len(expr.args))):
+                asm.pop(ARGUMENT_REGISTERS[index])
+            asm.call(self._function_labels[expr.name])
         self._normalize(expr.type)
 
     # -- runtime helpers --------------------------------------------------
