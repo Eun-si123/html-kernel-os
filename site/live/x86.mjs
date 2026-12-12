@@ -25,6 +25,11 @@ export const MAX_PARAMS = 4;
 export const SCHEMA_VERSION = 1;
 export const MAX_FUNCTIONS = 64;
 export const MAX_FRAME_BYTES = 3072;
+/* M2-UX7-C2: bounded layout metadata (function/data/statement ranges) that lets
+ * `site/live/inspect.mjs` decode these exact bytes into a readable listing.
+ * The layout never changes the emitted machine code; it is a debug side table. */
+export const LAYOUT_SCHEMA_VERSION = 1;
+export const MAX_LAYOUT_SPANS = 4096;
 
 export class BackendError extends Error {
   constructor(code, message) {
@@ -265,6 +270,49 @@ const ud2 = enc => { enc.u8(0x0f); enc.u8(0x0b); };
 const int80 = enc => { enc.u8(0xcd); enc.u8(0x80); };
 
 /* ------------------------------------------------------------------ */
+/* Layout metadata (display only; never part of the emitted bytes)     */
+/* ------------------------------------------------------------------ */
+
+const payloadBytes = hex => hex.match(/../g).map(pair => parseInt(pair, 16));
+
+/* Printable, bounded preview of one text payload for the listing. */
+export function textPreview(bytes, limit = 24) {
+  let out = '';
+  const shown = Math.min(bytes.length, limit);
+  for (let index = 0; index < shown; index++) {
+    const byte = bytes[index];
+    if (byte === 10) out += '\\n';
+    else if (byte === 9) out += '\\t';
+    else if (byte >= 32 && byte <= 126) out += String.fromCharCode(byte);
+    else out += '\\x' + byte.toString(16).padStart(2, '0');
+  }
+  return out + (bytes.length > shown ? '...' : '');
+}
+
+/* One short human label per statement kind, for source-linked listings. */
+function statementSummary(stmt) {
+  switch (stmt.kind) {
+    case 'print_text': return 'text "' + textPreview(payloadBytes(stmt.payload_hex)) + '"';
+    case 'print_value': return stmt.signed_output ? 'signed report' : 'unsigned report';
+    case 'let': return 'let #' + stmt.binding.id;
+    case 'set': return 'set #' + stmt.binding;
+    case 'array_decl': {
+      const type = stmt.binding.type;
+      return 'array[' + (type && type.kind === 'array' ? type.length : '?') + '] = 0';
+    }
+    case 'store': return 'array store';
+    case 'if': return 'condition';
+    case 'repeat': return stmt.source_form === 'for' ? 'for (' + stmt.count + ')' : 'repeat ' + stmt.count;
+    case 'while': return 'while (max ' + stmt.max_iterations + ')';
+    case 'break': return 'break';
+    case 'continue': return 'continue';
+    case 'return': return 'return';
+    case 'halt': return 'exit ' + (stmt.code === null ? 0 : stmt.code);
+    default: return String(stmt.kind);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* IR validation                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -503,6 +551,8 @@ class Backend {
     this.epilogue = null;
     this.loopCursor = 0;
     this.loopLimit = 0;
+    this.spans = [];
+    this.functionRanges = [];
   }
 
   /* ---- frame layout ---- */
@@ -745,6 +795,20 @@ class Backend {
   }
 
   emitStatement(stmt) {
+    const start = this.enc.length;
+    this.emitStatementBody(stmt);
+    const end = this.enc.length;
+    if (end <= start) return;
+    if (this.spans.length >= MAX_LAYOUT_SPANS) {
+      fail('HKX_SIZE', 'statement trace exceeds the bounded layout limit');
+    }
+    this.spans.push({start, end,
+                     line: Number.isInteger(stmt.pos?.line) ? stmt.pos.line : 0,
+                     column: Number.isInteger(stmt.pos?.column) ? stmt.pos.column : 0,
+                     kind: stmt.kind, detail: statementSummary(stmt)});
+  }
+
+  emitStatementBody(stmt) {
     const enc = this.enc;
     switch (stmt.kind) {
       case 'print_text': {
@@ -909,8 +973,9 @@ class Backend {
 
   /* ---- functions ---- */
 
-  emitFunction(label, params, body, frame, isEntry) {
+  emitFunction(label, params, body, frame, isEntry, displayName = '?') {
     const enc = this.enc;
+    const entry = enc.length;
     enc.label(label);
     pushR(enc, RBP);
     movRR(enc, RBP, RSP);
@@ -941,6 +1006,7 @@ class Backend {
     movRR(enc, RSP, RBP);
     popR(enc, RBP);
     ret(enc);
+    this.functionRanges.push({name: displayName, label, entry, end: enc.length});
     this.epilogue = savedEpilogue;
   }
 
@@ -979,6 +1045,47 @@ class Backend {
     return total;
   }
 
+  /* ---- layout side table ---- */
+
+  /* Ranges of the real bytes that were just emitted. `inspect.mjs` decodes only
+   * `[0, dataStart)` as code and shows text payloads as data, so a listing can
+   * never present payload bytes as instructions or the reverse. */
+  buildLayout(codeBytes) {
+    const offsetOf = name => {
+      const value = this.enc.labels.get(name);
+      if (!Number.isInteger(value)) fail('HKX_LAYOUT', 'missing code label ' + name);
+      return value;
+    };
+    const functions = this.functionRanges.map(range => ({
+      name: range.name, entry: range.entry, end: range.end,
+    }));
+    const data = this.texts.map(text => {
+      const start = offsetOf(text.name);
+      return {start, end: start + text.bytes.length, preview: textPreview(text.bytes)};
+    });
+    const dataStart = data.length ? data[0].start : codeBytes;
+    let cursor = dataStart;
+    for (const range of data) {
+      if (range.start !== cursor || range.end <= range.start) {
+        fail('HKX_LAYOUT', 'text payloads must be one contiguous tail range');
+      }
+      cursor = range.end;
+    }
+    if (cursor !== codeBytes) fail('HKX_LAYOUT', 'text payload range must end the code page');
+    for (const fn of functions) {
+      if (fn.entry < 0 || fn.end > dataStart || fn.end <= fn.entry) {
+        fail('HKX_LAYOUT', 'function range outside the executable code');
+      }
+    }
+    for (const span of this.spans) {
+      if (span.start < 0 || span.end > dataStart || span.end <= span.start) {
+        fail('HKX_LAYOUT', 'statement span outside the executable code');
+      }
+    }
+    return {schema: LAYOUT_SCHEMA_VERSION, code_bytes: codeBytes, data_start: dataStart,
+            functions, data, spans: this.spans};
+  }
+
   compile() {
     const enc = this.enc;
     for (const fn of this.ir.functions) this.functionLabels.set(fn.name, newLabel());
@@ -992,12 +1099,12 @@ class Backend {
       const params = fn.params.map(param => validateBinding(param, 'param'));
       const bindings = [...params, ...this.collectBindings(fn.body)];
       const frame = this.layout(bindings, this.countLoops(fn.body));
-      this.emitFunction(this.functionLabels.get(fn.name), params, fn.body, frame, false);
+      this.emitFunction(this.functionLabels.get(fn.name), params, fn.body, frame, false, fn.name);
     }
 
     const entryFrame = this.layout(this.collectBindings(this.ir.entry),
                                   this.countLoops(this.ir.entry));
-    this.emitFunction(entryLabel, [], this.ir.entry, entryFrame, true);
+    this.emitFunction(entryLabel, [], this.ir.entry, entryFrame, true, '<entry>');
 
     // Shared trap: bounded protocol-error exit status 99, then UD2.
     enc.label(this.abortLabel);
@@ -1034,5 +1141,6 @@ export function compileIrToHkex(ir) {
     code_fnv1a: fnv1a(code),
     code,
     image,
+    layout: backend.buildLayout(code.length),
   };
 }

@@ -1,13 +1,17 @@
-/* M2-UX7-A + M2-UX7-C1: real canonical Python→C and real x86-64 HKEX in the browser.
- * Shows diagnostics and downloads of actual bytes, NEVER simulated native output.
- * The generated HKEX is real machine code, but the page still cannot load it
- * into the guest (no ISO build or upload path), so no guest execution is implied.
+/* M2-UX7-A + M2-UX7-C1 + M2-UX7-C2: real canonical Python→C and real x86-64
+ * HKEX in the browser. Shows diagnostics, downloads and a decoded listing of
+ * actual bytes, NEVER simulated native output. The generated HKEX is real
+ * machine code, but the page still cannot load it into the guest (no ISO build
+ * or upload path), so no guest execution is implied.
  */
-import {sourceState, SOURCE_LIMIT} from './editor.mjs';
+import {sourceState, SOURCE_LIMIT, EXPORT_FILENAME} from './editor.mjs';
 import {validateHkex, MAX_CODE_BYTES} from './x86.mjs';
+import {buildListing, diagnosticFrame, formatDiagnosticFrame} from './inspect.mjs';
 export const COMPILER_TIMEOUT_MS = 90000;
 export const C_FILENAME = 'htmlk-generated-user.c';
 export const HKEX_FILENAME = 'htmlk-generated-user.hke';
+export const LISTING_FILENAME = 'htmlk-generated-machine-code.txt';
+export const LISTING_LIMIT = 400;
 export const WORKER_URL = new URL('./compiler-worker.mjs', import.meta.url);
 
 export function formatDiagnostics(issues) {
@@ -31,9 +35,17 @@ export function formatMachineImage(outcome) {
     ' · SHA-256 ' + String(outcome.hkex_sha256);
 }
 
+/* The exact offline command that reproduces this image from the saved source.
+ * Nothing here runs it; it is the reproducibility path for a download. */
+export function reproduceCommand(sourceName) {
+  return 'python3 scripts/build_browser_hkex.py --source ' + String(sourceName) +
+    ' --out build/browser-image.hke';
+}
+
 const DOWNLOAD_TYPES = {
   [C_FILENAME]: 'text/x-c;charset=utf-8',
   [HKEX_FILENAME]: 'application/octet-stream',
+  [LISTING_FILENAME]: 'text/plain;charset=utf-8',
 };
 
 function browserDigest(bytes) {
@@ -50,13 +62,103 @@ export function setupBrowserCompiler(doc = document) {
   const output = doc.getElementById('browser-compiler-output');
   const imageStatus = doc.getElementById('browser-hkex-status');
   if (!editor || !compile || !saveC || !status || !output || !saveHkex || !imageStatus) return;
+  /* M2-UX7-C2 panel: optional so an older cached page still compiles. */
+  const listingStatus = doc.getElementById('browser-listing-status');
+  const listingView = doc.getElementById('browser-listing');
+  const saveListing = doc.getElementById('browser-save-listing');
+  const diagnostics = doc.getElementById('browser-diagnostics');
+  const reproduce = doc.getElementById('browser-reproduce');
+  const reproduceCommandView = doc.getElementById('browser-reproduce-command');
 
   let worker = null;
   let timeout = null;
   let currentId = 0;
   let compiledC = null;
   let compiledHkex = null;
+  let compiledListing = null;
+  let compiledImageSha = null;
   let snapshot = null;
+
+  const clearPanel = () => {
+    compiledListing = null;
+    compiledImageSha = null;
+    if (saveListing) saveListing.disabled = true;
+    if (listingView) listingView.textContent = '컴파일하면 생성된 실제 바이트를 해독해 여기에 보여줘.';
+    if (listingStatus) listingStatus.textContent = '기계어 목록 준비 전';
+    if (diagnostics) diagnostics.replaceChildren();
+    if (reproduceCommandView) reproduceCommandView.textContent = '';
+  };
+
+  /* Click one diagnostic to put the caret on its exact source position. */
+  const selectInEditor = (line, column) => {
+    const lines = editor.value.split('\n');
+    if (!Number.isInteger(line) || line < 1 || line > lines.length) return;
+    let start = 0;
+    for (let index = 0; index < line - 1; index++) start += lines[index].length + 1;
+    const offset = start + Math.max(0, Math.min(column - 1, lines[line - 1].length));
+    editor.focus();
+    editor.setSelectionRange(offset, offset);
+  };
+
+  const renderDiagnostics = issues => {
+    if (!diagnostics) return;
+    diagnostics.replaceChildren();
+    if (!Array.isArray(issues) || !issues.length) return;
+    for (const issue of issues.slice(0, 8)) {
+      const frame = diagnosticFrame(snapshot || editor.value, issue);
+      const item = doc.createElement('li');
+      if (frame.ok) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.className = 'diagnostic-jump';
+        button.textContent = '줄 ' + frame.line + ', 열 ' + frame.column + ' · ' + frame.code +
+          ' · 편집기에서 위치 보기';
+        button.addEventListener('click', () => selectInEditor(frame.line, frame.column));
+        item.append(button);
+      }
+      const body = doc.createElement('pre');
+      body.className = 'diagnostic-frame';
+      body.textContent = formatDiagnosticFrame(frame);
+      item.append(body);
+      diagnostics.append(item);
+    }
+  };
+
+  /* Decode the validated code page into a listing. The bytes are exactly the
+   * ones the Worker returned and the layout is the emitter's own side table, so
+   * a failure is reported as a failure instead of an approximate listing. */
+  const showListing = (code, layout, imageSha) => {
+    if (!listingView) return;
+    const decoded = buildListing(code, layout, LISTING_LIMIT);
+    if (!decoded.ok) {
+      compiledListing = null;
+      compiledImageSha = null;
+      if (saveListing) saveListing.disabled = true;
+      listingView.textContent = '; 기계어 목록을 만들 수 없어: ' + decoded.reason +
+        '\n; 바이트는 실제로 생성됐지만 해독이 검증되지 않아 목록을 보여주지 않아.';
+      if (listingStatus) listingStatus.textContent = '해독 실패 · 이미지 바이트는 그대로 저장할 수 있어.';
+      return;
+    }
+    const header = [
+      '; 실제 x86-64 HKEX 기계어 해독 목록 (M2-UX7-C2)',
+      '; 이미지 SHA-256: ' + String(imageSha || '알 수 없음'),
+      '; 생성된 바이트를 해독한 결과야. 실행 결과나 게스트 출력이 아니야.',
+    ].join('\n');
+    compiledListing = header + '\n' + decoded.text;
+    compiledImageSha = String(imageSha || '');
+    listingView.textContent = compiledListing;
+    if (saveListing) saveListing.disabled = false;
+    if (reproduceCommandView) {
+      reproduceCommandView.textContent = reproduceCommand(EXPORT_FILENAME) +
+        '\n# 같은 명령의 이미지 SHA-256이 ' + (compiledImageSha || '위 값') + ' 와 같아야 해.';
+    }
+    if (listingStatus) {
+      listingStatus.textContent = '실제 바이트 해독 완료 · 명령 ' + decoded.instructions +
+        '개 · 코드 ' + decoded.code_bytes + '바이트 · 텍스트 데이터 ' + decoded.data_bytes +
+        '바이트 · 분기/호출 대상 ' + decoded.targets.length + '곳 · int 0x80 syscall ' +
+        decoded.syscalls.length + '건';
+    }
+  };
 
   const cleanup = () => {
     if (timeout !== null) clearTimeout(timeout);
@@ -75,6 +177,7 @@ export function setupBrowserCompiler(doc = document) {
     saveC.disabled = true;
     saveHkex.disabled = true;
     output.textContent = '';
+    clearPanel();
     imageStatus.textContent = '현재 소스는 브라우저에서 아직 기계어로 컴파일되지 않았어.';
     if (active) status.textContent = '소스가 변경되어 이전 컴파일을 취소했어.';
     else status.textContent = '현재 소스는 브라우저에서 아직 컴파일되지 않았어.';
@@ -142,8 +245,10 @@ export function setupBrowserCompiler(doc = document) {
         cleanup();
         if (!message.ok) {
           output.textContent = formatDiagnostics(message.diagnostics);
+          renderDiagnostics(message.diagnostics);
           status.textContent = '실제 Python 컴파일러가 HTMLK 소스를 거부했어. C/기계어는 생성되지 않았어.';
           imageStatus.textContent = '원본이 거부되어 기계어도 생성되지 않았어.';
+          if (listingStatus) listingStatus.textContent = '컴파일 오류로 기계어가 없어 해독할 바이트가 없어.';
           return;
         }
         if (typeof message.c !== 'string' || message.c.length > 131072 ||
@@ -153,6 +258,7 @@ export function setupBrowserCompiler(doc = document) {
         }
         compiledC = message.c;
         output.textContent = compiledC;
+        renderDiagnostics(null);
         saveC.disabled = false;
         status.textContent = '실제 HTMLK → C 컴파일 성공 · SHA-256: ' +
           message.generated_c_sha256 + ' · ISO는 아직 생성되지 않았어.';
@@ -172,6 +278,7 @@ export function setupBrowserCompiler(doc = document) {
           saveHkex.disabled = false;
           imageStatus.textContent = formatMachineImage(message) +
             ' · 이 이미지는 실제 x86-64 코드지만 브라우저 게스트에 넣어 실행하는 경로는 아직 없어.';
+          showListing(checked.code, message.layout, message.hkex_sha256);
         } else {
           compiledHkex = null;
           saveHkex.disabled = true;
@@ -190,9 +297,31 @@ export function setupBrowserCompiler(doc = document) {
     if (!compiledHkex || editor.value !== snapshot) return;
     download(compiledHkex, HKEX_FILENAME);
   });
+  if (saveListing) {
+    saveListing.addEventListener('click', () => {
+      if (!compiledListing || editor.value !== snapshot) return;
+      download(new TextEncoder().encode(compiledListing), LISTING_FILENAME);
+    });
+  }
+  if (reproduce) {
+    reproduce.addEventListener('click', async () => {
+      if (!reproduceCommandView) return;
+      try {
+        if (!navigator.clipboard || !window.isSecureContext)
+          throw Error('보안 컨텍스트의 클립보드 기능이 없어. 아래 명령을 직접 복사해.');
+        await navigator.clipboard.writeText(reproduceCommandView.textContent);
+        if (listingStatus) listingStatus.textContent = compiledImageSha ?
+          '로컬 재현 명령을 복사했어. 같은 명령의 이미지 SHA-256이 위 값과 같으면 재현 성공이야.' :
+          '로컬 재현 명령을 복사했어. 웹에서 실행한 건 아니야.';
+      } catch (error) {
+        if (listingStatus) listingStatus.textContent = String(error?.message || error);
+      }
+    });
+  }
 
   window.addEventListener('pagehide',cleanup,{once:true});
   status.textContent = '선택 기능 · 실제 컴파일러는 버튼을 누르기 전까지 내려받지 않아.';
   imageStatus.textContent = '기계어 생성도 버튼을 누른 뒤에만 실행돼.';
+  clearPanel();
 }
 if (typeof document !== 'undefined') setupBrowserCompiler(document);
