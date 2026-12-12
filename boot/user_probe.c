@@ -63,6 +63,7 @@ static void user_restore_nx(void) {
  * FXSAVE64 preserves full-width x87 pointers plus legacy XMM/MXCSR.
  * The older x87 path remains for CPUs not advertising FXSR and SSE.
  * Do not enable OSXSAVE or AVX, nor claim isolation of those states. */
+__attribute__((noreturn)) static void reject(const char *s);
 struct htmlk_fx_area { uint8_t bytes[512]; };
 static struct htmlk_fx_area saved_fx __attribute__((aligned(16)));
 static const struct htmlk_fx_area initial_fx __attribute__((aligned(16))) = {
@@ -71,12 +72,25 @@ static const struct htmlk_fx_area initial_fx __attribute__((aligned(16))) = {
 static struct { uint8_t bytes[108]; } saved_x87 __attribute__((aligned(16)));
 static bool x87_saved, fx_saved;
 static uint64_t saved_fx_cr4;
+static uint64_t saved_cr0;
+static bool cr0_saved;
 static void user_x87_begin(void) {
     uint64_t cr0,cr4;
     __asm__ volatile("mov %%cr0,%0" : "=r"(cr0));
     x87_saved = (cr0 & (UINT64_C(1)<<2 | UINT64_C(1)<<3)) == 0;
     fx_saved = false;
+    cr0_saved = false;
     if (!x87_saved) return;
+    /* M5-E3-Q: the firmware/Limine handoff leaves CR0.NE clear (SMSW shows
+     * 0x11), so an unmasked x87 error is neither trapped nor reported and the
+     * task silently continues with a wrong result. Set NE (native, deferred
+     * #MF reporting) and MP for the app lifetime only; the exact previous CR0
+     * is restored before the kernel shell resumes. */
+    saved_cr0 = cr0;
+    cr0_saved = true;
+    const uint64_t deferred_cr0 = cr0 | (UINT64_C(1)<<5) | (UINT64_C(1)<<1);
+    if (deferred_cr0 != cr0)
+        __asm__ volatile("mov %0,%%cr0" :: "r"(deferred_cr0) : "memory");
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d)
                      : "a"(1U),"c"(0U));
@@ -107,6 +121,14 @@ static void user_x87_end(void) {
         fx_saved = false;
     } else {
         __asm__ volatile("fnclex; frstor %0" : : "m"(saved_x87) : "memory");
+    }
+    if (cr0_saved) {
+        const uint64_t cr0 = saved_cr0;
+        __asm__ volatile("mov %0,%%cr0" :: "r"(cr0) : "memory");
+        uint64_t restored;
+        __asm__ volatile("mov %%cr0,%0" : "=r"(restored));
+        if (restored != cr0) reject("M5_E3_USER_CR0_NOT_RESTORED\n");
+        cr0_saved = false;
     }
     x87_saved = false;
 }
@@ -663,6 +685,44 @@ bool htmlk_m5_accept_bad_user_rsp_noerr(unsigned vector,
     return true;
 }
 
+/* M5-E3-Q: genuine CPL3 #MF (x87 floating-point error) with a damaged
+ * saved user RSP. #MF is fault-class and carries no error code, so it uses
+ * the same exact five-qword TSS.RSP0 layout as #DE/#UD, but its own owner
+ * entry point: only a live owned app with a bad saved user RSP is retired.
+ * Forged/CPL0 frames, a valid user RSP and every other vector stay fatal. */
+bool htmlk_m5_accept_bad_user_rsp_fpu(uintptr_t frame_address,
+                                   uint64_t rip, uint64_t cs,
+                                   uint64_t flags, uint64_t user_rsp,
+                                   uint64_t ss) {
+    uint64_t active_cr3;
+    __asm__ volatile("mov %%cr3,%0" : "=r"(active_cr3));
+    const struct htmlk_m5_bad_noerr_owner proof = {
+        .frame_address=(uint64_t)frame_address,
+        .tss_rsp0=htmlk_tss_rsp0(),
+        .rip=rip,.cs=cs,.ss=ss,.rflags=flags,.user_rsp=user_rsp,
+        .active_cr3=active_cr3,.owned_cr3=frames[0],
+        .saved_cr3=htmlk_m4_saved_cr3,
+        .saved_main_rsp=(uint64_t)(uintptr_t)htmlk_m4_saved_main_rsp,
+        .code_bytes=user_code_length,
+        .live_frames=frames_registry.live,
+        .has_active_app=selected_app_path != 0,
+        .already_terminated=user_faulted || user_bad_syscall || user_exited
+#ifdef HTMLK_M5_USER_TIMEOUT
+            || user_timed_out
+#endif
+        ,
+#ifdef HTMLK_M5_USER_TIMEOUT
+        .expected_if=true,
+#else
+        .expected_if=false,
+#endif
+    };
+    if (!htmlk_m5_bad_fpu_stack_owned(&proof)) return false;
+    user_faulted=true;
+    log_text("M5_E3_USER_MF_BAD_RSP_RETIRED\n");
+    return true;
+}
+
 /* M5-E3-I: real trap-class #DB/#BP with damaged saved user RSP.
  * The same five-qword CPU frame is on trusted TSS.RSP0 as #UD/#DE,
  * but the saved RIP points *after* ICEBP/INT3 (possibly code-end).
@@ -829,6 +889,7 @@ bool htmlk_m5_accept_user_fault(unsigned vector, uint64_t rip,
         case 1U: log_text("M5_E_USER_DB\n"); break;
         case 3U: log_text("M5_E_USER_BP\n"); break;
         case 6U: log_text("M5_E_USER_UD\n"); break;
+        case 16U: log_text("M5_E_USER_MF\n"); break;
         case 13U:
             log_text(error == 0U ? "M5_E_USER_GP_0\n" :
                                    "M5_E_USER_GP_SEL\n");

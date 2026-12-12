@@ -322,6 +322,21 @@ __attribute__((interrupt)) static void vector_15(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_16(struct interrupt_frame *f) {
+#ifdef HTMLK_M5_USER_FAULT_RECOVER
+    /* M5-E3-Q: a genuine CPL3 x87 error (#MF) is fault-class and carries no
+     * error code. Guard only an owned app; supervisor/forged frames panic. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_user_fault(16U, f->rip, f->cs, f->rflags,
+                                    f->rsp, f->ss, 0U, 0U))
+        htmlk_m4_user_return();
+    /* Same exact 40-byte TSS.RSP0 frame as #DE/#UD for a damaged saved
+     * user RSP, but through the separate #MF owner proof. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_bad_user_rsp_fpu((uintptr_t)f,
+                                          f->rip, f->cs, f->rflags,
+                                          f->rsp, f->ss))
+        htmlk_m4_user_return();
+#endif
     panic(16, f->rip, 0);
 }
 
