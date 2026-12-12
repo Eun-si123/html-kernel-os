@@ -1,0 +1,18 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <let name="v" type="u64" value="x"/>
+    <repeat times="64">
+      <if test="(v &amp; 1) == 0">
+        <set name="v" value="(v &gt;&gt; 1) ^ 11400714819323198485"/>
+        <else>
+          <set name="v" value="(v * 3) + 1"/>
+        </else>
+      </if>
+    </repeat>
+    <return value="v"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>

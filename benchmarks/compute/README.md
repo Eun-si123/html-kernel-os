@@ -34,3 +34,24 @@ Host: AMD Ryzen 5 5625U with Radeon Graphics, Linux 7.0.0-48-generic, microcode 
 | rustc | 11.744 | 11.747 |
 
 The direct emitter is slower on this arithmetic workload, despite its much smaller whole-program artifacts and faster in-process compilation in the separate launch benchmark. This supports investigating redundant stack spills/reloads, constant shift lowering and register allocation. It does not establish a general speed ratio, memory safety, optimizer correctness or comparative language quality. The unrecorded pilot gave the same qualitative result; a quiet-host repeat, multiple workload families (including guarded arrays and branches) and correctness-first before/after comparisons are needed before any general performance claim.
+
+## Additional workload families (N2.1 vs N2.2)
+
+The same driver and runner now accept `--workload mix|branch|array|calls`. The three new workloads compare direct and generated GCC only (`--htmlk-only` required); C++ and Rust independent references remain available for `mix` only. All four use runtime-dependent inputs, 64 rounds/call and a distinct independent Python oracle. The array workload uses statically in-range literal indices, **not** dynamically guarded accesses. The calls workload permits the exact contiguous `mix` and `step` code group; the extraction still refuses all external fixups, checks the actual ELF and object bytes, and does not introduce a general function export. GCC may inline the internal call or scalarize arrays; those are legitimate optimization advantages, not equivalent instruction counts.
+
+```sh
+for workload in mix branch array calls; do
+  taskset -c 2 python3 scripts/benchmark_compute.py --workload "$workload" --htmlk-only --calls 50000 --trials 9 --out "/tmp/$workload.json"
+done
+```
+
+[Raw measurements](workload-comparison-20261212.json): N2.1 (`032aa9d`) versus exact N2.2 PR #182 compiler (`d387664`); ABBA batches, four workloads each, same CPU affinity/host, 9 trials/backend, 50,000 calls. Exact compiler and harness hashes, samples, environment and checksums included. All outputs matched the oracle. These are descriptive shared-host measurements; the host load/frequency and instruction alignment are not controlled. Code byte counts for `calls` include both functions.
+
+| Workload | N2.1 direct/GCC CPU ratio A / B | N2.2 ratio A / B | Native text bytes N2.1 -> N2.2 |
+| --- | ---: | ---: | ---: |
+| mix | 1.265 / 1.284 | 1.199 / 1.106 | 232 -> 184 |
+| branch | 1.936 / 1.867 | 1.896 / 1.894 | 205 -> 144 |
+| array | 2.387 / 4.180 | 3.956 / 3.949 | 406 -> 333 |
+| calls | 4.050 / 4.183 | 3.728 / 3.738 | 204 -> 155 |
+
+The compact backend reduced code bytes in every workload. Arithmetic and calls ratios improved in both pairs; branch is mixed, and array has a large baseline spread, so neither is a reproducible speed improvement. In particular the earlier near-GCC arithmetic result does not generalize to array-heavy or call-heavy workloads. Inspect literal array addressing and register traffic next; do not weaken runtime guards. Dynamic-index compute timing needs a separately validated harness that handles fault-helper references safely. No QEMU/physical hardware or general performance claim.
