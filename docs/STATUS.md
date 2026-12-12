@@ -399,7 +399,7 @@ Merged as PR #173; PR #186 then exposed the same catalog through the editor
 protocol (see the section below), and any QEMU or measured usability evidence
 remains a separate gate.
 
-## M2-UX5 continuation — canonical `fmt`/`explain` in the editor protocol, and `--native` in the unified CLI (PR #186 merged; this PR; Issues #104 / #118)
+## M2-UX5 continuation — canonical `fmt`/`explain` in the editor protocol, and `--native` in the unified CLI (PRs #186 and #191 merged; Issues #104 / #118)
 
 Two gaps are closed without a second parser, a second formatter, a second
 diagnostic catalog or a second native backend.
@@ -439,8 +439,9 @@ eight 64-element `u64` arrays is refused by the Ring3 packager for exceeding the
 single 4 KiB user stack page even though the generated-C path compiles it.
 
 Local evidence (this sandbox has **no** C toolchain, which is itself part of the
-point): `python3 -m unittest tests.test_htmlk_developer_cli -q` → **24 tests**,
-of which the 9 new `--native` tests PASS and the 7 generated-C tests need `gcc`
+point): `python3 -m unittest tests.test_htmlk_developer_cli -q` → **24 tests**
+(25 once the hint test below is added), of which the 9 new `--native` tests PASS
+and the 7 generated-C tests need `gcc`
 (they run in CI). Every `--native` test runs with a stand-in `PATH` whose `gcc`,
 `ld`, `readelf`, `objdump` and `as` fail and record a marker, so a pass proves
 the C path was not used and the refused case proves no C retry; they execute the
@@ -453,9 +454,273 @@ built Linux ELF (`3`, `3`, `3`, `4294967296`), compare HKEX bytes with
 kernel object (`.text` 143, `.rodata` 191, 2 `R_X86_64_PC32` relocations, 1256
 bytes with `--qemu-test-exit`). `python3 -m unittest discover -s scripts -p
 'test_*.py'` 49 tests OK, `agent_feature_map.py validate` 43 features,
-`roadmap.py --check` and `check_docs.py` pass. Exact PR-head CI, the merge
-commit and the newest `main` CI run are recorded in the PR. **Not** claimed: a
+`roadmap.py --check` and `check_docs.py` pass. Exact PR-head
+`Validate prototype` `48945182272`, `CodeQL` `48945182211`, `Agent standards
+integrity` `48945182277`, dependency review `48945182401` and `Gitleaks`
+`48945179907` SUCCESS on head `63f25eb`; merged as PR #191, squash `57f3c32`,
+whose five `main` workflows (including `Publish HTML Kernel OS browser boot lab`
+`48946528912`) all succeeded. **Not** claimed: a
 native Linux run is not a QEMU boot, an HKEX image is not a CPL3 execution, a
 kernel object is not a Limine ISO, and physical hardware remains NOT RUN; these
-stay the existing QEMU and `build_boot.py` gates. The generated-C path and its
-`HK310_TOOLCHAIN` hint are unchanged.
+stay the existing QEMU and `build_boot.py` gates. The generated-C path itself is
+unchanged; its `HK310_TOOLCHAIN` hint still claimed a C toolchain for
+"native build/run", which after this PR was wrong and is corrected in the
+section below.
+
+## Issue #104 follow-up — the `HK310_TOOLCHAIN` hint now matches `--native` (this PR)
+
+PR #191 recorded one inconsistency in its own body: the generated-C toolchain
+failure said *"Native build/run needs the x86-64 C toolchain"*, which after
+`--native` existed reads as if the direct backend needed `gcc`/`ld`/`readelf`
+too. The hint (a single `UsageError` hint string in `scripts/htmlk_report.py`,
+which is what every failing `run`/`build` actually emits) now says that
+**building or running without `--native`** goes
+through generated C and needs the x86-64 C toolchain, that `--native` emits
+machine code in this repository and needs no host toolchain, and that checking
+or describing source never needs one. The diagnostic code, message, severity,
+absent position, exit status and version-1 document shape are unchanged, no code
+was added to the diagnostic catalog, and no generated-C behaviour changed — the
+same missing `gcc` still fails closed with `ok: false` and no artifact.
+
+`tests/test_htmlk_developer_cli.py::test_toolchain_hint_names_the_generated_c_path_and_the_native_escape`
+fails `run` and `build --json` on an empty `PATH`, requires the hint to name the
+generated-C path and `--native` (and not the old wording), requires the same
+hint in the human `  hint:` line, and then runs `--native` on that same empty
+`PATH` to prove the escape the hint names is real. Local: the new test passes;
+`tests/test_htmlk_developer_cli.py` runs 25 tests with the same 7
+generated-C/`gcc` failures as `main` `57f3c32` (that sandbox has no C
+toolchain), `tests/test_htmlk_explain.py` 14 OK, `tests/test_htmlk_check_cli.py`
+9 OK / 1 pre-existing `gcc` error. Exact PR-head CI and the merge are recorded in
+this PR. **Not** changed and **not** claimed: the separate
+`htmlk explain HK310_TOOLCHAIN` catalog entry in `scripts/htmlk_explain.py` still
+carries the older "building or running a native artifact" wording (`meaning` and
+`fix`), because that file is outside this PR's four allowed paths; it is a
+two-line follow-up, not a behaviour difference — `explain` only describes the
+code and never emits it.
+
+## N2 Linux backend optimisation slices — N2.4, N2.5, N2.6 (merged PRs #185, #189, #192)
+
+Three bounded, separately measured slices of the direct x86-64 **Linux** emitter
+(`compiler/native_x86.py`) merged in that order. None touches the IR, the ABI,
+the static work budget, the workflows or the site, and the Ring3 and kernel
+emitters are not touched at all: every Ring3 `HKEX` and kernel object artifact
+stays byte-identical — pinned image digests in the Ring3 and kernel suites, and
+for N2.5/N2.6 a test that disables the selection and compares the artifacts
+(`test_ring3_and_kernel_artifacts_ignore_this_optimization`,
+`test_ring3_and_kernel_emission_never_runs_these_passes`). Each slice has its own
+regression tests — `tests/test_native_small_inline.py` for N2.4 and the N2.5/N2.6
+sections of `tests/test_native_backend.py` — and the GCC differential suite runs
+in CI. Each
+PR head passed all five pull-request checks — N2.4 `Validate prototype`
+`48924480180`, `CodeQL` `48924480222`, dependency review `48924480187`,
+`Agent standards integrity` `48924480357`, `Gitleaks` `48924480587`; N2.5
+`48940012202` / `48940011747` / `48940011722` / `48940011741` / `48940011832`;
+N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
+`48944696495`.
+
+- **N2.4 — bounded return-only function inlining (PR #185, squash `85a4722`,
+  head `693e63c`).** A single-return function whose typed expression has at most
+  12 scalar, non-faulting nodes (parameters, literals, conversions, unary and
+  allowed binary arithmetic/bitwise/shift; no calls, arrays, division, loops or
+  local declarations) is inlined at its call sites. Actual arguments are still
+  evaluated exactly once in source order, so an unused argument that faults
+  still faults; the ordinary function body stays emitted and every non-eligible
+  call keeps the previous path. ABBA call workload (50,000 calls, CPU 2
+  affinity, every checksum equal to an independent Python oracle):
+  11.588/10.469 ms → 4.837/4.966 ms (−58.3% / −52.6%) while GCC stayed faster at
+  3.05 ms; the function group grows 155 → 178 bytes and total Linux `.text`
+  across the 32 accepted examples +1.1% (8 grow, 24 unchanged). That tradeoff is
+  deliberate; it is not a speed claim.
+- **N2.5 — register-resident top-level scalar locals (PR #189, squash `4501e0b`,
+  head `c187d76`).** The first four outer-block scalar bindings (parameters and
+  top-level `<let>`) with at least two statically expanded reads — each reference
+  weighted by its statement's loop multiplier — are homed in `R12`–`R15`;
+  everything else keeps its 8-byte slot, and arrays, nested declarations, loop
+  indices and counters are never candidates, because with no live-range analysis
+  this emitter never lets two bindings share a home. Linux `.text` 19,393 →
+  19,066 bytes (−1.69%, none grew) and per-function memory operands `mix` 16→5,
+  `branch` 12→5, `array` 22→19, `calls` 14→9. Only `branch` improved
+  consistently (5.1%, 15/16 code placements); `mix`, `array` and `calls` stayed
+  inside the ±1% placement noise, and a pilot had shown the *same* code moved by
+  8 bytes varying 9.2%.
+- **N2.6 — operand placement and fused compare-and-branch (PR #192, squash
+  `9dff873`, head `969949a`).** Commutative leaf-first lowering and a comparison
+  emitted straight into its `<if>`/`<while>` branch remove the operand spill
+  pairs and the materialised boolean: `mix` 177→162 bytes / 48→39 instructions,
+  `array` 192→182 / 51→45, `branch` 141→132 / 35→32, `calls` unchanged.
+  `branch` 549.8→481.5 TSC ticks per call (−12%, 16/16 placements) and the
+  others stayed within the reported 0.96–1.03 band; Linux `.text` 10,163 → 9,886
+  bytes (−2.73%).
+
+Honest shared limits: the measuring host had **no C toolchain**, so the GCC
+columns for N2.5 and N2.6 and `scripts/benchmark_compute.py` were **NOT RUN**
+there (the GCC differential runs in CI); code placement, host load and frequency
+were not fully controlled; there is no QEMU, kernel, Ring3, whole-program or
+physical-hardware timing claim, these slices are not a register allocator, and
+the measured gap to GCC is **not** closed. Raw reports and reproduction commands:
+[N2 backend §9–10](N2_NATIVE_BACKEND.md),
+[N2.4 report](../benchmarks/optimization/small-inline.md),
+[differential suite](../benchmarks/optimization/README.md).
+
+## M2-UX7-C2 — the browser-generated HKEX read back as a verified listing (merged PR #187)
+
+C1 answered "the page can emit real machine code"; C2 answers what is inside it.
+On `/live/`, an opt-in compile now also returns a bounded `layout` side table
+recorded during the *same* emission pass (function ranges, text-payload ranges,
+one span per emitted IR statement with its source line/column), and a closed
+x86-64 decoder in `site/live/inspect.mjs` renders a per-instruction listing —
+address, raw bytes, branch labels, source line and statement label, and an
+`int 0x80` syscall name only when the immediately preceding instruction proves
+the id. Each real `HK###_*` diagnostic becomes a source frame (line, column,
+caret over tab-expanded text) with a button that puts the caret on that exact
+position; a location the source does not have is refused instead of clamped. The
+listing can be saved with a copyable offline reproduction command and the image
+SHA-256. The decoder is read-only, bounded (≤4096-byte code page, ≤2048
+instructions, ≤4096 spans, ≤400 rendered rows), renders with `textContent` only,
+and fails closed on any form this generator cannot emit. PR head `4b9109f`
+passed `Validate prototype` `48938381456`, `CodeQL` `48938381546`, dependency
+review `48938381462`, `Agent standards integrity` `48938381523` and `Gitleaks`
+`48938381584`.
+
+Evidence (PR #187, squash `f789829`, head `4b9109f`): all 17 user-target examples
+decode completely and every emitted byte is accounted for once; instruction
+boundaries **and** mnemonics match GNU objdump 2.44 for **1,567** decoded
+instructions; 12 negatives (unsupported `syscall`, doubled REX, truncated page,
+span/branch off an instruction boundary, moved text range) are rejected; 7 new
+Node-executed `BrowserMachineListingTests` plus the existing browser/backend/Pages
+suites pass; the emitted bytes are unchanged, so every pinned image SHA-256 and
+the offline `build_browser_hkex.py` output stay byte-identical. The panel was
+then exercised in headless Chromium against a locally served `site/` with the
+real published compiler files: the previously published 156-byte image
+(`7089af04…`) decoded into 33 instructions with four named syscalls, the
+downloaded `.hke` matched the offline build, and the diagnostic jump placed the
+caret on the reported position. The differential decoder also caught two of its
+own bugs before review (`setl`/`setle` and a missing `movabs` name). **Not**
+claimed: a listing is a statement about **bytes, not execution** — the image
+still cannot be loaded into the guest and the page cannot build an ISO (issue
+#112 stage 3 stays open), there is no attestation for arbitrary images and no
+sandbox claim, and this PR ran **no** QEMU boot or physical-hardware test
+because no boot path changed.
+
+## M5-E3-Q — a real CPL3 x87 error becomes an owned `#MF` (merged PR #188)
+
+Two layers of one defect were measured in real BIOS QEMU before the fix. The
+Limine handoff leaves `CR0.NE` clear, so an *unmasked* x87 error inside a loaded
+Ring3 task was never reported at all — an unprivileged `SMSW` in the task
+reported `CR0 = 0x11` (`PE|ET`), and a task that set its own control word and ran
+`fldz; fdiv %st(0),%st(0); fwait` simply continued with a wrong NaN result. With
+`CR0.NE` set, the same trusted program raised a genuine `#MF` (vector 16) that
+destroyed the whole UART kernel (real BIOS QEMU exit 45, `M3_EXCEPTION V=10`,
+`M3_ERROR=0x0`), with an intact **and** with a poisoned saved user RSP.
+
+The loader now sets `CR0.NE|MP` for the app lifetime only, inside the existing
+x87/FX ownership window, and restores the exact previous `CR0` on every common
+return path with a read-back check (`M5_E3_USER_CR0_NOT_RESTORED` on mismatch); no
+kernel FP arithmetic is added and kernel/handler code stays
+`-mgeneral-regs-only`. A separate pure `htmlk_m5_bad_fpu_fault_vector()` (exactly
+vector 16) and `htmlk_m5_bad_fpu_stack_owned()` reuse the exact 40-byte
+`TSS.RSP0` frame and owner proof, published as their own entry points so the
+strictly two-vector `#DE/#UD` contract is **not** widened; `#NM`, `#XM` and `#AC`
+stay fail-stop, and supervisor or forged frames still `panic(16)`.
+
+Evidence (PR #188, squash `2cb220e`, head `501f0d3`): each of 3 full
+`qemu64,+x2apic` lifecycle boots interleaves 9 genuine task exits, 2 real x2APIC
+timeouts, 9 genuine CPU faults (7 previous plus one intact-stack and one
+poisoned-stack `#MF`) and 2 invalid syscalls, then a clean shell `exit`, with
+exactly one `M5_E_USER_MF`, one `M5_E3_USER_MF_BAD_RSP_RETIRED`, per-fault
+reclamation and no `M5_E3_USER_CR0_NOT_RESTORED`; the intact variant reports its
+own `CR0` (`M5_C_USER_VALUE=51`, `PE|MP|NE|ET`) before faulting. No-timer E1 boots
+retire both `#MF` variants, the legacy M5-C1 build still fails closed on the same
+program (exit 45, `V=10`), and a host GCC UBSan `-O0`/`-O3` matrix proves the
+vector-16 accept/reject set; PR head `501f0d3` passed `Validate prototype`
+`48939031972`, `CodeQL` `48939031959`, dependency review `48939031968`,
+`Agent standards integrity` `48939031965` and `Gitleaks` `48939031967`. **Not**
+claimed: XSAVE/AVX state, concurrent or preemptively switched FPU contexts,
+SMP, UEFI, a calibrated timer or physical hardware; a `#MF` outside the guarded
+shell still fail-stops by design.
+
+## M5-E3-S — an owned CPL3 control transfer outside the verified image (merged PR #193)
+
+Every guard so far required the saved RIP to lie inside the verified image, but
+that is a *content* property of the image, not an *ownership* property of the
+task. Seven trusted ROMFS programs that branched outside their own image each
+killed the whole UART kernel in real BIOS QEMU (exit 45, no prompt, no
+reclamation): into the zero-filled tail of the own executable page (`#PF` error
+`0x4`, `M3_RIP=0x40000000003B`), the same with `xorq %rsp,%rsp`, a non-canonical
+address in that tail (`#GP` error `0x0`), a jump into the unmapped private half
+(`#PF` error `0x14`, `RIP == CR2`), the present supervisor half (`#PF` error
+`0x15`) and, on `-cpu qemu64,-nx`, `UD2` executed on the now-executable private
+stack page.
+
+Three new owner proofs (`htmlk_m5_offimage_noerr_owned`,
+`htmlk_m5_offimage_gp_owned`, `htmlk_m5_offimage_pf_owned`) keep the same frame
+and error-word positions, CPL3 selectors, live-owner, six-frame, active-CR3 and
+trusted-return checks, add an out-of-image executable RIP (code-page tail, and
+the private stack page only when the CPU cannot set NX) or a refused fetch
+(`RIP == CR2`, error `0x14`/`0x15`), and **never inspect the saved user RSP**,
+which may be valid or poisoned. They are tried only after the strict and
+bad-user-RSP proofs of their vector reject, so no existing gate was widened, and
+supervisor/forged frames plus legacy M5-C1 keep the original fail-stop.
+
+Evidence (PR #193, squash `eceba9f`, head `cc42c64`): `scripts/test_m5_user_nx_stack.py`
+(already in `Validate prototype`) asserts, per boot, 5 fault retirements, 5
+six-frame reclamations, 5 healthy `/apps/hello.hke` re-runs, no `M3_EXCEPTION`
+and a clean `M5_CONSOLE_EXIT`, over three x2APIC boots, plus a `-nx` no-timer
+boot where the stack-resident `UD2` retires through
+`M5_E3_USER_OFFIMAGE_EXEC_RETIRED`; the host `-O0`/`-O3` UBSan matrix enumerates
+all 256 error values and rejects in-image RIPs, wrong offsets, wrong IST2 top,
+kernel selectors, mismatched CR3 and five-frame states; all earlier E1/E3
+recovery scripts and the legacy M5-C1 code-tail fail-stop (exit 45,
+`M3_EXCEPTION V=0E`) still pass; PR head `cc42c64` passed `Validate prototype`
+`48944932229`, `CodeQL` `48944932188`, dependency review `48944932238`,
+`Agent standards integrity` `48944932193` and `Gitleaks` `48944932160`. **Not**
+claimed: `#NM`, `#XM` (QEMU TCG never delivers it — investigated for this gate),
+`#AC`, a non-executable guarantee on CPUs without NX, arbitrary/external ELF
+authentication, SMP, UEFI, a calibrated timer or physical hardware.
+
+## Home page rebuilt as a systems workbench sheet (merged PR #190)
+
+`site/index.html` still read as a generated landing page and its claims had
+drifted: the build was described as `HTML SOURCE → C / GCC → ELF / ISO → BOOT`
+with no sign of the direct native emitters N2–N4, and the milestone strip said
+`M2 / Partial` after the bounded M3 and M4 gates had passed. The home route is
+now a workbench sheet: a bench header with a `target / language / verified / not
+run` spec list and the two entry points, an evidence panel with the real
+COM1/debugcon bytes of `examples/kernel.html` and the exit status
+`scripts/test_boot.py` asserts, a build-path table (target × emitter × artifact ×
+evidence) for the N4 kernel object, N3 Ring3 HKEX and N2 Linux ELF beside the
+generated-C/GCC oracle they are differentially checked against, the real
+generated `kernel_main` excerpt next to the source, an M0–M6 status table with
+explicit verification limits, and grouped document paths that now include the
+`NATIVE_BACKEND`/N2/N3/N4 pages. Every `PAGE 0N`/`FIG. 0N` badge, the stat strip,
+the feature cards and the closing band are gone; below 700px a matrix row becomes
+a stacked labelled record instead of a sideways-scrolling table.
+
+Preserved and verified: every JavaScript hook and id, all eight boot choices with
+`video` default, ISO/COM1 replay, and a masthead/footer that is byte-identical
+across the three routes (a test compares them); site and script tests,
+`agent_feature_map.py validate`, `roadmap.py --check` and `check_docs.py` pass;
+desktop (1440px) and mobile (390px) render in headless Chromium in both themes
+with no horizontal overflow; the stylesheet stamp moved to
+`?v=20261212-workbench1` in all three pages and in `tests/test_site.py`. Merged as
+PR #190, squash `eb91944`, head `01daf16`; PR-head CI `Validate prototype`
+`48943105629`, `Agent standards integrity` `48943105628`, dependency review
+`48943105625`, `CodeQL` `48943105649` and `Gitleaks` `48943105659` SUCCESS, and
+the `main` push run that published Pages `48943982888` succeeded. **Not**
+claimed: physical PC, UEFI, SMP or writable disks — and a visual preview is not
+execution evidence; the deployed ISO boot in a browser remains the only web
+evidence of native execution. See [website system](WEBSITE_DESIGN.md).
+
+## 2026-12-12 merge-commit CI note (why some push runs read `cancelled`)
+
+Each of these PRs was squash-merged, and a push run on a merge commit is a
+snapshot of `main` at that instant. Four of them (#187 `f789829`, #188
+`2cb220e`, #192 `9dff873`, #193 `eceba9f`) had workflow runs cancelled by the
+next push under the workflow concurrency group — `Validate prototype`
+`48939323704`, `48940126339`, `48946234070`, `48946219285`, plus `Gitleaks`
+`48946219331` and `CodeQL` `48946219375` for #193. A cancelled run is not a
+failure and not a pass. The newest `main` head `57f3c32`, which contains all
+seven merges (#185, #187, #188, #189, #190, #191, #192, #193), then passed all
+five `main` workflows: `Validate prototype` `48946528868`, `CodeQL`
+`48946528878`, `Gitleaks` `48946528835`, `Publish HTML Kernel OS browser boot
+lab` `48946528912` and `Agent standards integrity` `48946528961`.

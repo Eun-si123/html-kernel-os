@@ -274,6 +274,51 @@ class HtmlkDeveloperCliTests(unittest.TestCase):
             self.assertEqual(diagnostic["code"], "HK006_DEST")
             self.assertIn("never replaced", diagnostic["hint"])
 
+    def test_toolchain_hint_names_the_generated_c_path_and_the_native_escape(self):
+        """`HK310_TOOLCHAIN` is about generated C; `--native` needs no C toolchain.
+
+        The hint used to read "Native build/run needs the x86-64 C toolchain",
+        which the `--native` backend (PR #191) turned into a wrong claim. It must
+        name the default generated-C path, point at `--native` as the way out,
+        and keep one story in both the JSON and the human documents. The same
+        empty `PATH` that produces this failure is used to run `--native`.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            empty = work / "no-tools"
+            empty.mkdir()
+            env = {"PATH": str(empty), "HOME": str(work), "LC_ALL": "C"}
+            artifact = work / "program"
+            for command in (("run", EXAMPLE, "--json"),
+                            ("build", EXAMPLE, "--json", "--out", artifact)):
+                with self.subTest(command=command[0]):
+                    result = cli(*command, env=env)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual((report["schema_version"], report["ok"]),
+                                     (1, False))
+                    self.assertEqual(report["target"], "linux")
+                    self.assertIsNone(report["generated_c_sha256"])
+                    diagnostic, = report["diagnostics"]
+                    self.assertEqual(diagnostic["code"], "HK310_TOOLCHAIN")
+                    self.assertIn("gcc", diagnostic["message"])
+                    self.assertIsNone(diagnostic["line"])
+                    hint = diagnostic["hint"]
+                    self.assertIn("generated C", hint)
+                    self.assertIn("--native", hint)
+                    self.assertIn("needs no host toolchain", hint)
+                    self.assertNotIn("Native build/run needs", hint)
+                    self.assertFalse(artifact.exists())
+            human = cli("run", EXAMPLE, env=env)
+            self.assertEqual(human.returncode, 1)
+            self.assertEqual(human.stdout, b"")
+            self.assertIn(b"error HK310_TOOLCHAIN", human.stderr)
+            self.assertIn(b"hint: Building or running without `--native`", human.stderr)
+            # The escape the hint names is real on this very `PATH`.
+            native = cli("run", EXAMPLE, "--native", env=env)
+            self.assertEqual((native.returncode, native.stdout, native.stderr),
+                             (0, EXPECTED, b""))
+
 
 class HtmlkNativeCliTests(unittest.TestCase):
     """`--native`: the direct x86-64 backend behind the same CLI contract.

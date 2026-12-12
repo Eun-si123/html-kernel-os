@@ -40,8 +40,10 @@ def toolchain_error(tool: str) -> UsageError:
     return UsageError(
         TOOLCHAIN_ERROR,
         f"required host tool {tool!r} is not installed or not on PATH",
-        "Native build/run needs the x86-64 C toolchain (gcc, ld, readelf); "
-        "checking or describing source never needs it.")
+        "Building or running without `--native` goes through generated C, which "
+        "needs the x86-64 C toolchain (gcc, ld, readelf). `--native` emits "
+        "machine code in this repository and needs no host toolchain, and "
+        "checking or describing source never needs one.")
 
 
 def diagnostic_for(error: Exception) -> Diagnostic:
