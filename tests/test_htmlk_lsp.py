@@ -9,12 +9,17 @@ import sys
 import unittest
 
 from compiler.diagnostics import check, describe
-from scripts.htmlk_lsp import recv_message, send_message, utf16_column, utf16_index
+from scripts.htmlk_explain import CATALOG, catalog_document, explain_document, resolve
+from scripts.htmlk_fmt import format_source
+from scripts.htmlk_lsp import (document_range, recv_message, send_message,
+                              utf16_column, utf16_index)
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = ROOT/'scripts/htmlk_lsp.py'
 GOOD = (ROOT/'examples/human-agent-program.html').read_text(encoding='utf-8')
 URI = 'file:///demo/my-hello.html'
+UNFORMATTED = '<program><main><!--😀-->  <print value="1"/><halt/></main></program>'
+EXPLAIN_URI = 'file:///demo/explain.html'
 
 
 def request(method, params=None, identifier=None):
@@ -39,6 +44,25 @@ def run_server(messages, *, timeout=9):
             break
         frames.append(frame)
     return done, frames
+
+
+def apply_edit(text, edit):
+    """Apply one TextEdit with LSP UTF-16 columns, exactly as an editor does."""
+    lines = text.split('\n')
+
+    def absolute(position):
+        line = position['line']
+        base = sum(len(part) + 1 for part in lines[:line])
+        return base + utf16_index(lines[line], position['character'])
+
+    start = absolute(edit['range']['start'])
+    end = absolute(edit['range']['end'])
+    return text[:start] + edit['newText'] + text[end:]
+
+
+def diagnostics_of(frames):
+    return [f['params'] for f in frames
+            if f.get('method') == 'textDocument/publishDiagnostics']
 
 
 class HtmlkLspTests(unittest.TestCase):
@@ -261,6 +285,236 @@ class HtmlkLspTests(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertEqual(frames[1]['error']['code'], -32601)
         self.assertEqual(frames[2]['error']['code'], -32602)
+
+    def test_formatting_returns_exact_utf16_full_document_edit(self):
+        done, frames = run_server([
+            request('initialize', {'initializationOptions': {'target': 'linux'}}, 1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': UNFORMATTED}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI},
+                'options': {'tabSize': 8, 'insertSpaces': False}}, 2),
+            request('shutdown', identifier=3), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stderr, b'')
+        capabilities = frames[0]['result']['capabilities']
+        self.assertTrue(capabilities['documentFormattingProvider'])
+        self.assertEqual(capabilities['codeActionProvider'], {'codeActionKinds': ['quickfix']})
+        self.assertEqual(capabilities['executeCommandProvider']['commands'],
+                         ['htmlk.describe', 'htmlk.explain'])
+        edit, = next(f['result'] for f in frames if f.get('id') == 2)
+        canonical = format_source(UNFORMATTED, target='linux')
+        self.assertTrue(canonical.changed)
+        self.assertEqual(sorted(edit), ['newText', 'range'])
+        self.assertEqual(edit['range'], document_range(UNFORMATTED))
+        self.assertEqual(edit['range']['start'], {'line': 0, 'character': 0})
+        # The whole one-line document is replaced, and its one astral character
+        # proves the end column counts UTF-16 code units, not Python characters.
+        self.assertEqual(edit['range']['end'],
+                         {'line': 0, 'character': len(UNFORMATTED) + 1})
+        self.assertEqual(edit['newText'], canonical.text)
+        self.assertEqual(apply_edit(UNFORMATTED, edit), canonical.text)
+        self.assertTrue(edit['newText'].endswith('\n'))
+        self.assertFalse(format_source(edit['newText'], target='linux').changed)
+        self.assertEqual(diagnostics_of(frames)[0]['diagnostics'], [])
+
+    def test_formatting_of_a_canonical_document_is_an_explicit_noop(self):
+        done, frames = run_server([
+            request('initialize', identifier=1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': GOOD}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI},
+                                               'options': {'tabSize': 2, 'insertSpaces': True}}, 2),
+            request('textDocument/formatting', {'textDocument': {
+                'uri': 'file:///demo/never-opened.html'}}, 3),
+            request('shutdown', identifier=4), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(next(f['result'] for f in frames if f.get('id') == 2), [])
+        self.assertIsNone(next(f['result'] for f in frames if f.get('id') == 3))
+
+    def test_formatting_fails_closed_on_invalid_or_uncompilable_source(self):
+        bad = GOOD.replace('<print value="4294967296"/>', '<prnit value="4294967296"/>')
+        self.assertNotEqual(bad, GOOD)
+        heavy = ('<program>\n  <main>\n    <repeat times="64">\n'
+                 '      <repeat times="64">\n        <print value="1"/>\n'
+                 '      </repeat>\n    </repeat>\n    <halt/>\n  </main>\n</program>\n')
+        done, frames = run_server([
+            request('initialize', {'initializationOptions': {'target': 'linux'}}, 1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': bad}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 2),
+            request('textDocument/didChange', {'textDocument': {'uri': URI, 'version': 2},
+                                             'contentChanges': [{'text': heavy}]}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 3),
+            request('textDocument/didChange', {'textDocument': {'uri': URI, 'version': 3},
+                                             'contentChanges': [{'text': GOOD}]}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 4),
+            request('shutdown', identifier=5), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        results = {f['id']: f['result'] for f in frames if 'id' in f}
+        self.assertIsNone(results[2])   # unparseable: never reformatted
+        self.assertIsNone(results[3])   # parses but no target compiles it yet
+        self.assertEqual(results[4], [])  # valid again: canonical, no edit needed
+        self.assertEqual([p['version'] for p in diagnostics_of(frames)], [1, 2, 3])
+        self.assertEqual([p['diagnostics'][0]['code'] for p in diagnostics_of(frames)[:2]],
+                         ['HK101_TAG', 'HK301_BOUNDS'])
+
+    def test_formatting_requires_the_active_target_to_accept_the_source(self):
+        user_only = '<program><main><print value="1"/><halt code="7"/></main></program>'
+        done, frames = run_server([
+            request('initialize', {'initializationOptions': {'target': 'user'}}, 1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': user_only}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 2),
+            request('workspace/didChangeConfiguration', {'settings': {'htmlk': {'target': 'linux'}}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 3),
+            request('workspace/didChangeConfiguration', {'settings': {'htmlk': {'target': 'user'}}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 4),
+            request('shutdown', identifier=5), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        results = {f['id']: f['result'] for f in frames if 'id' in f}
+        edit, = results[2]
+        self.assertEqual(apply_edit(user_only, edit),
+                         format_source(user_only, target='user').text)
+        self.assertIsNone(results[3])   # linux rejects <halt code="7">: fail closed
+        self.assertEqual(results[4], results[2])
+        self.assertEqual([p['diagnostics'][0]['code'] if p['diagnostics'] else None
+                          for p in diagnostics_of(frames)], [None, 'HK211_TARGET', None])
+
+    def test_htmlk_explain_request_catalog_and_execute_command(self):
+        done, frames = run_server([
+            request('initialize', identifier=1),
+            request('htmlk.explain', {'code': 'HK101'}, 2),
+            request('htmlk.explain', {'code': 'hk301_bounds'}, 3),
+            request('htmlk.explain', {'list': True}, 4),
+            request('htmlk.explain', {'code': 'HK999_NOPE'}, 5),
+            request('htmlk.explain', {}, 6),
+            request('workspace/executeCommand',
+                    {'command': 'htmlk.explain', 'arguments': ['HK211']}, 7),
+            request('workspace/executeCommand',
+                    {'command': 'htmlk.explain', 'arguments': []}, 8),
+            request('workspace/executeCommand',
+                    {'command': 'htmlk.describe', 'arguments': ['HK101']}, 9),
+            request('workspace/executeCommand',
+                    {'command': 'workbench.action.terminal.runSelectedText'}, 10),
+            request('shutdown', identifier=11), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        by_id = {f['id']: f for f in frames if 'id' in f}
+        self.assertEqual(by_id[2]['result'], explain_document(resolve('HK101')))
+        self.assertEqual(by_id[2]['result']['code'], 'HK101_TAG')
+        self.assertTrue(by_id[2]['result']['explain']['fix'])
+        self.assertEqual(by_id[3]['result'], explain_document(resolve('HK301_BOUNDS')))
+        self.assertEqual(by_id[4]['result'], catalog_document())
+        self.assertEqual(by_id[4]['result']['count'], len(CATALOG))
+        self.assertEqual(by_id[5]['error']['code'], -32602)
+        self.assertIn("unknown diagnostic code 'HK999_NOPE'", by_id[5]['error']['message'])
+        self.assertIn('explain --list', by_id[5]['error']['message'])
+        self.assertEqual(by_id[6]['error']['code'], -32602)
+        self.assertIn('needs one diagnostic code', by_id[6]['error']['message'])
+        self.assertEqual(by_id[7]['result'], explain_document(resolve('HK211')))
+        for identifier in (8, 9, 10):
+            self.assertEqual(by_id[identifier]['error']['code'], -32602)
+
+    def test_code_action_explains_the_published_diagnostic_in_range(self):
+        bad = GOOD.replace('<print value="4294967296"/>', '<prnit value="4294967296"/>')
+        row = next(i for i, line in enumerate(bad.splitlines()) if '<prnit ' in line)
+        done, frames = run_server([
+            request('initialize', {'initializationOptions': {'target': 'linux'}}, 1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': bad}}),
+            request('textDocument/codeAction', {
+                'textDocument': {'uri': URI},
+                'range': {'start': {'line': 0, 'character': 0},
+                          'end': {'line': 0, 'character': 10}},
+                'context': {'diagnostics': []}}, 2),
+            request('textDocument/codeAction', {
+                'textDocument': {'uri': URI},
+                'range': {'start': {'line': row, 'character': 0},
+                          'end': {'line': row, 'character': 8}},
+                'context': {'diagnostics': []}}, 3),
+            request('textDocument/codeAction', {
+                'textDocument': {'uri': 'file:///demo/never-opened.html'},
+                'range': {'start': {'line': 0, 'character': 0},
+                          'end': {'line': 0, 'character': 0}}}, 4),
+            request('workspace/executeCommand',
+                    {'command': 'htmlk.explain', 'arguments': ['HK101_TAG']}, 5),
+            request('shutdown', identifier=6), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        by_id = {f['id']: f for f in frames if 'id' in f}
+        self.assertEqual(by_id[2]['result'], [])
+        action, = by_id[3]['result']
+        self.assertEqual(action['kind'], 'quickfix')
+        self.assertNotIn('edit', action)  # an action never rewrites HTMLK source
+        self.assertIn('HK101_TAG', action['title'])
+        self.assertEqual(action['diagnostics'][0]['code'], 'HK101_TAG')
+        self.assertEqual(action['command']['command'], 'htmlk.explain')
+        self.assertEqual(action['command']['arguments'], ['HK101_TAG'])
+        self.assertEqual(by_id[4]['result'], [])
+        self.assertEqual(by_id[5]['result'], explain_document(resolve('HK101_TAG')))
+
+    def test_hover_on_a_diagnostic_line_shows_meaning_and_fix(self):
+        bad = GOOD.replace('<print value="4294967296"/>', '<prnit value="4294967296"/>')
+        row = next(i for i, line in enumerate(bad.splitlines()) if '<prnit ' in line)
+        done, frames = run_server([
+            request('initialize', {'initializationOptions': {'target': 'linux'}}, 1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': bad}}),
+            request('textDocument/hover', {'textDocument': {'uri': URI},
+                                           'position': {'line': row, 'character': 4}}, 2),
+            request('textDocument/hover', {'textDocument': {'uri': URI},
+                                           'position': {'line': 1, 'character': 4}}, 3),
+            request('shutdown', identifier=4), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        by_id = {f['id']: f for f in frames if 'id' in f}
+        explained = by_id[2]['result']['contents']['value']
+        self.assertIn('HK101_TAG', explained)
+        self.assertIn('**Fix:**', explained)
+        self.assertIn('explain HK101_TAG', explained)
+        self.assertLessEqual(len(explained), 1600)
+        tag_hover = by_id[3]['result']['contents']['value']
+        self.assertIn('`<program>`', tag_hover)
+        self.assertNotIn('HK101_TAG', tag_hover)
+
+    def test_formatting_uses_the_newest_document_and_ignores_stale_edits(self):
+        first = '<program><main><print value="1"/><halt/></main></program>'
+        second = ('<program>\n<main>\n<print value="2"/>\n<halt/>\n</main>\n'
+                  '</program>\n')
+        done, frames = run_server([
+            request('initialize', identifier=1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': first}}),
+            request('textDocument/didChange', {'textDocument': {'uri': URI, 'version': 2},
+                                             'contentChanges': [{'text': second}]}),
+            request('textDocument/didChange', {'textDocument': {'uri': URI, 'version': 1},
+                                             'contentChanges': [{'text': first}]}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 2),
+            request('shutdown', identifier=3), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([p['version'] for p in diagnostics_of(frames)], [1, 2])
+        edit, = next(f['result'] for f in frames if f.get('id') == 2)
+        canonical = format_source(second, target='linux').text
+        self.assertEqual(edit['newText'], canonical)
+        self.assertEqual(edit['range'], document_range(second))
+        self.assertEqual(edit['range']['end'], {'line': 6, 'character': 0})
+        self.assertEqual(apply_edit(second, edit), canonical)
+        # The edit addresses the newest text; it does not fit the stale one.
+        self.assertGreater(edit['range']['end']['line'], len(first.split('\n')) - 1)
+
+    def test_formatting_and_code_actions_stay_bounded_for_an_oversize_document(self):
+        done, frames = run_server([
+            request('initialize', identifier=1),
+            request('textDocument/didOpen', {'textDocument': {
+                'uri': URI, 'version': 1, 'text': 'a' * 131073}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 2),
+            request('textDocument/codeAction', {
+                'textDocument': {'uri': URI},
+                'range': {'start': {'line': 0, 'character': 0},
+                          'end': {'line': 0, 'character': 1}}}, 3),
+            request('shutdown', identifier=4), request('exit')])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        by_id = {f['id']: f for f in frames if 'id' in f}
+        self.assertIsNone(by_id[2]['result'])
+        action, = by_id[3]['result']
+        self.assertEqual(action['command']['arguments'], ['HK301_BOUNDS'])
 
 
 if __name__=='__main__':
