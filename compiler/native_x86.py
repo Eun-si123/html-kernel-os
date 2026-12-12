@@ -89,7 +89,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     )
     from language import CompileError
 
-BACKEND_ID = "htmlk-native-x86-64-n2.2"
+BACKEND_ID = "htmlk-native-x86-64-n2.3"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
 KERNEL_BACKEND_ID = "htmlk-native-x86-64-n4.0"
 
@@ -988,8 +988,25 @@ class _CodeGen:
         asm.mov_ri(RAX, SYS_REPORT_TEXT, bits=32)
         asm.int80()
 
+    def _literal_array_slot(self, array, index: ExprIR, bounds: BoundsRule,
+                            frame: _Frame) -> int | None:
+        """Use a fixed frame offset only for an already proven literal index."""
+        if not (self._optimize_operands and bounds is BoundsRule.STATIC_IN_RANGE
+                and isinstance(index, LiteralIR)):
+            return None
+        if not 0 <= index.value < array.type.length:
+            raise NativeBackendError("native backend: inconsistent literal array bounds")
+        return frame.slot(array.id) + 8 * index.value
+
     def _emit_store(self, node: StoreIR, frame: _Frame) -> None:
         asm = self.asm
+        slot = self._literal_array_slot(node.array, node.index, node.bounds, frame)
+        if slot is not None:
+            # The discarded literal index cannot fault. The value still must
+            # be evaluated (and may fault) before any store takes place.
+            self._emit_expr(node.value, frame)
+            asm.mov_store(slot, RAX)
+            return
         self._emit_expr(node.index, frame)
         if node.bounds is BoundsRule.RUNTIME_CHECKED:
             self._guard_index(node.array.type.length)
@@ -1070,6 +1087,10 @@ class _CodeGen:
         elif isinstance(expr, VarIR):
             asm.mov_load(RAX, frame.slot(expr.binding.id))
         elif isinstance(expr, ArrayLoadIR):
+            slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
+            if slot is not None:
+                asm.mov_load(RAX, slot)
+                return
             self._emit_expr(expr.index, frame)
             if expr.bounds is BoundsRule.RUNTIME_CHECKED:
                 self._guard_index(expr.array.type.length)
@@ -1118,6 +1139,11 @@ class _CodeGen:
             if isinstance(expr, VarIR):
                 asm.mov_load(RCX, frame.slot(expr.binding.id))
                 return
+            if isinstance(expr, ArrayLoadIR):
+                slot = self._literal_array_slot(expr.array, expr.index, expr.bounds, frame)
+                if slot is not None:
+                    asm.mov_load(RCX, slot)
+                    return
         asm.push(RAX)
         self._emit_expr(expr, frame)
         asm.mov_rr(RCX, RAX)
