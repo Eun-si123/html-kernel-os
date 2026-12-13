@@ -1,0 +1,247 @@
+{
+  "schema_version": 2,
+  "model": "qwen2.5-coder-3b-q4km",
+  "cells": [
+    {
+      "language": "htmlk",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"i\" value=\"0\"/>\n    <while test=\"i < 3\" max=\"64\">\n      <print value=\"i + 1\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n  </main>\n  <halt/>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 3, \"hint\": null, \"line\": 9, \"message\": \"implicit program statements cannot mix with <main> or <function>\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"383dba979c044892fd9fe568991002ee7cc09e1255f4c6c871a7f6af7440f120\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 563,
+          "completion_tokens": 78,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 18.96,
+          "raw_reply_tail": "tmlk\n<program>\n  <main>\n    <let name=\"i\" value=\"0\"/>\n    <while test=\"i < 3\" max=\"64\">\n      <print value=\"i + 1\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n  </main>\n  <halt/>\n</program>\n```",
+          "finish_reason": "stop",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 3, \"hint\": null, \"line\": 9, \"message\": \"implicit program statements cannot mix with <main> or <function>\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"383dba979c044892fd9fe568991002ee7cc09e1255f4c6c871a7f6af7440f120\", \"target\": \"linux\"}\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <let name=\"i\" value=\"0\"/>\n    <while test=\"i < 3\" max=\"64\">\n      <print value=\"i + 1\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n  </main>\n  <halt/>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 3, \"hint\": null, \"line\": 9, \"message\": \"implicit program statements cannot mix with <main> or <function>\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"383dba979c044892fd9fe568991002ee7cc09e1255f4c6c871a7f6af7440f120\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 833,
+          "completion_tokens": 78,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 11.0,
+          "raw_reply_tail": "tmlk\n<program>\n  <main>\n    <let name=\"i\" value=\"0\"/>\n    <while test=\"i < 3\" max=\"64\">\n      <print value=\"i + 1\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n  </main>\n  <halt/>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "htmlk",
+      "task": "sum-1-to-10",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"10\">\n      <let name=\"temp\" value=\"i\"/>\n      <set name=\"sum\" value=\"sum + temp\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n",
+          "compiled": true,
+          "build_output": "Built /work/program.bin (linux, 528 bytes, direct x86-64 machine code, no C compiler)",
+          "stdout": "55\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 557,
+          "completion_tokens": 82,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 19.37,
+          "raw_reply_tail": "et name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"10\">\n      <let name=\"temp\" value=\"i\"/>\n      <set name=\"sum\" value=\"sum + temp\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "htmlk",
+      "task": "sum-1-to-42",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"42\">\n      <let name=\"temp\" value=\"i\"/>\n      <set name=\"sum\" value=\"sum + temp\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n",
+          "compiled": true,
+          "build_output": "Built /work/program.bin (linux, 528 bytes, direct x86-64 machine code, no C compiler)",
+          "stdout": "903\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 557,
+          "completion_tokens": 82,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 18.45,
+          "raw_reply_tail": "et name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"42\">\n      <let name=\"temp\" value=\"i\"/>\n      <set name=\"sum\" value=\"sum + temp\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "htmlk",
+      "task": "fib-16",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"a\" type=\"u32\" length=\"16\"/>\n    <let name=\"i\" value=\"0\"/>\n    <let name=\"f1\" value=\"1\"/>\n    <let name=\"f2\" value=\"1\"/>\n    <print value=\"1\"/>\n    <print value=\"1\"/>\n    <while test=\"i &lt; 16\" max=\"64\">\n      <let name=\"f3\" value=\"f1 + f2\"/>\n      <print value=\"f3\"/>\n      <set name=\"f1\" value=\"f2\"/>\n      <set name=\"f2\" value=\"f3\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <halt/>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['length'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"a22aedf81f503f0995fcdcaa64c8707a53aa15991ceb4eea4643ab6cb55f2f11\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 576,
+          "completion_tokens": 177,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 24.39,
+          "raw_reply_tail": "3\" value=\"f1 + f2\"/>\n      <print value=\"f3\"/>\n      <set name=\"f1\" value=\"f2\"/>\n      <set name=\"f2\" value=\"f3\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <halt/>\n  </main>\n</program>\n```",
+          "finish_reason": "stop",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['length'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"a22aedf81f503f0995fcdcaa64c8707a53aa15991ceb4eea4643ab6cb55f2f11\", \"target\": \"linux\"}\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <let name=\"a\" type=\"u32\" length=\"16\"/>\n    <let name=\"i\" value=\"0\"/>\n    <let name=\"f1\" value=\"1\"/>\n    <let name=\"f2\" value=\"1\"/>\n    <print value=\"1\"/>\n    <print value=\"1\"/>\n    <while test=\"i &lt; 16\" max=\"64\">\n      <let name=\"f3\" value=\"f1 + f2\"/>\n      <print value=\"f3\"/>\n      <set name=\"f1\" value=\"f2\"/>\n      <set name=\"f2\" value=\"f3\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <halt/>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['length'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"a22aedf81f503f0995fcdcaa64c8707a53aa15991ceb4eea4643ab6cb55f2f11\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 962,
+          "completion_tokens": 177,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 18.49,
+          "raw_reply_tail": "3\" value=\"f1 + f2\"/>\n      <print value=\"f3\"/>\n      <set name=\"f1\" value=\"f2\"/>\n      <set name=\"f2\" value=\"f3\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <halt/>\n  </main>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "htmlk",
+      "task": "primes-under-50",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"count\" value=\"0\"/>\n    <let name=\"largest\" value=\"0\"/>\n    <for name=\"i\" from=\"2\" to=\"49\">\n      <let name=\"isPrime\" value=\"1\"/>\n      <for name=\"j\" from=\"2\" to=\"i-1\">\n        <if test=\"i % j == 0\">\n          <set name=\"isPrime\" value=\"0\"/>\n          <break/>\n        </if>\n      </for>\n      <if test=\"isPrime == 1\">\n        <set name=\"count\" value=\"count + 1\"/>\n        <if test=\"i > largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n  <halt/>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 7, \"hint\": null, \"line\": 7, \"message\": \"for from/to must be unsigned decimal integer literals\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"27ac426ab4d2fd3bbd730994f08a566fc3867cd328c4d1e46ef7d9cfc5b66ccb\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 570,
+          "completion_tokens": 201,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 26.48,
+          "raw_reply_tail": "       <if test=\"i > largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n  <halt/>\n</program>\n```",
+          "finish_reason": "stop",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 7, \"hint\": null, \"line\": 7, \"message\": \"for from/to must be unsigned decimal integer literals\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"27ac426ab4d2fd3bbd730994f08a566fc3867cd328c4d1e46ef7d9cfc5b66ccb\", \"target\": \"linux\"}\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <let name=\"count\" value=\"0\"/>\n    <let name=\"largest\" value=\"0\"/>\n    <for name=\"i\" from=\"2\" to=\"49\">\n      <let name=\"isPrime\" value=\"1\"/>\n      <for name=\"j\" from=\"2\" to=\"i-1\">\n        <if test=\"i % j == 0\">\n          <set name=\"isPrime\" value=\"0\"/>\n          <break/>\n        </if>\n      </for>\n      <if test=\"isPrime == 1\">\n        <set name=\"count\" value=\"count + 1\"/>\n        <if test=\"i > largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n  <halt/>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 7, \"hint\": null, \"line\": 7, \"message\": \"for from/to must be unsigned decimal integer literals\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"27ac426ab4d2fd3bbd730994f08a566fc3867cd328c4d1e46ef7d9cfc5b66ccb\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 957,
+          "completion_tokens": 201,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 19.56,
+          "raw_reply_tail": "       <if test=\"i > largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n  <halt/>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "htmlk",
+      "task": "sort-8",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"a\" type=\"u64\" length=\"8\" values=\"7, 3, 9, 1, 4, 8, 2, 6\"/>\n    <let name=\"sorted\" type=\"u64\" length=\"8\"/>\n    <let name=\"i\" value=\"0\"/>\n    <let name=\"j\" value=\"0\"/>\n    <let name=\"min\" type=\"u64\"/>\n    <let name=\"minIndex\" type=\"u64\"/>\n    <while test=\"i &lt; 8\" max=\"64\">\n      <let name=\"min\" value=\"a[i]\"/>\n      <let name=\"minIndex\" value=\"i\"/>\n      <for name=\"j\" from=\"i + 1\" to=\"7\">\n        <if test=\"a[j] &lt; min\">\n          <set name=\"min\" value=\"a[j]\"/>\n          <set name=\"minIndex\" value=\"j\"/>\n        </if>\n      </for>\n      <store name=\"sorted\" index=\"i\" value=\"min\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"sorted[i]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['length', 'values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"be248fa92c50e0b629ed466df6e15ecbdf1538c24f9cc87bec167fa85111c921\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 583,
+          "completion_tokens": 295,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 33.37,
+          "raw_reply_tail": "   <store name=\"sorted\" index=\"i\" value=\"min\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"sorted[i]\"/>\n    </for>\n  </main>\n</program>\n```",
+          "finish_reason": "stop",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['length', 'values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"be248fa92c50e0b629ed466df6e15ecbdf1538c24f9cc87bec167fa85111c921\", \"target\": \"linux\"}\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <let name=\"a\" type=\"u64\" length=\"8\" values=\"7, 3, 9, 1, 4, 8, 2, 6\"/>\n    <let name=\"sorted\" type=\"u64\" length=\"8\"/>\n    <let name=\"i\" value=\"0\"/>\n    <let name=\"j\" value=\"0\"/>\n    <let name=\"min\" type=\"u64\"/>\n    <let name=\"minIndex\" type=\"u64\"/>\n    <while test=\"i &lt; 8\" max=\"64\">\n      <let name=\"min\" value=\"a[i]\"/>\n      <let name=\"minIndex\" value=\"i\"/>\n      <for name=\"j\" from=\"i + 1\" to=\"7\">\n        <if test=\"a[j] &lt; min\">\n          <set name=\"min\" value=\"a[j]\"/>\n          <set name=\"minIndex\" value=\"j\"/>\n        </if>\n      </for>\n      <store name=\"sorted\" index=\"i\" value=\"min\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"sorted[i]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['length', 'values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"be248fa92c50e0b629ed466df6e15ecbdf1538c24f9cc87bec167fa85111c921\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 1092,
+          "completion_tokens": 295,
+          "model": "qwen2.5-coder-3b-q4km",
+          "seconds": 29.01,
+          "raw_reply_tail": "   <store name=\"sorted\" index=\"i\" value=\"min\"/>\n      <set name=\"i\" value=\"i + 1\"/>\n    </while>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"sorted[i]\"/>\n    </for>\n  </main>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    }
+  ],
+  "per_language": {
+    "htmlk": {
+      "cells": 6,
+      "first_attempt_compiled": 2,
+      "first_attempt_observed_cells": 6,
+      "first_attempt_compile_rate": 0.333,
+      "first_attempt_functional": 2,
+      "first_attempt_functional_rate": 0.333,
+      "solved": 2,
+      "completed_cells": 6,
+      "solved_rate": 0.333,
+      "repair_rounds": 4,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 7250,
+      "completion_tokens": 1666,
+      "tokens_per_solved_cell": 4458.0,
+      "seconds": 219.08
+    }
+  }
+}

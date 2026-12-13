@@ -449,3 +449,37 @@ known failures that motivated the hints; it is not a held-out evaluation.
 
 Evidence:
 `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-repair-ab/`.
+
+### 8.5 3B HTMLK-only exploratory baseline
+
+The official Qwen2.5-Coder-3B-Instruct Q4_K_M GGUF (2,104,932,800 bytes)
+was verified against SHA-256
+`724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7`
+([model revision](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/tree/f74adce6aa16316c625447af059dbebe4983757c)).
+The same llama.cpp b13171 CPU runtime, host, four threads, 4096 context,
+temperature zero, original prompt and feedback, two attempts and
+300-token limit were used. Only HTMLK was evaluated in this exploratory
+run; the other four languages have no 3B result yet. The runner revision
+adds evidence fields, but targeted repair was disabled.
+
+| HTMLK task | 0.5B | 1.5B | 3B |
+| --- | --- | --- | --- |
+| Print 1, 2, 3 | Pass | Pass | Fail |
+| Sum 1 to 10 | Fail | Pass | Pass |
+| Sum 1 to 42 | Fail | Pass | Pass |
+| Fibonacci | Fail | Fail | Fail |
+| Primes under 50 | Fail | Fail | Fail |
+| Sort eight | Fail | Fail | Fail |
+| Total | 1/6 | 3/6 | 2/6 |
+
+The 3B run made ten requests, reported at most 295 completion tokens,
+and had no infrastructure errors. It failed four tasks at compilation:
+a halt outside explicit main, invalid array declaration attributes,
+and nonliteral for-loop bounds. All four failed repairs repeated the
+first diagnostic category. These observations do not support a monotonic
+relationship between parameter count and HTMLK success. They also do not
+establish a ranking between model checkpoints or languages; the task set
+is small and the 3B controls are absent.
+
+Evidence:
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-3b-htmlk/`.
