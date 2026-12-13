@@ -1479,6 +1479,71 @@ def _discardable_scalar_value(expr: ExprIR) -> bool:
     return False
 
 
+def _hoist_invariant_prefix(statements: tuple) -> tuple:
+    """Move pure invariant prefix declarations out of positive fixed repeats.
+
+    The checked source has lexical binding IDs and no scalar aliases.
+    Only an unconditional leading declaration with one definition in the
+    loop may move. Every dependency must be unmodified throughout the loop
+    or be an earlier hoisted declaration. No calls, loads, division, while
+    guards, or zero/one-count repeats are moved. The public IR is unchanged.
+    """
+    def writes(nodes, counts):
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+                key = node.binding.id
+                counts[key] = counts.get(key, 0) + 1
+            elif isinstance(node, (IfIR, RepeatIR, WhileIR)):
+                if isinstance(node, RepeatIR) and node.index is not None:
+                    key = node.index.id
+                    counts[key] = counts.get(key, 0) + 1
+                if not writes(node.body, counts):
+                    return False
+                if isinstance(node, IfIR) and not writes(node.alternative, counts):
+                    return False
+            elif not isinstance(node, (ArrayDeclIR, StructDeclIR, StoreIR,
+                                      ArraySetFieldIR, SetFieldIR, PrintValueIR,
+                                      PrintTextIR, ReturnIR, HaltIR, BreakIR, ContinueIR)):
+                return False
+        return True
+
+    def reads(expr):
+        if isinstance(expr, VarIR):
+            return {expr.binding.id}
+        result = set()
+        for child in expr.children():
+            result.update(reads(child))
+        return result
+
+    out = []
+    for node in statements:
+        if isinstance(node, RepeatIR):
+            counts = {}
+            prefix = 0
+            moved = set()
+            if 2 <= node.count <= 64 and writes((node,), counts):
+                for candidate in node.body:
+                    if not (isinstance(candidate, LetIR)
+                            and isinstance(candidate.binding.type, Type)
+                            and isinstance(candidate.value, (BinaryIR, UnaryIR, ConvertIR))
+                            and _discardable_scalar_value(candidate.value)
+                            and _constant_value(candidate.value) is None
+                            and counts.get(candidate.binding.id) == 1
+                            and not (reads(candidate.value) & (counts.keys() - moved))):
+                        break
+                    out.append(_replace_ir(candidate, weight=node.weight))
+                    moved.add(candidate.binding.id)
+                    prefix += 1
+            node = _replace_ir(node, body=_hoist_invariant_prefix(node.body[prefix:]))
+        elif isinstance(node, IfIR):
+            node = _replace_ir(node, body=_hoist_invariant_prefix(node.body),
+                               alternative=_hoist_invariant_prefix(node.alternative))
+        elif isinstance(node, WhileIR):
+            node = _replace_ir(node, body=_hoist_invariant_prefix(node.body))
+        out.append(node)
+    return tuple(out)
+
+
 def _dead_scalar_stores(statements: tuple) -> set[int]:
     """Find dead pure scalar writes in straight-line regions.
 
@@ -1574,8 +1639,11 @@ class _CodeGen:
         # pass on its own.
         self._optimize_constants = self._optimize_operands
         if self._optimize_operands:
-            program = _replace_ir(program, entry=_propagate_loop_constants(program.entry),
-                                  functions=tuple(_replace_ir(fn, body=_propagate_loop_constants(fn.body))
+            def optimize_body(body):
+                return _hoist_invariant_prefix(_propagate_loop_constants(body))
+
+            program = _replace_ir(program, entry=optimize_body(program.entry),
+                                  functions=tuple(_replace_ir(fn, body=optimize_body(fn.body))
                                                   for fn in program.functions))
             self.program = program
         self.asm = _Assembler(compact_frame=self._optimize_operands)
