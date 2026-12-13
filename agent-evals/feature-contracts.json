@@ -240,6 +240,27 @@
       ]
     },
     {
+      "id": "m3-kernel-heap",
+      "source": [
+        "boot/kernel_heap.c",
+        "boot/kernel_heap.h",
+        "boot/kernel_heap_selftest.c",
+        "boot/kernel_heap_selftest.h",
+        "boot/kernel_heap_probe.c",
+        "boot/kernel_heap_probe.h",
+        "boot/kernel_entry.c",
+        "scripts/build_boot.py"
+      ],
+      "regressions": [
+        "tests/test_kernel_heap.py"
+      ],
+      "fieldEvidence": [
+        "tests/native/test_kernel_heap.c",
+        "scripts/test_m3_heap.py",
+        "docs/M3_KERNEL_HEAP.md"
+      ]
+    },
+    {
       "id": "m4-x2apic-preemption",
       "source": [
         "boot/preempt_x2apic.c",

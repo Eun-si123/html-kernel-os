@@ -27,6 +27,7 @@ Start with [AGENTS.md](../AGENTS.md) for AI collaborators and [README.md](../REA
 | Which assumptions, hazards and unknowns matter? | [PROJECT_RISKS.md](PROJECT_RISKS.md) |
 | Which test/evidence class is required? | [VALIDATION.md](VALIDATION.md) |
 | How do two distinct Ring3 CR3s survive a task CPU fault? | [M4_FAULT_ISOLATION.md](M4_FAULT_ISOLATION.md) |
+| How are bounded variable-size kernel heap blocks served from owned 4KiB frames? | [M3_KERNEL_HEAP.md](M3_KERNEL_HEAP.md) |
 | How does the opt-in M5-A real embedded read-only filesystem work? | [M5_ROMFS.md](M5_ROMFS.md) |
 | How does real QEMU UART command input read embedded files? | [M5_SERIAL_CONSOLE.md](M5_SERIAL_CONSOLE.md) |
 | How do HTML apps print repeatedly while keeping a kernel-enforced syscall budget? | [M5_HTML_MULTI_REPORT.md](M5_HTML_MULTI_REPORT.md) |
