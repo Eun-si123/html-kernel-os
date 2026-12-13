@@ -1368,6 +1368,100 @@ def _small_inline_expression(function) -> ExprIR | None:
     return value if visit(value) else None
 
 
+def _substitute_scalar_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
+    """Substitute scalar values in arithmetic; leave access/call IR intact."""
+    if isinstance(expr, VarIR) and expr.binding.id in facts:
+        return LiteralIR(expr.type, expr.pos, facts[expr.binding.id])
+    if isinstance(expr, BinaryIR):
+        return _replace_ir(expr, left=_substitute_scalar_constants(expr.left, facts),
+                           right=_substitute_scalar_constants(expr.right, facts))
+    if isinstance(expr, ConvertIR):
+        return _replace_ir(expr, argument=_substitute_scalar_constants(expr.argument, facts))
+    if isinstance(expr, UnaryIR):
+        return _replace_ir(expr, operand=_substitute_scalar_constants(expr.operand, facts))
+    return expr
+
+
+def _propagate_loop_constants(statements: tuple) -> tuple:
+    """Propagate known scalar constants into arithmetic inside bounded loops.
+
+    Track constants on straight-line entry paths, intersect facts at branch
+    joins, and kill every binding written anywhere in a loop (including its
+    index). Only those surviving facts are substituted within the loop.
+    Never rewrite array indices, call arguments, or the checked IR budget.
+    """
+    def writes(nodes) -> set[int] | None:
+        result = set()
+        for n in nodes:
+            if isinstance(n, (LetIR, SetIR)):
+                result.add(n.binding.id)
+            elif isinstance(n, (IfIR, RepeatIR, WhileIR)):
+                if isinstance(n, RepeatIR) and n.index is not None:
+                    result.add(n.index.id)
+                children = writes(n.body)
+                if children is None:
+                    return None
+                result.update(children)
+                if isinstance(n, IfIR):
+                    alternative = writes(n.alternative)
+                    if alternative is None:
+                        return None
+                    result.update(alternative)
+            elif not isinstance(n, (PrintValueIR, PrintTextIR, ArrayDeclIR,
+                                     StructDeclIR, StoreIR, ArraySetFieldIR,
+                                     SetFieldIR, ReturnIR, HaltIR, BreakIR, ContinueIR)):
+                return None
+        return result
+
+    def arithmetic(expr, facts):
+        if isinstance(expr, (BinaryIR, UnaryIR, ConvertIR)):
+            return _substitute_scalar_constants(expr, facts)
+        return expr
+
+    def rewrite_loop(nodes, facts):
+        out = []
+        for n in nodes:
+            if isinstance(n, (LetIR, SetIR, PrintValueIR, ReturnIR, SetFieldIR,
+                              StoreIR, ArraySetFieldIR)):
+                n = _replace_ir(n, value=arithmetic(n.value, facts))
+            elif isinstance(n, IfIR):
+                n = _replace_ir(n, body=rewrite_loop(n.body, facts),
+                                alternative=rewrite_loop(n.alternative, facts))
+            elif isinstance(n, (RepeatIR, WhileIR)):
+                n = _replace_ir(n, body=rewrite_loop(n.body, facts))
+            out.append(n)
+        return tuple(out)
+
+    def scan(nodes, facts):
+        facts = dict(facts)
+        out = []
+        for n in nodes:
+            if isinstance(n, (LetIR, SetIR)):
+                value = _constant_value(_substitute_scalar_constants(n.value, facts))
+                key = n.binding.id
+                if value is None or not isinstance(n.binding.type, Type):
+                    facts.pop(key, None)
+                else:
+                    facts[key] = value
+            elif isinstance(n, IfIR):
+                body, left = scan(n.body, facts)
+                alternative, right = scan(n.alternative, facts)
+                facts = {k: v for k, v in left.items() if right.get(k) == v}
+                n = _replace_ir(n, body=body, alternative=alternative)
+            elif isinstance(n, (RepeatIR, WhileIR)):
+                changed = writes((n,))
+                facts = {} if changed is None else {k: v for k, v in facts.items() if k not in changed}
+                if facts:
+                    n = _replace_ir(n, body=rewrite_loop(n.body, facts))
+            elif not isinstance(n, (PrintValueIR, PrintTextIR, ArrayDeclIR,
+                                     StructDeclIR, StoreIR, ArraySetFieldIR, SetFieldIR)):
+                facts.clear()
+            out.append(n)
+        return tuple(out), facts
+
+    return scan(statements, {})[0]
+
+
 def _discardable_scalar_value(expr: ExprIR) -> bool:
     """Whitelist pure, non-faulting expressions; never discard a call or load."""
     if isinstance(expr, LiteralIR):
@@ -1479,6 +1573,11 @@ class _CodeGen:
         # gate, named separately so a test can reason about (and disable) this
         # pass on its own.
         self._optimize_constants = self._optimize_operands
+        if self._optimize_operands:
+            program = _replace_ir(program, entry=_propagate_loop_constants(program.entry),
+                                  functions=tuple(_replace_ir(fn, body=_propagate_loop_constants(fn.body))
+                                                  for fn in program.functions))
+            self.program = program
         self.asm = _Assembler(compact_frame=self._optimize_operands)
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
