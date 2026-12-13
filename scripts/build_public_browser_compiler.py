@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Copy the actual Python HTMLK compiler and a hash manifest for browser WASM.
 
-Only the six explicitly listed public-safe Python modules are exported as the
+Only the seven explicitly listed public-safe Python modules are exported as the
 compiler package; the supplemental entries are the same repository's IR
 serialiser, formatter, report layer and error catalog, published unchanged.
 The worker loads these unchanged bytes in Pyodide's private virtual FS.
@@ -15,7 +15,8 @@ import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER_FILES = ('__init__.py', 'numeric_types.py', 'language.py',
-                  'function_codegen.py', 'htmlk.py', 'diagnostics.py')
+                  'function_codegen.py', 'htmlk.py', 'modules.py',
+                  'diagnostics.py')
 # M2-UX7-C1: the canonical typed IR plus its serialiser are published unchanged
 # so the browser lowers the SAME checked program the offline proof compiles.
 SUPPLEMENTAL_FILES = {

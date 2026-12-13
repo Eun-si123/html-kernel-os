@@ -59,12 +59,22 @@ def source_digest(source: str | None) -> str | None:
 
 def failure_report(source: str | None, *, target: str | None, file: str | None,
                    error: Exception) -> dict[str, Any]:
-    """The exact `check --json` document shape, shared by every failing command."""
+    """The exact `check --json` document shape, shared by every failing command.
+
+    A module diagnostic reports the file it is actually about, so `file` in the
+    document and the `file:line:column` a reader opens both name that file.
+    """
     return {
-        "schema_version": 1, "ok": False, "file": file, "target": target,
+        "schema_version": 1, "ok": False,
+        "file": getattr(error, "file", None) or file, "target": target,
         "source_sha256": source_digest(source), "generated_c_sha256": None,
         "diagnostics": [asdict(diagnostic_for(error))],
     }
+
+
+def display_source(error: Exception, fallback: str | None) -> str | None:
+    """The text a caret must be drawn in: the module's own bytes if known."""
+    return getattr(error, "source_text", None) or fallback
 
 
 def render_human(report: dict[str, Any], source: str | None) -> str:

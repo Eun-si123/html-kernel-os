@@ -17,6 +17,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from compiler.diagnostics import check, describe  # noqa: E402
+from compiler import modules  # noqa: E402
 from compiler.language import MAX_SOURCE_BYTES  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_check (tests, formatting)
@@ -79,10 +80,16 @@ def main() -> int:
         report = check(readable, target=args.target, file=args.input)
     if fmt == "json":
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
+    elif report["ok"] and report.get("kind") == "module":
+        print(f"OK {args.input} [{args.target}] — module fragment valid; "
+              "checked inside a synthetic entrypoint")
     elif report["ok"]:
         print(f"OK {args.input} [{args.target}] — source valid; generated C checked in memory")
     else:
-        print(render_human(report, readable), file=sys.stderr)
+        display = readable
+        if report.get("file") and report["file"] != args.input:
+            display = modules.source_text(report["file"]) or readable
+        print(render_human(report, display), file=sys.stderr)
     return 0 if report["ok"] else 1
 
 

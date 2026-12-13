@@ -1,6 +1,6 @@
 # M2 HTML Kernel language — implemented subset (2026-11-23)
 
-**Status:** source-to-native-C for both kernel and unprivileged Linux process. Existing M1/M2 baseline verified by CI, pure user-defined function extension verified locally and in GitHub CI on x86-64 QEMU BIOS and Linux, plus one Chromium browser run. Overall M2 remains **IN PROGRESS**: typed u32/u64/i32/i64 variables and functions, safe fixed-width arithmetic, bitwise unsigned operations, scoped locals, if/else, bounded loops with break/continue and checked fixed-size local arrays work, and the same typed source also compiles to a separate Ring 3 user program with bounded numeric or printable-ASCII reports (M5-F1/F2/F3); recursion, structs, modules, safe memory APIs, dynamic input and wider diagnostics remain unimplemented. See [STATUS.md](STATUS.md) for current CI evidence.
+**Status:** source-to-native-C for both kernel and unprivileged Linux process. Existing M1/M2 baseline verified by CI, pure user-defined function extension verified locally and in GitHub CI on x86-64 QEMU BIOS and Linux, plus one Chromium browser run. Overall M2 remains **IN PROGRESS**: typed u32/u64/i32/i64 variables and functions, safe fixed-width arithmetic, bitwise unsigned operations, scoped locals, if/else, bounded loops with break/continue, checked fixed-size local arrays and a bounded **static file module** system (`<import>`) work, and the same typed source also compiles to a separate Ring 3 user program with bounded numeric or printable-ASCII reports (M5-F1/F2/F3); recursion, structs, safe memory APIs, dynamic input and wider diagnostics remain unimplemented. See [STATUS.md](STATUS.md) for current CI evidence.
 
 This is an **HTML-shaped programming language**, not general HTML. Build-time Python parses and validates a small grammar; it never evaluates source expressions as Python code.
 
@@ -84,7 +84,7 @@ Outputs and branch results match the native QEMU kernel. On Linux the halt state
 
 ## Limitations
 
-This is not a full language or operating system. Function-local mutable variables and [checked fixed-size local arrays](#checked-fixed-size-arrays-m2-extension) are implemented, and the same typed source compiles to a separate unprivileged Ring 3 user program that reports at most eight bounded numeric or printable-ASCII results ([M5-F1](M5_HTML_USER_PROGRAM.md), [M5-F2](M5_HTML_USER_TEXT.md), [M5-F3](M5_HTML_MULTI_REPORT.md)). Still **not implemented/verified**: recursion, unbounded loops, structs, slices/pointers/array parameters, I/O inside typed functions, modules, memory management, dynamic input, a general or writable filesystem, physical hardware support and comprehensive performance comparisons. Browser execution is an independent compatibility test, not automatically proven by QEMU.
+This is not a full language or operating system. Function-local mutable variables and [checked fixed-size local arrays](#checked-fixed-size-arrays-m2-extension) are implemented, and the same typed source compiles to a separate unprivileged Ring 3 user program that reports at most eight bounded numeric or printable-ASCII results ([M5-F1](M5_HTML_USER_PROGRAM.md), [M5-F2](M5_HTML_USER_TEXT.md), [M5-F3](M5_HTML_MULTI_REPORT.md)). Static file [modules](#static-file-modules-m2-ux19) compose one program from several files. Still **not implemented/verified**: recursion, unbounded loops, structs, slices/pointers/array parameters, I/O inside typed functions, namespaced or separately compiled modules, a package registry, memory management, dynamic input, a general or writable filesystem, physical hardware support and comprehensive performance comparisons. Browser execution is an independent compatibility test, not automatically proven by QEMU.
 
 ## Checked fixed-size arrays (M2 extension)
 
@@ -108,3 +108,85 @@ M2-UX15 extends static array-index validation to literal-only arithmetic
 using the actual integer width and signedness rules. Computed zero
 divisors still fault at runtime; unknown/dynamic indices and every
 generated access retain runtime guards. See [static bounds](M2_STATIC_BOUNDS.md#m2-ux15--literal-only-arithmetic-index-checks).
+
+## Static file modules (M2-UX19)
+
+`<import path="./lib/math.html"/>` composes a program from several files. An
+import is a **resolution step before parsing**, not a new statement: the loader
+splices each module's functions into the importing document at the declaration,
+and the one canonical parser then parses that single composed text exactly once.
+The composed program is byte-identical, in generated C and in native machine
+code, to the same program written in one file.
+
+```html
+<kernel arch="x86_64">
+  <import path="./lib/math.html"/>
+  <onboot>
+    <print value="sum_squares(3, 4)"/>
+    <print value="offset(9)"/>
+    <halt/>
+  </onboot>
+</kernel>
+```
+
+~~~sh
+python3 scripts/htmlk.py run examples/modules/app.html --native   # prints 25 and 109
+python3 scripts/htmlk.py check examples/modules/app.html --json   # lists the resolved module files
+python3 scripts/htmlk.py fmt --check examples/modules/app.html    # imports are preserved, never expanded
+~~~
+
+- **A module is a function fragment**, the same shape `htmlk bundle --library`
+  already accepts: `<function>` exports and its own `<import>` declarations, no
+  root element and no entrypoint. Every export is a plain typed function; the
+  language has no constants or type declarations to export yet.
+- **Placement:** `<import>` is a self-closing, single-line direct child of the
+  `<kernel>`/`<program>` root (or a top-level declaration of a module file). It
+  cannot appear inside `<onboot>`, `<main>`, a function or a loop.
+- **Paths:** relative to the importing file, ending in `.html`, and confined to
+  the directory of the program file. Absolute paths, `~`, `..` escapes above
+  that directory, symlinked files or directories, non-regular files, missing
+  files and invalid UTF-8 are compile errors — never a silently skipped import.
+- **Order and identity:** imports expand in document order, each module at most
+  once, so a diamond import is not a duplicate definition. Imports may nest up
+  to 4 levels and 16 distinct module files; a composed document stays within the
+  128 KiB source limit.
+- **One namespace:** every module shares the program's single function
+  namespace. Duplicate names between modules, or between a module and the
+  application, are rejected instead of shadowing. Qualified names, versioning,
+  visibility control, conditional imports and separate compilation are **not**
+  implemented.
+- **Fail-closed:** an in-memory source with no file path (an editor buffer, the
+  browser workbench, standard input) is refused with `HK230_IMPORT` rather than
+  guessing a directory, and a resolver that cannot load a module never compiles
+  a partial program.
+
+Diagnostics carry their own file: an error inside `lib/math.html` reports that
+path with the module's own line and column, not the composed document's
+numbering.
+
+| code | meaning |
+| --- | --- |
+| `HK230_IMPORT` | the declaration is malformed, misplaced, or has no base path |
+| `HK231_CYCLE` | circular imports; the message names the chain |
+| `HK232_PATH` | unsafe or unusable path: absolute, escape, symlink, missing, not a file, not UTF-8 |
+| `HK233_SYMBOL` | a function name is exported twice |
+| `HK234_LIMIT` | module count, nesting depth, module size or composed size exceeded |
+
+`python3 -m unittest tests.test_modules -q` covers the positive path (nested,
+diamond and duplicated imports; generated C and native sections identical to the
+single-file form; `htmlk run/build/check/fmt` on module files) and every negative
+path above. Executing the resolved kernel object or Ring3 image in QEMU is the
+existing `scripts/build_boot.py` / `scripts/test_native_*.py` path and is not
+re-proven here; the emitted machine code and data were compared byte for byte
+with the single-file program whose boot those harnesses already prove.
+
+**Boundary:** `scripts/build_boot.py` still takes one source file and regenerates
+from it, so it does not resolve imports itself. A module *Ring3* program is
+booted by building the image first (`htmlk build app.html --native --target user
+--out app.hke`) and passing it to `build_boot.py --user-app-image app.hke`; a
+module *kernel* program can be built to a relocatable object
+(`--native --target kernel`) but is not yet packed into an ISO by that script.
+Conditional imports, URL imports, glob discovery, package registries, qualified
+names, versioning, visibility control, separate compilation and incremental
+module caches are not implemented, and a module is never executed or evaluated
+during resolution — it is read as UTF-8 text and spliced.
