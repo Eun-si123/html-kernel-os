@@ -133,7 +133,7 @@ class ArrayTests(unittest.TestCase):
 
     def test_builtin_synthetic_escape_rejected(self):
         self.reject('<array name="a" type="u64" length="2"/>'
-                    '<print value="a.__class__"/>', "unsupported expression")
+                    '<print value="a.__class__"/>', "not a struct")
         self.reject('<array name="a" type="u64" length="2"/>'
                     '<print value="a.__getitem__(1)"/>', "unsupported function call")
 

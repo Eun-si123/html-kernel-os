@@ -44,5 +44,5 @@ class InferredLetTests(unittest.TestCase):
                 with self.subTest(body=body, target=target), self.assertRaises(CompileError):
                     compile_html(wrap(body),target=target)
     def test_public_metadata_and_ring3_signed_inference(self):
-        self.assertEqual(describe()["tags"]["let"]["required_attributes"],["name","value"])
+        self.assertEqual(describe()["tags"]["let"]["required_attributes"],["name"])
         self.assertIn("htmlk_user_call(UINT64_C(4)", compile_html('<program><main><let name="v" value="-1"/><print value="v"/><halt/></main></program>',target="user"))

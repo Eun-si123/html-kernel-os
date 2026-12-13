@@ -66,7 +66,8 @@
         "tests/test_entry_block_locals.py",
         "tests/test_branch_bounds.py",
         "tests/test_constant_indices.py",
-        "tests/test_compiler_semantics.py"
+        "tests/test_compiler_semantics.py",
+        "tests/test_structs.py"
       ],
       "fieldEvidence": [
         "docs/VALIDATION.md",
@@ -88,7 +89,8 @@
         "scripts/test_entry_block_qemu.py",
         "scripts/test_branch_bounds_qemu.py",
         "docs/M2_STATIC_BOUNDS.md",
-        "docs/M2_SYNTAX_BOUNDARY.md"
+        "docs/M2_SYNTAX_BOUNDARY.md",
+        "examples/structs-kernel.html"
       ]
     },
     {
@@ -99,7 +101,8 @@
       ],
       "regressions": [
         "tests/test_typed_ir.py",
-        "tests/test_native_backend.py"
+        "tests/test_native_backend.py",
+        "tests/test_structs.py"
       ],
       "fieldEvidence": [
         "docs/NATIVE_BACKEND.md",

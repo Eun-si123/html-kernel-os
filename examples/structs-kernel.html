@@ -1,0 +1,44 @@
+<kernel arch="x86_64">
+  <struct name="Point">
+    <field name="x" type="i64"/>
+    <field name="y" type="i64"/>
+  </struct>
+  <struct name="Pair">
+    <field name="a" type="u32"/>
+    <field name="b" type="i32"/>
+  </struct>
+  <function name="scaled" params="factor:i64" returns="i64">
+    <let name="local" type="Point"/>
+    <set name="local.x" value="factor"/>
+    <set name="local.y" value="factor * i64(2)"/>
+    <return value="local.x + local.y"/>
+  </function>
+  <onboot>
+    <print>Struct value types in HTML Kernel!</print>
+    <let name="p" type="Point"/>
+    <print value="p.x"/>
+    <print value="p.y"/>
+    <set name="p.x" value="3"/>
+    <set name="p.y" value="-4"/>
+    <print value="p.x"/>
+    <print value="p.y"/>
+    <print value="p.x * p.x + p.y * p.y"/>
+    <let name="acc" type="u64" value="0"/>
+    <repeat times="3">
+      <set name="p.x" value="p.x + i64(1)"/>
+      <set name="acc" value="acc + u64(p.x)"/>
+    </repeat>
+    <print value="acc"/>
+    <let name="q" type="Pair"/>
+    <set name="q.a" value="u32(4294967295)"/>
+    <set name="q.b" value="i32(-1)"/>
+    <print value="q.a"/>
+    <print value="q.b"/>
+    <print value="q.a + u32(1)"/>
+    <print value="scaled(p.x)"/>
+    <if test="acc == 15">
+      <print>struct PASS</print>
+    </if>
+    <halt/>
+  </onboot>
+</kernel>

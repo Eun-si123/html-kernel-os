@@ -96,7 +96,30 @@ class ArrayType:
     length: int
 
 
-TypeRef = Type | ArrayType
+@dataclass(frozen=True)
+class StructType:
+    """Declared value struct: ordered, unique scalar fields in 8-byte slots.
+
+    Every field occupies one 8-byte slot holding its canonical value form
+    (unsigned zero-extended, signed sign-extended), so the C backend and the
+    direct machine-code backend address the same field the same way.
+    """
+
+    name: str
+    fields: tuple[tuple[str, Type], ...]
+
+    @property
+    def field_types(self) -> dict[str, Type]:
+        return dict(self.fields)
+
+    def field_index(self, name: str) -> int:
+        for index, (field, _type) in enumerate(self.fields):
+            if field == name:
+                return index
+        raise KeyError(name)
+
+
+TypeRef = Type | ArrayType | StructType
 
 
 @dataclass(frozen=True)
@@ -264,6 +287,18 @@ class ArrayLoadIR(ExprIR):
 
 
 @dataclass(frozen=True)
+class FieldIR(ExprIR):
+    """One struct field read: ``binding.field`` stored in slot ``index``."""
+
+    binding: Binding
+    field: str
+    index: int
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return ()
+
+
+@dataclass(frozen=True)
 class CallIR(ExprIR):
     name: str
     args: tuple["ExprIR", ...]
@@ -384,6 +419,23 @@ class ArrayDeclIR(StmtIR):
 
 
 @dataclass(frozen=True)
+class StructDeclIR(StmtIR):
+    """A zero-initialised struct local; it has no initialiser expression."""
+
+    binding: Binding
+
+
+@dataclass(frozen=True)
+class SetFieldIR(StmtIR):
+    """``<set name="p.x" .../>``: write one checked field of one struct."""
+
+    binding: Binding
+    field: str
+    index: int
+    value: ExprIR
+
+
+@dataclass(frozen=True)
 class StoreIR(StmtIR):
     array: Binding
     index: ExprIR
@@ -454,6 +506,7 @@ class ProgramIR:
     privilege: Privilege
     budget: Budget
     source_sha256: str
+    structs: tuple[StructType, ...] = ()
 
     def function(self, name: str) -> FunctionIR:
         for function in self.functions:
@@ -477,6 +530,8 @@ class ProgramIR:
                 yield from walk_expr(node.value)
             elif isinstance(node, (LetIR, SetIR, ReturnIR)):
                 yield from walk_expr(node.value)
+            elif isinstance(node, SetFieldIR):
+                yield from walk_expr(node.value)
             elif isinstance(node, StoreIR):
                 yield from walk_expr(node.index)
                 yield from walk_expr(node.value)
@@ -488,7 +543,7 @@ class ProgramIR:
     def bindings(self) -> Iterator[Binding]:
         """Declarations only (references are reachable from statements/exprs)."""
         for node in self.statements():
-            if isinstance(node, (LetIR, ArrayDeclIR)):
+            if isinstance(node, (LetIR, ArrayDeclIR, StructDeclIR)):
                 yield node.binding
             elif isinstance(node, RepeatIR) and node.index is not None:
                 yield node.index
@@ -566,6 +621,11 @@ class _Lowerer:
         self.target = target
         self.source = source
         self.functions: dict[str, FunctionDef] = program.functions
+        self.structs = {
+            name: StructType(name, tuple((field, Type(typ))
+                                         for field, typ in definition.fields))
+            for name, definition in program.structs.items()
+        }
         self._next_binding = 0
         self._next_scope = 0
         self._scopes: list[tuple[int, dict[str, Binding]]] = []
@@ -629,7 +689,12 @@ class _Lowerer:
             ),
             source_sha256=hashlib.sha256(
                 self.source.encode("utf-8")).hexdigest(),
+            structs=tuple(self.structs[name] for name in self._struct_order()),
         )
+
+    def _struct_order(self) -> list[str]:
+        """Declaration order, so two lowerings of one source compare equal."""
+        return list(self.parsed.structs)
 
     def _function_ir(self, name: str, definition: FunctionDef) -> FunctionIR:
         self._push_scope()
@@ -710,8 +775,15 @@ class _Lowerer:
                                (text + "\n").encode("utf-8"))
         if tag == "let":
             name = validate_name(node)
-            value = self._lower_expr(node.attrs["value"], node,
-                                     expected=node.attrs.get("type"))
+            declared = node.attrs.get("type")
+            if declared is not None and declared not in INTEGER_TYPE_SET:
+                struct_type = self.structs.get(declared)
+                if struct_type is None:
+                    fail(node, f"unknown struct type {declared!r}; "
+                               f'declare <struct name="{declared}"> first')
+                binding = self._declare(node, name, struct_type, "local")
+                return StructDeclIR(pos, scope, weight, binding)
+            value = self._lower_expr(node.attrs["value"], node, expected=declared)
             binding = self._declare(node, name, value.type, "local")
             return LetIR(pos, scope, weight, binding, value)
         if tag == "array":
@@ -730,12 +802,31 @@ class _Lowerer:
             return StoreIR(pos, scope, weight, array, load.index, value,
                            load.bounds, FaultRule.ARRAY_BOUNDS)
         if tag == "set":
-            name = validate_name(node)
+            raw = node.attrs["name"]
+            if "." in raw:
+                base, field = raw.split(".", 1)
+                binding = self._lookup(base)
+                if binding is None:
+                    fail(node, f"undefined variable {base!r}")
+                if not isinstance(binding.type, StructType):
+                    fail(node, f"variable {base!r} is not a struct; field access "
+                               f'needs <let name="{base}" type="StructName"/>')
+                fields = binding.type.field_types
+                if field not in fields:
+                    fail(node, f"struct {binding.type.name} has no field {field!r}")
+                value = self._lower_expr(node.attrs["value"], node,
+                                         expected=fields[field])
+                return SetFieldIR(pos, scope, weight, binding, field,
+                                  binding.type.field_index(field), value)
+            name = raw
             binding = self._lookup(name)
             if binding is None:
                 fail(node, f"undefined variable {name!r}")
             if isinstance(binding.type, ArrayType):
                 fail(node, f"array {name!r} requires an indexed element; use <store>")
+            if isinstance(binding.type, StructType):
+                fail(node, f"struct value {name!r} requires a field; "
+                           f'use <set name="{name}.field">')
             value = self._lower_expr(node.attrs["value"], node,
                                      expected=binding.type)
             return SetIR(pos, scope, weight, binding, value)
@@ -825,8 +916,27 @@ class _Lowerer:
             return preferred or Type.U64
         return preferred or Type.I64
 
+    def _field_info(self, item: ast.Attribute, node: Node) -> tuple[Binding, str, Type, int]:
+        """Resolve ``name.field`` to (binding, field, type, slot index)."""
+        if not isinstance(item.value, ast.Name):
+            fail(node, "only a struct variable field (name.field) can be accessed")
+        base = item.value.id
+        binding = self._lookup(base)
+        if binding is None:
+            fail(node, f"undefined variable {base!r}")
+        if not isinstance(binding.type, StructType):
+            fail(node, f"variable {base!r} is not a struct; field access needs "
+                       f'<let name="{base}" type="StructName"/>')
+        fields = binding.type.field_types
+        if item.attr not in fields:
+            fail(node, f"struct {binding.type.name} has no field {item.attr!r}")
+        return (binding, item.attr, fields[item.attr],
+                binding.type.field_index(item.attr))
+
     def _kind(self, item: ast.AST, node: Node) -> str:
         """Type-or-literal classification, mirroring the canonical checker."""
+        if isinstance(item, ast.Attribute):
+            return self._field_info(item, node)[2].value
         if isinstance(item, ast.Subscript):
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
@@ -848,6 +958,9 @@ class _Lowerer:
             if isinstance(binding.type, ArrayType):
                 fail(node, f"array {item.id!r} requires an indexed element; "
                            f"use {item.id}[index]")
+            if isinstance(binding.type, StructType):
+                fail(node, f"struct value {item.id!r} requires a field; "
+                           f"read {item.id}.field")
             return binding.type.value
         if isinstance(item, ast.Call):
             if not isinstance(item.func, ast.Name) or item.keywords:
@@ -962,6 +1075,10 @@ class _Lowerer:
                            f"range; use an explicit numeric conversion")
             return LiteralIR(type_, pos, item.value)
 
+        if isinstance(item, ast.Attribute):
+            binding, field, field_type, index = self._field_info(item, node)
+            return FieldIR(field_type, pos, binding, field, index)
+
         if isinstance(item, ast.Subscript):
             binding = self._lookup(item.value.id)
             assert binding is not None and isinstance(binding.type, ArrayType)
@@ -972,7 +1089,7 @@ class _Lowerer:
 
         if isinstance(item, ast.Name):
             binding = self._lookup(item.id)
-            assert binding is not None and not isinstance(binding.type, ArrayType)
+            assert binding is not None and not isinstance(binding.type, (ArrayType, StructType))
             return VarIR(binding.type, pos, binding)
 
         if isinstance(item, ast.Call):

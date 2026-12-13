@@ -67,6 +67,10 @@ SURFACE: list[tuple[str, str, str]] = [
     ("print value", kernel('<let name="x" value="1"/><print value="x + 1"/>'), "kernel"),
     ("let with type", kernel('<let name="x" type="u32" value="1"/><print value="x"/>'), "kernel"),
     ("let inferred", kernel('<let name="x" value="1"/><set name="x" value="x + 1"/><print value="x"/>'), "kernel"),
+    ("struct fields and field write",
+     '<kernel><struct name="Point"><field name="x" type="i64"/><field name="y" type="u32"/></struct>'
+     '<onboot><let name="p" type="Point"/><set name="p.x" value="-2"/>'
+     '<print value="p.x + i64(p.y)"/><halt/></onboot></kernel>', "kernel"),
     ("array type and length", kernel('<array name="a" type="u64" length="2"/>'
                                      '<store name="a" index="0" value="7"/><print value="a[0]"/>'), "kernel"),
     ("array values", kernel('<array name="a" values="1, -2"/><print value="a[1]"/>'), "kernel"),
