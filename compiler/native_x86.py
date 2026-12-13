@@ -1368,6 +1368,94 @@ def _small_inline_expression(function) -> ExprIR | None:
     return value if visit(value) else None
 
 
+def _discardable_scalar_value(expr: ExprIR) -> bool:
+    """Whitelist pure, non-faulting expressions; never discard a call or load."""
+    if isinstance(expr, LiteralIR):
+        return True
+    if isinstance(expr, VarIR):
+        return isinstance(expr.binding.type, Type)
+    if isinstance(expr, ConvertIR):
+        return _discardable_scalar_value(expr.argument)
+    if isinstance(expr, UnaryIR) and expr.op in (UnaryOp.NEG, UnaryOp.POS, UnaryOp.INVERT):
+        return _discardable_scalar_value(expr.operand)
+    if isinstance(expr, BinaryIR) and expr.op in (
+            BinaryOp.ADD, BinaryOp.SUB, BinaryOp.MUL, BinaryOp.AND,
+            BinaryOp.OR, BinaryOp.XOR, BinaryOp.SHL, BinaryOp.SHR):
+        return all(_discardable_scalar_value(c) for c in expr.children())
+    return False
+
+
+def _dead_scalar_stores(statements: tuple) -> set[int]:
+    """Find dead pure scalar writes in straight-line regions.
+
+    Every branch/loop boundary conservatively makes all scalar bindings
+    live. Nested regions use the same rule; no loop-carried value or
+    branch join is inferred dead. Only a function/process exit has an
+    empty live-out set. Frame allocation and the checked IR are unchanged.
+    """
+    universe: set[int] = set()
+    dead: set[int] = set()
+
+    def collect(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+                universe.add(node.binding.id)
+            elif isinstance(node, IfIR):
+                collect(node.body)
+                collect(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                collect(node.body)
+
+    def reads(expr: ExprIR) -> set[int]:
+        if isinstance(expr, VarIR):
+            return {expr.binding.id}
+        if isinstance(expr, (LiteralIR, FieldIR)):
+            return set()
+        if isinstance(expr, (ConvertIR, UnaryIR, BinaryIR, CompareIR, BoolOpIR,
+                             NotIR, CallIR, ArrayLoadIR, ArrayFieldIR)):
+            result: set[int] = set()
+            for child in expr.children():
+                result.update(reads(child))
+            return result
+        # Future expression kinds may read an otherwise dead binding.
+        return set(universe)
+
+    def scan(nodes, live: set[int]) -> None:
+        for node in reversed(nodes):
+            if isinstance(node, (LetIR, SetIR)):
+                key = node.binding.id
+                if key not in live and _discardable_scalar_value(node.value):
+                    dead.add(id(node))
+                else:
+                    live.discard(key)
+                    live.update(reads(node.value))
+            elif isinstance(node, (PrintValueIR, SetFieldIR)):
+                live.update(reads(node.value))
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                live.update(reads(node.index))
+                live.update(reads(node.value))
+            elif isinstance(node, ReturnIR):
+                live = reads(node.value)
+            elif isinstance(node, HaltIR):
+                live = set()
+            elif isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR)):
+                pass
+            else:
+                # Includes break/continue, both branches and loop back edges.
+                # Analyze each nested block, but never infer liveness across
+                # that control-flow edge.
+                if isinstance(node, IfIR):
+                    scan(node.body, set(universe))
+                    scan(node.alternative, set(universe))
+                elif isinstance(node, (RepeatIR, WhileIR)):
+                    scan(node.body, set(universe))
+                live = set(universe)
+
+    collect(statements)
+    scan(statements, set())
+    return dead
+
+
 class _CodeGen:
     """Lower one typed program into x86-64 machine code.
 
@@ -1396,7 +1484,11 @@ class _CodeGen:
                                  for function in program.functions}
         self._parameters = {fn.name: fn.params for fn in program.functions}
         self._inline_functions = {}
+        self._dead_stores: set[int] = set()
         if self._optimize_operands:
+            self._dead_stores.update(_dead_scalar_stores(program.entry))
+            for function in program.functions:
+                self._dead_stores.update(_dead_scalar_stores(function.body))
             for function in program.functions:
                 value = _small_inline_expression(function)
                 if value is not None:
@@ -1658,6 +1750,8 @@ class _CodeGen:
             self._emit_stmt(statement, frame)
 
     def _emit_stmt(self, node, frame: _Frame) -> None:
+        if self._optimize_operands and id(node) in self._dead_stores:
+            return
         asm = self.asm
         if isinstance(node, PrintTextIR):
             if self.ring3:

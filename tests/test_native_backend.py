@@ -1200,7 +1200,7 @@ class NativeArrayElementEncodingTests(unittest.TestCase):
         # Any instruction in between ends the fact: the reload comes back.
         distant = compile_source(array_program(
             '<let name="x" type="u64" value="7"/><let name="y" type="u64" value="x"/>'
-            '<print value="x"/>'))
+            '<print value="x"/><print value="y"/>'))
         self.assertIn(bytes.fromhex("4c 89 e0"), distant.text)       # MOV RAX, R12
         # A store of a different location between them also ends it.
         other = compile_source(array_program(
