@@ -23,6 +23,8 @@ class BenchmarkTests(unittest.TestCase):
         report = bench.run(1,3,118,False)
         self.assertEqual(set(report['cases']), set(bench.cases()))
         self.assertEqual(report['runs'],3)
+        self.assertEqual(report['schema'],2)
+        self.assertEqual(len(report['cases']),9)
         for name, case in report['cases'].items():
             self.assertEqual(case['oracle_stdout_sha256'],bench.digest(bench.cases()[name]))
             self.assertEqual(set(case['backends']),{'direct','gcc'})
@@ -30,6 +32,8 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(len(row['build']['samples_ns']),1)
                 self.assertEqual(len(row['run']['samples_ns']),3)
                 self.assertGreater(row['artifact_bytes'],0)
+                self.assertEqual(len(row['child_cpu']['samples_ns']),3)
+            self.assertGreater(case['backends']['direct']['text_bytes'],0)
 
     @unittest.skipUnless(HOST and all(shutil.which(x) for x in ('gcc','g++','rustc')), 'optional independent compilers unavailable')
     def test_independent_references(self):
