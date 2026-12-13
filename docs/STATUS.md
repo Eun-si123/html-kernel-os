@@ -733,3 +733,56 @@ lab` `48946528912` and `Agent standards integrity` `48946528961`; and the head
 `48951380605`, `CodeQL` `48951380608`, `Gitleaks` `48951380602`, `Publish HTML
 Kernel OS browser boot lab` `48951380607` and `Agent standards integrity`
 `48951380601`.
+
+## Issue #104 follow-up, second pass — the `HK310_TOOLCHAIN` explanation matches `--native` (merged PR #PENDING)
+
+PR #194 fixed the `HK310_TOOLCHAIN` hint that failing `run`/`build` commands
+print, and recorded in its own section above that the separate
+`htmlk explain HK310_TOOLCHAIN` catalog entry in `scripts/htmlk_explain.py`
+still said *"building or running a native artifact"* needed the x86-64 C
+toolchain. That entry is now corrected against the code: **without** `--native`,
+`run` and `build` go through generated C, where a Linux executable needs `gcc`
+and a Ring3 HKEX image also runs `ld`, `readelf` and `objcopy`; `--native`
+encodes the same checked source as machine code in this repository, so `linux`
+and `user` artifacts build and run with no host toolchain at all, and
+`check`/`describe`/`fmt`/`explain` never need one; a `--native --target kernel`
+object is also written with no toolchain, but the bootable ISO around it remains
+a `scripts/build_boot.py` build that compiles `boot/` with `gcc` (driving `ld`),
+inspects with `readelf` and packs with `xorriso`, so `HK310_TOOLCHAIN` can still
+appear there.
+
+The same sweep corrected the one other `--native` hint that had drifted:
+`build --target kernel` without `--native` reported only "kernel artifacts must
+be built as ISO using scripts/build_boot.py; never execute privileged kernels on
+the host", which read as if `htmlk` could never produce a kernel artifact at all.
+It now says generated C does not produce one, names `--native --target kernel`
+for the object and `scripts/build_boot.py --kernel-native` for the ISO (which
+regenerates the same object and links it), and carries that as an actionable
+`hint:` line through the same version-1 document. The diagnostic code stays
+`HK100_COMPILE`; no code was added to the catalog and no build behaviour changed.
+
+Two gates keep the catalog honest. A `command` example may now record the hint
+it really produces (`produces.hint`), and the verifier compares it with the live
+diagnostic, so an explanation quotes the tool instead of paraphrasing it; and
+the `HK310_TOOLCHAIN` fixed example is now the escape its hint names — the same
+`PATH=/nonexistent` that produced the failure must run
+`run hello.html --native` and print `42`. `tests/test_htmlk_developer_cli.py`
+also checks the new kernel refusal message and hint, and that the `--native`
+help of `check`, `build` and `run` states the no-toolchain fact and the
+`build_boot.py` link step.
+
+Local evidence (this sandbox has no C toolchain, so the generated-C tests fail
+there exactly as on `main`): `tests.test_htmlk_explain` 17 tests OK (3 new);
+`tests.test_htmlk_developer_cli` 26 tests with the same 7 generated-C/`gcc`
+failures as `main` `0bf95b5` (25 tests, same 7); the seven `tests/test_htmlk*.py`
+files in one run — 118 tests, 8 failures and 1 error, all `gcc`-dependent and
+identical to `main` `0bf95b5` (114 tests, the same 9);
+`python3 -m unittest discover -s scripts -p 'test_*.py'` 49 OK;
+`agent_feature_map.py validate` 43 features; `check_docs.py` (23 documents,
+8 demos) and `roadmap.py --check` pass.
+
+**Not** changed and **not** claimed: no grammar, IR, emitter, workflow, site or
+`compiler/native_x86.py` change; the generated-C path, the
+`scripts/htmlk_report.py` hint text, the `kernel` refusal's diagnostic code and
+every artifact byte are unchanged. A native Linux run is still not a QEMU boot,
+an HKEX image is not a CPL3 execution, and a kernel object is not a Limine ISO.

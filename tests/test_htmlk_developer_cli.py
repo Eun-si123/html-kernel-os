@@ -131,15 +131,39 @@ class HtmlkDeveloperCliTests(unittest.TestCase):
             self.assertTrue(symlink.is_symlink())
 
     def test_kernel_build_and_run_are_never_supported(self):
+        """Generated C never makes a kernel artifact; `--native` makes the object."""
         with tempfile.TemporaryDirectory() as temp:
             dest = Path(temp) / "kernel"
             result = cli("build", EXAMPLE, "--target", "kernel",
                          "--out", dest, "--json")
             self.assertEqual(result.returncode, 1)
             self.assertFalse(dest.exists())
-            self.assertIn("never execute privileged kernels",
-                          json.loads(result.stdout)["diagnostics"][0]["message"])
+            diagnostic, = json.loads(result.stdout)["diagnostics"]
+            self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+            self.assertIn("never boots a privileged kernel", diagnostic["message"])
+            self.assertIn("--native --target kernel", diagnostic["message"])
+            self.assertIn("scripts/build_boot.py", diagnostic["message"])
+            self.assertIn("scripts/build_boot.py --kernel-native",
+                          diagnostic["hint"])
+            human = cli("build", EXAMPLE, "--target", "kernel", "--out", dest)
+            self.assertEqual((human.returncode, human.stdout), (1, b""))
+            self.assertIn(b"error HK100_COMPILE", human.stderr)
+            self.assertIn(b"  hint: Build the object with", human.stderr)
+            self.assertFalse(dest.exists())
         self.assertEqual(cli("run", EXAMPLE, "--target", "kernel").returncode, 2)
+
+    def test_native_help_names_the_no_toolchain_fact_and_the_kernel_link_step(self):
+        """The `--native` help must not imply the direct backend needs gcc."""
+        for command in ("check", "build", "run"):
+            with self.subTest(command=command):
+                result = cli(command, "--help")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # argparse wraps help text, so compare on normalized spaces.
+                text = " ".join(result.stdout.decode().split())
+                self.assertIn("--native", text)
+                self.assertIn("relocatable kernel object", text)
+                self.assertIn("It needs no C toolchain", text)
+                self.assertIn("scripts/build_boot.py", text)
 
     def test_invalid_source_produces_no_artifact(self):
         with tempfile.TemporaryDirectory() as temp:
