@@ -66,3 +66,46 @@ taskset -c 2 python3 scripts/benchmark_compute.py --workload calls --htmlk-only 
 
 These are same-host function measurements, not whole-program, kernel,
 or hardware boot results.
+
+## Follow-up: final conditional arm in countdown loops
+
+The previous code-size-only result prompted another candidate rather
+than a speed claim. A positive, unindexed repeat with a register counter
+and a final if/else now places a decrement and conditional back edge
+in each arm. The normal first-arm path avoids the unconditional jump to
+the shared tail. Explicit continue still goes through the shared advance
+label and consumes exactly one iteration; break and return keep their
+original targets. Stack counters and loops without this shape are not
+changed by this additional pass.
+
+Comparison with the same pre-optimization compiler after #237
+(`2fb0f82287fd19ddc09f8907502860a26be73b6f`; compiler sources identical
+to #236 for these paths). Same host, driver, affinity, workload and
+21 samples per backend/run. This session measures the complete candidate,
+not an isolated attribution to tail duplication.
+
+| Workload | Before A/B CPU ms | After A/B CPU ms | Matched reductions | Function bytes |
+| --- | --- | --- | --- | --- |
+| branch | 11.051 / 10.959 | 10.495 / 9.916 | 5.0% / 9.5% | 116/110 |
+| compound | 14.899 / 13.822 | 13.229 / 12.638 | 11.2% / 8.6% | 142/136 |
+
+This is more promising than the original size-only branch change.
+The extra tail consumes nine bytes relative to that candidate but
+remains six bytes smaller than the baseline. Host drift remains a
+limitation; these are two matched comparisons, not a general speed
+claim. The allocation change still has no reliable speedup and the
+inline changes still have only modest timing evidence from the earlier
+session. Earlier measurements are retained unchanged, including
+unfavorable results.
+
+The final scalar lowering also preserves existing zero/identity/shift
+strength reductions. Re-generated timed function bytes were hashed
+and compared with the measured bytes: all five match the relevant
+session (tail follow-up for branch/compound, previous final for the
+other three). This is byte-equivalence verification, not a new timing
+session. The raw report now includes 2,016 timed samples and records
+the final compiler and function hashes. Twelve focused tests include
+exact LEA encodings, fallbacks, register pressure, inline faults,
+wrapping arithmetic, existing strength reductions and final-arm
+control transfers at count boundaries. No new physical hardware or
+boot evidence is claimed.

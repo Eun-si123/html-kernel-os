@@ -138,3 +138,72 @@ class ExecutionTests(unittest.TestCase):
                 '<print value="f(v, a[i], v &lt;&lt; 1, 100 / v)"/>'
                 '<print value="f(v, inc(v), a[i], inc(inc(v)))"/>')
         self.assertEqual(self.execute(program(body,fn)), (0, b"102\n52\n", b""))
+
+
+    def test_previous_strength_reductions_preserved(self):
+        body = ('<let name="v" value="18446744073709551615"/>'
+                '<set name="v" value="v * 8"/>'
+                '<print value="v"/><set name="v" value="v * 1"/>'
+                '<print value="v"/><set name="v" value="v * 0"/>'
+                '<print value="v"/>')
+        self.assertEqual(self.execute(program(body)),
+                         (0, b"18446744073709551608\n18446744073709551608\n0\n", b""))
+
+    def test_tail_branch_continue_break_and_count_boundaries(self):
+        for count in (1, 2, 5, 63, 64):
+            for flip in (0, 1):
+                for stop in (3, 65):
+                    with self.subTest(count=count, flip=flip, stop=stop):
+                        # The last statement must be an if/else. Both arms
+                        # contain explicit transfers to the loop's own labels.
+                        body = ('<let name="i" value="0"/><let name="v" value="0"/>'
+                                f'<repeat times="{count}">'
+                                '<set name="i" value="i + 1"/>'
+                                f'<if test="(i &amp; 1) == {flip}">'
+                                f'<if test="i == {stop}"><break/></if>'
+                                '<set name="v" value="v + 7"/>'
+                                '<if test="i == 1"><continue/></if>'
+                                '<set name="v" value="v + 3"/>'
+                                '<else>'
+                                f'<if test="i == {stop}"><break/></if>'
+                                '<set name="v" value="v + 11"/>'
+                                '<if test="i == 2"><continue/></if>'
+                                '<set name="v" value="v + 5"/>'
+                                '</else></if></repeat>'
+                                '<print value="i"/><print value="v"/>')
+                        i = v = 0
+                        for _ in range(count):
+                            i += 1
+                            if i == stop:
+                                break
+                            if i & 1 == flip:
+                                v += 7
+                                if i == 1:
+                                    continue
+                                v += 3
+                            else:
+                                v += 11
+                                if i == 2:
+                                    continue
+                                v += 5
+                        self.assertEqual(self.execute(program(body)),
+                                         (0, f"{i}\n{v}\n".encode(), b""))
+
+    def test_tail_branch_early_return_and_fault_order(self):
+        fn = ('<function name="f" params="x:u64" returns="u64">'
+              '<let name="v" value="x"/>'
+              '<repeat times="4">'
+              '<if test="v == 2"><return value="77"/>'
+              '<else><set name="v" value="v + 1"/></else></if>'
+              '</repeat><return value="v"/></function>')
+        self.assertEqual(self.execute(program(
+            '<print value="f(0)"/><print value="f(3)"/>', fn)),
+            (0, b"77\n7\n", b""))
+        body = ('<let name="v" value="0"/><let name="z" value="0"/>'
+                '<array name="a" type="u64" length="2"/>'
+                '<repeat times="3"><if test="v == 0">'
+                '<set name="v" value="v + 1"/>'
+                '<else><print value="1 / z"/><print value="a[v + 2]"/>'
+                '</else></if></repeat>')
+        self.assertEqual(self.execute(program(body)),
+                         (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))

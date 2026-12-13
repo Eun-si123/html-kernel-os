@@ -1907,7 +1907,25 @@ class _CodeGen:
                 asm.mov_ri(home, node.count, bits=32)
             asm.bind(head)
             self._loops.append((advance, end))
-            self._emit_stmts(node.body, frame)
+            # Duplicate the cheap counter tail for a final if/else, avoiding
+            # a taken jump to the shared tail on the first arm. Explicit
+            # continue still reaches the shared advance label exactly once.
+            last = node.body[-1] if node.body else None
+            if home is not None and isinstance(last, IfIR) and last.alternative:
+                self._emit_stmts(node.body[:-1], frame)
+                alternate = asm.label()
+                if not self._branch_if_false(last.test, frame, alternate):
+                    self._emit_expr(last.test, frame)
+                    asm.alu_rr(_ALU["test"], RAX, RAX)
+                    asm.jcc(CONDITIONS["e"], alternate)
+                self._emit_stmts(last.body, frame)
+                asm.dec_rr(home)
+                asm.jcc(CONDITIONS["ne"], head)
+                asm.jmp(end)
+                asm.bind(alternate)
+                self._emit_stmts(last.alternative, frame)
+            else:
+                self._emit_stmts(node.body, frame)
             self._loops.pop()
             asm.bind(advance)
             if home is None:
@@ -2191,11 +2209,22 @@ class _CodeGen:
                 return True
             if expr.op not in _BINARY_ALU and expr.op is not BinaryOp.MUL:
                 return False
-            if immediate is not None:
-                if expr.op is BinaryOp.MUL and immediate in (3, 5, 9):
-                    ops.append(("lea", immediate - 1, 0))
+            reduction = _reduced_binary(expr)
+            if reduction is not None:
+                form, value = reduction
+                if form == _FORM_LEFT:
+                    return True
+                if form == _FORM_ZERO:
+                    ops.append(("zero", 0, 0))
+                elif form == _FORM_SHL:
+                    ops.append(("shift", True, value))
+                elif form == _FORM_LEA:
+                    ops.append(("lea", value, 0))
                 else:
-                    ops.append(("imm", expr.op, immediate))
+                    return False
+                return True
+            if immediate is not None:
+                ops.append(("imm", expr.op, immediate))
                 return True
             reg = self._homed_operand(rhs, frame)
             if reg is not None and reg != dst:
@@ -2216,6 +2245,8 @@ class _CodeGen:
         for form, op, value in ops:
             if form == "lea":
                 asm.lea_scaled_disp(dst, dst, dst, op, value)
+            elif form == "zero":
+                asm.mov_ri(dst, 0, bits=32)
             elif form == "shift":
                 if value >= 64:
                     asm.mov_ri(dst, 0, bits=32)
