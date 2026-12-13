@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "transport": "loopback-openai-compatible",
+  "seed_base": 627,
+  "request_parameters": {
+    "temperature": 0,
+    "stream": false,
+    "max_tokens": 512
+  },
+  "git_head": "1a7a74b57ab307070b258e64a3baf9d65a861ded",
+  "file_sha256": {
+    "agent-evals/function-tasks.json": "ff27d05bac6e58d1a37e98b26bc6ffcae2ef6583d1a44b48b0f66582b154bb92",
+    "scripts/eval_function_candidate.py": "8ca85948a20e1afe200b5ad89e775c9bfa436ce46b9fd888ee4e6a4244d812a7",
+    "scripts/run_function_trials.py": "4dcdf44efaf93baeac5c62bb4efcef3b06372c4827a93860d726780d4dce0f36",
+    "scripts/summarize_function_trials.py": "08cbdf095b28f8313c37e4baec7d9c17fa10d9711eb7592c797254e2c480be52",
+    "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "compiler/diagnostics.py": "4a706afe613e536462bba530d4d576c750358a1ac82ac402e35cd8c38d971dd7",
+    "compiler/function_codegen.py": "c96a52675c170b04c53c6685d1a8ec18c59ed32a7cea7fc8f6b2d192cc352a9e",
+    "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+    "compiler/ir.py": "402c244bd9883fae3de1ef4c2e59e09cdbab8db2e8fcb24bc217523eca7ec99f",
+    "compiler/language.py": "2a6f030b3eba31316a797721d1e76f5256cf9f4da3b32b3e0a8e0406131e296d",
+    "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+    "compiler/native_x86.py": "13721290b0e26befe4ff45512264f1fa9863575d3e1a474ce29a6c4b0d8e53c2",
+    "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+  }
+}
