@@ -38,7 +38,7 @@ class FeatureContractTests(unittest.TestCase):
                           "m2-first-run-starters", "native-x86-direct-backend",
                           "m2-browser-x86-hkex", "native-x86-ring3-hkex",
                           "m2-canonical-formatter", "m2-error-catalog-explain",
-                          "native-x86-kernel-object"})
+                          "native-x86-kernel-object", "m2-flat-branch-chains"})
 
     def test_native_emitter_maps_every_packager_and_its_oracles(self):
         report = summarize(validate(self.real), ["compiler/native_x86.py"])

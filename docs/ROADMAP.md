@@ -273,6 +273,22 @@ reachable for it: the root `arch` rejection is now its own message mapped to
 tests; exact PR CI, merge and any usability study remain separate gates.
 [Error catalog](LANGUAGE_HUMAN_AGENT.md#m2-ux18-error-catalog-htmlk-explain-issue-104).
 
+**M2-UX19 flat branch chains `<elseif>`/`<elif>` (development branch):**
+`<elseif test="...">` (alias `<elif>`) continues the `<if>` before it at the
+same level and one statement-level `<else>` closes the chain, replacing one
+`<else><if>` indentation level per branch. The parser lowers the chain into the
+existing statement tree, so generated C is byte-identical to the nested spelling
+for kernel, Linux and Ring3, the typed IR lowers to the same `IfIR`, and the
+native backend is unchanged; the nested `<else>` inside `<if>` keeps its
+meaning. Placement errors are one positioned code (`HK108_CHAIN`) in the
+existing diagnostic catalog, a chain branch costs one node and one open element
+instead of two, and every static bound (largest branch for work/output,
+64 iterations, 16 KiB output, arrays, functions, Ring3 reports) is unchanged.
+Local Linux C execution, direct-backend ELF execution, typed-IR evaluation,
+formatter/grammar/CLI coverage and negative controls pass; a chain-specific QEMU
+boot and any measured usability study remain separate gates.
+[Contract](M2_BRANCH_CHAINS.md).
+
 **M2-UX16 first-run starters and one failure contract (merged PR #165; exact PR-head CI and newest main CI PASS):**
 `htmlk starters` and `htmlk new` ship five templates from `examples/starters/`
 that the canonical compiler verifies for every target they declare before a

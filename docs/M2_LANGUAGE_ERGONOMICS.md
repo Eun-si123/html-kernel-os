@@ -46,6 +46,12 @@ kernel or remove static work and resource limits.
   references when needed to disambiguate ampersands from entity references.
   No change to parser entity behavior, malformed-tag rejection or safety rules.
 
+M2-UX19 adds a flat multi-way branch on the same contract: `<elseif test="...">`
+(alias `<elif>`) continues the `<if>` before it, one statement-level `<else>`
+closes the chain, and the parser lowers it into the tree above, so both code
+paths and every bound are unchanged. It is documented separately in
+[M2_BRANCH_CHAINS.md](M2_BRANCH_CHAINS.md).
+
 All constructs share the original compiler and C backends; no second parser
 or unchecked interpreter. Existing 64-iteration, 64-element, 20,000-step,
 function count/depth, output and target-specific bounds remain unchanged.
