@@ -503,10 +503,10 @@ code and never emits it.
 ## N2 Linux backend optimisation slices — N2.4–N2.8 (merged PRs #185, #189, #192, #197, #201)
 
 Five bounded, separately measured slices of the direct x86-64 **Linux** emitter
-(`compiler/native_x86.py`) merged in that order. N2.7 and N2.8 keep their own
-evidence ledgers in [N2 backend §11–§12](N2_NATIVE_BACKEND.md); N2.8 is the
-first slice that moves the measured time on this host. None touches the IR, the ABI,
-the static work budget, the workflows or the site, and the Ring3 and kernel
+(`compiler/native_x86.py`) merged in that order; N2.7 and N2.8 keep their own
+evidence ledgers in [N2 backend §11–§12](N2_NATIVE_BACKEND.md), and N2.8 is the
+first slice that moves the measured time on this host. None touches the IR, the
+ABI, the static work budget, the workflows or the site, and the Ring3 and kernel
 emitters are not touched at all: every Ring3 `HKEX` and kernel object artifact
 stays byte-identical — pinned image digests in the Ring3 and kernel suites, and
 for N2.5/N2.6 a test that disables the selection and compares the artifacts
