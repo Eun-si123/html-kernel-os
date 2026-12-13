@@ -379,6 +379,11 @@ class _Assembler:
         self.code += (self._rex(1, src, 0, dst) + bytes([opcode])
                       + self._modrm(3, src, dst))
 
+    def test_imm(self, reg: int, value: int) -> None:
+        """TEST r/m64, imm32 (F7 /0) — AND's flags without writing a result."""
+        self.code += (self._rex(1, 0, 0, reg) + b"\xF7"
+                      + self._modrm(3, 0, reg) + self._i32(value))
+
     def alu_imm(self, digit: int, dst: int, value: int) -> None:
         """Group-1 64-bit ALU with a sign-extended imm8 or imm32."""
         if digit not in (0, 1, 4, 5, 6, 7):
@@ -645,6 +650,12 @@ _BINARY_ALU = {BinaryOp.ADD: "add", BinaryOp.SUB: "sub", BinaryOp.AND: "and",
 _COMMUTATIVE_OPERATORS = frozenset({BinaryOp.ADD, BinaryOp.MUL, BinaryOp.AND,
                                     BinaryOp.OR, BinaryOp.XOR})
 
+# Binary operators whose right operand must be in RCX whatever its home is:
+# ``SHL``/``SHR`` shift by CL and ``DIV``/``MOD`` divide by RCX. Their operand
+# therefore keeps the copy, so a register home buys them nothing (N2.9).
+_RCX_OPERAND_OPERATORS = frozenset({BinaryOp.SHL, BinaryOp.SHR,
+                                    BinaryOp.DIV, BinaryOp.MOD})
+
 # Inverse of every condition code this backend can produce, used to lower a
 # comparison straight into the branch that consumes its boolean result.
 _INVERSE_CONDITION = {"e": "ne", "ne": "e", "b": "ae", "ae": "b",
@@ -838,6 +849,13 @@ class _Frame:
     # way, so a partially selected array mixes homes and slots without moving
     # any other binding's displacement.
     elements: dict[int, tuple[int | None, ...]] | None = None
+    # Bounded loop counters kept in callee-saved registers, keyed by the
+    # identity of the loop node (N2.9). A loop not listed here keeps the frame
+    # slot ``temps`` reserved for it.
+    counters: dict[int, int] | None = None
+    # Wide literals that repeat in this body, each in a callee-saved register
+    # the prologue loads once: literal value -> register (N2.9).
+    constants: dict[int, int] | None = None
 
     @property
     def size(self) -> int:
@@ -863,6 +881,8 @@ class _Frame:
         used = set(self.registers.values()) if self.registers else set()
         for homes in (self.elements or {}).values():
             used.update(reg for reg in homes if reg is not None)
+        used.update((self.counters or {}).values())
+        used.update((self.constants or {}).values())
         return tuple(sorted(reg for reg in used if reg in CALLEE_SAVED_HOMES))
 
     def element_homes(self, array_id: int) -> tuple[int | None, ...] | None:
@@ -897,6 +917,18 @@ class _Frame:
             return self.temps[id(node)]
         except KeyError:  # pragma: no cover - internal invariant
             raise AssertionError("loop node has no counter slot") from None
+
+    def counter(self, node) -> int | None:
+        """The register holding this loop's iteration counter, if any (N2.9)."""
+        if not self.counters:
+            return None
+        return self.counters.get(id(node))
+
+    def constant(self, value: int) -> int | None:
+        """The register holding this literal value, if the pool took it (N2.9)."""
+        if not self.constants:
+            return None
+        return self.constants.get(value)
 
 
 def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
@@ -1054,12 +1086,141 @@ def _array_element_homes(
     return {binding_id: tuple(values) for binding_id, values in homes.items()}
 
 
+def _loop_counter_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
+    """Home bounded loop counters in the callee-saved registers nobody took.
+
+    Every ``<repeat>``/``<while>`` keeps its iteration counter in a frame slot:
+    the loop head compares that slot and the tail adds one to it. ``ADD [mem], 1``
+    is a load, an add and a store whose latency (about five cycles in Agner
+    Fog's tables) sits on a dependency chain that runs once per iteration, and
+    the same chain feeds the head's ``CMP [mem]``. A register home turns both
+    ends into one-cycle register operations and drops the load/store pair.
+
+    Only registers already reserved for a scalar local (N2.5) or a literal
+    array element (N2.7), or the ones still free, are considered: allocation is
+    by loop source order over what is left, so no earlier selection moves and a
+    loop with no register left keeps its slot, its frame displacement and its
+    behaviour. Nothing here is a live-range decision -- a counter's register is
+    its own for the whole function, exactly like a homed local's.
+    """
+    loops: list[int] = []
+
+    def walk(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, IfIR):
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                loops.append(id(node))
+                walk(node.body)
+
+    walk(statements)
+    free = [reg for reg in CALLEE_SAVED_HOMES if reg not in taken]
+    return {key: free[index] for index, key in enumerate(loops[:len(free)])}
+
+
+def _wide_literal(value: int) -> bool:
+    """True when no sign-extended imm8/imm32 holds this literal (N2.9).
+
+    The same range test ``_signed_imm32`` applies to an instruction operand: a
+    64-bit literal outside it needs ``MOVABS`` (ten bytes plus a register)
+    instead of an immediate, which is what makes a home worth giving it.
+    """
+    if value >= 2 ** 63:
+        value -= 2 ** 64
+    return not -2 ** 31 <= value < 2 ** 31
+
+
+def _constant_pool_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
+    """Home the body's repeated wide literals in the registers still free.
+
+    ``<repeat times="64"> v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9`` needs a
+    ten-byte ``MOVABS RCX, imm64`` before every ``IMUL`` that uses the
+    constant, although the value never changes. Loading it once in the prologue
+    and naming that register as the operand turns each use into a three-byte
+    register form (``IMUL RAX, R13``) and removes the extra move.
+
+    Only literals no immediate can encode (``_wide_literal``) and that the
+    expanded program uses at least twice (weighted by the statement's loop
+    multiplier, the same weight ``_register_locals`` uses) are candidates: a
+    narrow literal already has a one-instruction form, and one use cannot repay
+    the prologue load. Candidates take the free registers in rank order (use
+    count, then first appearance), so the result is deterministic and a body
+    that does not qualify gets no prologue load at all.
+    """
+    counts: dict[int, int] = {}
+    first_seen: dict[int, int] = {}
+
+    def note_expr(expr: ExprIR, weight: int) -> None:
+        value = expr.value if isinstance(expr, LiteralIR) else _constant_value(expr)
+        if value is not None:
+            # N2.8 folds a constant subtree to one value, so that value is what
+            # the image actually moves; a literal inside it never reaches the
+            # encoding and must not earn a home of its own.
+            if _wide_literal(value):
+                if value not in counts:
+                    first_seen[value] = len(first_seen)
+                counts[value] = counts.get(value, 0) + weight
+            return
+        if isinstance(expr, BinaryIR):
+            note_expr(expr.left, weight)
+            # A shift count or a divisor has to be in CL/RCX whatever home it
+            # has (``_emit_right_operand``), so a constant there cannot use the
+            # register operand this pool exists for; a nested constant inside a
+            # larger right-hand expression still can.
+            if not (expr.op in _RCX_OPERAND_OPERATORS
+                    and _constant_operand(expr.right) is not None):
+                note_expr(expr.right, weight)
+            return
+        for child in expr.children():
+            note_expr(child, weight)
+
+    def note_statements(nodes) -> None:
+        for node in nodes:
+            if not isinstance(node, StmtIR):
+                # A shape this backend has no encoding for is refused by
+                # ``_emit_stmt``; the analysis passes over it instead of
+                # inventing a weight for it.
+                continue
+            weight = max(1, node.weight)
+            if isinstance(node, PrintValueIR):
+                note_expr(node.value, weight)
+            elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
+                note_expr(node.value, weight)
+            elif isinstance(node, StoreIR):
+                note_expr(node.index, weight)
+                note_expr(node.value, weight)
+            elif isinstance(node, IfIR):
+                note_expr(node.test, weight)
+                note_statements(node.body)
+                note_statements(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR):
+                    note_expr(node.test, weight)
+                note_statements(node.body)
+            elif isinstance(node, ReturnIR):
+                note_expr(node.value, weight)
+
+    note_statements(statements)
+    ranked = sorted((value for value, count in counts.items() if count >= 2),
+                    key=lambda value: (-counts[value], first_seen[value]))
+    free = [reg for reg in CALLEE_SAVED_HOMES if reg not in taken]
+    return {value: free[index] for index, value in enumerate(ranked[:len(free)])}
+
+
 def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False) -> _Frame:
     """Reserve a slot per binding and per bounded loop, in source order."""
     registers = _register_locals(statements, params) if register_locals else None
     elements = (_array_element_homes(statements, set(registers.values()))
                 if register_locals else None)
+    taken = set(registers.values()) if registers is not None else set()
+    for homes in (elements or {}).values():
+        taken.update(reg for reg in homes if reg is not None)
+    counters = _loop_counter_homes(statements, taken) if register_locals else None
+    taken.update((counters or {}).values())
+    constants = (_constant_pool_homes(statements, taken)
+                 if register_locals else None)
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
     top = 0
@@ -1090,12 +1251,13 @@ def _make_frame(statements: tuple, params: tuple = (),
                 walk(node.body)
                 walk(node.alternative)
             elif isinstance(node, (RepeatIR, WhileIR)):
-                top += 8
-                temps[id(node)] = -top
+                if counters is None or id(node) not in counters:
+                    top += 8
+                    temps[id(node)] = -top
                 walk(node.body)
 
     walk(statements)
-    return _Frame(slots, temps, top, registers, elements)
+    return _Frame(slots, temps, top, registers, elements, counters, constants)
 
 
 # --------------------------------------------------------------------------
@@ -1250,6 +1412,7 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         if frame.size:
             asm.add_ri32(RSP, -frame.size)
+        self._emit_constant_homes(frame)
         self._loops = []
         self._return_label = None
         if self.ring3:
@@ -1378,6 +1541,7 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         if frame.size:
             asm.add_ri32(RSP, -frame.size)
+        self._emit_constant_homes(frame)
         for index, param in enumerate(function.params):
             reg = frame.registers.get(param.id) if frame.registers is not None else None
             if reg is None:
@@ -1400,6 +1564,18 @@ class _CodeGen:
         self._loops, self._return_label = outer_loops, outer_return
 
     # -- statements ------------------------------------------------------
+    def _emit_constant_homes(self, frame: _Frame) -> None:
+        """Load this frame's pooled wide literals, once, before any statement.
+
+        The registers are callee-saved homes (see ``frame.stored_registers``),
+        so a function pushes and pops them, and a callee preserves them; the
+        process entry never returns, so it needs no restore of its own.
+        """
+        if not frame.constants:
+            return
+        for value, reg in sorted(frame.constants.items(), key=lambda item: item[1]):
+            self.asm.mov_ri(reg, value)
+
     def _emit_stmts(self, statements, frame: _Frame) -> None:
         for statement in statements:
             self._emit_stmt(statement, frame)
@@ -1596,32 +1772,52 @@ class _CodeGen:
         asm = self.asm
         if not 0 <= node.count <= 64:  # pragma: no cover - parser bound
             raise NativeBackendError("native backend: repeat count outside 0..64")
-        counter = frame.temp(node)
+        home = frame.counter(node)
+        counter = None if home is not None else frame.temp(node)
         head, advance, end = asm.label(), asm.label(), asm.label()
-        asm.mov_store_imm32(counter, 0)
+        if home is None:
+            asm.mov_store_imm32(counter, 0)
+        else:
+            asm.mov_ri(home, 0, bits=32)
         first = node.first or 0
         asm.bind(head)
-        asm.mem_cmp_imm(counter, node.count)
+        if home is None:
+            asm.mem_cmp_imm(counter, node.count)
+        else:
+            asm.cmp_ri32(home, node.count)
         asm.jcc(CONDITIONS["ae"], end)
         if node.index is not None:
-            asm.mov_load(RAX, counter)
+            if home is None:
+                asm.mov_load(RAX, counter)
+            else:
+                asm.mov_rr(RAX, home)
             asm.add_ri32(RAX, first)
             asm.mov_store(frame.slot(node.index.id), RAX)
         self._loops.append((advance, end))
         self._emit_stmts(node.body, frame)
         self._loops.pop()
         asm.bind(advance)
-        asm.mem_add_imm8(counter, 1)
+        if home is None:
+            asm.mem_add_imm8(counter, 1)
+        else:
+            asm.inc_rr(home)
         asm.jmp(head)
         asm.bind(end)
 
     def _emit_while(self, node: WhileIR, frame: _Frame) -> None:
         asm = self.asm
-        counter = frame.temp(node)
+        home = frame.counter(node)
+        counter = None if home is not None else frame.temp(node)
         head, advance, end = asm.label(), asm.label(), asm.label()
-        asm.mov_store_imm32(counter, 0)
+        if home is None:
+            asm.mov_store_imm32(counter, 0)
+        else:
+            asm.mov_ri(home, 0, bits=32)
         asm.bind(head)
-        asm.mem_cmp_imm(counter, node.max_iterations)
+        if home is None:
+            asm.mem_cmp_imm(counter, node.max_iterations)
+        else:
+            asm.cmp_ri32(home, node.max_iterations)
         asm.jcc(CONDITIONS["ae"], end)
         if not self._branch_if_false(node.test, frame, end):
             self._emit_expr(node.test, frame)
@@ -1631,7 +1827,10 @@ class _CodeGen:
         self._emit_stmts(node.body, frame)
         self._loops.pop()
         asm.bind(advance)
-        asm.mem_add_imm8(counter, 1)
+        if home is None:
+            asm.mem_add_imm8(counter, 1)
+        else:
+            asm.inc_rr(home)
         asm.jmp(head)
         asm.bind(end)
 
@@ -1662,10 +1861,18 @@ class _CodeGen:
             value = _constant_value(expr)
             if value is not None:
                 # The whole subtree is constant: emit its value, not its work.
-                asm.mov_ri(RAX, value)
+                home = frame.constant(value)
+                if home is None:
+                    asm.mov_ri(RAX, value)
+                else:
+                    asm.mov_rr(RAX, home)
                 return
         if isinstance(expr, LiteralIR):
-            asm.mov_ri(RAX, expr.value)
+            home = frame.constant(expr.value)
+            if home is None:
+                asm.mov_ri(RAX, expr.value)
+            else:
+                asm.mov_rr(RAX, home)
         elif isinstance(expr, VarIR):
             binding_id = expr.binding.id
             key = ("scalar", binding_id)
@@ -1750,6 +1957,35 @@ class _CodeGen:
                 return True
         return False
 
+    def _homed_operand(self, expr: ExprIR, frame: _Frame) -> int | None:
+        """A register that already holds this operand's value, else None (N2.9).
+
+        The accumulator model keeps one side in RAX and copies the other into
+        RCX before the operation. When that operand already lives in a register
+        -- a register scalar home (N2.5), a register array element reached by a
+        literal index (N2.7), or a pooled wide literal (N2.9) -- the copy is a
+        register-to-register move the encoding can name directly as the
+        instruction's source operand. Nothing is emitted here and no value is
+        written: the caller passes the register to ``alu_rr``/``imul_rr``, so
+        evaluation order, faults and every other register stay exactly as they
+        were. RAX is never returned because it is the accumulator itself.
+        """
+        if not self._optimize_operands:
+            return None
+        register: int | None = None
+        if isinstance(expr, VarIR):
+            if frame.registers is not None:
+                register = frame.registers.get(expr.binding.id)
+        elif isinstance(expr, LiteralIR):
+            register = frame.constant(expr.value)
+        elif isinstance(expr, ArrayLoadIR):
+            location = self._static_element(expr.array, expr.index, expr.bounds, frame)
+            if location is not None and location[0] == "home":
+                register = location[1]
+        if register is None or register == RAX:
+            return None
+        return register
+
     def _emit_right_operand(self, expr: ExprIR, frame: _Frame) -> None:
         """Keep the left in RAX for a non-faulting scalar RHS.
 
@@ -1802,12 +2038,15 @@ class _CodeGen:
             # It then lands in RAX directly instead of going through the
             # PUSH/MOV/POP round trip that keeps a left value alive.
             self._emit_expr(expr.right, frame)
-            if not self._emit_leaf(expr.left, frame, RCX):  # pragma: no cover
-                raise AssertionError("an operand checked as a leaf was not one")
+            source = self._homed_operand(expr.left, frame)
+            if source is None:
+                if not self._emit_leaf(expr.left, frame, RCX):  # pragma: no cover
+                    raise AssertionError("an operand checked as a leaf was not one")
+                source = RCX
             if expr.op is BinaryOp.MUL:
-                asm.imul_rr(RAX, RCX)
+                asm.imul_rr(RAX, source)
             else:
-                asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, RCX)
+                asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, source)
             self._normalize(expr.type)
             return
         self._emit_expr(expr.left, frame)
@@ -1832,11 +2071,17 @@ class _CodeGen:
             asm.imul_imm(RAX, RAX, immediate)
             self._normalize(expr.type)
             return
-        self._emit_right_operand(expr.right, frame)
+        # Division, remainder and shifts read their count/divisor from RCX, so
+        # only the plain ALU and multiply forms can name a register directly.
+        source = (None if expr.op in _RCX_OPERAND_OPERATORS
+                  else self._homed_operand(expr.right, frame))
+        if source is None:
+            self._emit_right_operand(expr.right, frame)
+            source = RCX
         if expr.op in _BINARY_ALU:
-            asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, RCX)
+            asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, source)
         elif expr.op is BinaryOp.MUL:
-            asm.imul_rr(RAX, RCX)
+            asm.imul_rr(RAX, source)
         elif expr.op in (BinaryOp.DIV, BinaryOp.MOD):
             self._emit_divmod(expr, frame)
         elif expr.op in (BinaryOp.SHL, BinaryOp.SHR):
@@ -1973,15 +2218,56 @@ class _CodeGen:
         to the caller.
         """
         asm = self.asm
+        table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
+        if self._emit_masked_test(expr, frame):
+            return table[expr.op]
         self._emit_expr(expr.left, frame)
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
         if immediate is not None:
-            asm.alu_imm(7, RAX, immediate)
+            if immediate == 0:
+                # CMP r64, 0 and TEST r64, r64 leave ZF/SF/PF identical and
+                # clear CF/OF for every condition this backend selects, and
+                # TEST is four bytes shorter (N2.9 peephole).
+                asm.alu_rr(_ALU["test"], RAX, RAX)
+            else:
+                asm.alu_imm(7, RAX, immediate)
         else:
-            self._emit_right_operand(expr.right, frame)
-            asm.alu_rr(_ALU["cmp"], RAX, RCX)
-        table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
+            source = self._homed_operand(expr.right, frame)
+            if source is None:
+                self._emit_right_operand(expr.right, frame)
+                source = RCX
+            asm.alu_rr(_ALU["cmp"], RAX, source)
         return table[expr.op]
+
+    def _emit_masked_test(self, expr: CompareIR, frame: _Frame) -> bool:
+        """Lower ``(x & mask) == 0`` / ``!= 0`` into a single TEST (N2.9).
+
+        ``AND`` already sets the flags from its result, so testing that result
+        against zero asks the same question twice; ``TEST r64, imm32`` answers
+        it once, in one fewer instruction and cycle, and it can name a register
+        home directly instead of copying the value through RAX. Only an
+        equality against a literal zero qualifies -- every other comparison
+        needs the ordering flags ``CMP`` supplies -- and only a mask whose
+        sign-extended imm32 is the exact 64-bit value, which is the same rule
+        every other immediate on this path follows. The masked side is still
+        lowered exactly once, in the same order (the literal cannot fault).
+        """
+        if not (self._optimize_operands
+                and expr.op in (CompareOp.EQ, CompareOp.NE)
+                and isinstance(expr.right, LiteralIR)
+                and expr.right.value == 0
+                and isinstance(expr.left, BinaryIR)
+                and expr.left.op is BinaryOp.AND):
+            return False
+        immediate = self._signed_imm32(expr.left.right)
+        if immediate is None:
+            return False
+        source = self._homed_operand(expr.left.left, frame)
+        if source is None:
+            self._emit_expr(expr.left.left, frame)
+            source = RAX
+        self.asm.test_imm(source, immediate)
+        return True
 
     def _branch_if_false(self, expr: ExprIR, frame: _Frame, target: int) -> bool:
         """Branch to ``target`` when ``expr`` is false, fused when possible.
