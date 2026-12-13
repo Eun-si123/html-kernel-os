@@ -1,8 +1,14 @@
 """Explicit, deterministic source bundling; no implicit filesystem imports."""
 from __future__ import annotations
 
-from compiler.htmlk import compile_html
-from compiler.language import CompileError, KernelParser, MAX_SOURCE_BYTES, parse
+if __package__:
+    from compiler import modules
+    from compiler.htmlk import compile_html
+    from compiler.language import CompileError, KernelParser, MAX_SOURCE_BYTES, parse
+else:  # executed with scripts/ on sys.path
+    from compiler import modules
+    from compiler.htmlk import compile_html
+    from compiler.language import CompileError, KernelParser, MAX_SOURCE_BYTES, parse
 
 MAX_LIBRARIES = 8
 
@@ -33,6 +39,11 @@ def bundle(source: str, libraries: list[str], *, target: str) -> str:
         raise CompileError("combined source exceeds maximum source size")
     # Check app syntax before insertion. Missing library function references
     # are checked by the final compiler, after the complete source is formed.
+    if modules.scan(source).imports:
+        raise CompileError(
+            "bundle writes one self-contained file from explicit --library "
+            "arguments; this application declares <import>, which htmlk check, "
+            "build, run and fmt resolve directly from the saved file")
     app = RootPosition(source)
     app.feed(source)
     app.close()
@@ -41,6 +52,10 @@ def bundle(source: str, libraries: list[str], *, target: str) -> str:
         raise CompileError("library bundles require explicit <program><main> entrypoint")
     assert app.root_end is not None
     for index, library in enumerate(libraries, 1):
+        if modules.scan(library).imports:
+            raise CompileError(
+                f"library {index}: a bundled library must not declare <import>; "
+                "use the module system for dependencies")
         # A synthetic entrypoint permits canonical parsing of pure function
         # fragments without adding a second grammar or accepting extra roots.
         try:

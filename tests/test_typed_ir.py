@@ -34,11 +34,12 @@ from compiler.htmlk import compile_html
 from compiler.ir import (
     ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR, BoundsRule,
     BreakIR, CallIR, CompareIR, ContinueIR, ConvertIR, ConversionRule, ExprIR,
-    FaultRule, HaltIR, IfIR, LetIR, LiteralIR, NotIR, OverflowRule, PrintTextIR,
-    PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, ShiftRule, StoreIR,
-    Target, Type, UnaryIR, VarIR, WhileIR, lower,
+    FaultRule, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, OverflowRule,
+    PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR, SetIR,
+    ShiftRule, StoreIR, StructDeclIR, StructType, Target, Type, UnaryIR, VarIR,
+    WhileIR, lower,
 )
-from compiler.language import CompileError, array_code, expression, parse
+from compiler.language import CompileError, array_code, expression, parse, struct_code
 from scripts.htmlk_bundle import bundle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +74,8 @@ NATIVE_VERIFIED_OUTPUT = {
     "while-kernel.html": ("Bounded while in HTML Kernel!\n0\n1\n2\n3\n5\n2\n"
                           "while PASS\n"),
     "array-kernel.html": ("Checked array native!\n0\n3\n6\n9\n17\narray PASS\n"),
+    "structs-kernel.html": ("Struct value types in HTML Kernel!\n0\n0\n3\n-4\n25\n"
+                            "15\n4294967295\n-1\n0\n18\nstruct PASS\n"),
     "division-kernel.html": ("Native division in HTML Kernel!\n-3\n-2\n"
                              "-2147483648\n0\n2147483647\n1\n"
                              "6148914691236517205\n0\n-4\ndivision PASS\n"),
@@ -110,13 +113,15 @@ def _expr_bindings(expr: ExprIR) -> list:
         current = stack.pop()
         if isinstance(current, VarIR):
             found.append(current.binding)
-        elif isinstance(current, ArrayLoadIR):
-            found.append(current.array)
+        elif isinstance(current, (ArrayLoadIR, FieldIR)):
+            found.append(current.array if isinstance(current, ArrayLoadIR) else current.binding)
         stack.extend(current.children())
     return found
 
 
 def _statement_references(stmt) -> list:
+    if isinstance(stmt, SetFieldIR):
+        return [stmt.binding] + _expr_bindings(stmt.value)
     if isinstance(stmt, (LetIR, SetIR, ReturnIR, PrintValueIR)):
         expr = stmt.value
     elif isinstance(stmt, StoreIR):
@@ -133,8 +138,9 @@ def _statement_references(stmt) -> list:
 class _Checker:
     """Canonical C-side expression checker re-exported as a test oracle."""
 
-    def __init__(self, functions):
+    def __init__(self, functions, structs=None):
         self.functions = functions
+        self.structs = structs or {}
         self.scopes: list[tuple[dict[str, str], dict[str, str]]] = [({}, {})]
         self.return_type: str | None = None
         self.problems: list[str] = []
@@ -154,7 +160,7 @@ class _Checker:
         found: list[str] = []
         expression(source, node, variables, boolean=boolean,
                    functions=self.functions, variable_types=types,
-                   expected_type=expected, type_out=found)
+                   expected_type=expected, type_out=found, structs=self.structs)
         return found[0]
 
     def _expect(self, what: str, ir_type: Type, oracle_type: str) -> None:
@@ -178,6 +184,14 @@ class _Checker:
                     continue
                 self._expect(f"print {node.attrs['value']!r}", stmt.value.type,
                              self._type_of(node.attrs["value"], node))
+            elif tag == "let" and isinstance(stmt, StructDeclIR):
+                declared = node.attrs["type"]
+                self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
+                self.scopes[-1][1][node.attrs["name"]] = struct_code(declared)
+                if not isinstance(stmt.binding.type, StructType):
+                    self.problems.append(f"{self.where}: struct let not StructType")
+                elif stmt.binding.type.name != declared:
+                    self.problems.append(f"{self.where}: struct let type mismatch")
             elif tag == "let":
                 if not isinstance(stmt, LetIR):
                     self.problems.append(f"{self.where}: let not LetIR")
@@ -204,6 +218,14 @@ class _Checker:
                 self._expect("store value", stmt.value.type,
                              self._type_of(node.attrs["value"], node,
                                            expected=element))
+            elif tag == "set" and isinstance(stmt, SetFieldIR):
+                base, field = node.attrs["name"].split(".", 1)
+                _, types = self._env()
+                struct_name = types[base].split(":", 1)[1]
+                field_type = dict(self.structs[struct_name].fields)[field]
+                self._expect(f"set {node.attrs['name']!r}", stmt.value.type,
+                             self._type_of(node.attrs["value"], node,
+                                           expected=field_type))
             elif tag == "set":
                 if not isinstance(stmt, SetIR):
                     self.problems.append(f"{self.where}: set not SetIR")
@@ -293,11 +315,11 @@ class ExampleTypedIRTests(unittest.TestCase):
             with self.subTest(example=path.name):
                 source, _, program = _example_source(path)
                 parsed = parse(source)
-                checker = _Checker(parsed.functions)
+                checker = _Checker(parsed.functions, parsed.structs)
                 checker.compare(parsed.statements, program.entry)
                 functions = {function.name: function for function in program.functions}
                 for name, definition in parsed.functions.items():
-                    checker = _Checker(parsed.functions)
+                    checker = _Checker(parsed.functions, parsed.structs)
                     checker.scopes = [({p: p for p in definition.params},
                                        dict(definition.param_types))]
                     checker.return_type = definition.return_type
@@ -653,6 +675,7 @@ class _Interpreter:
         self.output: list[str] = []
         self.values: dict[int, int | bool] = {}
         self.arrays: dict[int, list[int]] = {}
+        self.structs: dict[int, list[int]] = {}
 
     def run(self) -> str:
         try:
@@ -674,6 +697,12 @@ class _Interpreter:
             self.values[statement.binding.id] = self._eval(statement.value)
         elif isinstance(statement, ArrayDeclIR):
             self.arrays[statement.binding.id] = [0] * statement.binding.type.length
+        elif isinstance(statement, StructDeclIR):
+            fields = len(statement.binding.type.fields)
+            self.structs[statement.binding.id] = [0] * fields
+        elif isinstance(statement, SetFieldIR):
+            value = self._eval(statement.value)
+            self.structs[statement.binding.id][statement.index] = value
         elif isinstance(statement, StoreIR):
             index = self._eval(statement.index)
             target = self.arrays[statement.array.id]
@@ -721,6 +750,8 @@ class _Interpreter:
             return expr.value
         if isinstance(expr, VarIR):
             return self.values[expr.binding.id]
+        if isinstance(expr, FieldIR):
+            return self.structs[expr.binding.id][expr.index]
         if isinstance(expr, ArrayLoadIR):
             index = self._eval(expr.index)
             target = self.arrays[expr.array.id]

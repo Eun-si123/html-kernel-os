@@ -96,10 +96,29 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
           user_app_js_proof: bool = False,
           user_app_js_node: str | None = None,
           user_app_native_proof: bool = False,
-          kernel_native: bool = False) -> None:
+          kernel_native: bool = False,
+          heap_probe: bool = False) -> None:
     if kernel_native and (video_console or video_test):
         raise ValueError("--kernel-native emits the serial/debugcon channel only; "
                          "the mapped RGB framebuffer console is not implemented (N4 limit)")
+    if heap_probe and any((
+            memory_probe, memory_probe_badmap, video_console, video_test,
+            exception_idt, fault_test is not None, paging_probe,
+            paging_fault_test, paging_recover_test, owned_frame_test, tss_ist,
+            double_fault_test, multi_page_test, multi_page_fault_test,
+            task_probe, task_negative_test, timer_probe, timer_mask_test,
+            preempt_probe, preempt_timer_mask, preempt_bad_frame, user_probe,
+            user_bad_syscall, user_privileged_io, user_read_kernel,
+            user_write_code, isolation_probe, isolation_gp, isolation_ro,
+            isolation_forged, isolation_survivor_fault, user_preempt,
+            user_preempt_mask, user_preempt_bad_frame, user_preempt_fault,
+            user_preempt_survivor_fault, user_preempt_fault_gp,
+            user_preempt_fault_ro, user_preempt_corrupt_gpr,
+            user_preempt_bad_cr3, user_preempt_revoke_b, romfs_probe,
+            romfs_negative, romfs_console, user_loader, interactive_run,
+            user_fault_recover, user_timeout, user_timeout_mask)):
+        raise ValueError("the M3 kernel heap probe runs alone; memory, paging, "
+                         "IDT/TSS, ROMFS and Ring3 proof images are separate")
     if sum(p is not None for p in
            (user_app_html,user_app_source,user_app_image)) > 1:
         raise ValueError("M5 user app HTML, assembly and binary are exclusive")
@@ -433,6 +452,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             define.append("-DHTMLK_M3_FAULT_" + faults[fault_test])
         if memory_probe_badmap and not memory_probe:
             raise ValueError("bad-map injection requires an explicit M3 memory probe")
+        if heap_probe:
+            define.append("-DHTMLK_M3_HEAP_PROBE")
         if video_test and not video_console:
             raise ValueError("framebuffer pixel oracle requires --video-console")
         if video_console:
@@ -448,8 +469,11 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
         run("gcc", *flags, *define, "-I", header.parent, "-c",
             ROOT / "boot/kernel_entry.c", "-o", entry_obj)
         extra_objects: list[Path] = []
-        if memory_probe or video_console or exception_idt or paging_probe or tss_ist or task_probe or preempt_probe or user_probe or isolation_probe or user_preempt or romfs_probe or romfs_console or user_loader or interactive_run:
-            sources = (["page_pool"] if (memory_probe or paging_probe or user_probe or isolation_probe or user_preempt or user_loader or interactive_run) else [])
+        if memory_probe or video_console or exception_idt or paging_probe or tss_ist or task_probe or preempt_probe or user_probe or isolation_probe or user_preempt or romfs_probe or romfs_console or user_loader or interactive_run or heap_probe:
+            sources = (["page_pool"] if (memory_probe or paging_probe or user_probe or isolation_probe or user_preempt or user_loader or interactive_run or heap_probe) else [])
+            if heap_probe:
+                sources.extend(("frame_owner", "kernel_heap",
+                                "kernel_heap_selftest", "kernel_heap_probe"))
             if memory_probe:
                 sources.append("memory_probe")
             if romfs_probe:
@@ -625,6 +649,8 @@ def main() -> None:
                         help="Opt-in M3 Limine map + 16-page HHDM allocator test")
     parser.add_argument("--memory-probe-badmap", action="store_true",
                         help="M3 negative test only; corrupt a local map copy")
+    parser.add_argument("--heap-probe", action="store_true",
+                        help="Opt-in M3 bounded kernel heap over owned 4KiB HHDM frames")
     parser.add_argument("--video-console", action="store_true",
                         help="Opt-in M3 native Limine RGB framebuffer text output")
     parser.add_argument("--video-test", action="store_true",
@@ -911,6 +937,28 @@ def main() -> None:
                      "mapped RGB framebuffer console is not implemented (N4 limit)")
     if a.memory_probe_badmap and not a.memory_probe:
         parser.error("--memory-probe-badmap requires --memory-probe")
+    if a.heap_probe and any((
+            a.memory_probe, a.memory_probe_badmap, a.video_console,
+            a.video_test, a.exception_idt, a.fault_test is not None,
+            a.paging_probe, a.paging_fault_test, a.paging_recover_test,
+            a.owned_frame_test, a.tss_ist, a.double_fault_test,
+            a.multi_page_test, a.multi_page_fault_test, a.task_probe,
+            a.task_negative_test, a.timer_probe, a.timer_mask_test,
+            a.preempt_probe, a.preempt_timer_mask, a.preempt_bad_frame,
+            a.user_probe, a.user_bad_syscall, a.user_privileged_io,
+            a.user_read_kernel, a.user_write_code, a.user_isolation_probe,
+            a.user_isolation_gp, a.user_isolation_ro,
+            a.user_isolation_forged, a.user_isolation_survivor_fault,
+            a.user_preempt_probe, a.user_preempt_mask,
+            a.user_preempt_bad_frame, a.user_preempt_fault,
+            a.user_preempt_survivor_fault, a.user_preempt_fault_gp,
+            a.user_preempt_fault_ro, a.user_preempt_corrupt_gpr,
+            a.user_preempt_bad_cr3, a.user_preempt_revoke_b, a.romfs_probe,
+            a.romfs_negative, a.romfs_console, a.user_loader_probe,
+            a.romfs_run_console, a.user_fault_recover, a.user_timeout,
+            a.user_timeout_mask)):
+        parser.error("--heap-probe runs alone (memory, paging, IDT/TSS, ROMFS and "
+                     "Ring3 proofs are separate images)")
     build(a.source, a.out, a.cache_dir, a.work_dir, a.test_exit,
           a.memory_probe, a.memory_probe_badmap,
           a.video_console, a.video_test, a.exception_idt, a.fault_test,
@@ -939,7 +987,7 @@ def main() -> None:
           a.user_app_html, a.user_app_html_proof,
           a.user_app_tcc_proof, a.user_app_tcc_path,
           a.user_app_js_proof, a.user_app_js_node,
-          a.user_app_native_proof, a.kernel_native)
+          a.user_app_native_proof, a.kernel_native, a.heap_probe)
 
 
 if __name__ == "__main__":

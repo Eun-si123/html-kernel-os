@@ -12,6 +12,7 @@ import re
 from typing import Any
 
 from .htmlk import compile_html
+from . import modules
 from .language import (
     ALLOWED, CHILDREN, REQUIRED, INT_TYPES, CompileError, MAX_SOURCE_BYTES,
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
@@ -65,6 +66,11 @@ def hint_for(message: str) -> tuple[str, str | None]:
         allowed = ", ".join(sorted(ALLOWED.get(attrs.group(1), set())))
         return "HK102_ATTRS", (f"Allowed attributes: {allowed or '(none)'}. "
                               "Use documented names and quoted values; value semantics are target-specific.")
+    if "<let> requires value= or a struct type=" in message or "requires value=; only a declared" in message:
+        allowed = ", ".join(sorted(ALLOWED.get("let", set())))
+        return "HK102_ATTRS", (f"Allowed attributes: {allowed}. "
+                              'Write <let name="x" value="1"/> for a scalar, or '
+                              '<let name="p" type="Point"/> for a declared struct.')
     if "unexpected closing tag" in message or "expected closed" in message:
         return "HK103_NESTING", "Close each tag in reverse opening order; use <halt/> for empty tags."
     if ("declarations / DOCTYPE" in message or "processing instructions" in message
@@ -84,6 +90,30 @@ def hint_for(message: str) -> tuple[str, str | None]:
         return "HK211_TARGET", 'Use <halt/> on kernel/Linux or --target user for <halt code="7"/>.'
     if "cannot be a symlink" in message:
         return "HK003_FILE", "Pass the real file path; htmlk never follows a symlink."
+    if "is already exported by" in message or "already defined" in message:
+        return "HK233_SYMBOL", (
+            "All modules share one function namespace; rename one of the "
+            "duplicate functions so every name is defined once.")
+    if "circular module import" in message:
+        return "HK231_CYCLE", (
+            "Imports must form a tree: remove the import that closes the cycle.")
+    if any(part in message for part in (
+            "escapes the program directory", "symbolic link", "does not exist",
+            "is not a regular file", "cannot be read", "must be relative",
+            "not valid UTF-8", "must use forward slashes")):
+        return "HK232_PATH", (
+            "An import is a relative .html path inside the program's own "
+            "directory: no absolute path, no '..' escape and no symlink.")
+    if any(part in message for part in (
+            "nest at most", "module files are supported",
+            "resolved document exceeds", "module imports need a real file path")):
+        return "HK234_LIMIT", (
+            "Modules are bounded: import fewer files, nest less deeply, or "
+            "compile a source that was read from a real file path.")
+    if "<import>" in message or ("module" in message and "exports no" in message):
+        return "HK230_IMPORT", (
+            'Declare an import as a self-closing direct child of the root: '
+            '<import path="./lib/math.html"/>.')
     if "source exceeds" in message or "too many" in message or "exceeds" in message:
         return "HK301_BOUNDS", "Reduce input size, nesting, loop count, or static output budget."
     if "invalid expression" in message:
@@ -105,6 +135,9 @@ def diagnostic_from(error: Exception) -> Diagnostic:
         column = int(matched.group("column"))
         message = matched.group("message")
     code, hint = hint_for(message)
+    # A module diagnostic already knows its stable code and its own advice.
+    code = getattr(error, "code", None) or code
+    hint = getattr(error, "hint", None) or hint
     if isinstance(error, UnicodeError):
         code, hint = "HK002_UTF8", "Save the file as valid UTF-8 without replacing invalid bytes."
     elif isinstance(error, OSError):
@@ -112,15 +145,23 @@ def diagnostic_from(error: Exception) -> Diagnostic:
     return Diagnostic("error", code, message, line, column, hint)
 
 
-def check(source: str, *, target: str, file: str) -> dict[str, Any]:
-    result, _ = check_with_c(source, target=target, file=file)
+def check(source: str, *, target: str, file: str, anchor: bool = False) -> dict[str, Any]:
+    result, _ = check_with_c(source, target=target, file=file, anchor=anchor)
     return result
 
 
-def check_with_c(source: str, *, target: str, file: str) -> tuple[dict[str, Any], str | None]:
+def check_with_c(source: str, *, target: str, file: str,
+                 anchor: bool = False) -> tuple[dict[str, Any], str | None]:
     """Return diagnostics and the exact validated C from one compiler invocation.
 
-    Keep the existing check() schema unchanged for CLI and LSP clients.
+    Keep the existing check() schema unchanged for CLI and LSP clients.  Module
+    imports are resolved first, so exactly one composed document is compiled and
+    every diagnostic is translated back to the file it came from.
+
+    `anchor` is for a client that can only show one document (the editor): a
+    diagnostic from an imported module is then reported at the import
+    declaration in the checked file, and the message names the module. The CLI
+    keeps the precise file, so a terminal can point at the real line.
     """
     data = source.encode("utf-8")
     result: dict[str, Any] = {
@@ -128,16 +169,42 @@ def check_with_c(source: str, *, target: str, file: str) -> tuple[dict[str, Any]
         "target": target, "source_sha256": sha256(data).hexdigest(),
         "diagnostics": [], "generated_c_sha256": None,
     }
+    document = None
     try:
         if len(data) > MAX_SOURCE_BYTES:
             raise source_size_error()
-        c = compile_html(source, target=target)
+        document = modules.prepare(source, path=file, fragment_ok=True)
+        c = compile_html(document.text, target=target)
     except (CompileError, UnicodeError, ValueError) as error:
+        if document is not None:
+            error = modules.translate(error, document)
+            if anchor and getattr(error, "file", None) not in (None, file):
+                error = _anchored(error, document, file)
+        result["file"] = getattr(error, "file", None) or file
         result["diagnostics"] = [asdict(diagnostic_from(error))]
         return result, None
     result["ok"] = True
     result["generated_c_sha256"] = sha256(c.encode("utf-8")).hexdigest()
+    if document.fragment:
+        result["kind"] = "module"
+    if document.resolved:
+        result["resolved_sha256"] = document.digest
+        result["modules"] = document.manifest()
     return result, c
+
+
+def _anchored(error: CompileError, document, file: str) -> CompileError:
+    """Re-report a module error at the import declaration inside *file*."""
+    anchor = document.anchor(getattr(error, "file", ""))
+    if anchor is None:
+        return error
+    line, column = anchor
+    matched = LOCATION.fullmatch(str(error))
+    message = matched.group("message") if matched else str(error)
+    return modules.ModuleError(
+        f"line {line}, column {column}: in {getattr(error, 'file', '')}: {message}",
+        file=file, code=getattr(error, "code", None),
+        hint=getattr(error, "hint", None), line=line, column=column)
 
 
 def describe() -> dict[str, Any]:
@@ -171,6 +238,9 @@ def describe() -> dict[str, Any]:
             "array_declarations": MAX_ARRAY_DECLS,
             "functions": MAX_FUNCTIONS, "function_parameters": MAX_FUNCTION_ARGS,
             "function_depth": MAX_FUNCTION_DEPTH,
+            "module_files": modules.MAX_MODULES,
+            "module_depth": modules.MAX_MODULE_DEPTH,
+            "module_path_bytes": modules.MAX_PATH_BYTES,
         },
         "notes": [
             "Use quoted attribute expressions; raw < and > or &lt; and &gt; are equivalent. Escape literal ampersands when needed.",
@@ -178,6 +248,7 @@ def describe() -> dict[str, Any]:
             "In main/onboot and functions, if/else/repeat/while bodies have separate local scopes; initializers see earlier bindings and local names do not escape.",
             "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
+            "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields, at most 16 structs). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: no literal, pointer, comparison, parameter or return yet.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
             "A flat branch chain writes <if>...</if> then <elseif test=\"...\">...</elseif> (alias <elif>) at the same level and at most one final <else>; it lowers to the same nested tree as <else><if>, so chains cost no nesting depth.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
@@ -185,6 +256,9 @@ def describe() -> dict[str, Any]:
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",
             "For native Linux/Ring3 apps, <program><main> aliases <kernel><onboot> with identical typed semantics; kernel target requires <kernel>.",
+            "Modules: an import is resolved before parsing, not a new statement. Write <import path=\"./lib/math.html\"/> as a direct child of the <kernel> or <program> root. A module file is a function fragment: <function> exports and its own <import> declarations, no root and no entrypoint.",
+            "An import path is relative to the importing file, ends with .html and stays inside the program's own directory: absolute paths, '..' escapes, symlinks and non-regular files are compile errors (HK230-HK234). Circular imports, duplicate function names across files, more than 16 modules or nesting deeper than 4 are rejected.",
+            "Each module is expanded once in document order, then exactly one composed document is parsed and compiled, so <import> never guesses, never downloads and never resolves a package name.",
             "Check source with scripts/htmlk_check.py before building a native artifact.",
         ],
         "example": "examples/human-agent-hello.html",

@@ -1,4 +1,4 @@
-"""M2-UX19 flat branch chains: <elseif>/<elif> and the chain-closing <else>.
+"""M2-UX20 flat branch chains: <elseif>/<elif> and the chain-closing <else>.
 
 What this proves
 ----------------

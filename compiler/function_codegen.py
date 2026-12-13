@@ -9,19 +9,24 @@ from collections import Counter
 
 if __package__:
     from .language import (
-        FunctionDef, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS,
-        expression, fail, validate_name, array_code, array_details, estimate_bounds,
+        FunctionDef, INT_TYPES, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS, StructDef,
+        expression, fail, validate_name, array_code, array_details,
+        estimate_bounds, struct_code, struct_details, struct_member, struct_store, set_target,
     )
     from .numeric_types import c_type
 else:
     from language import (
-        FunctionDef, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS,
-        expression, fail, validate_name, array_code, array_details, estimate_bounds,
+        FunctionDef, INT_TYPES, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS, StructDef,
+        expression, fail, validate_name, array_code, array_details,
+        estimate_bounds, struct_code, struct_details, struct_member, struct_store, set_target,
     )
     from numeric_types import c_type
 
 
-def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dict[str, int]]:
+def compile_functions(functions: dict[str, FunctionDef],
+                      structs: dict[str, StructDef] | None = None
+                      ) -> tuple[list[str], dict[str, int]]:
+    structs = structs or {}
     lines: list[str] = []
     calls_by_function: dict[str, dict[int, Counter[str]]] = {}
     edges: dict[str, set[str]] = {}
@@ -83,7 +88,8 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
                     value = expression(expr, node, resolve(), boolean=boolean,
                                        functions=functions, calls=called,
                                        variable_types=resolve_types(),
-                                       expected_type=expected_type, type_out=type_out)
+                                       expected_type=expected_type, type_out=type_out,
+                                       structs=structs)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     referenced.update(called)
                     return value
@@ -92,17 +98,32 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
                     name = validate_name(node)
                     if name in scopes[-1]:
                         fail(node, f"variable {name!r} already declared in this scope")
-                    detected: list[str] = []
-                    value = checked(node.attrs["value"], expected_type=node.attrs.get("type"),
-                                    type_out=detected)  # before binding
-                    typ = detected[0]
-                    symbol = f"htmlk_local_{fn.name}_{bindings}"
-                    bindings += 1
-                    scopes[-1][name] = symbol
-                    type_scopes[-1][name] = typ
-                    ctype = c_type(typ)
-                    code.extend((f"{pad}{ctype} {symbol} = {value};",
-                                 f"{pad}(void){symbol};"))
+                    declared = node.attrs.get("type")
+                    if declared is not None and declared not in INT_TYPES:
+                        definition = structs.get(declared)
+                        if definition is None:
+                            fail(node, f"unknown struct type {declared!r}; "
+                                       f'declare <struct name="{declared}"> first')
+                        symbol = f"htmlk_local_{fn.name}_{bindings}"
+                        bindings += 1
+                        scopes[-1][name] = symbol
+                        type_scopes[-1][name] = struct_code(declared)
+                        code.append(f"{pad}struct htmlk_struct_{declared} {symbol};")
+                        for field, _typ in definition.fields:
+                            code.append(f"{pad}{symbol}.{struct_member(field)} = 0;")
+                        code.append(f"{pad}(void){symbol};")
+                    else:
+                        detected: list[str] = []
+                        value = checked(node.attrs["value"], expected_type=declared,
+                                        type_out=detected)  # before binding
+                        typ = detected[0]
+                        symbol = f"htmlk_local_{fn.name}_{bindings}"
+                        bindings += 1
+                        scopes[-1][name] = symbol
+                        type_scopes[-1][name] = typ
+                        ctype = c_type(typ)
+                        code.extend((f"{pad}{ctype} {symbol} = {value};",
+                                     f"{pad}(void){symbol};"))
                 elif node.tag == "array":
                     name = validate_name(node)
                     if name in scopes[-1]:
@@ -125,14 +146,31 @@ def compile_functions(functions: dict[str, FunctionDef]) -> tuple[list[str], dic
                     value = checked(node.attrs["value"], expected_type=element)
                     code.append(f"{pad}{location} = {value};")
                 elif node.tag == "set":
-                    name = validate_name(node)
+                    base, field = set_target(node)
                     variables = resolve()
-                    if name not in variables:
-                        fail(node, f"undefined variable {name!r}")
-                    if array_details(resolve_types()[name]) is not None:
-                        fail(node, f"array {name!r} requires an indexed element; use <store>")
-                    code.append(f"{pad}{variables[name]} = "
-                                f"{checked(node.attrs['value'], expected_type=resolve_types()[name])};")
+                    if base not in variables:
+                        fail(node, f"undefined variable {base!r}")
+                    if field is None:
+                        if array_details(resolve_types()[base]) is not None:
+                            fail(node, f"array {base!r} requires an indexed element; use <store>")
+                        struct_name = struct_details(resolve_types()[base])
+                        if struct_name is not None:
+                            fail(node, f"struct value {base!r} requires a field; "
+                                       f'use <set name="{base}.field">')
+                        code.append(f"{pad}{variables[base]} = "
+                                    f"{checked(node.attrs['value'], expected_type=resolve_types()[base])};")
+                    else:
+                        struct_name = struct_details(resolve_types()[base])
+                        if struct_name is None:
+                            fail(node, f"variable {base!r} is not a struct; field access "
+                                       f'needs <let name="{base}" type="StructName"/>')
+                        fields = structs[struct_name].field_types
+                        if field not in fields:
+                            fail(node, f"struct {struct_name} has no field {field!r}")
+                        field_type = fields[field]
+                        value = checked(node.attrs["value"], expected_type=field_type)
+                        code.append(f"{pad}{variables[base]}.{struct_member(field)} = "
+                                    f"{struct_store(field_type, value)};")
                 elif node.tag == "if":
                     condition = checked(node.attrs["test"], boolean=True)
                     alternate = (node.children[-1] if node.children and

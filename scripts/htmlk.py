@@ -28,6 +28,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler.htmlk import compile_html  # noqa: E402
+from compiler import modules  # noqa: E402
 from htmlk_check import read_source  # noqa: E402
 from build_html_user_image import build as build_user_image  # noqa: E402
 from htmlk_bundle import MAX_LIBRARIES, bundle  # noqa: E402
@@ -36,7 +37,7 @@ from htmlk_explain import (  # noqa: E402
 )
 from htmlk_fmt import add_arguments as add_fmt_arguments, run as run_fmt  # noqa: E402
 from htmlk_report import (  # noqa: E402
-    UsageError, failure_report, render_human, toolchain_error,
+    UsageError, display_source, failure_report, render_human, toolchain_error,
 )
 from htmlk_starters import (  # noqa: E402
     DEFAULT_TEMPLATE, catalog as starter_catalog, destination_error,
@@ -176,8 +177,15 @@ def result_error(error: Exception, *, target: str | None, json_mode: bool,
     if json_mode:
         print(json.dumps(report, ensure_ascii=False, sort_keys=True))
     else:
-        print(render_human(report, source), file=sys.stderr)
+        print(render_human(report, display_source(error, source)), file=sys.stderr)
     return 1
+
+
+def module_facts(document) -> dict:
+    """Provenance for a resolved document: the exact module bytes compiled."""
+    if not document.resolved:
+        return {}
+    return {"resolved_sha256": document.digest, "modules": document.manifest()}
 
 
 def atomic_copy(src: Path, dst: Path, *, overwrite: bool) -> None:
@@ -263,7 +271,8 @@ def main() -> int:
         checked: str | None = None
         try:
             checked = read_source(args.source)
-            _, _, facts = native_encode(checked, target=args.target)
+            document = modules.prepare(checked, path=args.source, fragment_ok=True)
+            _, _, facts = native_encode(document.text, target=args.target)
         except (OSError, UnicodeError, ValueError, RuntimeError) as error:
             return result_error(error, target=args.target, json_mode=args.json,
                                 file=args.source, source=checked)
@@ -272,6 +281,11 @@ def main() -> int:
                   "generated_c_sha256": None, "diagnostics": [],
                   "codegen": "native", "backend": facts["backend"],
                   "native": facts}
+        if document.fragment:
+            report["kind"] = "module"
+        if document.resolved:
+            report["resolved_sha256"] = document.digest
+            report["modules"] = document.manifest()
         print(json.dumps(report, ensure_ascii=False, sort_keys=True) if args.json else
               f"OK {args.source} [{args.target}] — source valid; direct x86-64 "
               f"machine code encoded in memory (no artifact)")
@@ -384,6 +398,8 @@ def main() -> int:
             if args.out.is_symlink() or (args.out.exists() and not args.force):
                 raise FileExistsError("refusing to overwrite existing destination " +
                                       str(args.out))
+        document = modules.prepare(source, path=args.source)
+        source = document.text
         with tempfile.TemporaryDirectory(prefix="htmlk-cli-") as root:
             if args.native:
                 artifact, codegen = native_artifact(
@@ -400,6 +416,7 @@ def main() -> int:
                     "sha256": hashlib.sha256(args.out.read_bytes()).hexdigest(),
                     **codegen,
                 }
+                report.update(module_facts(document))
                 if args.json:
                     print(json.dumps(report, sort_keys=True))
                 else:
@@ -426,7 +443,7 @@ def main() -> int:
                     "target": "linux", "exit_code": done.returncode,
                     "stdout": done.stdout.decode("utf-8", errors="replace"),
                     "stderr": done.stderr.decode("utf-8", errors="replace"),
-                    **codegen,
+                    **codegen, **module_facts(document),
                 }, ensure_ascii=False, sort_keys=True))
             else:
                 sys.stdout.buffer.write(done.stdout)

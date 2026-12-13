@@ -55,7 +55,12 @@ python3 scripts/htmlk.py build examples/human-agent-hello.html --target linux --
 python3 scripts/htmlk.py build examples/human-agent-hello.html --target user --out build/my-program.hke
 ```
 
-Development: explicit reusable [source libraries](docs/M2_LIBRARY_BUNDLE.md) can be bundled into one checked HTMLK program; direct machine-code compilation without C is tracked in [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118).
+Development: a program can import [function modules](examples/modules/app.html) (`<import path="./lib/math.html"/>`, resolved before parsing into the same single-file program) or have explicit [source libraries](docs/M2_LIBRARY_BUNDLE.md) bundled into it; direct machine-code compilation without C is tracked in [Issue #118](https://github.com/Eun-si123/html-kernel-os/issues/118).
+
+```sh
+python3 scripts/htmlk.py run examples/modules/app.html --native
+python3 scripts/htmlk.py check examples/modules/app.html --json
+```
 
 `run` launches a generated **Linux userspace binary**, never a kernel or an imported executable; native QEMU boot requires the separate ISO builder. For full-u64 native Ring3 HKEX, ISO construction must use the **byte-exact checked source** `--user-app-image build/my-program.hke --user-app-html-proof examples/human-agent-hello.html`; otherwise the original legacy syscall ABI remains unchanged. See [commands, real QEMU proof, and security/overwrite boundaries](docs/LANGUAGE_HUMAN_AGENT.md). This CLI and checked Ring3 source proof passed exact PR-head CI and merged as PR #106.
 
@@ -351,6 +356,10 @@ Then open http://127.0.0.1:8000 in your browser. The demo picker offers eight im
 ## M3 memory bootstrap experiment (separate from normal boot)
 
 An opt-in Limine memory-map/HHDM probe now selects exactly 16 usable, 4KiB-aligned physical pages, performs actual RAM readback through HHDM, and checks exhaustion. The ordinary HTML-derived kernel image is unchanged. Run `python3 scripts/test_m3_memory.py` to check the freestanding C page-pool logic with GCC UBSan and run positive/negative real BIOS QEMU boots, or build a manually bootable test ISO with `python3 scripts/build_boot.py --memory-probe --out build/html-kernel-m3-memory.iso`. This is **only the initial M3 physical memory slice**: no virtual page mapping, IRQ/TSS support, real PC verification or user-program isolation (a separate opt-in fail-stop CPU IDT now exists). Full design and limitations: [M3 memory bootstrap](docs/M3_MEMORY_BOOTSTRAP.md).
+
+## Bounded kernel heap experiment (M3, kernel-only)
+
+An opt-in **kernel heap** now serves variable-size, aligned blocks out of the same owned 4KiB physical frames: at most 16 DATA frames claimed on demand, per-block magic/header-checksum/tail-canary validation, coalescing of adjacent free blocks, and release of wholly free trailing frames back to the registry so a drained heap owns zero frames. `python3 scripts/test_m3_heap.py` compiles the allocator and the *identical* guest scenario under GCC UBSan **and** ASan at `-O0`/`-O3` over a page-aligned 16-page arena, then boots `python3 scripts/build_boot.py --heap-probe --test-exit --out build/html-kernel-m3-heap.iso` in real BIOS QEMU, where actual HHDM allocate/write/read/free/reuse/coalesce runs, double free, damaged headers and bad pointers are rejected, the 16-frame registry is exhausted cleanly, and the unchanged HTML-derived kernel still prints afterwards. This is **not** a general-purpose VM allocator: no virtual mapping, no ring3 reachability, no SMP, single allocations stay under 4KiB. Full design and limits: [M3 kernel heap](docs/M3_KERNEL_HEAP.md).
 
 ## Native screen output experiment (M3, not a graphical desktop)
 

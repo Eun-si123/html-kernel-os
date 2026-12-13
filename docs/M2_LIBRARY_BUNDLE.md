@@ -33,8 +33,16 @@ Ring3 HKEX, kernel ISO (with a kernel root) and the existing browser editor
 subject to its independent source limit. For source-attested HKEX, use
 the **bundled file**, not the unbundled entrypoint, as the proof input.
 Source references in compiler diagnostics refer to the combined file; richer
-per-file diagnostics, namespaces, explicit import declarations, dependency
-resolution, module visibility and separate compilation remain open.
+per-file diagnostics remain open **for bundled files**, while the separate
+`<import>` path (M2-UX19) resolves relative dependencies and reports every
+diagnostic in the file it came from. Namespaces, module visibility and
+separate compilation remain open for both.
+
+`bundle` and `<import>` are alternatives, not layers: a bundle rewrites the
+application into one self-contained file, while an import is resolved by
+`htmlk check`/`build`/`run`/`fmt` on the saved program. `python3 scripts/htmlk.py run
+examples/modules/app.html --native` is the module equivalent of the bundled
+command above.
 
 ## Evidence
 

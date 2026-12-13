@@ -1,0 +1,12 @@
+<!-- A module: typed <function> exports plus its own import, no root, no entrypoint.
+     One <import> of this file therefore resolves two files. -->
+<import path="./consts.html"/>
+<function name="square" params="x:u64" returns="u64">
+  <return value="x * x"/>
+</function>
+<function name="sum_squares" params="x:u64,y:u64" returns="u64">
+  <return value="square(x) + square(y)"/>
+</function>
+<function name="offset" params="x:u64" returns="u64">
+  <return value="x + base(0)"/>
+</function>

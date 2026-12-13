@@ -20,7 +20,8 @@ class FeatureContractTests(unittest.TestCase):
                          {"html-grammar-codegen", "static-site", "m3-memory-bootstrap",
                           "m3-exception-idt", "m3-private-paging",
                           "m3-owned-fault-recovery", "m3-tss-ist",
-                          "m3-bounded-multipage", "m4-cooperative-kernel-tasks",
+                          "m3-bounded-multipage", "m3-kernel-heap",
+                          "m4-cooperative-kernel-tasks",
                           "m4-pit-irq-pacing", "m4-x2apic-preemption",
                           "m4-ring3-user-syscall",
                           "m4-ring3-fault-containment",
@@ -38,7 +39,8 @@ class FeatureContractTests(unittest.TestCase):
                           "m2-first-run-starters", "native-x86-direct-backend",
                           "m2-browser-x86-hkex", "native-x86-ring3-hkex",
                           "m2-canonical-formatter", "m2-error-catalog-explain",
-                          "native-x86-kernel-object", "m2-flat-branch-chains"})
+                          "m2-static-modules", "native-x86-kernel-object",
+                          "m2-flat-branch-chains"})
 
     def test_native_emitter_maps_every_packager_and_its_oracles(self):
         report = summarize(validate(self.real), ["compiler/native_x86.py"])

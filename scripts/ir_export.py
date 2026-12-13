@@ -27,9 +27,10 @@ if str(ROOT) not in sys.path:
 
 from compiler.ir import (  # noqa: E402
     ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BoolOpIR, BreakIR, CallIR,
-    CompareIR, ContinueIR, ConvertIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR,
-    PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StoreIR,
-    Type, UnaryIR, VarIR, WhileIR, lower,
+    CompareIR, ContinueIR, ConvertIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR,
+    NotIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
+    SetIR, StoreIR, StructDeclIR, StructType, Type, UnaryIR, VarIR, WhileIR,
+    lower,
 )
 
 SCHEMA_VERSION = 1
@@ -44,6 +45,10 @@ def _type_ref(type_ref) -> dict:
     if isinstance(type_ref, ArrayType):
         return {'kind': 'array', 'element': type_ref.element.value,
                 'length': type_ref.length}
+    if isinstance(type_ref, StructType):
+        # The browser x86-64 backend has no struct lowering yet; keep the
+        # schema honest about the type instead of guessing a scalar width.
+        raise ExportError('struct values are not supported by the browser IR schema yet')
     if isinstance(type_ref, Type):
         if type_ref is Type.BOOL:
             raise ExportError('boolean storage is not a value type')
@@ -64,6 +69,8 @@ def _pos(node) -> dict:
 
 def _expr(expr) -> dict:
     base = {'type': expr.type.value, 'pos': _pos(expr)}
+    if isinstance(expr, FieldIR):
+        raise ExportError('struct field reads are not supported by the browser IR schema yet')
     if isinstance(expr, LiteralIR):
         return {**base, 'kind': 'literal', 'value': str(expr.value)}
     if isinstance(expr, VarIR):
@@ -102,6 +109,8 @@ def _expr(expr) -> dict:
 
 def _stmt(stmt) -> dict:
     base = {'pos': _pos(stmt), 'weight': stmt.weight}
+    if isinstance(stmt, (StructDeclIR, SetFieldIR)):
+        raise ExportError('struct statements are not supported by the browser IR schema yet')
     if isinstance(stmt, PrintTextIR):
         return {**base, 'kind': 'print_text', 'text': stmt.text,
                 'payload_hex': stmt.payload.hex()}

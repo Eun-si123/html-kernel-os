@@ -52,8 +52,9 @@ aspirations.
 
 `compiler/language.py` defines a deliberately small typed subset:
 
-* Four integer widths `u32`, `u64`, `i32`, `i64` plus `bool`; no floats, no
-  structs, no pointers, no strings beyond bounded `<print>` text.
+* Four integer widths `u32`, `u64`, `i32`, `i64` plus `bool`; declared value
+  structs of those four field types (one 8-byte slot per field); no floats, no
+  pointers, no strings beyond bounded `<print>` text.
 * Signed arithmetic wraps on the two's-complement bit pattern without C
   undefined behaviour; `INT_MIN / -1` is defined (`INT_MIN` for division, `0`
   for remainder); division/remainder by zero faults.

@@ -57,7 +57,7 @@ class ProgramRootAliasTests(unittest.TestCase):
         schema = json.loads(result.stdout)
         self.assertEqual(schema["tags"]["main"]["parents"], ["program"])
         self.assertEqual(schema["tags"]["program"]["parents"], ["(document)"])
-        self.assertEqual(len(schema["tags"]), 20)
+        self.assertEqual(len(schema["tags"]), 22)
 
     def test_mixed_pairings_and_closing_tags_are_not_accepted(self):
         for bad in (

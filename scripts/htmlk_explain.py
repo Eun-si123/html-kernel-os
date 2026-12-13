@@ -81,6 +81,9 @@ class Example:
 
     kind:
       source      HTMLK text compiled by the canonical compiler for `target`
+      module      an application plus the module files it imports, checked by
+                  `htmlk check` on the saved file (the only way a relative
+                  import can be resolved)
       bytes       raw file bytes (`bytes_hex`) read by `htmlk check`
       command     a `htmlk` command whose result is the evidence
       python      an in-process API call whose refusal is the evidence
@@ -91,6 +94,7 @@ class Example:
     description: str
     target: str | None = None
     source: str | None = None
+    modules: tuple[tuple[str, str], ...] = ()  # (relative path, text) for kind=module
     bytes_hex: str | None = None
     command: str | None = None
     produces: Observed | None = None
@@ -745,6 +749,234 @@ CATALOG: tuple[Entry, ...] = (
         related=("HK210_USER_TARGET", "HK104_ARCH"),
         docs=(EXPLAIN_DOC, "docs/M5_HTML_EXIT_STATUS.md")),
     Entry(
+        code="HK230_IMPORT",
+        title="An <import> declaration is malformed or out of place",
+        category="input",
+        meaning=(
+            "An import is a resolution step before parsing, so the loader checks "
+            "its own declaration: one path attribute, a .html suffix, a "
+            "self-closing element on one line, directly under the <kernel> or "
+            "<program> root. A module file written as a program, or one that "
+            "declares something other than functions and imports, is refused the "
+            "same way instead of being half-imported."),
+        causes=("an attribute other than path, or a path with no value",
+                'a closing </import> tag or an import inside <onboot>',
+                "a module file that contains a root element or a statement"),
+        fix=("Write the declaration as a self-closing direct child of the root, "
+             "<import path=\"./lib/math.html\"/>, and keep a module file to "
+             "<function> exports and its own imports."),
+        failing=Example(
+            kind="module",
+            description="The import uses src instead of path.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import src="./lib/math.html"/>\n'
+                   '  <onboot><print value="square(2)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/math.html",
+                      '<function name="square" params="x:u64" returns="u64">\n'
+                      '  <return value="x * x"/>\n</function>\n'),),
+            produces=Observed("HK230_IMPORT", 2, 3,
+                              "An import names exactly one module file.")),
+        fixed=Example(
+            kind="module",
+            description="The same import written with path.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/math.html"/>\n'
+                   '  <onboot><print value="square(2)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/math.html",
+                      '<function name="square" params="x:u64" returns="u64">\n'
+                      '  <return value="x * x"/>\n</function>\n'),)),
+        related=("HK232_PATH", "HK231_CYCLE"),
+        docs=(EXPLAIN_DOC, "docs/M2_LANGUAGE_CONTRACT.md")),
+    Entry(
+        code="HK231_CYCLE",
+        title="Imports form a cycle instead of a tree",
+        category="language",
+        meaning=(
+            "A module is expanded once, in document order, and its functions "
+            "become part of the one composed program. An import chain that "
+            "returns to a file already being expanded cannot produce a finite "
+            "resolved document, so it is refused with the actual chain rather "
+            "than expanded until a depth limit trips."),
+        causes=("two modules that import each other",
+                "a file that imports itself",
+                "a shared module that was copied into a cycle by mistake"),
+        fix=("Move the functions both sides need into a third module that both "
+             "import, or import only in one direction: the graph must be a tree."),
+        failing=Example(
+            kind="module",
+            description="lib/b.html imports lib/a.html, which imports it back.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/a.html"/>\n'
+                   '  <onboot><print value="fa(1)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/a.html",
+                      '<import path="./b.html"/>\n'
+                      '<function name="fa" params="x:u64" returns="u64">\n'
+                      '  <return value="fb(x)"/>\n</function>\n'),
+                     ("lib/b.html",
+                      '<import path="./a.html"/>\n'
+                      '<function name="fb" params="x:u64" returns="u64">\n'
+                      '  <return value="fa(x)"/>\n</function>\n')),
+            produces=Observed("HK231_CYCLE", 1, 1,
+                              "Import order must be a tree: remove the import "
+                              "that closes the cycle.")),
+        fixed=Example(
+            kind="module",
+            description="One direction only: a imports the shared b.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/a.html"/>\n'
+                   '  <onboot><print value="fa(1)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/a.html",
+                      '<import path="./b.html"/>\n'
+                      '<function name="fa" params="x:u64" returns="u64">\n'
+                      '  <return value="fb(x)"/>\n</function>\n'),
+                     ("lib/b.html",
+                      '<function name="fb" params="x:u64" returns="u64">\n'
+                      '  <return value="x + 1"/>\n</function>\n'))),
+        related=("HK230_IMPORT", "HK234_LIMIT"),
+        docs=(EXPLAIN_DOC, "docs/M2_LANGUAGE_CONTRACT.md")),
+    Entry(
+        code="HK232_PATH",
+        title="A module path is refused: absolute, escaping, linked or missing",
+        category="input",
+        meaning=(
+            "An import names a file, so the loader decides exactly which file "
+            "before anything is read: relative to the importing file, inside the "
+            "program's own directory, never through a symbolic link, always a "
+            "regular UTF-8 .html file. A path outside that boundary is a "
+            "compile error even when the target file exists."),
+        causes=("a '..' path that leaves the program directory",
+                "an absolute path or a home-relative path",
+                "a symlink, a directory, a missing file or invalid UTF-8"),
+        fix=("Keep the module under the importing program's directory and use "
+             "the real file path, for example ./lib/math.html."),
+        failing=Example(
+            kind="module",
+            description="The path climbs out of the program directory.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="../shared/math.html"/>\n'
+                   '  <onboot><print value="square(2)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            produces=Observed("HK232_PATH", 2, 3,
+                              "Modules must live inside the importing "
+                              "program's directory tree.")),
+        fixed=Example(
+            kind="module",
+            description="The module lives inside the program directory.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/math.html"/>\n'
+                   '  <onboot><print value="square(2)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/math.html",
+                      '<function name="square" params="x:u64" returns="u64">\n'
+                      '  <return value="x * x"/>\n</function>\n'),)),
+        related=("HK230_IMPORT", "HK003_FILE"),
+        docs=(EXPLAIN_DOC, "docs/M2_LANGUAGE_CONTRACT.md")),
+    Entry(
+        code="HK233_SYMBOL",
+        title="A function name is exported twice",
+        category="language",
+        meaning=(
+            "Every module shares the one function namespace of the composed "
+            "program. Importing two files that export the same function name, "
+            "or importing a module whose name the application already defines, "
+            "is refused instead of silently choosing one definition."),
+        causes=("two modules that both declare the same function",
+                "a module that reuses a name the application declares",
+                "a copied module file kept under a second path"),
+        fix=("Rename one of the functions, or split the shared name into a "
+             "module both sides import; a name is defined exactly once."),
+        failing=Example(
+            kind="module",
+            description="Two imported modules both export square.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/a.html"/>\n'
+                   '  <import path="./lib/b.html"/>\n'
+                   '  <onboot><print value="square(2)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/a.html",
+                      '<function name="square" params="x:u64" returns="u64">\n'
+                      '  <return value="x * x"/>\n</function>\n'),
+                     ("lib/b.html",
+                      '<function name="square" params="x:u64" returns="u64">\n'
+                      '  <return value="x + x"/>\n</function>\n')),
+            produces=Observed("HK233_SYMBOL", 3, 3,
+                              "All modules share one function namespace; "
+                              "rename one of them.")),
+        fixed=Example(
+            kind="module",
+            description="The second module exports a different name.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/a.html"/>\n'
+                   '  <import path="./lib/b.html"/>\n'
+                   '  <onboot><print value="square(2)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/a.html",
+                      '<function name="square" params="x:u64" returns="u64">\n'
+                      '  <return value="x * x"/>\n</function>\n'),
+                     ("lib/b.html",
+                      '<function name="double" params="x:u64" returns="u64">\n'
+                      '  <return value="x + x"/>\n</function>\n'))),
+        related=("HK100_COMPILE", "HK230_IMPORT"),
+        docs=(EXPLAIN_DOC, "docs/M2_LANGUAGE_CONTRACT.md")),
+    Entry(
+        code="HK234_LIMIT",
+        title="The module graph or the composed document is too large",
+        category="language",
+        meaning=(
+            "Modules are bounded like every other construct: at most 16 module "
+            "files, imports at most four levels deep, and the composed document "
+            "stays inside the source byte limit. An in-memory source with no file "
+            "path is refused as well, because a relative import cannot be "
+            "resolved without a directory."),
+        causes=("a chain of modules that nests deeper than four imports",
+                "more than sixteen distinct module files",
+                "a composed document larger than the source byte limit",
+                "checking an unsaved buffer that contains an import"),
+        fix=("Import the shared module directly instead of through a chain, "
+             "combine small modules, or save the file so its imports have a "
+             "directory. `htmlk describe --json` lists the limits."),
+        failing=Example(
+            kind="module",
+            description="Six modules in one chain import a seventh level.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/a.html"/>\n'
+                   '  <onboot><print value="fa(1)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/a.html", '<import path="./b.html"/>\n'
+                      '<function name="fa" params="x:u64" returns="u64">\n'
+                      '  <return value="x"/>\n</function>\n'),
+                     ("lib/b.html", '<import path="./c.html"/>\n'
+                      '<function name="fb" params="x:u64" returns="u64">\n'
+                      '  <return value="x"/>\n</function>\n'),
+                     ("lib/c.html", '<import path="./d.html"/>\n'
+                      '<function name="fc" params="x:u64" returns="u64">\n'
+                      '  <return value="x"/>\n</function>\n'),
+                     ("lib/d.html", '<import path="./e.html"/>\n'
+                      '<function name="fd" params="x:u64" returns="u64">\n'
+                      '  <return value="x"/>\n</function>\n'),
+                     ("lib/e.html", '<import path="./f.html"/>\n'
+                      '<function name="fe" params="x:u64" returns="u64">\n'
+                      '  <return value="x"/>\n</function>\n')),
+            produces=Observed("HK234_LIMIT", 1, 1,
+                              "Flatten the module graph or import a shared "
+                              "module directly.")),
+        fixed=Example(
+            kind="module",
+            description="The same functions reached with one import.",
+            source='<kernel arch="x86_64">\n'
+                   '  <import path="./lib/a.html"/>\n'
+                   '  <onboot><print value="fa(1)"/><halt/></onboot>\n'
+                   '</kernel>\n',
+            modules=(("lib/a.html",
+                      '<function name="fa" params="x:u64" returns="u64">\n'
+                      '  <return value="x"/>\n</function>\n'),)),
+        related=("HK231_CYCLE", "HK301_BOUNDS"),
+        docs=(EXPLAIN_DOC, "docs/M2_LANGUAGE_CONTRACT.md")),
+    Entry(
         code="HK301_BOUNDS",
         title="A documented size, work or output limit was exceeded",
         category="language",
@@ -1041,11 +1273,35 @@ def verify(entry: Entry) -> dict[str, Any]:
     return {"code": entry.code, "failing": failing_code, "fixed": fixed_ok}
 
 
+def _module_example(example: Example, root: Path) -> Path:
+    """Write an application and its module files, then name the application."""
+    for relative, text in example.modules:
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    app = root / "app.html"
+    app.write_text(example.source or "", encoding="utf-8")
+    return app
+
+
 def _verify_failing(entry: Entry, root: Path) -> str:
     example = entry.failing
     if example.kind == "source":
         report = check(example.source or "", target=example.target or "linux",
                        file="<failing example>")
+        assert not report["ok"], f"{entry.code}: failing example compiled"
+        diagnostic = report["diagnostics"][0]
+        expected = example.produces
+        assert expected is not None
+        assert (diagnostic["line"], diagnostic["column"]) == (
+            expected.line, expected.column), (
+            f"{entry.code}: position changed to "
+            f"{diagnostic['line']}:{diagnostic['column']}")
+        assert diagnostic["hint"] == expected.hint, (
+            f"{entry.code}: hint changed to {diagnostic['hint']!r}")
+        return diagnostic["code"]
+    if example.kind == "module":
+        report = _check_report(_module_example(example, root))
         assert not report["ok"], f"{entry.code}: failing example compiled"
         diagnostic = report["diagnostics"][0]
         expected = example.produces
@@ -1081,6 +1337,8 @@ def _verify_fixed(entry: Entry, root: Path) -> bool:
         report = check(example.source or "", target=example.target or "linux",
                        file="<fixed example>")
         return bool(report["ok"]) and len(report["generated_c_sha256"] or "") == 64
+    if example.kind == "module":
+        return bool(_check_report(_module_example(example, root))["ok"])
     if example.kind == "bytes":
         path = root / "fixed.html"
         path.write_bytes(bytes.fromhex(example.bytes_hex or ""))

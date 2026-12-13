@@ -66,7 +66,8 @@
         "tests/test_entry_block_locals.py",
         "tests/test_branch_bounds.py",
         "tests/test_constant_indices.py",
-        "tests/test_compiler_semantics.py"
+        "tests/test_compiler_semantics.py",
+        "tests/test_structs.py"
       ],
       "fieldEvidence": [
         "docs/VALIDATION.md",
@@ -88,7 +89,8 @@
         "scripts/test_entry_block_qemu.py",
         "scripts/test_branch_bounds_qemu.py",
         "docs/M2_STATIC_BOUNDS.md",
-        "docs/M2_SYNTAX_BOUNDARY.md"
+        "docs/M2_SYNTAX_BOUNDARY.md",
+        "examples/structs-kernel.html"
       ]
     },
     {
@@ -99,7 +101,8 @@
       ],
       "regressions": [
         "tests/test_typed_ir.py",
-        "tests/test_native_backend.py"
+        "tests/test_native_backend.py",
+        "tests/test_structs.py"
       ],
       "fieldEvidence": [
         "docs/NATIVE_BACKEND.md",
@@ -237,6 +240,27 @@
         "tests/native/test_paging_tables.c",
         "scripts/test_multimap.py",
         "docs/M3_MULTIPAGE.md"
+      ]
+    },
+    {
+      "id": "m3-kernel-heap",
+      "source": [
+        "boot/kernel_heap.c",
+        "boot/kernel_heap.h",
+        "boot/kernel_heap_selftest.c",
+        "boot/kernel_heap_selftest.h",
+        "boot/kernel_heap_probe.c",
+        "boot/kernel_heap_probe.h",
+        "boot/kernel_entry.c",
+        "scripts/build_boot.py"
+      ],
+      "regressions": [
+        "tests/test_kernel_heap.py"
+      ],
+      "fieldEvidence": [
+        "tests/native/test_kernel_heap.c",
+        "scripts/test_m3_heap.py",
+        "docs/M3_KERNEL_HEAP.md"
       ]
     },
     {
@@ -942,6 +966,30 @@
         "examples/elseif-kernel.html",
         "scripts/htmlk_fmt.py",
         "scripts/htmlk_explain.py"
+      ]
+    },
+    {
+      "id": "m2-static-modules",
+      "source": [
+        "compiler/modules.py",
+        "compiler/diagnostics.py",
+        "scripts/htmlk.py",
+        "scripts/htmlk_check.py",
+        "scripts/htmlk_fmt.py",
+        "scripts/htmlk_report.py"
+      ],
+      "regressions": [
+        "tests/test_modules.py",
+        "tests/test_htmlk_check_cli.py",
+        "tests/test_htmlk_developer_cli.py",
+        "tests/test_htmlk_fmt.py",
+        "tests/test_htmlk_explain.py"
+      ],
+      "fieldEvidence": [
+        "docs/M2_LANGUAGE_CONTRACT.md",
+        "docs/LANGUAGE_HUMAN_AGENT.md",
+        "docs/STATUS.md",
+        "examples/modules/app.html"
       ]
     }
   ]

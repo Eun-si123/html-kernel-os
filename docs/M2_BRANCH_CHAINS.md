@@ -1,4 +1,4 @@
-# M2-UX19 — flat branch chains (`<elseif>` / `<elif>`)
+# M2-UX20 — flat branch chains (`<elseif>` / `<elif>`)
 
 **Development evidence, not external usability results.** This page describes one
 addition to the M2-UX11 ergonomics work in

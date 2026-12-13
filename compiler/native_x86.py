@@ -74,9 +74,10 @@ if __package__:
     from .ir import (
         ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
-        ConvertIR, ExprIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, PrintTextIR,
-        PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StmtIR, StoreIR,
-        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
+        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR,
+        PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
+        SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
+        UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _wrap as _ir_wrap, lower,
     )
     from .language import CompileError
@@ -84,9 +85,10 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
         ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
-        ConvertIR, ExprIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, PrintTextIR,
-        PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StmtIR, StoreIR,
-        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
+        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR,
+        PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
+        SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
+        UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _wrap as _ir_wrap, lower,
     )
     from language import CompileError
@@ -886,6 +888,10 @@ class _Frame:
         except KeyError:  # pragma: no cover - internal invariant
             raise AssertionError(f"binding {binding_id} has no stack slot") from None
 
+    def field_slot(self, binding_id: int, index: int) -> int:
+        """Displacement of field ``index`` of a struct binding's slot block."""
+        return self.slot(binding_id) + 8 * index
+
     def temp(self, node) -> int:
         try:
             return self.temps[id(node)]
@@ -896,10 +902,10 @@ class _Frame:
 def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
     """Home the qualifying top-level scalar bindings in callee-saved registers.
 
-    A binding qualifies when it is a scalar (never an array) declared at the
-    outermost block of the entry program or of a function -- a parameter or a
-    top-level ``<let>`` -- and is read at least twice in the statically
-    expanded program (each reference weighted by the statement's loop
+    A binding qualifies when it is a scalar (never an array or a struct)
+    declared at the outermost block of the entry program or of a function --
+    a parameter or a top-level ``<let>`` -- and is read at least twice in the
+    statically expanded program (each reference weighted by the statement's loop
     multiplier, the same weight the work budget uses). One read does not repay
     the save/restore pair. A nested declaration is never selected: two nested
     bindings could share a home only under a live-range analysis this emitter
@@ -911,9 +917,9 @@ def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
     the expression tree.
     """
     candidates: list[int] = [binding.id for binding in params
-                             if not isinstance(binding.type, ArrayType)]
+                             if isinstance(binding.type, Type)]
     for node in statements:
-        if isinstance(node, LetIR) and not isinstance(node.binding.type, ArrayType):
+        if isinstance(node, LetIR) and isinstance(node.binding.type, Type):
             candidates.append(node.binding.id)
     if not candidates:
         return {}
@@ -931,7 +937,7 @@ def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
             weight = max(1, node.weight)
             if isinstance(node, PrintValueIR):
                 note_expr(node.value, weight)
-            elif isinstance(node, (LetIR, SetIR)):
+            elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
                 note_expr(node.value, weight)
             elif isinstance(node, StoreIR):
                 note_expr(node.index, weight)
@@ -1009,7 +1015,7 @@ def _array_element_homes(
                 declared.append(node.binding)
             elif isinstance(node, PrintValueIR):
                 note_expr(node.value, weight)
-            elif isinstance(node, (LetIR, SetIR)):
+            elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
                 note_expr(node.value, weight)
             elif isinstance(node, StoreIR):
                 note_access(node.array, node.index, node.bounds, weight)
@@ -1066,10 +1072,15 @@ def _make_frame(statements: tuple, params: tuple = (),
     def walk(nodes) -> None:
         nonlocal top
         for node in nodes:
-            if isinstance(node, (LetIR, ArrayDeclIR)):
+            if isinstance(node, (LetIR, ArrayDeclIR, StructDeclIR)):
                 homed = registers is not None and node.binding.id in registers
                 if not homed:
-                    size = node.binding.type.length * 8 if isinstance(node.binding.type, ArrayType) else 8
+                    if isinstance(node.binding.type, ArrayType):
+                        size = node.binding.type.length * 8
+                    elif isinstance(node.binding.type, StructType):
+                        size = len(node.binding.type.fields) * 8
+                    else:
+                        size = 8
                     top += size
                     slots[node.binding.id] = -top
             elif isinstance(node, RepeatIR) and node.index is not None:
@@ -1437,6 +1448,20 @@ class _CodeGen:
                 asm.rep_stosq()                       # zero-initialise, like the C path
             for home in homes:
                 asm.alu_rr(_ALU["xor"], home, home)   # XOR r, r: 3 bytes, no flags live
+        elif isinstance(node, StructDeclIR):
+            if not isinstance(node.binding.type, StructType):  # pragma: no cover
+                raise NativeBackendError("native backend: struct declaration without a struct type")
+            fields = len(node.binding.type.fields)
+            # One 8-byte slot per field, all zero: the same zero-valued
+            # initialisation the generated C struct receives.
+            asm.lea(RDI, frame.slot(node.binding.id))
+            asm.mov_ri(RCX, fields, bits=32)
+            asm.mov_ri(RAX, 0, bits=32)
+            asm.rep_stosq()
+        elif isinstance(node, SetFieldIR):
+            self._emit_expr(node.value, frame)
+            asm.mov_store(frame.field_slot(node.binding.id, node.index), RAX)
+            self._note_forward(("field", node.binding.id, node.index))
         elif isinstance(node, StoreIR):
             self._emit_store(node, frame)
         elif isinstance(node, IfIR):
@@ -1647,6 +1672,11 @@ class _CodeGen:
             if not self._forwarded_load(key):
                 frame.load(asm, RAX, binding_id)
                 self._note_forward(key)
+        elif isinstance(expr, FieldIR):
+            key = ("field", expr.binding.id, expr.index)
+            if not self._forwarded_load(key):
+                asm.mov_load(RAX, frame.field_slot(expr.binding.id, expr.index))
+                self._note_forward(key)
         elif isinstance(expr, ArrayLoadIR):
             location = self._static_element(expr.array, expr.index, expr.bounds, frame)
             if location is not None:
@@ -1695,7 +1725,7 @@ class _CodeGen:
         other register touched. That is what makes such an operand fit either
         side of a commutative instruction.
         """
-        if isinstance(expr, (LiteralIR, VarIR)):
+        if isinstance(expr, (LiteralIR, VarIR, FieldIR)):
             return True
         return (isinstance(expr, ArrayLoadIR)
                 and self._static_element(expr.array, expr.index,
@@ -1709,6 +1739,9 @@ class _CodeGen:
             return True
         if isinstance(expr, VarIR):
             frame.load(asm, reg, expr.binding.id)
+            return True
+        if isinstance(expr, FieldIR):
+            asm.mov_load(reg, frame.field_slot(expr.binding.id, expr.index))
             return True
         if isinstance(expr, ArrayLoadIR):
             location = self._static_element(expr.array, expr.index, expr.bounds, frame)

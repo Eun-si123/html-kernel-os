@@ -176,7 +176,7 @@ class U32Tests(unittest.TestCase):
         self.rejected('<print value="u64(1 == 1)"/>',
                       'conversion requires an integer')
         self.rejected('<print value="u32(1).real"/>',
-                      'unsupported expression syntax')
+                      'only a struct variable field')
         functions = fun("u32", "x:u32", "u32", '<return value="x"/>')
         self.rejected('<print>ok</print>',
                       'reserved numeric conversion functions', functions)

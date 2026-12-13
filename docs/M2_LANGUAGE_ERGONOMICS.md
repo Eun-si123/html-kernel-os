@@ -46,7 +46,7 @@ kernel or remove static work and resource limits.
   references when needed to disambiguate ampersands from entity references.
   No change to parser entity behavior, malformed-tag rejection or safety rules.
 
-M2-UX19 adds a flat multi-way branch on the same contract: `<elseif test="...">`
+M2-UX20 adds a flat multi-way branch on the same contract: `<elseif test="...">`
 (alias `<elif>`) continues the `<if>` before it, one statement-level `<else>`
 closes the chain, and the parser lowers it into the tree above, so both code
 paths and every bound are unchanged. It is documented separately in

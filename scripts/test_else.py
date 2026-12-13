@@ -56,7 +56,7 @@ def main() -> None:
                 else:
                     raise AssertionError("wrong expected output was accepted")
 
-        # M2-UX19: a flat <elseif> chain must behave exactly like the nesting it
+        # M2-UX20: a flat <elseif> chain must behave exactly like the nesting it
         # lowers to. The generated C is byte-identical (tests/test_elseif.py),
         # so a real guest printing the chain's branch is the QEMU evidence for
         # the kernel target of that lowering.

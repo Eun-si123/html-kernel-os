@@ -28,6 +28,8 @@ MAX_RUNTIME_STEPS = 20000
 MAX_LOOP_TIMES = 64
 MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
+MAX_STRUCTS = 16
+MAX_STRUCT_FIELDS = 8
 MAX_FUNCTIONS = 32
 MAX_FUNCTION_ARGS = 4
 MAX_FUNCTION_DEPTH = 8
@@ -36,6 +38,8 @@ CHILDREN = {"kernel": {None}, "onboot": {"kernel"},
             "program": {None}, "main": {"program"},
             "print": {"onboot", "if", "repeat", "while", "else"},
             "let": {"onboot", "function", "if", "repeat", "while", "else"},
+            "struct": {"kernel", "program"},
+            "field": {"struct"},
             "array": {"onboot", "function", "if", "repeat", "while", "else"},
             "store": {"onboot", "function", "if", "repeat", "while", "else"},
             "set": {"onboot", "function", "if", "repeat", "while", "else"},
@@ -61,12 +65,14 @@ CHILDREN["else"] = set(CHILDREN["if"])
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "program": {"arch"}, "main": set(), "print": {"value"},
            "let": {"name", "type", "value"}, "set": {"name", "value"},
+           "struct": {"name"}, "field": {"name", "type"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
            "function": {"name", "params", "returns"}, "return": {"value"},
            "elseif": {"test"},
            "else": set(), "break": set(), "continue": set()}
-REQUIRED = {"let": {"name", "value"}, "set": {"name", "value"},
+REQUIRED = {"let": {"name"}, "set": {"name", "value"},
+            "struct": {"name"}, "field": {"name", "type"},
             "array": {"name"}, "store": {"name", "index", "value"},
             "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"},
             "elseif": {"test"},
@@ -129,10 +135,30 @@ class FunctionDef:
 
 
 @dataclass
+class StructDef:
+    """One top-level value type: a name plus ordered, unique integer fields."""
+
+    name: str
+    fields: tuple[tuple[str, str], ...]
+    source_node: Node
+
+    @property
+    def field_types(self) -> dict[str, str]:
+        return dict(self.fields)
+
+    def field_index(self, name: str) -> int:
+        for index, (field, _typ) in enumerate(self.fields):
+            if field == name:
+                return index
+        raise KeyError(name)
+
+
+@dataclass
 class Program:
     statements: list[Node]
     functions: dict[str, FunctionDef]
     root_form: str = "kernel"  # syntax form, not target executable semantics
+    structs: dict[str, StructDef] = field(default_factory=dict)
 
 
 def array_code(kind: str, length: int) -> str:
@@ -147,6 +173,60 @@ def array_details(kind: str) -> tuple[str, int] | None:
     return element, int(length)
 
 
+def struct_code(name: str) -> str:
+    """Internal-only symbolic type for a declared value struct."""
+    return f"struct:{name}"
+
+
+def struct_details(kind: str) -> str | None:
+    if not kind.startswith("struct:"):
+        return None
+    return kind.split(":", 1)[1]
+
+
+def struct_member(field: str) -> str:
+    """The generated C member name of one field.
+
+    User field names never become C identifiers directly: a field called
+    ``int`` or ``__x`` would otherwise be a keyword or a reserved identifier in
+    the generated C while the direct machine-code backend accepted it.
+    """
+    return f"htmlk_f_{field}"
+
+
+def struct_store(typ: str, value: str) -> str:
+    """Store a checked value into a struct field's canonical 64-bit slot.
+
+    Every field keeps one 8-byte slot holding the value's canonical form:
+    unsigned values zero-extended, signed values sign-extended. Both the C
+    path and the direct machine-code path use that one layout, so a field
+    read/write pair is identical on every target.
+    """
+    if typ in SIGNED_TYPES:
+        return f"(uint64_t)(int64_t)({value})"
+    return f"(uint64_t)({value})"
+
+
+def struct_load(typ: str, raw: str) -> str:
+    """Read a struct field's canonical slot as a C value of its own type."""
+    if typ == "i32":
+        return f"htmlk_from_bits_i32((uint32_t)({raw}))"
+    if typ == "i64":
+        return f"htmlk_from_bits_i64({raw})"
+    if typ == "u32":
+        return f"((uint32_t)({raw}))"
+    return f"({raw})"
+
+
+def set_target(node: Node) -> tuple[str, str | None]:
+    """Split a <set> target into a variable and an optional struct field."""
+    name = node.attrs["name"]
+    if "." not in name:
+        return name, None
+    base, field = name.split(".", 1)
+    return base, field
+
+
 class KernelParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -156,6 +236,8 @@ class KernelParser(HTMLParser):
         self.halted = False
         self.program: list[Node] = []
         self.functions: list[Node] = []
+        self.structs: list[Node] = []
+        self.struct_declarations = 0
         self.nodes = 0
         self.saw_print = False
         self.array_declarations = 0
@@ -255,10 +337,31 @@ class KernelParser(HTMLParser):
                 fail(node, "integer type names are reserved numeric conversion functions")
             if pairs["returns"] not in INT_TYPES:
                 fail(node, "only returns=u32/u64/i32/i64 is implemented")
+        elif tag == "struct":
+            name = validate_name(node)
+            if name in INT_TYPES:
+                fail(node, "integer type names are reserved numeric conversion functions")
+            self.struct_declarations += 1
+            if self.struct_declarations > MAX_STRUCTS:
+                fail(node, f"at most {MAX_STRUCTS} <struct> definitions are supported")
+        elif tag == "field":
+            validate_name(node)
+            if pairs["type"] not in INT_TYPES:
+                fail(node, "field type must be u32/u64/i32/i64")
         elif tag == "let":
             validate_name(node)
-            if "type" in pairs and pairs["type"] not in INT_TYPES:
-                fail(node, "only type=u32/u64/i32/i64 is implemented")
+            declared = pairs.get("type")
+            if declared is not None and declared not in INT_TYPES:
+                if re.fullmatch(r"[ui][0-9]{1,3}", declared):
+                    fail(node, "only type=u32/u64/i32/i64 is implemented")
+                if not NAME.fullmatch(declared) or keyword.iskeyword(declared):
+                    fail(node, f"invalid type {declared!r}; use u32/u64/i32/i64 "
+                               "or a declared <struct> name")
+            if declared is None and "value" not in pairs:
+                fail(node, "<let> requires value= or a struct type=")
+            if declared in INT_TYPES and "value" not in pairs:
+                fail(node, f"<let> of scalar type {declared!r} requires value=; "
+                           "only a declared struct type is zero-initialised")
         elif tag == "array":
             validate_name(node)
             if "values" in pairs:
@@ -284,7 +387,16 @@ class KernelParser(HTMLParser):
             if self.array_declarations > MAX_ARRAY_DECLS:
                 fail(node, f"at most {MAX_ARRAY_DECLS} bounded arrays are supported")
         elif tag in {"set", "store"}:
-            validate_name(node)
+            if tag == "store":
+                validate_name(node)
+            else:
+                # <set> names either one variable or one struct field (name.field).
+                parts = node.attrs["name"].split(".")
+                if len(parts) > 2 or not all(NAME.fullmatch(part) and
+                                             not keyword.iskeyword(part)
+                                             for part in parts):
+                    fail(node, f"invalid variable name {node.attrs['name']!r}; "
+                               "use a name, or a struct field name.field")
         elif tag == "halt" and "code" in pairs:
             # M5-F4: bounded numeric user exit status. The backend rejects
             # the attribute on kernel/Linux targets, never silently ignores.
@@ -392,6 +504,19 @@ class KernelParser(HTMLParser):
             self.saw_print = True
         elif node.text:
             fail(node, f"text is only permitted inside <print>, not <{tag}>")
+        if tag == "struct":
+            if not node.children:
+                fail(node, f"<struct> requires at least one <field>")
+            if len(node.children) > MAX_STRUCT_FIELDS:
+                fail(node, f"<struct> supports at most {MAX_STRUCT_FIELDS} fields")
+            seen_fields: set[str] = set()
+            for field in node.children:
+                field_name = field.attrs["name"]
+                if field_name in seen_fields:
+                    fail(field, f"field {field_name!r} is already defined in "
+                                f"struct {node.attrs['name']!r}")
+                seen_fields.add(field_name)
+            self.structs.append(node)
         if tag in {"if", "elseif", "elif"}:
             else_positions = [i for i, child in enumerate(node.children)
                               if child.tag == "else"]
@@ -400,7 +525,7 @@ class KernelParser(HTMLParser):
             if else_positions and else_positions[0] != len(node.children) - 1:
                 fail(node, f"<else> must be the final child of <{tag}>")
         if tag == "program" and self.implicit_main:
-            self.program = node.children
+            self.program = [child for child in node.children if child.tag != "struct"]
         elif node.tag == "onboot":
             self.program = node.children
         elif tag == "function":
@@ -488,11 +613,23 @@ class KernelParser(HTMLParser):
             if steps > MAX_RUNTIME_STEPS:
                 fail(node, f"estimated work exceeds {MAX_RUNTIME_STEPS} steps")
         estimate_bounds(self.program, enforce=enforce)
+        structs: dict[str, StructDef] = {}
+        for declaration in self.structs:
+            struct_name = validate_name(declaration)
+            if struct_name in structs:
+                fail(declaration, f"struct {struct_name!r} is already defined")
+            structs[struct_name] = StructDef(
+                struct_name,
+                tuple((field.attrs["name"], field.attrs["type"])
+                      for field in declaration.children),
+                declaration)
         funcs: dict[str, FunctionDef] = {}
         for fn in self.functions:
             name = validate_name(fn)
             if name in funcs:
                 fail(fn, f"function {name!r} already defined")
+            if name in structs:
+                fail(fn, f"function {name!r} conflicts with struct {name!r}")
             raw = fn.attrs["params"].strip()
             parts = [] if not raw else [part.strip() for part in raw.split(",")]
             if len(parts) > MAX_FUNCTION_ARGS:
@@ -525,7 +662,33 @@ class KernelParser(HTMLParser):
             check_return_order(fn.children)
             funcs[name] = FunctionDef(name, tuple(params), fn.children[-1], fn,
                                       fn.children, types, fn.attrs["returns"])
-        return Program(self.program, funcs, self.root_form)
+        check_struct_uses(self.program, structs)
+        for function in funcs.values():
+            check_struct_uses(function.body, structs)
+        return Program(self.program, funcs, self.root_form, structs)
+
+
+def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
+    """Reject struct uses that the declaration table itself can settle.
+
+    Scope resolution and field typing live in the two backends (both read the
+    same table); this pass only answers the whole-document questions: does the
+    named type exist, and is a struct declaration written without an
+    initializer (struct values are zero-initialised, never copied from an
+    expression).
+    """
+    for node in nodes:
+        if node.tag == "let":
+            declared = node.attrs.get("type")
+            if declared is not None and declared not in INT_TYPES:
+                if declared not in structs:
+                    fail(node, f"unknown struct type {declared!r}; "
+                               f'declare <struct name="{declared}"> first')
+                if "value" in node.attrs:
+                    fail(node, f"<let> of struct type {declared!r} cannot have "
+                               "value=; declare it, then assign fields with "
+                               '<set name="name.field">')
+        check_struct_uses(node.children, structs)
 
 
 def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple[int, int]:
@@ -585,7 +748,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                calls: list[str] | None = None,
                variable_types: dict[str, str] | None = None,
                expected_type: str | None = None,
-               type_out: list[str] | None = None) -> str:
+               type_out: list[str] | None = None,
+               structs: dict[str, StructDef] | None = None) -> str:
     """Typecheck/emit arithmetic as C11 without overflowing signed C integers.
 
     Unsigned values use modulo-2**width; signed i32/i64 arithmetic uses the
@@ -604,9 +768,29 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         fail(node, f"unsupported expression type {expected_type!r}")
     types = variable_types or {}
     funcs = functions or {}
+    struct_table = structs or {}
     literals = {"literal", "negative_literal"}
     signed = {"i32", "i64"}
     unsigned = {"u32", "u64"}
+
+    def field_info(item: ast.Attribute) -> tuple[str, str, str]:
+        """Resolve one ``name.field`` expression to (base, struct name, type)."""
+        if not isinstance(item.value, ast.Name):
+            fail(node, "only a struct variable field (name.field) can be accessed")
+        base = item.value.id
+        if base not in variables:
+            fail(node, f"undefined variable {base!r}")
+        struct_name = struct_details(types.get(base, ""))
+        if struct_name is None:
+            fail(node, f"variable {base!r} is not a struct; field access needs "
+                       f'<let name="{base}" type="StructName"/>')
+        definition = struct_table.get(struct_name)
+        if definition is None:  # pragma: no cover - the parser fills this table
+            fail(node, f"unknown struct type {struct_name!r}")
+        fields = definition.field_types
+        if item.attr not in fields:
+            fail(node, f"struct {struct_name} has no field {item.attr!r}")
+        return base, struct_name, fields[item.attr]
 
     def require_pair(a: str, b: str, operation: str) -> str:
         if a == "boolean" or b == "boolean":
@@ -630,6 +814,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         return False
 
     def kind(item: ast.AST) -> str:
+        if isinstance(item, ast.Attribute):
+            return field_info(item)[2]
         if isinstance(item, ast.Subscript):
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
@@ -652,6 +838,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             item_type = types.get(item.id, "u64")
             if array_details(item_type) is not None:
                 fail(node, f"array {item.id!r} requires an indexed element; use {item.id}[index]")
+            if struct_details(item_type) is not None:
+                fail(node, f"struct value {item.id!r} requires a field; "
+                           f"read {item.id}.field")
             return item_type
         if isinstance(item, ast.Call):
             if not isinstance(item.func, ast.Name) or item.keywords:
@@ -796,6 +985,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         inferred = kind(item)
         if inferred not in literals | {"boolean"} and preferred not in (None, inferred):
             fail(node, f"expected {preferred} expression but got {inferred}; use explicit {preferred}(...) conversion")
+        if isinstance(item, ast.Attribute):
+            base, _struct_name, field_type = field_info(item)
+            symbol = variables[base] if isinstance(variables, dict) else "htmlk_" + base
+            return struct_load(field_type, f"{symbol}.{struct_member(item.attr)}")
         if isinstance(item, ast.Constant) and type(item.value) is int:
             resolved = preferred or "u64"
             limit = (1 << (width(resolved) - (1 if resolved in signed else 0))) - 1

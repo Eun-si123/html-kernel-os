@@ -6,11 +6,11 @@ import argparse
 from pathlib import Path
 
 if __package__:
-    from .language import CompileError, MAX_RUNTIME_STEPS, Node, expression, fail, parse, validate_name, array_code, array_details
+    from .language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, expression, fail, parse, validate_name, array_code, array_details, struct_code, struct_details, struct_member, struct_store, set_target)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
-    from language import CompileError, MAX_RUNTIME_STEPS, Node, expression, fail, parse, validate_name, array_code, array_details
+    from language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, expression, fail, parse, validate_name, array_code, array_details, struct_code, struct_details, struct_member, struct_store, set_target)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -24,6 +24,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                            "use <kernel><onboot> for native kernel code")
     program = parsed.statements
     functions = parsed.functions
+    structs = parsed.structs
     contains_numeric_print = False
     contains_arrays = False
 
@@ -188,6 +189,14 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "}",
         ]
     lines.extend(c_helpers())
+    for definition in structs.values():
+        # Every field keeps one 8-byte slot holding its canonical value form
+        # (unsigned zero-extended, signed sign-extended), which is exactly the
+        # layout the direct machine-code backend uses.
+        slots = " ".join(f"uint64_t {struct_member(field)};"
+                         for field, _typ in definition.fields)
+        lines += [f"/* <struct name=\"{definition.name}\"> */",
+                  f"struct htmlk_struct_{definition.name} {{ {slots} }};"]
     if contains_numeric_print and target != "user":
         lines += [
             "static void htmlk_print_u64(uint64_t value) {",
@@ -209,7 +218,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  }",
             "}",
         ]
-    definitions, costs = compile_functions(functions)
+    definitions, costs = compile_functions(functions, structs)
     lines.extend(definitions)
     lines.append("void kernel_main(void) {" if target == "kernel" else
                  "int main(void) {" if target == "linux" else
@@ -271,7 +280,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 result = expression(source, node, resolve(scopes),
                                     boolean=boolean, functions=functions, calls=called,
                                     variable_types=resolve(type_scopes), expected_type=expected_type,
-                                    type_out=type_out)
+                                    type_out=type_out, structs=structs)
                 work_done += multiplier * evaluations * sum(costs[name] for name in called)
                 if work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
@@ -313,15 +322,30 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 name = validate_name(node)
                 if name in scopes[-1]:
                     fail(node, f"variable {name!r} is already declared in this scope")
-                detected: list[str] = []
-                value = checked(node.attrs["value"], expected_type=node.attrs.get("type"),
-                                type_out=detected)
-                typ = detected[0]
-                symbol = bind(name, typ)
-                ctype = c_type(typ)
-                lines.append(f"{pad}{ctype} {symbol} = {value};")
-                # An unused declaration is legal source, not a C -Werror failure.
-                lines.append(f"{pad}(void){symbol};")
+                declared = node.attrs.get("type")
+                if declared is not None and declared not in INT_TYPES:
+                    definition = structs.get(declared)
+                    if definition is None:
+                        fail(node, f"unknown struct type {declared!r}; "
+                                   f'declare <struct name="{declared}"> first')
+                    symbol = bind(name, struct_code(declared))
+                    # Zero every field with an explicit store instead of an
+                    # aggregate initializer, so the generated C needs no
+                    # -Wmissing-field-initializers exemption.
+                    lines.append(f"{pad}struct htmlk_struct_{declared} {symbol};")
+                    for field, _typ in definition.fields:
+                        lines.append(f"{pad}{symbol}.{struct_member(field)} = 0;")
+                    lines.append(f"{pad}(void){symbol};")
+                else:
+                    detected: list[str] = []
+                    value = checked(node.attrs["value"], expected_type=declared,
+                                    type_out=detected)
+                    typ = detected[0]
+                    symbol = bind(name, typ)
+                    ctype = c_type(typ)
+                    lines.append(f"{pad}{ctype} {symbol} = {value};")
+                    # An unused declaration is legal source, not a C -Werror failure.
+                    lines.append(f"{pad}(void){symbol};")
             elif tag == "array":
                 name = validate_name(node)
                 if name in scopes[-1]:
@@ -343,15 +367,32 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 value = checked(node.attrs["value"], expected_type=element)
                 lines.append(f"{pad}{location} = {value};")
             elif tag == "set":
-                name = validate_name(node)
+                base, field = set_target(node)
                 symbols = resolve(scopes)
                 types = resolve(type_scopes)
-                if name not in symbols:
-                    fail(node, f"undefined variable {name!r}")
-                if array_details(types[name]) is not None:
-                    fail(node, f"array {name!r} requires an indexed element; use <store>")
-                value = checked(node.attrs["value"], expected_type=types[name])
-                lines.append(f"{pad}{symbols[name]} = {value};")
+                if base not in symbols:
+                    fail(node, f"undefined variable {base!r}")
+                if field is None:
+                    if array_details(types[base]) is not None:
+                        fail(node, f"array {base!r} requires an indexed element; use <store>")
+                    struct_name = struct_details(types[base])
+                    if struct_name is not None:
+                        fail(node, f"struct value {base!r} requires a field; "
+                                   f'use <set name="{base}.field">')
+                    value = checked(node.attrs["value"], expected_type=types[base])
+                    lines.append(f"{pad}{symbols[base]} = {value};")
+                else:
+                    struct_name = struct_details(types[base])
+                    if struct_name is None:
+                        fail(node, f"variable {base!r} is not a struct; field access "
+                                   f'needs <let name="{base}" type="StructName"/>')
+                    fields = structs[struct_name].field_types
+                    if field not in fields:
+                        fail(node, f"struct {struct_name} has no field {field!r}")
+                    field_type = fields[field]
+                    value = checked(node.attrs["value"], expected_type=field_type)
+                    lines.append(f"{pad}{symbols[base]}.{struct_member(field)} = "
+                                 f"{struct_store(field_type, value)};")
             elif tag == "if":
                 test = checked(node.attrs["test"], boolean=True)
                 alternate = (node.children[-1] if node.children and
