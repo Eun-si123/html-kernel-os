@@ -1,0 +1,20 @@
+<program>
+  <main>
+    <array name="a" type="u64" length="16"/>
+    <let name="i" value="0"/>
+    <let name="v" value="20261214"/>
+    <repeat times="64">
+      <repeat times="16">
+        <set name="i" value="(i + 5) &amp; 15"/>
+        <store name="a" index="i" value="a[i] + v"/>
+        <set name="v" value="(a[i] ^ v) * 3 + 1"/>
+        <store name="a" index="(i + 1) &amp; 15" value="v"/>
+      </repeat>
+    </repeat>
+    <print value="v"/>
+    <for name="j" from="0" to="15">
+      <print value="a[j]"/>
+    </for>
+    <halt/>
+  </main>
+</program>
