@@ -1,0 +1,867 @@
+{
+  "schema_version": 1,
+  "analysis": "Post-hoc format sensitivity: strip exactly one whole-response Markdown fence, no other edits; grade original and additional seed. Strict benchmark unchanged.",
+  "seed_offset": 1000003,
+  "groups": [
+    {
+      "language": "htmlk",
+      "condition": "plain",
+      "total": 5,
+      "strict_pass": 0,
+      "single_fence": 5,
+      "unwrapped_compile": 0,
+      "unwrapped_pass": 0,
+      "second_seed_pass": 0,
+      "both_seed_pass": 0,
+      "unwrapped_case_count": 164,
+      "unwrapped_passed_cases": 0
+    },
+    {
+      "language": "htmlk",
+      "condition": "documented",
+      "total": 5,
+      "strict_pass": 0,
+      "single_fence": 5,
+      "unwrapped_compile": 1,
+      "unwrapped_pass": 1,
+      "second_seed_pass": 1,
+      "both_seed_pass": 1,
+      "unwrapped_case_count": 164,
+      "unwrapped_passed_cases": 30
+    },
+    {
+      "language": "python",
+      "condition": "plain",
+      "total": 5,
+      "strict_pass": 0,
+      "single_fence": 5,
+      "unwrapped_compile": 4,
+      "unwrapped_pass": 4,
+      "second_seed_pass": 4,
+      "both_seed_pass": 4,
+      "unwrapped_case_count": 164,
+      "unwrapped_passed_cases": 131
+    },
+    {
+      "language": "python",
+      "condition": "documented",
+      "total": 5,
+      "strict_pass": 0,
+      "single_fence": 5,
+      "unwrapped_compile": 4,
+      "unwrapped_pass": 3,
+      "second_seed_pass": 3,
+      "both_seed_pass": 3,
+      "unwrapped_case_count": 164,
+      "unwrapped_passed_cases": 99
+    }
+  ],
+  "attempts": [
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "plain",
+      "task": "clamp",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 727,
+      "source_sha256": "38f7a51a3735e7e89ae7ba25d31b42adde9528cfbbf349407ea94d1b65911d13",
+      "source_bytes": 100,
+      "case_count": 30,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 1,
+      "output_tokens": 32,
+      "input_tokens": 116,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 2386,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "4bf16e08ee2d309fcbb1bb3c210ba2dc665f62830f0094468aa984f9901f4dce",
+      "offline_grades": [
+        {
+          "seed": 727,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 30,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000730,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 30,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "documented",
+      "task": "clamp",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 727,
+      "source_sha256": "16fe06acb485beac993ab431f97a8310a5672e306d81c2f8d1ec33d071b0a93a",
+      "source_bytes": 222,
+      "case_count": 30,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 1,
+      "output_tokens": 87,
+      "input_tokens": 2201,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 31043,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "fb75371e0aa81119ba1676e9481f28be5af6905b2114299e6cf6e5c3e118660f",
+      "offline_grades": [
+        {
+          "seed": 727,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 30,
+          "passed_cases": 30
+        },
+        {
+          "seed": 1000730,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 30,
+          "passed_cases": 30
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "plain",
+      "task": "clamp",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 727,
+      "source_sha256": "76c431dbc85b3ffd0010cd7e291fbb5b2f479aff69713a5ad5de2f7d180897e2",
+      "source_bytes": 66,
+      "case_count": 30,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 23,
+      "input_tokens": 153,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 1829,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "82ec3207b9cdcd6fcbb614723ce4fa742c6986928a6b17021b4c67f5276471a9",
+      "offline_grades": [
+        {
+          "seed": 727,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 30,
+          "passed_cases": 30
+        },
+        {
+          "seed": 1000730,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 30,
+          "passed_cases": 30
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "documented",
+      "task": "clamp",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 727,
+      "source_sha256": "76c431dbc85b3ffd0010cd7e291fbb5b2f479aff69713a5ad5de2f7d180897e2",
+      "source_bytes": 66,
+      "case_count": 30,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 23,
+      "input_tokens": 213,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 1643,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "82ec3207b9cdcd6fcbb614723ce4fa742c6986928a6b17021b4c67f5276471a9",
+      "offline_grades": [
+        {
+          "seed": 727,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 30,
+          "passed_cases": 30
+        },
+        {
+          "seed": 1000730,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 30,
+          "passed_cases": 30
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "plain",
+      "task": "sum_to",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 728,
+      "source_sha256": "532f2f153e9bf46486e40827cfee06f6a9d6e51759ca76dd101f23db35574427",
+      "source_bytes": 79,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 31,
+      "input_tokens": 112,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 2114,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "481c4e9a4718b6c991240f920b7db1ee17b92ce4c44b967454608eba2c5057b5",
+      "offline_grades": [
+        {
+          "seed": 728,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000731,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": false
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "documented",
+      "task": "sum_to",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 728,
+      "source_sha256": "716bcdab8343976241457218dc97a4940abf9c590f43744d8126d2b34ebec649",
+      "source_bytes": 293,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 108,
+      "input_tokens": 2197,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 30928,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "10f64170e57e275af99b1f3cc910551cc47a3a85d3e41043fdcc770698deac1d",
+      "offline_grades": [
+        {
+          "seed": 728,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000731,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": false
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "plain",
+      "task": "sum_to",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 728,
+      "source_sha256": "85c22c3dc2ffadff9d637476257b644187152188779ee74ec4d73ca161a91c82",
+      "source_bytes": 60,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 22,
+      "input_tokens": 149,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 1573,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "39b736341abd67955edfef78740abfbab0380828745214d1e1c4d3937378d7e1",
+      "offline_grades": [
+        {
+          "seed": 728,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 33,
+          "passed_cases": 33
+        },
+        {
+          "seed": 1000731,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 33,
+          "passed_cases": 33
+        }
+      ],
+      "distinct_input_sets": false
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "documented",
+      "task": "sum_to",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 728,
+      "source_sha256": "8229174e7d36fe6323d9018438948fec3dd7a7fa8c2a3bb4255f8546771abc5d",
+      "source_bytes": 88,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 36,
+      "input_tokens": 209,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 2049,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "7e69696f00119ebc8cd926e9bcebfbeaf30fcf8cd4cae61f425b59e0a3bce93a",
+      "offline_grades": [
+        {
+          "seed": 728,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 33,
+          "passed_cases": 33
+        },
+        {
+          "seed": 1000731,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 33,
+          "passed_cases": 33
+        }
+      ],
+      "distinct_input_sets": false
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "plain",
+      "task": "digit_sum",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 729,
+      "source_sha256": "0d008a8867f6b2205d659ef5bac1035f1330d9e8413eb9b2c0d6a459eb1bcfe5",
+      "source_bytes": 138,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 40,
+      "input_tokens": 114,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 2280,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "bbee90f90a31b75ce6f6dbfa33f2d3903f49f61897ff25b42e39d6a709356e3d",
+      "offline_grades": [
+        {
+          "seed": 729,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000732,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "documented",
+      "task": "digit_sum",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 729,
+      "source_sha256": "6f7862447a28f76820cd1d6a46ded16a5bab05ffeac6dd143d201584e5cb4ef9",
+      "source_bytes": 331,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 125,
+      "input_tokens": 2199,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 32733,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "f24fa87fb3bab73239f32633378ae1feb2841ca23ce2bc478932839b4e9d68bd",
+      "offline_grades": [
+        {
+          "seed": 729,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000732,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "plain",
+      "task": "digit_sum",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 729,
+      "source_sha256": "e70c16c57553d0a5f5a07862007e9a57d84dfb004ef57dca8abfe28b5e133199",
+      "source_bytes": 97,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 27,
+      "input_tokens": 151,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 1776,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "d18a5a9395d2b853c19774685c6bde02200021e9bab2b6aacd5545e5e28ae8e0",
+      "offline_grades": [
+        {
+          "seed": 729,
+          "status": "contract_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000732,
+          "status": "contract_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "documented",
+      "task": "digit_sum",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 729,
+      "source_sha256": "e70c16c57553d0a5f5a07862007e9a57d84dfb004ef57dca8abfe28b5e133199",
+      "source_bytes": 97,
+      "case_count": 33,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 27,
+      "input_tokens": 211,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 1583,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "d18a5a9395d2b853c19774685c6bde02200021e9bab2b6aacd5545e5e28ae8e0",
+      "offline_grades": [
+        {
+          "seed": 729,
+          "status": "contract_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000732,
+          "status": "contract_error",
+          "compile_ok": false,
+          "case_count": 33,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "plain",
+      "task": "gcd",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 730,
+      "source_sha256": "07ae04f03318941c8b447cb3ee9e7f6ea6db525842884fe4f3e6e96469fef6e7",
+      "source_bytes": 172,
+      "case_count": 32,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 68,
+      "input_tokens": 114,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 3213,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "75285086669e435b6adce7034ccc734aa9b2549a7ca12788b8f2815e3ec29f77",
+      "offline_grades": [
+        {
+          "seed": 730,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 32,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000733,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 32,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "documented",
+      "task": "gcd",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 730,
+      "source_sha256": "698034bfca8ebb20d2cbc3083a230c6069224ecb1c7b4170287f661184705901",
+      "source_bytes": 320,
+      "case_count": 32,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 119,
+      "input_tokens": 2199,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 31893,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "756ebf47b76c93952c9645f0a3afb52d2b041e581860c544f2c4885dd2eea81a",
+      "offline_grades": [
+        {
+          "seed": 730,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 32,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000733,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 32,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "plain",
+      "task": "gcd",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 730,
+      "source_sha256": "29b4011b0d37d2e16a16499281bd513f94b5178637456511d38d5f09973af7b9",
+      "source_bytes": 78,
+      "case_count": 32,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 30,
+      "input_tokens": 151,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 1861,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "1f39a90d2d991e2318e1daba6d7bbf61bb3efab2122b15c97b85970901575d46",
+      "offline_grades": [
+        {
+          "seed": 730,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 32,
+          "passed_cases": 32
+        },
+        {
+          "seed": 1000733,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 32,
+          "passed_cases": 32
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "documented",
+      "task": "gcd",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 730,
+      "source_sha256": "46f273a8568da0a5757e5137bbdada8203b3080ee5179e7a2608c8343b9b96ec",
+      "source_bytes": 83,
+      "case_count": 32,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 33,
+      "input_tokens": 211,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 2026,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "6f1b5c91f1f8302cbd0d1e448d28bdeba2c9c9634a424324b21aa1f40bc352a5",
+      "offline_grades": [
+        {
+          "seed": 730,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 32,
+          "passed_cases": 32
+        },
+        {
+          "seed": 1000733,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 32,
+          "passed_cases": 32
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "plain",
+      "task": "lookup_scaled",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 731,
+      "source_sha256": "8c4f58f63b96c7b221fb47b4a90035be4a8b1fbe3168c22c0fa6e266d2cce018",
+      "source_bytes": 145,
+      "case_count": 36,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 44,
+      "input_tokens": 133,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 2781,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "ee6711179d579acbec578b70ab2b3a251e362f070070d21e2a07af4b9533b369",
+      "offline_grades": [
+        {
+          "seed": 731,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 36,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000734,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 36,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "htmlk",
+      "condition": "documented",
+      "task": "lookup_scaled",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 731,
+      "source_sha256": "32af8a467d1c1eb6b2b06dab96b4104806ba1a18f14d2feb8bbd5c46f556f6d9",
+      "source_bytes": 447,
+      "case_count": 36,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 148,
+      "input_tokens": 2218,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 33693,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "54b1df5f295921a87803f8b75ee39a9c46cce7fd276b87115a350c1dbad89a75",
+      "offline_grades": [
+        {
+          "seed": 731,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 36,
+          "passed_cases": 0
+        },
+        {
+          "seed": 1000734,
+          "status": "compile_error",
+          "compile_ok": false,
+          "case_count": 36,
+          "passed_cases": 0
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "plain",
+      "task": "lookup_scaled",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 731,
+      "source_sha256": "ee8b58f49832c5c663aa05a4f1b7ad0629db34c1679ba471a667fbac7f2afed2",
+      "source_bytes": 116,
+      "case_count": 36,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 36,
+      "input_tokens": 170,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 2072,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "873e06309966b9df0a8648599ca23c52f5334c2d899e911606c793aa54bb92c8",
+      "offline_grades": [
+        {
+          "seed": 731,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 36,
+          "passed_cases": 36
+        },
+        {
+          "seed": 1000734,
+          "status": "pass",
+          "compile_ok": true,
+          "case_count": 36,
+          "passed_cases": 36
+        }
+      ],
+      "distinct_input_sets": true
+    },
+    {
+      "model": "qwen2.5-coder-1.5b-q4km",
+      "language": "python",
+      "condition": "documented",
+      "task": "lookup_scaled",
+      "trial": 1,
+      "attempt": 1,
+      "seed": 731,
+      "source_sha256": "b22469ab5f483ca58b47f6e1e87588937336951627420cca0bb8d6b14b0a9189",
+      "source_bytes": 84,
+      "case_count": 36,
+      "passed_cases": 0,
+      "compile_ok": false,
+      "status": "compile_error",
+      "elapsed_ms": 0,
+      "output_tokens": 30,
+      "input_tokens": 230,
+      "returned_model": "qwen2.5-coder-1.5b-q4km",
+      "finish_reason": "stop",
+      "generation_ms": 1790,
+      "single_enclosing_fence_removed": true,
+      "unwrapped_source_sha256": "246c32616f964e458e628f9762cfb7d2277d887fe7c3b2657ec7a3ed2a6e7c2d",
+      "offline_grades": [
+        {
+          "seed": 731,
+          "status": "wrong_output",
+          "compile_ok": true,
+          "case_count": 36,
+          "passed_cases": 4
+        },
+        {
+          "seed": 1000734,
+          "status": "wrong_output",
+          "compile_ok": true,
+          "case_count": 36,
+          "passed_cases": 5
+        }
+      ],
+      "distinct_input_sets": true
+    }
+  ],
+  "limitations": [
+    "Public tasks, one generation per cell, not a held-out benchmark.",
+    "sum_to uses exhaustive fixed cases and is identical at both seeds.",
+    "Second seed reuses the same candidate, not a new model generation.",
+    "Only aggregate and sanitized grades published; raw messages and responses remain local."
+  ]
+}

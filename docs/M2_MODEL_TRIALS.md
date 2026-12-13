@@ -89,3 +89,67 @@ model scores, paid calls or claims of improved model coding ability.
 Next: an explicitly authorized working model gateway and fixed provider
 model identities, then actual matched trials with multiple seeds and a
 separate private held-out corpus. Human studies are still separate.
+
+## Actual local multi-input baseline (2026-12-14 KST)
+
+The previously blocked external-provider experiment is not required for
+this local baseline. Qwen2.5-Coder-1.5B-Instruct Q4_K_M ran through
+llama.cpp b13171 on the Ryzen 5 5625U Linux x86-64 development host.
+The model SHA-256 was
+`cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046`
+and the upstream revision was
+`f86cb2c1fa58255f8052cc32aeede1b7482d4361`.
+The CPU runtime archive SHA-256 was
+`9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`.
+These are the previously verified local files described in
+[the comparison report](AGENT_LANGUAGE_COMPARISON.md).
+The server used four CPU threads, one slot, an 8192-token context,
+temperature zero and an explicit loopback endpoint. No paid API was used.
+
+The unmodified runner at `1a7a74b57ab307070b258e64a3baf9d65a861ded`
+planned one trial per task and condition, one attempt per trial,
+512 completion tokens and oracle seed base 627. All 20 requests
+completed; the maximum reported completion length was 148 tokens.
+The strict grader rejected all 20 responses, because every response
+included a Markdown fence despite the source-only instruction.
+No provider or infrastructure failure occurred.
+
+To distinguish formatting from implementation errors, a post-hoc
+offline audit removed exactly one enclosing Markdown fence when the
+whole trimmed response matched a triple-backtick code block with an
+optional alphanumeric/underscore/plus/hyphen language label.
+It rejected nested fences and made no other source edits.
+The exact original and unwrapped source hashes are recorded.
+The unchanged grader evaluated the resulting source using the
+original oracle seed and again at seed + 1000003. The fixed
+sum_to inputs do not vary with seed. No additional model calls
+or repair attempts were made.
+
+| Language / condition | Strict pass | Compiled after fence removal | Passed both input sets |
+| --- | ---: | ---: | ---: |
+| HTMLK, plain | 0/5 | 0/5 | 0/5 |
+| HTMLK, documented | 0/5 | 1/5 | 1/5 |
+| Python, plain | 0/5 | 4/5 | 4/5 |
+| Python, documented | 0/5 | 4/5 | 3/5 |
+
+The documented HTMLK clamp implementation passed all 30 inputs at
+both seeds using the existing generated-C/GCC grader, not the native
+machine-code backend. Python passed seven of ten cells after fence
+removal. The raw strict result remains 0/20, not 8/20.
+The sensitivity result is exploratory, from one model and five
+public tasks with unequal documentation lengths and restricted
+language subsets; it does not establish a general language ranking.
+The second seed checks the same candidate against additional inputs,
+not an independent model generation.
+
+Evidence: `agent-evals/function-results/2026-12-14-qwen2.5-coder-1.5b/`.
+The frozen plan, original manifest, strict summary, sanitized per-attempt
+grades and source hashes are published. Original prompts and raw model
+responses remain local, as required by the evidence policy above.
+The published records alone cannot reproduce the exact candidate code.
+
+After launching the baseline, the shared loopback transport was also
+hardened to reject reported completion usage above the requested cap.
+The baseline used the previous revision, so its usage was independently
+checked against the cap. Regression tests cover this change for both
+function trials and the five-language comparison runner.
