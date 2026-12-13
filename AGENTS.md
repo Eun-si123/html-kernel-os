@@ -69,6 +69,8 @@ same typed tree and the same generated C for every accepting target, and
 the same version-1 failure document and the same file:line:column/caret/hint
 text. [Formatter contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux17-canonical-formatter-htmlk-fmt-merged-pr-170).
 
+A program can be composed from files with `<import path="./lib/math.html"/>`; the loader resolves it before parsing, so `check`, `build`, `run --native` and `fmt` all see one canonical document. A module is a function fragment (`<function>` exports plus its own imports), paths are relative and confined to the program's directory, and cycles, path escapes, symlinks and duplicate names are compile errors with their own `HK230`-`HK234` codes. [Module contract](docs/LANGUAGE_HUMAN_AGENT.md#m2-ux19-static-file-modules-import-issue-104), [example](examples/modules/app.html).
+
 Use this **compiler-derived**, deterministic grammar/diagnostic response instead of inventing supported tags or claiming a successful static check proves a CPU boot. [M2-UX1 contract](docs/LANGUAGE_HUMAN_AGENT.md).
 
 For actual native Linux execution or checked Ring3 packaging, use `python3 scripts/htmlk.py run examples/human-agent-hello.html` or `python3 scripts/htmlk.py build ... --target user --out ...`; the latter requires `--user-app-html-proof` for the HTML-only ABI when embedded as a prebuilt image. Validation is not runtime execution; do not run untrusted code on your host or claim compiler checks prove a QEMU/physical boot. [Native CLI scope](docs/LANGUAGE_HUMAN_AGENT.md).

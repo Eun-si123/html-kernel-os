@@ -51,14 +51,17 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler.htmlk import compile_html  # noqa: E402
+from compiler import modules  # noqa: E402
 from compiler.language import CompileError, Node, Program, parse  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_fmt (tests, libraries)
     from scripts.htmlk_check import read_source
-    from scripts.htmlk_report import UsageError, failure_report, render_human
+    from scripts.htmlk_report import (UsageError, display_source,
+                                      failure_report, render_human)
 else:  # executed as scripts/htmlk_fmt.py or dispatched from scripts/htmlk.py
     from htmlk_check import read_source
-    from htmlk_report import UsageError, failure_report, render_human
+    from htmlk_report import (UsageError, display_source,
+                              failure_report, render_human)
 
 INDENT = "  "
 TARGETS = ("kernel", "linux", "user")
@@ -96,6 +99,7 @@ class Formatted:
     targets: tuple[str, ...]
     ast_sha256: str
     generated_c_sha256: dict[str, str]
+    module_files: tuple[str, ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -281,7 +285,8 @@ def ast_fingerprint(program: Program) -> str:
 
 
 def format_source(source: str, *, target: str | None = None,
-                  require_program: bool = True) -> Formatted:
+                  require_program: bool = True,
+                  path: str | None = None) -> Formatted:
     """Format valid source and prove the result cannot change meaning.
 
     `target` requires that one real target compiles the source. Without it the
@@ -289,10 +294,19 @@ def format_source(source: str, *, target: str | None = None,
     `require_program` is false (`--fragment`); every accepting target is
     verified either way, and the formatted text must always reparse to the
     identical tree.
+
+    `path` is the file the source came from, so module imports resolve exactly
+    as they do for `htmlk check` and `htmlk build`.  Formatting never expands an
+    import: the canonical layout keeps the declaration where the author put it
+    and only the *resolved* document is compared before and after.
     """
-    before = parse(source)  # canonical syntax gate: its diagnostic, its position
+    # One resolution for the source and one for the formatted text: a module
+    # fragment is checked inside the same synthetic entrypoint `check` uses.
+    document = modules.prepare(source, path=path, fragment_ok=True)
+    before = parse(document.text)  # canonical syntax gate: its position
     formatted = _layout(source)
-    after = parse(formatted)
+    reformat = modules.prepare(formatted, path=path, fragment_ok=True)
+    after = parse(reformat.text)
     before_ast, after_ast = ast_fingerprint(before), ast_fingerprint(after)
     if before_ast != after_ast:
         raise UsageError(
@@ -305,7 +319,7 @@ def format_source(source: str, *, target: str | None = None,
     for name in TARGETS:
         try:
             digests[name] = sha256(
-                compile_html(source, target=name).encode("utf-8")).hexdigest()
+                compile_html(document.text, target=name).encode("utf-8")).hexdigest()
         except CompileError as error:
             errors[name] = error
     if not digests:
@@ -318,7 +332,7 @@ def format_source(source: str, *, target: str | None = None,
 
     for name in list(digests):
         try:
-            reformatted = compile_html(formatted, target=name)
+            reformatted = compile_html(reformat.text, target=name)
         except CompileError as error:
             raise UsageError(
                 EQUIVALENCE_ERROR,
@@ -340,7 +354,8 @@ def format_source(source: str, *, target: str | None = None,
 
     return Formatted(source=source, text=formatted,
                      targets=tuple(name for name in TARGETS if name in digests),
-                     ast_sha256=before_ast, generated_c_sha256=digests)
+                     ast_sha256=before_ast, generated_c_sha256=digests,
+                     module_files=document.modules)
 
 
 def write_atomic(path: Path, text: str, *, expected_sha256: str) -> None:
@@ -384,7 +399,8 @@ def _diff(source: str, formatted: str, path: str) -> str:
 
 
 def _entry(path: str, result: Formatted, target: str | None,
-           *, include_text: bool) -> dict[str, Any]:
+           *, include_text: bool,
+           module_files: tuple[str, ...] = ()) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "schema_version": 1, "ok": True, "file": path, "target": target,
         "changed": result.changed, "targets": list(result.targets),
@@ -400,6 +416,8 @@ def _entry(path: str, result: Formatted, target: str | None,
     }
     if include_text:
         entry["formatted"] = result.text
+    if module_files:
+        entry["modules"] = list(module_files)
     return entry
 
 
@@ -435,7 +453,8 @@ def run(args: argparse.Namespace) -> int:
             if not source:
                 raise ValueError("source is empty")
             result = format_source(source, target=args.target,
-                                   require_program=not args.fragment)
+                                   require_program=not args.fragment,
+                                   path=None if path == "-" else path)
         except (OSError, UnicodeError, ValueError, LayoutError) as error:
             sources[path] = source
             record = failure_report(source, target=args.target,
@@ -448,7 +467,8 @@ def run(args: argparse.Namespace) -> int:
             continue
         sources[path] = source
         records.append(_entry(path, result, args.target,
-                              include_text=mode == "preview" and json_mode))
+                              include_text=mode == "preview" and json_mode,
+                              module_files=result.module_files))
         plans.append(result)
 
     if mode == "write" and not failures:

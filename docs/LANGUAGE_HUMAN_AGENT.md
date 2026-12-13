@@ -712,6 +712,80 @@ HKEX image is **not** a CPL3 execution and a kernel object is **not** a Limine
 ISO: those remain the existing QEMU and `build_boot.py` gates, and physical
 hardware is still NOT RUN.
 
+## M2-UX19 static file modules: `<import>` (Issue #104)
+
+A program can be composed from several files without a second parser, a build
+file or a package manager. An import is resolved **before** parsing, so the one
+canonical front end still sees one document, produces one typed tree and emits
+the same artifact the single-file program would.
+
+```html
+<!-- examples/modules/app.html -->
+<kernel arch="x86_64">
+  <import path="./lib/math.html"/>
+  <onboot>
+    <print value="sum_squares(3, 4)"/>
+    <print value="offset(9)"/>
+    <halt/>
+  </onboot>
+</kernel>
+```
+
+```html
+<!-- examples/modules/lib/math.html: a module is a function fragment -->
+<import path="./consts.html"/>
+<function name="square" params="x:u64" returns="u64">
+  <return value="x * x"/>
+</function>
+<function name="sum_squares" params="x:u64,y:u64" returns="u64">
+  <return value="square(x) + square(y)"/>
+</function>
+<function name="offset" params="x:u64" returns="u64">
+  <return value="x + base(0)"/>
+</function>
+```
+
+```sh
+python3 scripts/htmlk.py check examples/modules/app.html --json   # ok + resolved module files
+python3 scripts/htmlk.py run   examples/modules/app.html --native # prints 25 then 109
+python3 scripts/htmlk.py build examples/modules/app.html --native --target user --out app.hke
+python3 scripts/htmlk.py check examples/modules/lib/math.html      # a module alone is checked as a fragment
+python3 scripts/htmlk.py fmt --check examples/modules/app.html     # imports stay where the author wrote them
+python3 scripts/htmlk.py explain HK231_CYCLE                       # every module code has a fixed example
+```
+
+Rules an agent can rely on without reading the resolver:
+
+- **One declaration shape.** `<import path="./lib/math.html"/>` is self-closing,
+  on one line, and a direct child of the `<kernel>`/`<program>` root. `path` is
+  the only attribute. Anywhere else is `HK230_IMPORT`.
+- **One module shape.** A module file is the same function fragment
+  `htmlk bundle --library` takes: `<function>` exports plus its own `<import>`
+  declarations, and nothing else — no root, no entrypoint, no statement.
+- **Bounded, deterministic resolution.** Imports expand in document order, each
+  module at most once (a diamond import is fine), nesting at most 4 levels, at
+  most 16 module files, composed source within the 128 KiB limit. A cycle is
+  `HK231_CYCLE` and its message shows the actual chain.
+- **Confined paths.** Relative to the importing file, `.html`, inside the
+  program file's directory. Absolute and home paths, `..` escapes, symlinks,
+  directories, missing files and non-UTF-8 bytes are `HK232_PATH`. The loader
+  reads only what the declarations name; it never searches, globs or downloads.
+- **One namespace.** Module functions and application functions share the one
+  function namespace, so a duplicate name is `HK233_SYMBOL` — not a silent
+  shadow. Qualified names, versioning and visibility are not implemented.
+- **Per-file diagnostics.** `check --json` puts the file that actually failed in
+  `file` and reports that file's own line and column, so a caret points into the
+  module. Results also carry `resolved_sha256` and a `modules` list (path,
+  SHA-256, bytes, role) whenever imports were resolved; `check` on a module file
+  alone reports `kind: "module"`.
+- **No file, no import.** An editor buffer, stdin or the browser workbench has
+  no directory to resolve against and is refused with `HK230_IMPORT` instead of
+  silently compiling a program that ignores its imports.
+
+`python3 -m unittest tests.test_modules -q` is the contract as tests: nested,
+repeated and diamond imports, generated C and native code identical to the
+single-file program, a diagnostic inside a module, and every refusal above.
+
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies
@@ -735,9 +809,12 @@ as guarded Ring3 in QEMU, including text, repeated values and full u64. It is
 an optional Linux toolchain, **not** TCC running inside the browser. See
 [exact provenance and limitations](M2_TCC_NATIVE_PROOF.md).
 
-**Reusable libraries and safe APIs:** versioned modules, small standard
-library and explicit permissions/unsafe boundaries remain OPEN, with positive
-and negative conformance tests required before shipping.
+**Reusable libraries and safe APIs:** explicit `<import>` composition of
+function modules now exists in a bounded static form
+([M2-UX19](#m2-ux19-static-file-modules-import-issue-104)); versioned
+libraries, a package registry, qualified names, separate compilation and
+explicit permissions/unsafe boundaries remain OPEN, with positive and negative
+conformance tests required before shipping.
 
 **Measured human/agent usability:** matched beginner and coding-agent tasks
 versus a Python baseline should record time, correction cycles, correctness,

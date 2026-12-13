@@ -130,8 +130,21 @@ def explanation_markdown(entry) -> str:
     return value[:MAX_EXPLANATION_CHARS]
 
 
+def document_path(uri: str) -> str:
+    """The on-disk path of a file URI, so relative imports can resolve."""
+    from urllib.parse import unquote
+    if uri.startswith("file://"):
+        path = unquote(uri[7:])
+        if path.startswith("/") and len(path) > 2 and path[2] == ":":
+            path = path[1:]  # file:///C:/... on Windows
+        return path
+    return uri
+
+
 def compiler_diagnostics(source: str, target: str, uri: str) -> list[dict]:
-    result = check(source, target=target, file=uri)
+    # anchor=True: this client can only show one document, so a module error is
+    # reported at the import declaration and names the module file.
+    result = check(source, target=target, file=document_path(uri), anchor=True)
     lines = source.splitlines()
     issues = []
     for problem in result["diagnostics"]:
@@ -315,7 +328,8 @@ class Server:
             return None
         source = record[1]
         try:
-            formatted = format_source(source, target=self.target)
+            formatted = format_source(source, target=self.target,
+                                      path=document_path(uri))
         except (CompileError, ValueError):
             return None
         if not formatted.changed:
