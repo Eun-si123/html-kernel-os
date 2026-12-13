@@ -570,7 +570,7 @@ N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
   (−0.76%), but **no workload moved** on this host (ratios 0.996–1.003, inside
   the placement noise of the two byte-identical control rows). [N2 §11](N2_NATIVE_BACKEND.md).
 - **N2.8 — constant folding and strength reduction of constant operands
-  (PR #201).** A constant subtree becomes one `MOV`; `x + 0`,
+  (PR #201, squash `26df711`).** A constant subtree becomes one `MOV`; `x + 0`,
   `x * 1`, `x / 1`, `x & (2**w−1)` and relatives emit no arithmetic; `x * 2**k`
   becomes `SHL`; `x * 3`/`5`/`9` become one `LEA`; a power-of-two divisor becomes
   `SHR`/`AND` (unsigned) or the bias-`SAR`/bias-mask-`SUB` sequence (signed), so
@@ -584,15 +584,25 @@ N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
   `branch` 489.1 → 473.5 (0.980, 14/16), `mix` unchanged (1.002, 6/16) and
   therefore the noise control. Division forms have no timing row — the
   repository harness refuses a function whose fixups reach the fault helpers.
-  [N2 §12](N2_NATIVE_BACKEND.md).
+  [N2 §12](N2_NATIVE_BACKEND.md). PR head `032109a` passed `Validate prototype`
+  `150952750550`, `CodeQL` `150952875721`, dependency review `150952642489`,
+  `Agent standards integrity` `150952642481` and `Gitleaks` `150952633363`. At
+  `26df711` four `main` workflows succeeded — `CodeQL` `49074909720`,
+  `Gitleaks` `49074909722`, `Publish HTML Kernel OS browser boot lab`
+  `49074909527` and `Agent standards integrity` `49074909718` — while `Validate
+  prototype` `49074909716` was cancelled by the next push under the workflow
+  concurrency group (a cancelled run is not a failure and not a pass); the next
+  `main` head `7214746`, which contains #201, passed `Validate prototype`
+  `49075416914`, `CodeQL` `49075416899`, `Gitleaks` `49075416984` and `Agent
+  standards integrity` `49075416983`.
 
 Honest shared limits: the measuring host had **no C toolchain**, so the GCC
-columns for N2.5 and N2.6 and `scripts/benchmark_compute.py` were **NOT RUN**
-there (the GCC differential runs in CI); code placement, host load and frequency
-were not fully controlled; there is no QEMU, kernel, Ring3, whole-program or
+columns for N2.5–N2.8 and `scripts/benchmark_compute.py` were **NOT RUN** there
+(the GCC differential runs in CI); code placement, host load and frequency were
+not fully controlled; there is no QEMU, kernel, Ring3, whole-program or
 physical-hardware timing claim, these slices are not a register allocator, and
 the measured gap to GCC is **not** closed. Raw reports and reproduction commands:
-[N2 backend §9–10](N2_NATIVE_BACKEND.md),
+[N2 backend §9–12](N2_NATIVE_BACKEND.md),
 [N2.4 report](../benchmarks/optimization/small-inline.md),
 [differential suite](../benchmarks/optimization/README.md).
 
