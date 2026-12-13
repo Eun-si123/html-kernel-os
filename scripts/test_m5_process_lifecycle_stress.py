@@ -29,6 +29,11 @@ MF_APP=(ASM_HEADER+' movq $0x1234,%rdi\n xorl %eax,%eax\n int $0x80\n'
 MF_NULL_APP=(ASM_HEADER+' movq $0x1234,%rdi\n xorl %eax,%eax\n int $0x80\n'
              ' movw $0x0000,-8(%rsp)\n fldcw -8(%rsp)\n xorq %rsp,%rsp\n'
              ' fldz\n fdiv %st(0),%st(0)\n fwait\n ud2\n'+ASM_END)
+# M5-E3-V: a real stack instruction whose own poisoned RSP forms the fault
+# address (#PF6 at 0xFFFFFFFFFFFFFFF8), interleaved with the other outcomes.
+SP_PUSH_APP=(ASM_HEADER+' movq $0x1234,%rdi\n xorl %eax,%eax\n int $0x80\n'
+             ' xorq %rsp,%rsp\n push %rax\n'+ASM_END)
+SP6=b'M5_E3_USER_PF6_POISONED_SP_RETIRED\n'
 
 
 def main() -> None:
@@ -44,6 +49,8 @@ def main() -> None:
         build_user_image(work/'mf.S',romfs/'mf.hke')
         (work/'mf-null.S').write_text(MF_NULL_APP)
         build_user_image(work/'mf-null.S',romfs/'mf-null.hke')
+        (work/'sp-push.S').write_text(SP_PUSH_APP)
+        build_user_image(work/'sp-push.S',romfs/'sp-push.hke')
         cache=Path(os.environ.get('HTMLK_CACHE_DIR',str(ROOT/'build/.cache')))
         iso=work/'lifecycle.iso'
         build(ROOT/'examples/kernel.html',iso,work,cache,
@@ -71,6 +78,8 @@ def main() -> None:
             (b'run /apps/hello.hke\r',GOOD_TRACE),
             (b'run /mf-null.hke\r',b'M5_ERR_USER_FAULT'),
             (b'run /apps/hello.hke\r',GOOD_TRACE),
+            (b'run /sp-push.hke\r',b'M5_ERR_USER_FAULT'),
+            (b'run /apps/hello.hke\r',GOOD_TRACE),
             (b'run /apps/hello.hke\r',GOOD_TRACE),
             (b'cat /welcome.txt\r',b'M5_CAT_END'),
             (b'run /wrong.hke\r',b'M5_ERR_NOT_FOUND'),
@@ -79,17 +88,17 @@ def main() -> None:
         for boot in range(3):
             transcript,uart=exercise(iso,cmds,HTML,cpu=CPU)
             assert transcript.startswith(BASE) and transcript.endswith(b'M5_CONSOLE_EXIT\n'+HTML)
-            assert transcript.count(GOOD_TRACE)==9,(boot,transcript)
+            assert transcript.count(GOOD_TRACE)==10,(boot,transcript)
             assert transcript.count(SPIN_TRACE)==2,(boot,transcript)
             assert transcript.count(b'M5_E2_REAL_USER_IRQ_LIMIT')==2,(boot,transcript)
             assert transcript.count(b'M5_E2_TIMEOUT_FRAMES_RECLAIMED')==2,(boot,transcript)
             assert transcript.count(b'M5_E_BAD_SYSCALL_FRAMES_RECLAIMED')==2,(boot,transcript)
-            assert transcript.count(b'M5_E_FAULT_FRAMES_RECLAIMED')==9,(boot,transcript)
-            assert transcript.count(b'M5_C_USER_FRAMES_RECLAIMED')==9,(boot,transcript)
+            assert transcript.count(b'M5_E_FAULT_FRAMES_RECLAIMED')==10,(boot,transcript)
+            assert transcript.count(b'M5_C_USER_FRAMES_RECLAIMED')==10,(boot,transcript)
             assert transcript.count(b'M5_ERR_USER_SYSCALL')==2,(boot,transcript)
             assert transcript.count(b'M5_ERR_USER_TIMEOUT')==2,(boot,transcript)
-            assert transcript.count(b'M5_ERR_USER_FAULT')==9,(boot,transcript)
-            assert transcript.count(b'M5_RUN_DONE')==9,(boot,transcript)
+            assert transcript.count(b'M5_ERR_USER_FAULT')==10,(boot,transcript)
+            assert transcript.count(b'M5_RUN_DONE')==10,(boot,transcript)
             for marker in (b'M5_E_USER_DE\n',b'M5_E_USER_DB\n',b'M5_E_USER_BP\n'):
                 assert transcript.count(marker)==1,(boot,marker,transcript)
             # M5-E3-Q: intact and poisoned-stack x87 errors retire only their
@@ -97,16 +106,19 @@ def main() -> None:
             assert transcript.count(b'M5_E_USER_MF\n')==1,(boot,transcript)
             assert transcript.count(b'M5_E3_USER_MF_BAD_RSP_RETIRED\n')==1,(boot,transcript)
             assert transcript.count(b'\nM5_C_USER_VALUE=51\n')==1,(boot,transcript)
+            # M5-E3-V: a real stack instruction with a poisoned RSP is a
+            # task-only #PF inside the same interleaved lifecycle.
+            assert transcript.count(SP6)==1,(boot,transcript)
             assert b'M5_E3_USER_CR0_NOT_RESTORED' not in transcript,(boot,transcript)
             assert b'M4_UNKNOWN_SYSCALL_REJECTED' not in transcript
             assert b'M5_CONSOLE_FATAL' not in transcript
             assert b'M5_E2_UNTRUSTED_RING3_IRQ_CONTEXT' not in transcript
             assert uart.count(b'M5_ERR_USER_SYSCALL')==2,(boot,uart)
             assert uart.count(b'M5_ERR_USER_TIMEOUT')==2,(boot,uart)
-            assert uart.count(b'M5_C_USER_VALUE=2026')==9,(boot,uart)
-            assert uart.count(b'M5_ERR_USER_FAULT')==9,(boot,uart)
-            assert uart.count(b'M5_C_USER_VALUE=2026')==9,(boot,uart)
-            print(f'M5-E3 INTERLEAVED QEMU BOOT {boot+1}/3: 9 OK + 2 TIMEOUT + 9 CPU FAULT (incl. 2 REAL #MF) + 2 SYSCALL ERR + 1 MISSING + EXIT PASS',flush=True)
+            assert uart.count(b'M5_C_USER_VALUE=2026')==10,(boot,uart)
+            assert uart.count(b'M5_ERR_USER_FAULT')==10,(boot,uart)
+            assert uart.count(b'M5_C_USER_VALUE=2026')==10,(boot,uart)
+            print(f'M5-E3 INTERLEAVED QEMU BOOT {boot+1}/3: 10 OK + 2 TIMEOUT + 10 CPU FAULT (incl. 2 REAL #MF + 1 poisoned-SP #PF) + 2 SYSCALL ERR + 1 MISSING + EXIT PASS',flush=True)
     print('M5-E3 ACTUAL CPU MIXED RING3 LIFECYCLE/OWNER REUSE 3x ACCEPTANCE PASS')
 
 if __name__=='__main__': main()

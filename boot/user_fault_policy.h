@@ -70,6 +70,24 @@ struct htmlk_m5_bad_pf_owner {
     uint64_t ist2_top, error_word_address, error_code, cr2;
 };
 bool htmlk_m5_bad_pf_stack_owned(const struct htmlk_m5_bad_pf_owner *ctx);
+/* M5-E3-V: the *saved user RSP itself* is outside the task's two mapped
+ * private pages, and the CPU reports a not-present CPL3 data fault (error 4
+ * read or 6 write) for an address a real stack instruction formed from that
+ * pointer. Such an address is not the page above the stack top: `push`/`call`
+ * with RSP=0 fault at 0xFFFFFFFFFFFFFFF8, `pop` at 0, a stack-relative load can
+ * fault at any displacement, and RSP at the code page base faults at BASE-8.
+ * M5-E3-H/J only own the guard page above the stack, so every one of those
+ * genuine user faults fail-stopped the whole shell.
+ *
+ * This gate keeps the same exact IST2 frame/error-word position, CPL3
+ * selectors, RFLAGS, live owner, six frames, active private CR3 and trusted
+ * supervisor return proofs, adds the unchanged poisoned-RSP precondition and
+ * the in-image executable RIP, and requires CR2 to be outside both mapped
+ * private pages. CR2 is otherwise diagnostic, exactly as in the strict gate,
+ * which never bounds it. Present forms (5 reader of a supervisor page, 7 write
+ * of the RX code page) stay with htmlk_m5_bad_pf_stack_owned and are never
+ * accepted here. */
+bool htmlk_m5_bad_pf_poisoned_sp_owned(const struct htmlk_m5_bad_pf_owner *ctx);
 /* Caller must prove NX is active for this owned private stack page. */
 bool htmlk_m5_nx_stack_fault_owned(const struct htmlk_m5_bad_pf_owner *ctx);
 /* M5-E3-S: a proven-owned CPL3 task can transfer control outside the verified

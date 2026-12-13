@@ -11,6 +11,9 @@ from test_m5_user_loader import make_iso as make_legacy
 from build_user_image import build as build_image
 
 MARKERS = [b"M5_E3_USER_PF4_GUARD_BAD_RSP_RETIRED\n", b"M5_E3_USER_PF6_GUARD_BAD_RSP_RETIRED\n"]
+# M5-E3-V: the same poisoned RSP at an address outside the one guard page is
+# owned too. Before that gate this exact program killed the whole kernel.
+OUTSIDE=b"M5_E3_USER_PF4_POISONED_SP_RETIRED\n"
 FAULT=b"M5_ERR_USER_FAULT\n"
 APP=ROOT/"examples/user-programs/html-message.html"
 
@@ -33,12 +36,19 @@ def main():
         for iso,cpu,repeats in [(plain,None,1)]:
             out,uart=exercise(iso,commands+[exit_command],HTML,cpu=cpu)
             verify(out,uart,False)
-        try:
-            exercise(plain,[(b"run /guard-outside.hke\r",FAULT)],HTML)
-        except AssertionError as exc:
-            assert "'early exit', 45" in str(exc) and "V=0E" in str(exc),str(exc)
-        else:
-            raise AssertionError("outside guard page must remain fatal")
+        outside_commands=commands+[(b"run /guard-outside.hke\r",OUTSIDE),
+                                   (b"run /apps/hello.hke\r",b"M5_RUN_DONE\n"),
+                                   exit_command]
+        out,uart=exercise(plain,outside_commands,HTML)
+        for data in (out,uart):
+            assert data.count(OUTSIDE)==1,data
+            # The outside address must go to the M5-E3-V gate, not be
+            # mistaken for the one guard page above the stack top.
+            assert data.count(MARKERS[0])==1,data
+            assert data.count(MARKERS[1])==1,data
+            assert data.count(b"M5_E_FAULT_FRAMES_RECLAIMED\n")==3,data
+            assert data.count(b"M5_C_USER_FRAMES_RECLAIMED\n")==3,data
+            assert data.count(b"M3_IST_PF_STACK_OK\n")==3,data
         (romfs/"guard-outside.hke").unlink()
         timed=work/"timed.iso"
         build_timer(ROOT/"examples/kernel.html",timed,work,cache,"--romfs-root",str(romfs),"--user-app-html",str(APP))
@@ -50,7 +60,7 @@ def main():
         make_legacy(ROOT/"examples/kernel.html",legacy,work,cache,"--user-app-source",str(work/"read.S"))
         code,out=boot(legacy,timeout=20)
         assert code==45 and "M3_EXCEPTION V=0E" in out,(code,out)
-        print("M5-E3-J no timer, outside guard and legacy fail-stop controls PASS",flush=True)
+        print("M5-E3-J/V no timer guard page, owned outside-guard pointer and legacy fail-stop controls PASS",flush=True)
 
 def verify(out,uart,timed):
     for data in (out,uart):

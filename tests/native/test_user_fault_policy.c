@@ -306,6 +306,95 @@ int main(void) {
     pf.frame.rip=user_base+64U;
     assert(!htmlk_m5_bad_pf_stack_owned(&pf));pf.frame.rip=user_base+3U;
     assert(!htmlk_m5_bad_pf_stack_owned(NULL));
+    /* M5-E3-V: the saved user RSP is already poisoned, so a real stack
+     * instruction faults at an address its own pointer formed, not at the
+     * guard page above the stack top. Same exact IST2 frame, error-word
+     * position, CPL3 selectors, live owner, six frames and private CR3; only
+     * the not-present data forms 4/6 and only a CR2 outside both mapped
+     * private pages. CR2 itself is never dereferenced and nothing is retried. */
+    struct htmlk_m5_bad_pf_owner sp = pf;
+    sp.frame.user_rsp=0U;
+    const uint64_t poisoned_cr2[] = {
+        0U, UINT64_C(0xfffffffffffffff8), UINT64_C(0x1000),
+        user_base-8U, HTMLK_M4_USER_STACK+4095U,
+        HTMLK_M4_USER_STACK+4096U, UINT64_C(0xffff800000100000)
+    };
+    for (unsigned i=0;i<sizeof(poisoned_cr2)/sizeof(poisoned_cr2[0]);++i) {
+        sp.error_code=4U;sp.cr2=poisoned_cr2[i];
+        assert(htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+        sp.error_code=6U;
+        assert(htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    }
+    sp.cr2=0U;
+    for (unsigned err=0;err<128U;++err) {
+        sp.error_code=err;
+        assert(htmlk_m5_bad_pf_poisoned_sp_owned(&sp)==(err==4U || err==6U));
+    }
+    /* The two mapped private pages are never a not-present target: admitting
+     * them would let a forged frame describe a fault the page tables cannot
+     * produce. Present forms 5/7 keep their own gate and are not widened. */
+    sp.error_code=4U;
+    sp.cr2=user_base;assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.cr2=user_base+4095U;assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.cr2=HTMLK_M4_USER_STACK-4096U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.cr2=HTMLK_M4_USER_STACK-1U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.error_code=6U;
+    sp.cr2=HTMLK_M4_USER_STACK-4096U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.error_code=5U;sp.cr2=UINT64_C(0xffffffff80001000);
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    assert(htmlk_m5_bad_pf_stack_owned(&sp));
+    sp.error_code=7U;sp.cr2=user_base;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    assert(htmlk_m5_bad_pf_stack_owned(&sp));
+    sp.error_code=4U;sp.cr2=UINT64_C(0xfffffffffffffff8);
+    /* A valid user stack keeps the strict path and can never use the
+     * poisoned-pointer fallback. */
+    sp.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.user_rsp=HTMLK_M4_USER_STACK+1U;
+    assert(htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.user_rsp=0U;
+    /* Forged or unowned contexts stay fail-stop on every axis. */
+    sp.frame.frame_address-=8U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.frame_address+=8U;
+    sp.error_word_address-=8U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.error_word_address+=8U;
+    sp.ist2_top+=16U;assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.ist2_top-=16U;
+    sp.frame.tss_rsp0+=16U;assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.tss_rsp0-=16U;
+    sp.frame.cs=0x08U;assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.cs=0x2bU;
+    sp.frame.ss=0x10U;assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.ss=0x33U;
+    sp.frame.active_cr3=sp.frame.saved_cr3;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.active_cr3=sp.frame.owned_cr3;
+    sp.frame.live_frames=5U;assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.live_frames=6U;
+    sp.frame.has_active_app=false;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.has_active_app=true;
+    sp.frame.already_terminated=true;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.already_terminated=false;
+    sp.frame.rip=user_base+64U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.rip=user_base+3U;
+    sp.frame.rflags|=UINT64_C(3)<<12;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    sp.frame.rflags=0x202U;
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(NULL));
+    /* The older gates are unchanged by this addition. */
+    sp.frame.user_rsp=0U;sp.cr2=0U;sp.error_code=4U;
+    assert(!htmlk_m5_bad_pf_stack_owned(&sp));
+    sp.cr2=HTMLK_M4_USER_STACK;
+    assert(htmlk_m5_bad_pf_stack_owned(&sp));
     /* NX stack instruction fetch must prove exact IST2 provenance and
      * matching stack RIP/CR2, never a generic out-of-code RIP recovery. */
     struct htmlk_m5_bad_pf_owner nx = pf;

@@ -851,7 +851,18 @@ bool htmlk_m5_accept_bad_user_rsp_pf(uintptr_t cpu_frame,
         log_text("M5_E3_USER_NX_STACK_RETIRED\n");
         return true;
     }
-    if (!htmlk_m5_bad_pf_stack_owned(&proof)) return false;
+    if (!htmlk_m5_bad_pf_stack_owned(&proof)) {
+        /* M5-E3-V: the same task-owned #PF, but raised by an address a real
+         * stack instruction formed from the already-poisoned RSP (0,
+         * 0xFFFFFFFFFFFFFFF8, a far stack displacement, BASE-8). Only the
+         * not-present read/write forms reach here; the present forms above
+         * keep their own bounds and markers. */
+        if (!htmlk_m5_bad_pf_poisoned_sp_owned(&proof)) return false;
+        log_text(error == 4U ? "M5_E3_USER_PF4_POISONED_SP_RETIRED\n" :
+                               "M5_E3_USER_PF6_POISONED_SP_RETIRED\n");
+        user_faulted=true;
+        return true;
+    }
     switch (error) {
         case 4U: log_text("M5_E3_USER_PF4_GUARD_BAD_RSP_RETIRED\n"); break;
         case 6U: log_text("M5_E3_USER_PF6_GUARD_BAD_RSP_RETIRED\n"); break;
