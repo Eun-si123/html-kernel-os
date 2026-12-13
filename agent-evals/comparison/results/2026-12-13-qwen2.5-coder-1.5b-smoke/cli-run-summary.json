@@ -1,0 +1,49 @@
+{
+  "schema_version": 2,
+  "model": "adapter:agent-evals/adapters/local_llama_gguf.py",
+  "cells": [
+    {
+      "language": "c",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <stdio.h>\n\nint main(void) {\n    printf(\"%llu\\n\", (unsigned long long)1);\n    printf(\"%llu\\n\", (unsigned long long)2);\n    printf(\"%llu\\n\", (unsigned long long)3);\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": null,
+          "completion_tokens": null,
+          "model": "model.gguf",
+          "seconds": 7.93,
+          "raw_reply_tail": " <stdio.h>\n\nint main(void) {\n    printf(\"%llu\\n\", (unsigned long long)1);\n    printf(\"%llu\\n\", (unsigned long long)2);\n    printf(\"%llu\\n\", (unsigned long long)3);\n    return 0;\n}\n``` [end of text]\n\n\n"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    }
+  ],
+  "per_language": {
+    "c": {
+      "cells": 1,
+      "first_attempt_compiled": 1,
+      "first_attempt_observed_cells": 1,
+      "first_attempt_compile_rate": 1.0,
+      "first_attempt_functional": 1,
+      "first_attempt_functional_rate": 1.0,
+      "solved": 1,
+      "completed_cells": 1,
+      "solved_rate": 1.0,
+      "repair_rounds": 0,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "tokens_per_solved_cell": null,
+      "seconds": 7.93
+    }
+  }
+}

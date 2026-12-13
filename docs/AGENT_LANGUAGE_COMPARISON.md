@@ -301,3 +301,49 @@ CLI echo handling. Real sandbox tests skip explicitly on hosts where the
 required namespaces are unavailable. No new model inference was used for this
 validation. The six fixed-output tasks still measure output reproduction;
 they cannot establish algorithmic correctness or general language usability.
+
+### 8.1 Real-model integration smoke
+
+A separate, deliberately small integration run on 2026-12-13 used
+Qwen2.5-Coder-1.5B-Instruct Q4_K_M via llama.cpp b13171 on a Ryzen 5 5625U
+Linux x86-64 host. The official CPU release archive and model file were checked
+against their published SHA-256 digests:
+
+- llama.cpp b13171 Ubuntu x64 archive:
+  `9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`.
+- Qwen model revision `f86cb2c1fa58255f8052cc32aeede1b7482d4361`,
+  Q4_K_M file: `cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046`.
+
+Sources: [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases/tag/b13171),
+[Qwen model revision](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/tree/f86cb2c1fa58255f8052cc32aeede1b7482d4361).
+
+The server bound only to loopback, used four CPU threads, context 4096,
+one slot, temperature zero, and no explicit request seed. Two of the six
+existing tasks (`print-1-2-3` and `sum-1-to-42`) were evaluated in all five
+languages with at most two attempts, maximum 300 completion tokens per
+attempt. This tests integration, not a controlled replication of schema 1.
+All ten first attempts compiled. Seven first attempts and eight final cells
+passed. All 13 server-reported completion counts were within budget (maximum
+88); no provider or sandbox errors occurred. The server was stopped after
+the run. A separate real llama-completion invocation (C, print-1-2-3, one
+attempt, 128-token budget) passed and correctly reported token usage as null.
+
+| Language | First compile | First correct | Final correct |
+| --- | ---: | ---: | ---: |
+| HTMLK | 2/2 | 2/2 | 2/2 |
+| Python | 2/2 | 1/2 | 1/2 |
+| C | 2/2 | 1/2 | 1/2 |
+| C++ | 2/2 | 1/2 | 2/2 |
+| Rust | 2/2 | 2/2 | 2/2 |
+
+The HTMLK sum program used an accumulator in a bounded loop and printed 903.
+Python printed the integers instead of summing them; C repeatedly generated
+an unrelated loop. C++ corrected its off-by-one output on the second try.
+These are observations of this model on these two prompts, not evidence that
+one language is easier than another. The different model size, host,
+protocol and task subset prevent attributing the change from the old pilot
+to the new hints or adapter alone. The usage counts are reported by the
+server, not independently reconstructed from token IDs.
+
+Manifests and attempt summaries are preserved under
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-smoke/`.

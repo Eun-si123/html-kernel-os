@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "created": "2026-12-13T13:51:18Z",
+  "model": "qwen2.5-coder-1.5b-q4km",
+  "adapter_sha256": null,
+  "attempts_per_cell": 2,
+  "max_new_tokens": 300,
+  "temperature": 0,
+  "execution_isolation": "bubblewrap-required",
+  "signature": {
+    "harness_sha256": "978c5501ba3d5595822dfaff720d4c6a7255f2a207a8dcd91c5b035ed6274b22",
+    "tasks_sha256": "52540fffd287d03565be048a931cf2d035cc94aa7bd9acf3a754d292a6227044",
+    "sandbox_sha256": "80f749d842e1cb3bd18a178d8c66b4b30aabaa089d5d827116e8b18653524745",
+    "python": "3.14.4",
+    "platform": "Linux-7.0.0-48-generic-x86_64-with-glibc2.43"
+  },
+  "languages": {
+    "htmlk": {
+      "available": true,
+      "toolchain": "/usr/bin/python3.14",
+      "reference_words": 196
+    },
+    "python": {
+      "available": true,
+      "toolchain": "/usr/bin/python3.14",
+      "reference_words": 119
+    },
+    "c": {
+      "available": true,
+      "toolchain": "/usr/bin/x86_64-linux-gnu-gcc-15",
+      "reference_words": 129
+    },
+    "cpp": {
+      "available": true,
+      "toolchain": "/usr/bin/x86_64-linux-gnu-g++-15",
+      "reference_words": 117
+    },
+    "rust": {
+      "available": true,
+      "toolchain": "/usr/lib/rust-1.93/bin/rustc",
+      "reference_words": 152
+    }
+  },
+  "tasks": [
+    "print-1-2-3",
+    "sum-1-to-42"
+  ],
+  "limitations": [
+    "One model, one trial per cell, 2 tasks: a pilot, not a benchmark.",
+    "The language reference in each prompt differs in wording and length; the reference word count is recorded but not equalised.",
+    "HTMLK diagnostics carry hints by design; control-language compilers do not.",
+    "Build and execution use separate bubblewrap namespaces with resource limits; system toolchains remain trusted dependencies, not a hardened VM.",
+    "Fixed stdout tasks measure output reproduction, not general algorithm correctness."
+  ]
+}
