@@ -41,7 +41,7 @@ class ComputeBenchmarkTests(unittest.TestCase):
 
     @unittest.skipUnless(HOST and all(shutil.which(x) for x in ('gcc','objcopy')), 'native toolchain unavailable')
     def test_new_workload_real_execution(self):
-        for name in ('branch','array','calls'):
+        for name in ('branch','array','calls','compound'):
             with self.subTest(name=name):
                 result=bench.run(17,3,42,False,name)
                 self.assertEqual(result['workload'],name)

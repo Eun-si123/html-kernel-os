@@ -29,7 +29,7 @@ FLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-fno-lto']
 RUST_FLAGS = ['--edition=2021', '--crate-type=lib', '--emit=obj', '-C', 'opt-level=2', '-C', 'panic=abort', '-D', 'warnings']
 
 
-WORKLOADS = ("mix", "branch", "array", "calls")
+WORKLOADS = ("mix", "branch", "array", "calls", "compound")
 
 
 def oracle(seed, calls, workload="mix"):
@@ -49,6 +49,12 @@ def oracle(seed, calls, workload="mix"):
         elif workload == "branch":
             for _ in range(64):
                 v = ((v >> 1) ^ 0x9e3779b97f4a7c15) if v % 2 == 0 else (3*v+1) & MASK
+        elif workload == "compound":
+            for _ in range(64):
+                if (v & 1 == 0 and v & 6 != 0) or v & 8 == 0:
+                    v = (v >> 1) ^ 0x9e3779b97f4a7c15
+                else:
+                    v = (3*v+1) & MASK
         elif workload == "calls":
             for _ in range(64):
                 v = (3 * (v ^ (v >> 17)) + 0x9e3779b97f4a7c15) & MASK
