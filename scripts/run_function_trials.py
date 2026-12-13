@@ -97,6 +97,8 @@ def request(url, model, messages, *, key, max_tokens, timeout):
             for n in (output_tokens,input_tokens):
                 if n is not None and (type(n) is not int or n<0):
                     raise ValueError("invalid provider usage")
+            if output_tokens is not None and output_tokens > max_tokens:
+                raise ValueError("completion usage exceeds requested token budget")
             # Retain only relevant fields, never arbitrary headers or payload.
             return {"source":source,"output_tokens":output_tokens,
                     "input_tokens":input_tokens,"returned_model":str(data.get("model",""))[:200],

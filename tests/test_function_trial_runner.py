@@ -84,6 +84,7 @@ class TrialRunnerTests(unittest.TestCase):
                   (302,{}),(200,b"not-json"),(200,b"x"*(MAX_RESPONSE+1)),
                   (200,{"choices":[{"message":{"content":"x","tool_calls":[{}]}}]}),
                   (200,completion("x",{"completion_tokens":True})),
+                  (200,completion("x",{"completion_tokens":129})),
                   (200,completion("\ud800"))]
         for status,payload in fixtures:
             with self.subTest(status=status),FakeServer(lambda body:(status,payload)) as srv:

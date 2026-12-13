@@ -41,6 +41,5 @@ class ComparisonTransport(unittest.TestCase):
     def test_overbudget_usage_refused(self):
         with FakeServer(lambda body: (200, completion("print(1)", {
                 "completion_tokens": 301}))) as server:
-            result = GatewayAdapter(server.url, "fixture", None).generate([], 300)
-            with self.assertRaises(ValueError):
-                validate_reply(result, 300)
+            with self.assertRaises(ProviderError):
+                GatewayAdapter(server.url, "fixture", None).generate([], 300)
