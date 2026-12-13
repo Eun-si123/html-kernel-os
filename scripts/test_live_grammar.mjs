@@ -16,12 +16,12 @@ const schema=JSON.parse(source);
 test('public grammar is produced from the exact compiler, not a JS second parser',()=>{
   assert.equal(verifyGrammar(schema),true);
   assert.equal(schema.schema_version,1);
-  assert.equal(Object.keys(schema.tags).length,19);
+  assert.equal(Object.keys(schema.tags).length,21);
   assert.ok(schema.tags.print.parents.includes('main'));
   assert.ok(schema.tags.halt.parents.includes('main'));
   assert.ok(schema.tags.print.attributes.includes('value'));
   assert.ok(schema.tags.let.attributes.includes('type'));
-  assert.deepEqual(schema.tags.let.required_attributes,['name','value']);
+  assert.deepEqual(schema.tags.let.required_attributes,['name']);
   assert.equal(SCHEMA_URL,'../htmlk-language.json');
   assert.ok(Buffer.byteLength(source)<MAX_SCHEMA_BYTES);
 });
@@ -31,7 +31,7 @@ test('search tags, attributes and parent roles without changing native source',(
   assert.deepEqual(matchingTags(schema,'print').map(([name])=>name),['print']);
   assert.ok(matchingTags(schema,'main').some(([name])=>name==='print'));
   assert.ok(matchingTags(schema,'value').some(([name])=>name==='print'));
-  assert.ok(matchingTags(schema,'').length===19);
+  assert.ok(matchingTags(schema,'').length===21);
   assert.ok(matchingTags(schema,'missing-attribute').length===0);
 });
 

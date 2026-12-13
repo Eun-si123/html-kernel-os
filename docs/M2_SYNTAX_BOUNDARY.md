@@ -49,12 +49,13 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<break>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
 | `<continue>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
 | `<else>` | — | — | `if` |
+| `<field>` | `name`, `type` | `name`, `type` | `struct` |
 | `<for>` | `from`, `name`, `to` | `from`, `name`, `to` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<function>` | `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
 | `<halt>` | `code` | — | `onboot` |
 | `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<kernel>` | `arch` | — | document root |
-| `<let>` | `name`, `type`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<let>` | `name`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
 | `<onboot>` | — | — | `kernel` |
 | `<print>` | `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while` |
@@ -63,11 +64,17 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<return>` | `value` | `value` | `else`, `for`, `function`, `if`, `repeat`, `while` |
 | `<set>` | `name`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<store>` | `index`, `name`, `value` | `index`, `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<struct>` | `name` | `name` | `kernel`, `program` |
 | `<while>` | `max`, `test` | `max`, `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 
 `<for>` is an inclusive ascending literal range that reuses the `<repeat>`
 analysis. `<main>`/`<program>` are aliases of `<onboot>`/`<kernel>`; both
 spellings share one typed AST, so equivalent sources generate identical C.
+`<struct>` declarations are siblings of the entrypoint, exactly like
+`<function>`: each holds 1..8 `<field name="f" type="u32|u64|i32|i64"/>`
+children, and a `<let>` naming that type declares a zero-initialised struct
+value. `<let>` therefore requires either `value=` or a declared struct `type=`;
+the value forms are unchanged.
 
 ## Character references (entities)
 
@@ -169,7 +176,16 @@ whole. No invalid input is accepted silently — each case raises
 | Attribute without a value | `<print value>`, `<repeat times>`, `<while test max>` | positioned `missing value for attribute 'value' on <print>; write value="..."` / `missing values for attributes 'max', 'test' on <while>` |
 | Empty expression | `value=""` | positioned `expression must contain 1..256 UTF-8 bytes` |
 | Text and `value` together | `<print value="1">text</print>` | positioned `<print value="..."/> cannot contain text` |
-| Unsupported type | `type="i16"` | positioned `only type=u32/u64/i32/i64 is implemented` |
+| Unsupported scalar type | `type="i16"` | positioned `only type=u32/u64/i32/i64 is implemented` |
+| Undeclared struct type | `<let type="Missing"/>` | positioned `unknown struct type 'Missing'; declare <struct name="Missing"> first` |
+| Struct declaration with a value | `<let name="p" type="Point" value="1"/>` | positioned `<let> of struct type 'Point' cannot have value=; declare it, then assign fields with <set name="name.field">` |
+| Scalar declaration without a value | `<let name="x" type="u64"/>` | positioned `<let> of scalar type 'u64' requires value=; only a declared struct type is zero-initialised` |
+| Empty, oversized or duplicated struct | `<struct name="P"/>`, nine fields, two `Point` declarations | positioned `<struct> requires at least one <field>` / `<struct> supports at most 8 fields` / `struct 'Point' is already defined` |
+| Duplicate or unsupported field | two `x` fields, `type="f32"` | positioned `field 'x' is already defined in struct 'Point'` / `field type must be u32/u64/i32/i64` |
+| Unknown or missing field | `p.z`, `<set name="p.z">` | positioned `struct Point has no field 'z'` |
+| Field access on a non-struct | `n.real`, `<set name="n.x">` for an integer `n` | positioned `variable 'n' is not a struct; field access needs <let name="n" type="StructName"/>` |
+| Struct used as a value | `p + 1`, `<set name="p">` | positioned `struct value 'p' requires a field; read p.field` / `struct value 'p' requires a field; use <set name="p.field">` |
+| Struct parameter, return or array | `params="p:Point"`, `returns="Point"`, `<array type="Point">` | positioned `bad typed parameter 'p:Point'; expected name:u32/u64/i32/i64` / `only returns=u32/u64/i32/i64 is implemented` / `array type must be u32/u64/i32/i64` |
 | Array attribute conflict | `values` with `length` | positioned `array values and length are mutually exclusive` |
 | Array literal / length problems | `values="1, 2.5"`, `length="65"` | positioned `array values require 1..64 decimal integer literals` / `array length must be a decimal integer between 1 and 64` |
 | Bad literal range | `from="3" to="1"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations` / `while max must be between 0 and 64` / `repeat times must be between 0 and 64` |
@@ -182,7 +198,8 @@ whole. No invalid input is accepted silently — each case raises
 | DOCTYPE / processing instruction | `<!DOCTYPE html>`, `<?php ... ?>` | positioned at the declaration's first character: `declarations / DOCTYPE are not valid kernel source` / `processing instructions are not valid kernel source` |
 | Unterminated or misplaced comment | `<!-- oops`, `<!--x-->` inside `<print>` | positioned at the comment start `only complete <!-- ... --> comments are supported` / positioned `comments within <print> are not supported` |
 | Unknown tag | `<div/>`, `<script>` | positioned `<div> is not allowed under <onboot>` |
-| Unsupported expression syntax | `'a'`, `[1, 2]`, `1.5`, `x.real`, `2 ** 3`, `1 if 2 else 3`, `1 < 2 < 3` | positioned `unsupported expression syntax: <node>` or `invalid expression ...` |
+| Unsupported expression syntax | `'a'`, `[1, 2]`, `1.5`, `2 ** 3`, `1 if 2 else 3`, `1 < 2 < 3` | positioned `unsupported expression syntax: <node>` or `invalid expression ...` |
+| Nested attribute chain | `p.x.y` | positioned `only a struct variable field (name.field) can be accessed` |
 | Unsafe / unknown call | `__import__('os')`, `nope(1)` | positioned `undefined function '__import__'` / `undefined function 'nope'` |
 | Literal division by zero | `1 / 0` | positioned `division or remainder by zero literal` |
 | Array index | `a[5]` on `length="2"`, signed index | positioned `array index 5 out of bounds for length 2` / `array index must be u32/u64 or a non-negative integer literal` |

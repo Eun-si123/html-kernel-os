@@ -84,13 +84,57 @@ Outputs and branch results match the native QEMU kernel. On Linux the halt state
 
 ## Limitations
 
-This is not a full language or operating system. Function-local mutable variables and [checked fixed-size local arrays](#checked-fixed-size-arrays-m2-extension) are implemented, and the same typed source compiles to a separate unprivileged Ring 3 user program that reports at most eight bounded numeric or printable-ASCII results ([M5-F1](M5_HTML_USER_PROGRAM.md), [M5-F2](M5_HTML_USER_TEXT.md), [M5-F3](M5_HTML_MULTI_REPORT.md)). Static file [modules](#static-file-modules-m2-ux19) compose one program from several files. Still **not implemented/verified**: recursion, unbounded loops, structs, slices/pointers/array parameters, I/O inside typed functions, namespaced or separately compiled modules, a package registry, memory management, dynamic input, a general or writable filesystem, physical hardware support and comprehensive performance comparisons. Browser execution is an independent compatibility test, not automatically proven by QEMU.
+This is not a full language or operating system. Function-local mutable variables, [checked fixed-size local arrays](#checked-fixed-size-arrays-m2-extension) and [value structs](#value-structs-m2-extension) are implemented, and the same typed source compiles to a separate unprivileged Ring 3 user program that reports at most eight bounded numeric or printable-ASCII results ([M5-F1](M5_HTML_USER_PROGRAM.md), [M5-F2](M5_HTML_USER_TEXT.md), [M5-F3](M5_HTML_MULTI_REPORT.md)). Static file [modules](#static-file-modules-m2-ux19) compose one program from several files. Still **not implemented/verified**: recursion, unbounded loops, struct parameters/returns and struct pointers, slices/pointers/array parameters, I/O inside typed functions, namespaced or separately compiled modules, a package registry, memory management, dynamic input, a general or writable filesystem, physical hardware support and comprehensive performance comparisons. Browser execution is an independent compatibility test, not automatically proven by QEMU.
 
 ## Checked fixed-size arrays (M2 extension)
 
 `<array name="items" type="u64" length="4"/>` declares a local array of 1..64 typed integers, initialized to zero. At most 16 array declarations are allowed per program. `<store name="items" index="i" value="i * 3"/>` writes a typed element; `items[i]` reads an element in any numeric expression. Indexes are unsigned `u32` or `u64` (or unsigned integer literals); signed indexes, slices, pointers, arrays as scalar values, and passing arrays into functions are not supported. An index outside the array length written as a literal is rejected during compilation. Computed indexes are checked **before every read and write**, with Linux stderr marker `HTMLK_ARRAY_BOUNDS` and exit 66, or kernel COM1/debugcon marker, halt and QEMU non-success exit 37. These are stack-resident, fixed-size, zero-initialized arrays, **not a physical-memory allocator or virtual memory safety proof**. All local arrays obey lexical scopes; only function calls can pass values (not arrays).
 
 Browser/UEFI/physical runs for this example are not claimed. Native evidence and incomplete M2 acceptance parts are in [STATUS.md](STATUS.md).
+
+## Value structs (M2 extension)
+
+A value struct is a named, fixed-size aggregate of up to eight integer fields.
+It is declared once at the document root, as a sibling of the entrypoint:
+
+~~~html
+<kernel arch="x86_64">
+  <struct name="Point">
+    <field name="x" type="i64"/>
+    <field name="y" type="i64"/>
+  </struct>
+  <onboot>
+    <let name="p" type="Point"/>
+    <set name="p.x" value="3"/>
+    <set name="p.y" value="-4"/>
+    <print value="p.x * p.y"/>
+    <halt/>
+  </onboot>
+</kernel>
+~~~
+
+`<let name="p" type="Point"/>` declares a **zero-initialised** struct value; a
+struct declaration never takes `value=`. `p.x` reads a field in any numeric
+expression and `<set name="p.x" value="..."/>` writes one. Field expressions
+use exactly the scalar rules above: field types are `u32`, `u64`, `i32` or
+`i64`, mixing widths needs an explicit conversion, and arithmetic wraps at the
+field's own width. Structs work in `onboot`/`main`, in nested blocks and inside
+typed functions.
+
+Limits and layout: at most 16 `<struct>` declarations per program, 1..8 fields
+per struct, duplicate struct or field names rejected, and every field occupies
+one 8-byte stack slot holding its canonical value form (unsigned zero-extended,
+signed sign-extended). The generated C declares the matching C struct, and the
+direct x86-64 backend uses the same slot layout, so both paths address `p.x`
+identically.
+
+Structs are **values, not references**: there is no struct literal, whole-struct
+assignment, comparison, pointer, alias or heap allocation, and a struct cannot
+be passed to or returned from a function yet (parameters and `returns` accept
+only the four integer types). Struct locals are stack storage; an out-of-scope
+struct name fails at compile time like any other local. The `kernel`, `linux`
+and `user` targets all accept structs; the browser x86-64 IR schema does not
+encode them yet and refuses such a program instead of guessing.
 
 ## Five representative constant-input learner exercises
 

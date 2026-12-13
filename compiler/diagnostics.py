@@ -54,6 +54,11 @@ def hint_for(message: str) -> tuple[str, str | None]:
         allowed = ", ".join(sorted(ALLOWED.get(attrs.group(1), set())))
         return "HK102_ATTRS", (f"Allowed attributes: {allowed or '(none)'}. "
                               "Use documented names and quoted values; value semantics are target-specific.")
+    if "<let> requires value= or a struct type=" in message or "requires value=; only a declared" in message:
+        allowed = ", ".join(sorted(ALLOWED.get("let", set())))
+        return "HK102_ATTRS", (f"Allowed attributes: {allowed}. "
+                              'Write <let name="x" value="1"/> for a scalar, or '
+                              '<let name="p" type="Point"/> for a declared struct.')
     if "unexpected closing tag" in message or "expected closed" in message:
         return "HK103_NESTING", "Close each tag in reverse opening order; use <halt/> for empty tags."
     if ("declarations / DOCTYPE" in message or "processing instructions" in message
@@ -231,6 +236,7 @@ def describe() -> dict[str, Any]:
             "In main/onboot and functions, if/else/repeat/while bodies have separate local scopes; initializers see earlier bindings and local names do not escape.",
             "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
+            "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields, at most 16 structs). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: no literal, pointer, comparison, parameter or return yet.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
