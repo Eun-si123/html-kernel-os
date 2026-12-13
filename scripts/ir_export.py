@@ -43,6 +43,11 @@ class ExportError(ValueError):
 
 def _type_ref(type_ref) -> dict:
     if isinstance(type_ref, ArrayType):
+        if isinstance(type_ref.element, StructType):
+            # M2-UX21: a struct array belongs to the generated-C targets for
+            # now; the browser schema describes types it can actually lower.
+            raise ExportError('struct array elements are not supported by the '
+                              'browser IR schema yet')
         return {'kind': 'array', 'element': type_ref.element.value,
                 'length': type_ref.length}
     if isinstance(type_ref, StructType):
@@ -67,11 +72,27 @@ def _binding(binding) -> dict:
             'pos': {'line': binding.pos.line, 'column': binding.pos.column}}
 
 
+def _param(binding) -> dict:
+    if isinstance(binding.type, StructType):
+        # M2-UX21: a by-value struct parameter is not in the browser schema; the
+        # generated-C and native targets own it. Refuse it here by name.
+        raise ExportError('struct parameters are not supported by the browser '
+                          'IR schema yet')
+    return _binding(binding)
+
+
 def _pos(node) -> dict:
     return {'line': node.pos.line, 'column': node.pos.column}
 
 
 def _expr(expr) -> dict:
+    if isinstance(expr.type, StructType):
+        # A whole struct value (a by-value parameter copy or a whole array
+        # element) has no browser encoding yet; a field read carries the field's
+        # own scalar type and goes through the struct_field node below.
+        raise ExportError('whole struct values (struct parameters or array '
+                          'elements) are not supported by the browser IR '
+                          'schema yet')
     base = {'type': expr.type.value, 'pos': _pos(expr)}
     if isinstance(expr, FieldIR):
         # The checked field's own type is ``expr.type``; ``index`` is its
@@ -177,7 +198,7 @@ def export_program(program: ProgramIR) -> dict:
         'entry': [_stmt(node) for node in program.entry],
         'functions': [
             {'name': function.name,
-             'params': [_binding(param) for param in function.params],
+             'params': [_param(param) for param in function.params],
              'return_type': function.return_type.value,
              'pos': {'line': function.pos.line, 'column': function.pos.column},
              'body': [_stmt(node) for node in function.body]}

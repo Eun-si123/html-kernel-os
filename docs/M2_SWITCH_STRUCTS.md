@@ -151,8 +151,11 @@ silently overlap the neighbouring slot. Rather than emit wrong machine code:
   route, `scripts/htmlk.py`), and
 - the backend itself fails closed on the statement and expression nodes that can
   only come from a struct array (`NativeBackendError`, no guessed encoding), and
-- `scripts/ir_export.py` already refuses struct values for the browser IR
-  schema, so the `/live/` browser compiler refuses them the same way.
+- `scripts/ir_export.py` carries the M2-UX22 value-struct encoding for the
+  browser IR schema and refuses a struct parameter or a struct array by name
+  (`ExportError`: "struct parameters are not supported by the browser IR schema
+  yet" / "struct array elements are not supported … yet"), so the `/live/`
+  browser compiler refuses them the same way instead of guessing.
 
 The generated-C targets (`kernel`, `linux`, `user` with a C toolchain) compile
 the same source unchanged, which is what the corpus and the example use.

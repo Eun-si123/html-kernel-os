@@ -507,8 +507,9 @@ The direct x86-64 backend gives every binding one 8-byte frame slot, so a struct
 parameter or a struct array would overlap its neighbour. `htmlk check/build/run
 --native` refuses both with `HK212_NATIVE_SCOPE` and a hint to build the
 generated-C target, the backend fails closed on the struct-array statement and
-expression nodes, and `scripts/ir_export.py` already refuses struct values for
-the browser IR schema. `examples/switch-structs-kernel.html` is therefore listed
+expression nodes, and `scripts/ir_export.py` keeps the M2-UX22 browser
+value-struct encoding while refusing a struct parameter or struct array by name
+(`ExportError`). `examples/switch-structs-kernel.html` is therefore listed
 as explicitly excluded from the "every example compiles with the direct
 backend" corpora, and the generated-C differential test carries it instead.
 [Implementation, lowering, limits and design context](M2_SWITCH_STRUCTS.md). No
