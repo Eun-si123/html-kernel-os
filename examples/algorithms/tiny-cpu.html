@@ -1,0 +1,97 @@
+<program>
+  <main>
+    <!-- Sum 5..1, save the sum, reload it, then halt. -->
+    <array name="code" values="4101, 4352, 4609, 8448, 12320, 24579, 20736, 17152, 0"/>
+    <let name="length" value="9"/>
+    <array name="regs" type="u64" length="4"/>
+    <array name="mem" type="u64" length="16"/>
+    <let name="pc" value="0"/>
+    <let name="steps" value="0"/>
+    <let name="status" value="4"/>
+    <repeat times="64">
+      <if test="pc &gt;= length">
+        <set name="status" value="1"/>
+        <break/>
+      </if>
+      <let name="word" value="code[pc]"/>
+      <set name="pc" value="pc + 1"/>
+      <set name="steps" value="steps + 1"/>
+      <if test="word &gt; 65535">
+        <set name="status" value="2"/>
+        <break/>
+      </if>
+      <let name="op" value="word &gt;&gt; 12"/>
+      <let name="a" value="(word &gt;&gt; 8) &amp; 15"/>
+      <let name="b" value="(word &gt;&gt; 4) &amp; 15"/>
+      <let name="imm" value="word &amp; 255"/>
+      <if test="op == 0">
+        <if test="word == 0">
+          <set name="status" value="0"/>
+          <else>
+            <set name="status" value="2"/>
+          </else>
+        </if>
+        <break/>
+      </if>
+      <if test="op &gt; 7">
+        <set name="status" value="2"/>
+        <break/>
+      </if>
+      <if test="a &gt;= 4">
+        <set name="status" value="3"/>
+        <break/>
+      </if>
+      <if test="op == 2 or op == 3 or op == 7">
+        <if test="b &gt;= 4 or (word &amp; 15) != 0">
+          <set name="status" value="3"/>
+          <break/>
+        </if>
+      </if>
+      <if test="op == 4 or op == 5">
+        <if test="imm &gt;= 16">
+          <set name="status" value="3"/>
+          <break/>
+        </if>
+      </if>
+      <if test="op == 6 and imm &gt;= length">
+        <set name="status" value="3"/>
+        <break/>
+      </if>
+      <switch expr="op">
+        <case value="1">
+          <store name="regs" index="a" value="imm"/>
+        </case>
+        <case value="2">
+          <store name="regs" index="a" value="regs[a] + regs[b]"/>
+        </case>
+        <case value="3">
+          <store name="regs" index="a" value="regs[a] - regs[b]"/>
+        </case>
+        <case value="4">
+          <store name="regs" index="a" value="mem[imm]"/>
+        </case>
+        <case value="5">
+          <store name="mem" index="imm" value="regs[a]"/>
+        </case>
+        <case value="6">
+          <if test="regs[a] != 0">
+            <set name="pc" value="imm"/>
+          </if>
+        </case>
+        <case value="7">
+          <store name="regs" index="a" value="regs[a] ^ regs[b]"/>
+        </case>
+      </switch>
+    </repeat>
+    <print value="status"/>
+    <print value="steps"/>
+    <print value="pc"/>
+    <for name="i" from="0" to="3">
+      <print value="regs[i]"/>
+    </for>
+    <for name="i" from="0" to="15">
+      <print value="mem[i]"/>
+    </for>
+    <halt/>
+  </main>
+</program>
