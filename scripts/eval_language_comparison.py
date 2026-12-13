@@ -500,10 +500,10 @@ class _tempdir:
         return False
 
 
-def repair_compile_feedback(outcome: Outcome, *, targeted: bool = False) -> str:
+def repair_compile_feedback(outcome: Outcome, *, targeted: bool = False, preserve_values: bool = False) -> str:
     """Optional experimental syntax hints; never alter the candidate or oracle."""
     original = outcome.build_output[:FEEDBACK_LIMIT] or outcome.error or "no compiler output"
-    if not targeted:
+    if not (targeted or preserve_values):
         return original
     try:
         diagnostic = json.loads(outcome.build_output)["diagnostics"][0]
@@ -525,6 +525,23 @@ def repair_compile_feedback(outcome: Outcome, *, targeted: bool = False) -> str:
                 'function explicitly before <main>, with typed parameters and a final '
                 '<return value="expression"/>, or implement the logic in <main>. '
                 'Numeric results in test= require a comparison such as helper(n) != 0.')
+    if preserve_values:
+        # No worked numeric examples: the model must preserve task data rather
+        # than replace it with an unrelated literal from the repair prompt.
+        hint = None
+        if code == "HK102_ATTRS" and "invalid attributes on <let>" in message and "'values'" in message:
+            hint = ('Rename the array declaration tag from let to array, keeping its existing name '
+                    'and exact values attribute. For array element assignments rename set to store, '
+                    'keeping name, index and value. Preserve all initial values, input data, '
+                    'expressions, loop bounds and required print statements.')
+        elif code == "HK102_ATTRS" and "invalid attributes on <set>" in message and "'index'" in message:
+            hint = ('Rename the indexed set tag to store. Keep its name, index and value '
+                    'attributes unchanged. Preserve the original input data and intended computation.')
+        elif code == "HK100_COMPILE" and message.startswith("undefined function "):
+            hint = ('Define the missing helper explicitly as a function directly under program, '
+                    'a sibling BEFORE main, never inside main. Use typed parameters and a final '
+                    'return. Compare its numeric result against zero in a condition. '
+                    'Preserve the requested calculation and input data.')
     if hint is None:
         return original
     suffix = "\nSyntax repair hint: " + hint
@@ -532,7 +549,7 @@ def repair_compile_feedback(outcome: Outcome, *, targeted: bool = False) -> str:
 
 
 def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
-             adapter, attempts: int, max_tokens: int, *, targeted_repair: bool = False) -> list[dict[str, Any]]:
+             adapter, attempts: int, max_tokens: int, *, targeted_repair: bool = False, preserve_values: bool = False) -> list[dict[str, Any]]:
     """Attempts for one (language, task) cell; never raises on model or toolchain error."""
     messages = [
         {"role": "system", "content": SYSTEM},
@@ -584,7 +601,8 @@ def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
             break
         if not outcome.ok:
             feedback = REPAIR_COMPILE.format(feedback=repair_compile_feedback(
-                outcome, targeted=targeted_repair and language.ident == "htmlk"))
+                outcome, targeted=targeted_repair and language.ident == "htmlk",
+                preserve_values=preserve_values and language.ident == "htmlk"))
             records[-1]["repair_prompt"] = feedback
             messages.append({"role": "user", "content": feedback})
         else:
@@ -663,8 +681,11 @@ def main() -> int:
                         help="Restrict to one language; repeatable")
     parser.add_argument("--task", action="append", help="Restrict to one task id; repeatable")
     parser.add_argument("--out", help="New directory for manifest/attempts/summary JSON")
-    parser.add_argument("--targeted-repair", action="store_true",
+    repairs = parser.add_mutually_exclusive_group()
+    repairs.add_argument("--targeted-repair", action="store_true",
                         help="Experimental HTMLK syntax hints for compile failures only")
+    repairs.add_argument("--preserve-values-repair", action="store_true",
+                         help="Experimental syntax guidance without example data")
     args = parser.parse_args()
 
     tasks = load_tasks()
@@ -686,7 +707,8 @@ def main() -> int:
 
     if args.plan or not (args.endpoint or args.adapter):
         print(json.dumps({**plan_document(tasks, languages, args.attempts, args.max_tokens),
-                          "targeted_repair": args.targeted_repair}, ensure_ascii=False, indent=2))
+                          "targeted_repair": args.targeted_repair,
+                          "preserve_values_repair": args.preserve_values_repair}, ensure_ascii=False, indent=2))
         if not args.plan:
             print("No --endpoint or --adapter: nothing was requested.", file=sys.stderr)
         return 0
@@ -728,6 +750,7 @@ def main() -> int:
         "temperature": 0,
         "execution_isolation": "bubblewrap-required",
         "targeted_repair": args.targeted_repair,
+        "preserve_values_repair": args.preserve_values_repair,
         "signature": signature(),
         "languages": {language.ident: {"available": language.available(),
                                        "toolchain": " ".join(language.command() or []),
@@ -756,7 +779,8 @@ def main() -> int:
         for task in selected:
             record = {"language": language.ident, "task": task["id"]}
             attempts = run_cell(language, task, tasks, adapter, args.attempts, args.max_tokens,
-                                targeted_repair=args.targeted_repair)
+                                targeted_repair=args.targeted_repair,
+                                preserve_values=args.preserve_values_repair)
             record["attempts"] = attempts
             record["solved"] = bool(attempts and attempts[-1].get("functional"))
             record["repairs"] = max(len(attempts) - 1, 0) if attempts else 0

@@ -59,6 +59,27 @@ class RepairHints(unittest.TestCase):
                        Outcome(False, build_output='{"diagnostics":[{"code":"HK100_COMPILE","message":null}]}')):
             self.assertEqual(repair_compile_feedback(result, targeted=True), repair_compile_feedback(result))
 
+    def test_value_preservation_has_no_example_literals(self):
+        result = failure('<let name="nums" values="81, 72"/>')
+        feedback = repair_compile_feedback(result, preserve_values=True)
+        hint = feedback.split("Syntax repair hint:", 1)[1]
+        self.assertIn("exact values attribute", hint)
+        self.assertIn("required print statements", hint)
+        self.assertNotRegex(hint, r"\d")
+        self.assertIn("invalid attributes", feedback)
+        self.assertLessEqual(len(feedback), FEEDBACK_LIMIT)
+
+    def test_value_preservation_helper_placement(self):
+        result = failure('<print value="missing(4)"/>')
+        hint = repair_compile_feedback(result, preserve_values=True).split("Syntax repair hint:", 1)[1]
+        self.assertIn("sibling BEFORE main", hint)
+        self.assertIn("never inside main", hint)
+        self.assertIn("against zero", hint)
+
+    def test_value_preservation_unrelated_error_unchanged(self):
+        result = failure('<unknown/>')
+        self.assertEqual(repair_compile_feedback(result, preserve_values=True), repair_compile_feedback(result))
+
     def test_first_prompt_and_non_htmlk_unmodified(self):
         class Adapter:
             def __init__(self):
@@ -70,18 +91,25 @@ class RepairHints(unittest.TestCase):
         task = tasks["tasks"][0]
         invalid = failure('<let name="a" values="4, 5"/>')
         for lang in LANGUAGES:
-            control, treatment = Adapter(), Adapter()
+            control, treatment, preserved = Adapter(), Adapter(), Adapter()
             with patch("scripts.eval_language_comparison.run_once", return_value=invalid):
                 a = run_cell(lang, task, tasks, control, 2, 300)
                 b = run_cell(lang, task, tasks, treatment, 2, 300, targeted_repair=True)
+                c = run_cell(lang, task, tasks, preserved, 2, 300, preserve_values=True)
             self.assertEqual(control.calls[0], treatment.calls[0])
+            self.assertEqual(control.calls[0], preserved.calls[0])
+            self.assertEqual(a[0]["source"], c[0]["source"])
+            self.assertEqual(a[0]["build_output"], c[0]["build_output"])
             self.assertEqual(a[0]["source"], b[0]["source"])
             self.assertEqual(a[0]["build_output"], b[0]["build_output"])
             if lang.ident == "htmlk":
                 self.assertIn("Syntax repair hint:", treatment.calls[1][-1]["content"])
                 self.assertNotEqual(control.calls[1][-1], treatment.calls[1][-1])
+                self.assertIn("exact values attribute", preserved.calls[1][-1]["content"])
+                self.assertNotEqual(treatment.calls[1][-1], preserved.calls[1][-1])
             else:
                 self.assertEqual(control.calls, treatment.calls)
+                self.assertEqual(control.calls, preserved.calls)
 
 
 if __name__ == "__main__":
