@@ -209,6 +209,41 @@ bool htmlk_m5_bad_pf_stack_owned(const struct htmlk_m5_bad_pf_owner *ctx) {
     return bad_rsp_owner_valid(&ctx->frame);
 }
 
+/* M5-E3-V: a poisoned stack pointer, not the guard page.
+ *
+ * Every earlier bad-user-RSP gate proves ownership without trusting a user
+ * register; the #PF one additionally required CR2 to be the page above the
+ * stack top (M5-E3-H/J). That bound only describes faults made by a task whose
+ * RSP is still valid. Once the RSP itself is outside the task's two mapped
+ * private pages, a real stack instruction faults wherever that pointer plus its
+ * displacement lands: `push`/`call` with RSP = 0 write 0xFFFFFFFFFFFFFFF8,
+ * `pop` reads 0, `mov 0x1000(%rsp),%rax` reads 0x1000, and RSP at the code page
+ * base pushes into BASE-8. Real QEMU delivered each of those as a genuine CPL3
+ * #PF (error 4 or 6, M3_IST_PF_STACK_OK) and the whole shell exited 45, because
+ * no gate admitted a stack-derived address outside the single guard page.
+ *
+ * The provenance is unchanged and does not need CR2: the exact six-qword CPU
+ * frame and error word sit at the trusted IST2 top, CS/SS are CPL3, the active
+ * CR3 is the task's own private root, six frames are live, the saved kernel
+ * CR3/stack are the trusted originals, no earlier retirement happened, and the
+ * saved user RSP is already poisoned. A supervisor-origin #PF can never present
+ * that frame and never carries U/S=1. So only the address bound changes here:
+ * CR2 must be outside the two mapped private pages, and no mapping, fixup or
+ * instruction retry is performed. Present-page forms keep their own gates. */
+static bool pf_mapped_private_page(uint64_t address) {
+    if (address - HTMLK_M4_USER_BASE < UINT64_C(4096)) return true;
+    return address >= HTMLK_M4_USER_STACK - UINT64_C(4096) &&
+           address < HTMLK_M4_USER_STACK;
+}
+
+bool htmlk_m5_bad_pf_poisoned_sp_owned(const struct htmlk_m5_bad_pf_owner *ctx) {
+    if (!pf_frame_owned(ctx) ||
+        (ctx->error_code != 4U && ctx->error_code != 6U) ||
+        pf_mapped_private_page(ctx->cr2))
+        return false;
+    return bad_rsp_owner_valid(&ctx->frame);
+}
+
 /* Exact present/user/instruction-fetch protection error (P|U|I).
  * Unlike data faults, saved RIP is the attempted stack instruction;
  * never pretend it is a valid executable RIP or retry it. */

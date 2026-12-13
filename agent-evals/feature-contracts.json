@@ -478,7 +478,9 @@
         "scripts/test_m5_user_nx_stack.py",
         "docs/M5_USER_NX_STACK.md",
         "docs/M5_USER_SEGMENT_CONTEXT.md",
-        "docs/M5_USER_BAD_TRAP.md"
+        "docs/M5_USER_BAD_TRAP.md",
+        "docs/M5_USER_POISONED_SP.md",
+        "scripts/test_m5_process_lifecycle_stress.py"
       ]
     },
     {

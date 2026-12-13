@@ -680,6 +680,47 @@ claimed: `#NM`, `#XM` (QEMU TCG never delivers it — investigated for this gate
 `#AC`, a non-executable guarantee on CPUs without NX, arbitrary/external ELF
 authentication, SMP, UEFI, a calibrated timer or physical hardware.
 
+## M5-E3-V — a poisoned Ring3 stack pointer's own page fault (2026-12-13)
+
+M5-E3-H/J owned only the single guard page above the stack top, and M5-E3-S
+never inspects user RSP, so the *rest* of the poisoned-stack `#PF` family was
+still fatal: when the already-poisoned saved RSP itself forms the faulting
+address, seven independently assembled trusted HKEX programs each destroyed the
+whole UART kernel in real BIOS QEMU (exit 45, `M3_EXCEPTION V=0E`,
+`M3_IST_PF_STACK_OK`, error `4` or `6`). `push`/`call` with `RSP=0` faulted at
+`0xFFFFFFFFFFFFFFF8`, `pop`/`ret` at `0`, `mov 0x1000(%rsp),%rax` at `0x1000`,
+and `RSP` at the code page base pushed at `BASE-8`. The same session measured
+that the non-canonical form (`#GP` error 0), a poisoned-RSP `int $0x80` and the
+guard-page write were already retired correctly.
+
+A separate `htmlk_m5_bad_pf_poisoned_sp_owned()` gate keeps every existing
+`#PF` proof (exact IST2 error word at top−48 and five-word frame at top−40, CPL3
+selectors/RFLAGS, live selected app, six frames, private CR3, trusted kernel
+return), the unchanged poisoned-RSP precondition and the in-image RIP, and owns
+exactly the two not-present CPL3 data forms (`4`/`6`) with a CR2 outside both
+mapped private pages — the address is otherwise diagnostic and never
+dereferenced, as in the strict gate. Present forms `5`/`7` stay with
+`htmlk_m5_bad_pf_stack_owned()`, `exception_idt.c` is unchanged, and no existing
+gate was widened. New markers `M5_E3_USER_PF4_POISONED_SP_RETIRED` /
+`M5_E3_USER_PF6_POISONED_SP_RETIRED`.
+
+Evidence (local, this PR): `scripts/test_m5_user_bad_pf_stack.py` (already in
+`Validate prototype`) reports owned `#PF4` in the no-timer boot, then two
+complete `qemu64,+x2apic` boots with five poisoned-pointer programs
+(`PF6×3`, `PF4×2`), six fault retirements, seven healthy HTML re-runs, one real
+timeout, one ordinary `#PF5` fault and a clean `exit`, with no `M3_EXCEPTION`;
+the legacy M5-C1 build of the new `push` program still exits 45 (`V=0E`), and
+the existing M5-E3-H three-boot section is unchanged. The mixed lifecycle
+stress now interleaves 10 genuine faults — 2 real timeouts, 2 invalid syscalls
+and 10 healthy programs over three boots. Host GCC UBSan `-O0`/`-O3` admits
+`CR2` values `0`, `0xFFFFFFFFFFFFFFF8`, `0x1000`, `BASE-8`, the guard page and a
+supervisor address for errors 4/6 and rejects mapped-page `CR2`, a valid user
+RSP, forged frame/error-word position, displaced IST2 top, CPL0 selectors,
+wrong CR3, five frames, no active app, a retired task, an out-of-image RIP and
+IOPL/TF/NT flags. Exact PR-head CI and the merge are recorded in the PR. **Not**
+claimed: a general `#PF` fixup, nested-exception safety, `#AC`/`#NM`, FS/GS/FPU
+or SMP context, arbitrary ELF authentication, UEFI or physical hardware.
+
 ## Home page rebuilt as a systems workbench sheet (merged PR #190)
 
 `site/index.html` still read as a generated landing page and its claims had
