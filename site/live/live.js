@@ -1,5 +1,7 @@
 import V86 from '../vendor/libv86.mjs';
 import {createBootJournal} from './journal.mjs';
+import {subscribeCompiledImage} from './compile.mjs';
+import {patchIsoWithHkex, HkexIsoError} from './hkex-iso.mjs';
 
 // Every visible COM1 byte must originate from the actual emulated UART.
 // Never display example output as if the guest generated it.
@@ -8,6 +10,14 @@ const ui = Object.fromEntries(
   ['start','stop','fullscreen','state','message','terminal','command','send',
    'command-form','source','source-hash','iso-hash','boot-event','romfs-match','screen_container']
     .map(id => [id, $(id)]));
+/* M2-UX7-E panel: generated HKEX executed in the real guest. */
+const runUi = {
+  button: $('browser-run-guest'),
+  stop: $('browser-run-stop'),
+  status: $('browser-run-status'),
+  evidence: $('browser-run-evidence'),
+};
+const GENERATED_COMMAND = 'run /apps/hello.hke';
 const buttons = [...document.querySelectorAll('button[data-command]')];
 const bootJournal = createBootJournal(document);
 const localIsoInput = $('local-iso');
@@ -27,6 +37,10 @@ let userFinished = false;
 let sourceVerified = false;
 let metadata = null;
 let expectedSourceBytes = null;
+/* The last image that passed compile.mjs verification, and the guest run that
+ * is allowed to use it. Nothing here executes without a real V86 CPU. */
+let generatedImage = null;
+let guestRun = null;
 const SOURCE_BEGIN = 'M5_CAT_BEGIN /source.html\n';
 const SOURCE_END = 'M5_CAT_END\n';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -149,6 +163,21 @@ function onSerial(byte) {
   }
   if (serial.endsWith('M5_PROMPT> ')) {
     promptReady = true;
+    if (guestRun && guestRun.phase === 'booting') {
+      /* The kernel's own prompt, read from real COM1: send the run command now. */
+      guestRun.phase = 'running';
+      runUi.status.textContent = '실제 COM1 프롬프트 확인 · ' + GENERATED_COMMAND + ' 전송 중…';
+      void sendCommand(GENERATED_COMMAND);
+      return;
+    }
+    /* The emulated CPU can finish and print its prompt inside the last 10 ms
+     * pacing sleep of sendCommand(), so `sending` is not a valid gate here: the
+     * phase and the real M5_RUN_START line already prove the run started. */
+    if (guestRun && guestRun.phase === 'running' &&
+        serial.lastIndexOf('M5_RUN_START') >= 0) {
+      finishGeneratedRun();
+      return;
+    }
     if (!sending) reportPrompt();
   }
   if (serial.endsWith('Native code, not a browser.\n')) {
@@ -159,7 +188,9 @@ function onSerial(byte) {
 }
 
 async function start() {
-  if (machine) { window.location.reload(); return; }
+  /* A second boot used to reload the page, which also discarded the visitor's
+   * edited source. Dropping the machine is enough and keeps the editor. */
+  if (machine) await releaseMachine();
   ui.start.disabled = true;
   localIsoInput.disabled = true;
   localHtmlInput.disabled = true;
@@ -188,49 +219,7 @@ async function start() {
       }
       ui['iso-hash'].textContent = 'ISO SHA-256: ' + metadata.image_sha256;
     }
-    bootJournal.reset();
-    serial = '';
-    ui.terminal.textContent = '';
-    promptReady = false;
-    stopped = false;
-    running = false;
-    userFinished = false;
-    status('LOADING BIOS', localIsoFile ?
-      '선택한 내 로컬 ISO를 실제 64비트 가상머신에 넣는 중…' :
-      '검증한 공개 ISO를 실제 64비트 가상머신에 넣는 중…');
-    machine = new V86({
-      cpu_type:'x86_64', graphics_adapter:'bochs_vga',
-      wasm_path:'../vendor/v86.wasm',
-      bios:{url:'../vendor/seabios.bin'}, vga_bios:{url:'../vendor/vgabios.bin'},
-      cdrom:{buffer:data},
-      screen_container:ui.screen_container, memory_size:128*1024*1024,
-      vram_size:4*1024*1024, acpi:true,
-      net_device:{type:'none'}, audio_device:'none', autostart:false
-    });
-    machine.add_listener('screen-put-char', recordVga);
-    machine.add_listener('serial0-output-byte', onSerial);
-    machine.add_listener('emulator-ready', () => {
-      if (stopped) return;
-      bootJournal.host('emulator-ready · BIOS execution can start');
-      status('BIOS READY', '실제 SeaBIOS·Limine 부팅 단계. COM1 출력을 기다리는 중…');
-      // Attach real VGA and UART listeners BEFORE the first virtual CPU
-      // instruction. Autostart=false prevents losing the earliest BIOS events.
-      void machine.run().catch(error =>
-        status('CPU ERROR', String(error?.message || error)));
-    });
-    machine.add_listener('emulator-started', () => {
-      bootJournal.host('emulator-started · actual CPU execution');
-      running = true;
-      ui.stop.disabled = false;
-      if (!promptReady) status('CPU RUNNING', '실제 x86-64 가상 CPU가 실행 중. BIOS→커널 부팅을 기다리는 중…');
-    });
-    machine.add_listener('emulator-stopped', () => {
-      bootJournal.captureFrame();
-      bootJournal.host('emulator-stopped · CPU execution stopped');
-      running = false;
-      allowCommands(false);
-      if (!stopped) status('CPU STOPPED', '가상 CPU가 멈췄어. 현재 COM1 기록은 실제 수신한 내용이야.');
-    });
+    await startMachine(data, localIsoFile ? '내 로컬 ISO' : '공개 ISO');
   } catch (error) {
     status('BOOT BLOCKED', String(error?.message || error));
     ui.start.disabled = false;
@@ -240,6 +229,213 @@ async function start() {
     machine = null;
   }
 }
+/* One real emulated PC per boot. The published-ISO path and the generated-image
+ * path share this function so every visitor-visible UART byte comes from the
+ * same real COM1 listener; nothing here reconstructs guest output. The `self`
+ * guards keep a previous machine's late events from touching a newer one. */
+async function startMachine(data, label) {
+  bootJournal.reset();
+  serial = '';
+  ui.terminal.textContent = '';
+  promptReady = false;
+  stopped = false;
+  running = false;
+  userFinished = false;
+  if (guestRun && guestRun.phase === 'patching') guestRun.phase = 'booting';
+  status('LOADING BIOS', label + '를 실제 64비트 가상머신에 넣는 중…');
+  if (guestRun) runUi.status.textContent = '실제 게스트 부팅 중 · SeaBIOS→Limine→커널 COM1을 기다리는 중…';
+  machine = new V86({
+    cpu_type:'x86_64', graphics_adapter:'bochs_vga',
+    wasm_path:'../vendor/v86.wasm',
+    bios:{url:'../vendor/seabios.bin'}, vga_bios:{url:'../vendor/vgabios.bin'},
+    cdrom:{buffer:data},
+    screen_container:ui.screen_container, memory_size:128*1024*1024,
+    vram_size:4*1024*1024, acpi:true,
+    net_device:{type:'none'}, audio_device:'none', autostart:false
+  });
+  const self = machine;
+  self.add_listener('screen-put-char', cell => { if (machine === self) recordVga(cell); });
+  self.add_listener('serial0-output-byte', byte => { if (machine === self) onSerial(byte); });
+  self.add_listener('emulator-ready', () => {
+    if (machine !== self || stopped) return;
+    bootJournal.host('emulator-ready · BIOS execution can start');
+    status('BIOS READY', '실제 SeaBIOS·Limine 부팅 단계. COM1 출력을 기다리는 중…');
+    // Attach real VGA and UART listeners BEFORE the first virtual CPU
+    // instruction. Autostart=false prevents losing the earliest BIOS events.
+    /* `machine === self` was just checked, so this is the same emulator. */
+    void machine.run().catch(error =>
+      status('CPU ERROR', String(error?.message || error)));
+  });
+  self.add_listener('emulator-started', () => {
+    if (machine !== self) return;
+    bootJournal.host('emulator-started · actual CPU execution');
+    running = true;
+    ui.stop.disabled = false;
+    if (!promptReady) status('CPU RUNNING', '실제 x86-64 가상 CPU가 실행 중. BIOS→커널 부팅을 기다리는 중…');
+  });
+  self.add_listener('emulator-stopped', () => {
+    if (machine !== self) return;
+    bootJournal.captureFrame();
+    bootJournal.host('emulator-stopped · CPU execution stopped');
+    running = false;
+    allowCommands(false);
+    if (!stopped) status('CPU STOPPED', '가상 CPU가 멈췄어. 현재 COM1 기록은 실제 수신한 내용이야.');
+  });
+  return self;
+}
+
+/* Stop and drop the current emulated PC so a new ISO can be booted without a
+ * page reload. The old machine's listeners are guarded out by identity. */
+async function releaseMachine() {
+  const old = machine;
+  machine = null;
+  stopped = true;
+  allowCommands(false);
+  if (!old) return;
+  try { await old.stop(); } catch (error) { void error; }
+  try { if (typeof old.destroy === 'function') await old.destroy(); } catch (error) { void error; }
+}
+
+function syncRunControls() {
+  if (!runUi.button) return;
+  const busy = Boolean(guestRun) &&
+    ['patching', 'booting', 'running'].includes(guestRun.phase);
+  runUi.button.disabled = !generatedImage || busy;
+  if (runUi.stop) runUi.stop.disabled = !machine || stopped;
+}
+
+/* compile.mjs publishes only images that passed its own verification; a null
+ * means the editor changed or compilation failed, so nothing can be run. */
+function setGeneratedImage(image) {
+  generatedImage = image && image.bytes instanceof Uint8Array && image.bytes.length ? image : null;
+  if (runUi.status) {
+    if (!generatedImage && !(guestRun && ['patching','booting','running'].includes(guestRun.phase))) {
+      runUi.status.textContent = '컴파일을 먼저 하면 실행 버튼이 켜져.';
+    } else if (generatedImage && !guestRun) {
+      runUi.status.textContent = '이미지 준비됨 (' + generatedImage.bytes.length +
+        '바이트) · 실행하면 공개 ISO의 ROMFS 슬롯만 메모리에서 바꿔 실제 게스트에서 실행해.';
+    }
+  }
+  syncRunControls();
+}
+
+function renderGeneratedEvidence(heading) {
+  if (!runUi.evidence) return;
+  const run = guestRun;
+  if (!run || !run.image) {
+    runUi.evidence.textContent = '게스트를 실행하면 ISO 패치 위치·해시·실제 COM1 마커를 여기에 남겨.';
+    return;
+  }
+  const lines = ['[' + (heading || '게스트 실행 근거') + ']'];
+  const patch = run.patch;
+  if (patch) {
+    lines.push('원본 ISO SHA-256: ' + run.baseSha + ' · ' + patch.isoBytes + '바이트 (배포 명세와 일치)');
+    lines.push('커널 파일: ISO 오프셋 ' + patch.kernelIsoOffset + ' · ' + patch.kernelBytes + '바이트');
+    lines.push('ROMFS 레코드: ISO 오프셋 ' + patch.romfsRecordIsoOffset + ' · ' +
+      patch.previousImageBytes + ' → ' + patch.imageBytes + '바이트 · 배치 ' + patch.placement);
+    lines.push('데이터 위치: ISO 오프셋 ' + patch.destinationIsoOffset + ' · VA ' + patch.destinationVaddr);
+    if (patch.segmentExtension) {
+      lines.push('세그먼트 확장: p_filesz/p_memsz ' + patch.segmentExtension.fileszBytes +
+        ' · 프로그램 헤더 오프셋 ' + patch.segmentExtension.programHeaderIsoOffset);
+    }
+    lines.push('패치된 ISO SHA-256: ' + run.patchedSha + ' (메모리 사본만 · 디스크 파일 불변)');
+  }
+  lines.push('게스트에 넣은 이미지: ' + run.image.bytes.length + '바이트 · SHA-256 ' + run.image.sha256);
+  if (run.guest) {
+    const guest = run.guest;
+    lines.push('');
+    lines.push('실제 COM1 마커: ' + (guest.markers.length ? guest.markers.join(' · ') : '없음'));
+    if (guest.values.length) lines.push('실제 CPU 출력 값: ' + guest.values.join(' · '));
+    if (guest.texts.length) lines.push('실제 CPU 출력 텍스트: ' + guest.texts.join(' / '));
+    if (guest.exitCode !== null) lines.push('종료 코드: ' + guest.exitCode);
+    else if (guest.done) lines.push('종료 마커: M5_RUN_DONE (종료 코드 없이 정상 완료)');
+    if (guest.errors.length) lines.push('게스트 오류 마커: ' + guest.errors.join(' · '));
+    lines.push('판정: ' + (guest.ok ?
+      '실제 CPU가 이 페이지가 만든 이미지를 ROMFS에서 로드해 Ring3에서 실행하고 프레임을 회수했어.' :
+      '게스트가 이 이미지를 정상 실행했다는 근거가 부족해. 위 마커를 그대로 읽어.'));
+  }
+  runUi.evidence.textContent = lines.join('\n');
+}
+
+function finishGeneratedRun() {
+  const run = guestRun;
+  if (!run || run.phase !== 'running') return;
+  const start = serial.lastIndexOf('M5_RUN_START');
+  const tail = start >= 0 ? serial.slice(start) : serial;
+  const values = [...tail.matchAll(/M5_C_USER_VALUE=(\d+)/g)].map(match => match[1]);
+  const texts = [...tail.matchAll(/M5_F2_USER_TEXT=([^\n]*)/g)].map(match => match[1]);
+  const exit = /M5_RUN_EXIT_CODE=(\d+)/.exec(tail);
+  const markers = ['M5_C_ROMFS_PROGRAM_LOADED', 'M5_C_USER_PAGES_READY',
+    'M5_C_RING3_STACK_OK', 'M5_C_RING3_EXIT_OK', 'M5_C_USER_FRAMES_RECLAIMED']
+    .filter(marker => tail.includes(marker));
+  const errors = [...new Set([...tail.matchAll(/M5_ERR_[A-Z_]+/g)].map(match => match[0]))];
+  const ok = markers.length === 5 && errors.length === 0;
+  run.phase = ok ? 'done' : 'failed';
+  run.guest = {values, texts, exitCode: exit ? Number(exit[1]) : null,
+    done: tail.includes('M5_RUN_DONE'), markers, errors, ok};
+  renderGeneratedEvidence(ok ? '게스트 실행 근거 · 실제 CPU' : '게스트 실행 근거 · 확인 필요');
+  if (ok) {
+    status('GENERATED BINARY EXECUTED',
+      '실제 에뮬레이트 CPU가 이 페이지가 만든 HKEX를 ROMFS에서 로드해 Ring3에서 실행했어. ' +
+      '출력은 위 실제 COM1 바이트 그대로야.');
+    runUi.status.textContent = '실제 CPU 실행 확인 · ' + (values.length ? '값 ' + values.join(', ') + ' · ' : '') +
+      (run.guest.exitCode !== null ? '종료 코드 ' + run.guest.exitCode :
+        run.guest.done ? 'M5_RUN_DONE' : '종료 마커 없음');
+  } else {
+    status('GENERATED RUN FAILED',
+      '게스트가 이미지를 실행했다는 근거가 부족해. 아래 실제 COM1 마커와 터미널 출력을 그대로 확인해.');
+    runUi.status.textContent = '실행 근거 부족 · ' + (errors.length ? errors.join(' · ') : '마커 ' + markers.length + '/5');
+  }
+  syncRunControls();
+}
+
+/* Download the pinned ISO, rewrite only the ROMFS slot in memory, then boot the
+ * result. Every failure is reported as a failure; nothing is simulated. */
+async function runGeneratedInGuest() {
+  if (!generatedImage || !runUi.button) return;
+  const image = generatedImage;
+  guestRun = {phase:'patching', image};
+  syncRunControls();
+  runUi.button.disabled = true;
+  runUi.status.textContent = '공개 ISO 내려받기·검증 중…';
+  if (runUi.evidence) runUi.evidence.textContent = '[게스트 준비]\n원본 ISO를 검증하고 ROMFS 슬롯을 메모리에서 패치하는 중…';
+  try {
+    if (!metadata) await loadEvidence();
+    const base = await fetchBytes('../html-kernel-live.iso');
+    if (base.byteLength !== metadata.image_bytes || await digest(base) !== metadata.image_sha256) {
+      throw Error('공개 ISO SHA-256 또는 길이가 배포 명세와 일치하지 않아.');
+    }
+    let patch;
+    try {
+      patch = patchIsoWithHkex(new Uint8Array(base), image.bytes);
+    } catch (error) {
+      if (error instanceof HkexIsoError) {
+        throw Error('ISO 패치 거부 (' + error.code + '): ' + error.message);
+      }
+      throw error;
+    }
+    const patchedSha = await digest(patch.patchedBytes);
+    guestRun = {phase:'booting', image, patch, patchedSha, baseSha: metadata.image_sha256};
+    runUi.status.textContent = 'ROMFS 슬롯 패치 완료 (' + patch.previousImageBytes + ' → ' +
+      patch.imageBytes + '바이트, ' + patch.placement + ') · 실제 게스트 부팅 중…';
+    renderGeneratedEvidence('게스트 준비 · 부팅 전');
+    ui['iso-hash'].textContent = '게스트 ISO SHA-256(메모리 패치): ' + patchedSha;
+    localImportState.textContent = '브라우저가 만든 HKEX로 ROMFS 슬롯을 메모리에서 패치한 ISO · 서버 전송 없음.';
+    await releaseMachine();
+    /* v86's CD-ROM option takes an ArrayBuffer (the published path hands it
+     * fetch()'s buffer); a Uint8Array would be read as a URL and 404. */
+    const view = patch.patchedBytes;
+    const buffer = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+    await startMachine(buffer, '브라우저가 만든 HKEX를 넣은 ISO');
+  } catch (error) {
+    guestRun = {phase:'failed', image, guest:null, error:String(error?.message || error)};
+    status('GENERATED BOOT BLOCKED', String(error?.message || error));
+    runUi.status.textContent = '실행 중단: ' + String(error?.message || error);
+    if (runUi.evidence) runUi.evidence.textContent = '[게스트 실행 중단]\n' + String(error?.message || error);
+  }
+  syncRunControls();
+}
+
 async function sendCommand(value) {
   const command = value.trim();
   if (!machine || stopped || !running || !promptReady || sending || userFinished) return;
@@ -265,7 +461,7 @@ async function sendCommand(value) {
   } finally {
     sending = false;
     allowCommands(promptReady);
-    if (promptReady && !userFinished && ui.state.textContent === 'UART INPUT')
+    if (promptReady && !userFinished && !guestRun && ui.state.textContent === 'UART INPUT')
       reportPrompt();
   }
 }
@@ -362,6 +558,24 @@ ui['command-form'].addEventListener('submit', event => {
 for (const button of buttons) {
   button.addEventListener('click', () => void sendCommand(button.dataset.command));
 }
+if (runUi.button) {
+  runUi.button.addEventListener('click', () => void runGeneratedInGuest());
+}
+if (runUi.stop) {
+  runUi.stop.addEventListener('click', async () => {
+    if (!machine) return;
+    await releaseMachine();
+    if (guestRun && ['patching','booting','running'].includes(guestRun.phase)) {
+      guestRun.phase = 'stopped';
+      runUi.status.textContent = '게스트를 정지했어. 이미 받은 COM1 기록은 실제 수신한 내용 그대로야.';
+    }
+    ui.start.disabled = false;
+    status('STOPPED', '가상 CPU를 중단했어. 수신한 COM1 기록은 그대로 남아 있어.');
+    syncRunControls();
+  });
+}
+subscribeCompiledImage(image => setGeneratedImage(image));
+
 const originalEvidenceEpoch = evidenceEpoch;
 void loadEvidence().catch(error => {
   if (originalEvidenceEpoch !== evidenceEpoch) return;
