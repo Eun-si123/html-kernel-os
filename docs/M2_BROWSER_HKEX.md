@@ -1,11 +1,14 @@
-# M2-UX7-C1/C2/D — real in-browser HTMLK → x86-64 HKEX code generation
+# M2-UX7-C1/C2/D/E — real in-browser HTMLK → x86-64 HKEX, executed in the guest
 
-**Issue #112 stage 2 (a real browser-side native object), bounded and honest.**
-The GitHub Pages Worker now produces a genuine x86-64 machine-code image from
-the visitor's HTML source, C2 reads that image back as a verified instruction
-listing, and D formats the editor source and explains real diagnostics with the
-repository's own `htmlk fmt` and `htmlk explain`. It still does **not** produce
-an ISO, and it still cannot put the new image into the guest (see
+**Issue #112 stages 2 and 3, bounded and honest.**
+The GitHub Pages Worker produces a genuine x86-64 machine-code image from the
+visitor's HTML source, C2 reads that image back as a verified instruction
+listing, D formats the editor source and explains real diagnostics with the
+repository's own `htmlk fmt` and `htmlk explain`, and **E puts those bytes into
+the published guest's ROMFS slot — inside the tab's memory — so the emulated
+x86-64 CPU actually executes them** and the page reports only the returned COM1
+bytes. It still does **not** build a new ISO file, sign anything, or make
+untrusted machine code safe (see
 [What is still missing](#what-is-still-missing)).
 
 ## Pipeline
@@ -146,6 +149,75 @@ editing the source terminates it, exactly as for compilation. The two actions
 are mutually exclusive, so a format result can never overwrite a newer compile
 result or the reverse.
 
+## M2-UX7-E — the generated image runs in the real guest (stage 3)
+
+The honest question after C1 is "the page has real machine code — does the CPU
+ever run *these* bytes?". E answers it without touching `boot/`, the generated C
+backends or the pinned ISO on disk:
+
+```
+published html-kernel-live.iso   (SHA-256 verified against its Pages manifest)
+  └─ ISO9660 primary volume → /boot/kernel (ELF64)
+       └─ PT_LOAD segments → ROMFS file table
+            └─ {path ptr, data ptr, length} for /apps/hello.hke
+                 └─ rewritten in a memory copy: length, data pointer, bytes
+  └─ v86 x86-64 boots the patched buffer → real M5_PROMPT> → run /apps/hello.hke
+       └─ real COM1: M5_C_ROMFS_PROGRAM_LOADED … M5_C_USER_VALUE=… … M5_RUN_DONE
+```
+
+`site/live/hkex-iso.mjs` is that patcher, and it is deliberately closed:
+
+* **ISO9660:** the primary volume descriptor at sector 16 must identify `CD001`,
+  its volume-space field must equal the file length, and the directory walk is
+  bounded (4 levels, 256 entries) and reads both-endian fields only when their
+  two copies agree.
+* **ELF:** ELF64 little-endian `ET_EXEC` x86-64; PT_LOAD segments must be
+  internally consistent (`filesz ≤ memsz`), non-overlapping in *both* file and
+  virtual space, and congruent with their file offsets modulo the 4 KiB page —
+  the property the offset↔virtual mapping relies on. Virtual addresses are
+  handled as `BigInt` because `0xffffffff8…` does not fit a double.
+* **ROMFS record:** the `/apps/hello.hke` path string must occur exactly once,
+  and exactly one 24-byte record may point at it whose data begins with `HKEX`
+  and whose length field matches a valid image.
+* **Placement:** an image that fits the pinned slot is written in place. A larger
+  one goes into the unused tail of a PT_LOAD segment's last page (mapped because
+  the loader maps whole pages, owned by no section), and that segment's
+  `p_filesz`/`p_memsz` grow by exactly the byte count so the loader fills it. The
+  pinned bytes are zeroed. In this pinned kernel that slot is **3,904 bytes**
+  (3,872 code bytes); anything larger is refused rather than clamped.
+* **Prove the result:** the patched buffer is re-parsed with the same parser, the
+  new image is re-validated, and every other ISO entry is compared byte for byte
+  against the original. A mismatch is `HKI_VERIFY`, not a partially patched ISO.
+* **Fail closed:** `HKI_ISO_*`, `HKI_ELF_*`, `HKI_ROMFS_*`, `HKI_HKEX_*`,
+  `HKI_NO_SPACE`, `HKI_PATH` and `HKI_VERIFY` name what was refused. The HKEX
+  rules mirror `boot/user_image.c` (magic, version 1, header 32, entry 0, reserved
+  zeros, code 1..4064, `length == 32 + code`, FNV-1a).
+
+The page then boots the patched `ArrayBuffer` with the same pinned v86 machine,
+waits for the kernel's own `M5_PROMPT> `, sends `run /apps/hello.hke` as real
+UART bytes, and renders the patch evidence and the guest's own markers. Nothing
+in the page prints a guest marker, and a run is only called successful when
+`M5_C_ROMFS_PROGRAM_LOADED`, `M5_C_USER_PAGES_READY`, `M5_C_RING3_STACK_OK`,
+`M5_C_RING3_EXIT_OK` and `M5_C_USER_FRAMES_RECLAIMED` were all received with no
+`M5_ERR_*` line.
+
+### Evidence
+
+| Level | What was actually run (2026-12-13, local headless Chromium + the page's own v86 WASM) | Result |
+| --- | --- | --- |
+| PAGE E2E (default template) | `/live/` compile → run button → real guest | 156-byte HKEX, patched ISO SHA-256 `bcb5f278…`, COM1 `M5_C_ROMFS_PROGRAM_LOADED`, `M5_C_USER_PAGES_READY`, `M5_C_RING3_STACK_OK`, `M5_C_USER_VALUE=2026`, `M5_C_RING3_EXIT_OK`, `M5_C_USER_FRAMES_RECLAIMED`, `M5_RUN_DONE` |
+| PAGE E2E (differential) | same page, only `2026` → `2031` in the editor | new image SHA-256 `d106e1af…`, patched ISO `49c03aa4…`, real guest printed **2031** and no `2026` |
+| PAGE E2E (negative source) | `<print>` → `<prnit` | real `HK101_TAG`, no image, run button stays disabled |
+| KERNEL NEGATIVE | pinned ISO with one code byte flipped (checksum wrong) | real kernel answered `M5_ERR_BAD_EXEC`, shell stayed alive |
+| MODULE UNIT (CI) | `tests/test_site_live_hkex.py` (Node, synthetic ISO9660+ELF64+ROMFS fixture) | in-place and segment-tail placement, stability, and named `HKI_*` refusals (`HKI_NO_SPACE`, `HKI_HKEX_CHECKSUM`, `HKI_HKEX_MAGIC`, `HKI_ROMFS_PATH`, `HKI_ISO_FORMAT`, `HKI_ELF_FORMAT`) |
+| BYTE IDENTITY | Python prototype vs the shipped ES module, real published ISO | identical patched ISO SHA-256 `a6881707…` for the same image |
+| TEXT PROGRAM | `html-message.html` image | real COM1 `M5_F2_USER_TEXT=Hello from HTML user mode!` |
+| NUMERIC PROGRAM | `html-tcc-stress.html` image | real COM1 `M5_C_USER_VALUE=14`, `4611686018427387904`, `3` |
+
+The pinned kernel, Limine files, ISO9660 metadata, all other ROMFS files and the
+downloaded ISO on disk stay byte-identical; only the tab's memory copy changes,
+and the page shows both ISO hashes so that is checkable.
+
 ## What the generated image is
 
 | Property | Value |
@@ -205,6 +277,7 @@ python3 scripts/build_browser_hkex.py \
 python3 scripts/test_browser_hkex_cpu.py          # optional, needs: pip install unicorn
 python3 -m unittest tests.test_browser_hkex_backend -v
 python3 -m unittest tests.test_public_browser_compiler -v   # includes the decoded-listing proof
+python3 -m unittest tests.test_site_live_hkex -v            # HKEX→ROMFS patcher (needs Node)
 node --test scripts/test_browser_compiler.mjs     # imports scripts/test_browser_hkex.mjs
 ```
 
@@ -258,14 +331,14 @@ missing) and the missing `movabs` naming for 64-bit immediates.
 
 ## What is still missing
 
-* **Loading the new image into the guest.** The published guest has no upload
-  command and the page cannot build an ISO, so the generated HKEX can be
-  downloaded and read back but not yet executed in the browser VM. Issue #112
-  stage 3 (bounded HKEX upload protocol *or* an in-browser ISO9660/El Torito
-  builder) remains open, so this stage does **not** claim edited source → new
-  browser-run binary. A decoded listing is evidence about bytes, not proof that
-  a CPU ran them; the real CPU evidence stays with the pinned ISO and
-  `scripts/test_browser_hkex_qemu.py`.
+* **A new ISO file is still not built in the browser.** Stage 3 is implemented as
+  an in-memory ROMFS patch of the pinned ISO (E), not as an ISO9660/El Torito
+  builder and not as a kernel upload protocol: the kernel, bootloader, directory
+  metadata and every other ROMFS file are the prebuilt pinned ones, and an image
+  larger than the pinned kernel's 3,904-byte free slot is refused. Detecting that
+  the guest ran *these* bytes still rests on the ROMFS slot being byte-compared
+  after patching plus the real COM1 markers, not on a signature or a rebuild of
+  the whole image from source.
 * **Source-to-binary attestation for arbitrary images.** The proof compares a
   rebuild of the same source with the same backend; it is not a signature and
   says nothing about hand-crafted HKEX.

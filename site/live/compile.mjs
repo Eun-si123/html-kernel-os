@@ -1,9 +1,10 @@
-/* M2-UX7-A + M2-UX7-C1 + M2-UX7-C2 + M2-UX7-D: real canonical Python→C and
- * real x86-64 HKEX in the browser, plus the canonical formatter and error
- * catalog. Shows diagnostics with their catalog meaning/fix, downloads and a
- * decoded listing of actual bytes, NEVER simulated native output. The generated
- * HKEX is real machine code, but the page still cannot load it into the guest
- * (no ISO build or upload path), so no guest execution is implied.
+/* M2-UX7-A + C1 + C2 + D + E: real canonical Python→C and real x86-64 HKEX in
+ * the browser, the canonical formatter and error catalog, and (E) the verified
+ * image handed to the page so it can be patched into the published guest ISO's
+ * ROMFS slot. Shows diagnostics with their catalog meaning/fix, downloads and a
+ * decoded listing of actual bytes, NEVER simulated native output. This module
+ * still executes nothing itself; whether the image runs is decided by the page
+ * and proven only by the guest's own COM1 bytes.
  */
 import {sourceState, SOURCE_LIMIT, EXPORT_FILENAME} from './editor.mjs';
 import {validateHkex, MAX_CODE_BYTES} from './x86.mjs';
@@ -14,6 +15,24 @@ export const HKEX_FILENAME = 'htmlk-generated-user.hke';
 export const LISTING_FILENAME = 'htmlk-generated-machine-code.txt';
 export const LISTING_LIMIT = 400;
 export const WORKER_URL = new URL('./compiler-worker.mjs', import.meta.url);
+
+/* The page (M2-UX7-E) subscribes to the one verified image this panel produces,
+ * so a guest run can only ever use bytes that passed the checks below. */
+const imageListeners = new Set();
+export function subscribeCompiledImage(listener) {
+  if (typeof listener !== 'function') return () => {};
+  imageListeners.add(listener);
+  return () => imageListeners.delete(listener);
+}
+function publishCompiledImage(image) {
+  for (const listener of [...imageListeners]) {
+    try {
+      listener(image);
+    } catch (error) {
+      void error;
+    }
+  }
+}
 
 export function formatDiagnostics(issues) {
   if (!Array.isArray(issues) || !issues.length) return '알 수 없는 컴파일 오류';
@@ -218,6 +237,7 @@ export function setupBrowserCompiler(doc = document) {
     compiledC = null;
     compiledHkex = null;
     snapshot = null;
+    publishCompiledImage(null);
     saveC.disabled = true;
     saveHkex.disabled = true;
     output.textContent = '';
@@ -400,12 +420,14 @@ export function setupBrowserCompiler(doc = document) {
       compiledHkex = image;
       saveHkex.disabled = false;
       imageStatus.textContent = formatMachineImage(message) +
-        ' · 이 이미지는 실제 x86-64 코드지만 브라우저 게스트에 넣어 실행하는 경로는 아직 없어.';
+        ' · 아래 실행 버튼으로 공개 ISO의 ROMFS 슬롯에 이 바이트를 넣어 실제 게스트에서 실행할 수 있어.';
       showListing(checked.code, message.layout, message.hkex_sha256);
+      publishCompiledImage({bytes:image, sha256:expected, source:snapshot});
     } else {
       compiledHkex = null;
       saveHkex.disabled = true;
       imageStatus.textContent = formatMachineImage(message);
+      publishCompiledImage(null);
     }
   };
 

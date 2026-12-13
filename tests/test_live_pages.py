@@ -97,7 +97,10 @@ class LivePagesTests(unittest.TestCase):
             self.assertIn(marker, wasm_worker)
         self.assertNotIn('M5_C_USER_VALUE=', wasm_worker)
         self.assertIn('생성된 x86-64 HKEX 저장', html)
-        self.assertIn('브라우저 게스트에 넣어 실행하는 경로는 아직 없어', html)
+        # M2-UX7-E replaced the old "cannot run it" sentence with the in-memory
+        # ROMFS patch panel; the page must still say no ISO is generated.
+        self.assertIn('생성한 HKEX를 실제 게스트에서 실행', html)
+        self.assertIn('원본 ISO 파일은 디스크에서 바뀌지 않아', html)
         self.assertNotIn('innerHTML', browser_compiler)
 
         self.assertIn('브라우저 메모리에서만 실행', html)
