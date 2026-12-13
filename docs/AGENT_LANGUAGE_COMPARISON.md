@@ -375,3 +375,37 @@ correctness. The original two-task smoke is preserved separately and is
 not added to the six-task totals.
 
 Evidence: `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-full/`.
+
+### 8.3 Matched 0.5B / 1.5B comparison
+
+The 0.5B Qwen2.5-Coder-Instruct Q4_K_M model was rerun on the same host
+with the same llama.cpp b13171 server, thread count, context, task order,
+references, runner and attempt/token budgets as section 8.2. The official
+GGUF was verified against SHA-256
+`1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32`
+([model revision](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/tree/ebb2015119c907b064c512bf053e945850b5875f)).
+Both run manifests match on the harness/sandbox/task hashes, toolchains,
+reference word counts and evaluation settings. Temperature was zero,
+with no explicit server request seed. The runs were sequential, not
+interleaved, so elapsed times are not a controlled performance comparison.
+
+| Language | 0.5B first compile | 1.5B first compile | 0.5B final correct | 1.5B final correct |
+| --- | ---: | ---: | ---: | ---: |
+| HTMLK | 1/6 | 3/6 | 1/6 | 3/6 |
+| Python | 6/6 | 6/6 | 2/6 | 5/6 |
+| C | 4/6 | 6/6 | 3/6 | 3/6 |
+| C++ | 5/6 | 6/6 | 4/6 | 4/6 |
+| Rust | 5/6 | 6/6 | 3/6 | 4/6 |
+| Total | 21/30 | 27/30 | 13/30 | 19/30 |
+
+The 0.5B rerun completed 47 attempts and had no infrastructure errors.
+Across both full runs, all 90 server-reported completion counts were
+within the configured budget. The larger checkpoint solved more of
+these tasks, but six tasks and one trial per cell do not establish
+a scaling law, a statistically general language ranking, or a benefit
+caused specifically by diagnostics. Fixed expected outputs also do not
+prove general algorithms. These runs supersede the old pilot for
+comparative interpretation, not its preserved historical artifacts.
+
+Evidence:
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-0.5b-isolated-full/`.
