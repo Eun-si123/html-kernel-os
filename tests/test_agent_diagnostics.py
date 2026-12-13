@@ -1,0 +1,227 @@
+"""Agent-facing diagnostics: near-limit headroom, the boolean boundary and the brief.
+
+Issue #104 and docs/AGENT_MEMORY.md record the two first-attempt failures of a
+free-tier model writing HTMLK: an array of 101 elements against the limit of 64,
+and a comparison stored in a u64 `<let>`. At the time both ended as
+`HK100_COMPILE` with no hint, so the model repaired without knowing how much
+room was left or what to write instead. These tests pin the fix:
+
+  * the message names the request and the headroom,
+  * the hint carries a concrete alternative that this file compiles and runs,
+  * `htmlk describe --brief` states the limits before the first attempt.
+
+Nothing here relaxes the language: every pattern is checked by the canonical
+compiler, and the brief is a summary of constants the compiler already enforces.
+"""
+from pathlib import Path
+import json
+import platform
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from compiler.diagnostics import brief, check, render_brief  # noqa: E402
+from compiler.language import MAX_ARRAY_LENGTH, MAX_LOOP_TIMES, MAX_RUNTIME_STEPS  # noqa: E402
+from compiler.native_x86 import compile_source  # noqa: E402
+
+HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
+CLI = ROOT / "scripts" / "htmlk.py"
+
+
+def program(body: str, *, root: str = "program") -> str:
+    if root == "program":
+        return f'<program>\n  <main>\n{body}  </main>\n</program>\n'
+    return f'<kernel arch="x86_64">\n  <onboot>\n{body}  </onboot>\n</kernel>\n'
+
+
+FLAGS_101 = ", ".join(str(value) for value in range(1, 102))
+
+
+class NearLimitDiagnostics(unittest.TestCase):
+    """A rejected near-limit program must say how far over the limit it is."""
+
+    def diagnose(self, source: str) -> dict:
+        report = check(source, target="linux", file="agent.html")
+        self.assertFalse(report["ok"])
+        return report["diagnostics"][0]
+
+    def test_array_values_over_the_limit_report_the_count_and_a_split(self):
+        diagnostic = self.diagnose(program(
+            f'    <array name="flags" values="{FLAGS_101}"/>\n'
+            '    <print value="flags[0]"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+        self.assertIn(f"(this list has {len(FLAGS_101.split(','))})", diagnostic["message"])
+        self.assertIn(f"{len(FLAGS_101.split(','))} requested", diagnostic["hint"])
+        self.assertIn(f"{len(FLAGS_101.split(',')) - MAX_ARRAY_LENGTH} over the "
+                      f"{MAX_ARRAY_LENGTH} limit", diagnostic["hint"])
+        self.assertIn("flags[b / 64]", diagnostic["hint"])
+
+    def test_array_length_over_the_limit_reports_the_request(self):
+        diagnostic = self.diagnose(program(
+            '<array name="a" type="u64" length="101"/>\n'
+            '    <print value="a[0]"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+        self.assertIn("got '101'", diagnostic["message"])
+        self.assertIn("37 over the 64 limit", diagnostic["hint"])
+
+    def test_for_range_over_the_limit_reports_span_and_headroom(self):
+        diagnostic = self.diagnose(program(
+            '<for name="i" from="2" to="100"><print value="i"/></for>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+        self.assertIn("from=2 to=100 spans 99", diagnostic["message"])
+        self.assertIn("35 over the limit", diagnostic["message"])
+        self.assertIn('from="0" to="63"', diagnostic["hint"])
+
+    def test_while_and_repeat_over_the_limit_report_the_count(self):
+        for tag, attribute in (("while", 'test="1 == 1" max="100"'), ("repeat", 'times="100"')):
+            with self.subTest(tag=tag):
+                diagnostic = self.diagnose(program(
+                    f"<{tag} {attribute}><print value=\"1\"/></{tag}>\n    <halt/>\n"))
+                self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+                self.assertIn("(got 100)", diagnostic["message"])
+                self.assertIn("64", diagnostic["hint"])
+
+    def test_literal_index_out_of_bounds_lists_the_valid_range(self):
+        diagnostic = self.diagnose(program(
+            '<array name="a" type="u64" length="4"/>\n'
+            '    <print value="a[9]"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+        self.assertIn("(valid indexes are 0..3)", diagnostic["message"])
+        self.assertIn("a[3]", diagnostic["hint"])
+
+    def test_estimated_work_reports_the_worst_case(self):
+        body = ('<repeat times="64"><repeat times="64">'
+                + '<set name="step" value="step + 1"/>' * 5
+                + '</repeat></repeat>\n')
+        diagnostic = self.diagnose(program(
+            '<let name="step" value="0"/>\n' + body + '    <print value="step"/>\n'
+            '    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+        self.assertIn("estimated work exceeds", diagnostic["message"])
+        self.assertIn(f"{MAX_RUNTIME_STEPS} steps", diagnostic["message"])
+        self.assertIn("worst case", diagnostic["message"])
+
+
+class BooleanBoundaryDiagnostics(unittest.TestCase):
+    """#104's second failure: a comparison is a condition, not a number."""
+
+    def diagnose(self, source: str) -> dict:
+        report = check(source, target="linux", file="agent.html")
+        self.assertFalse(report["ok"])
+        return report["diagnostics"][0]
+
+    def test_comparison_in_a_let_explains_the_numeric_flag_recipe(self):
+        diagnostic = self.diagnose(program(
+            '<let name="p" value="7 &gt; 3"/>\n    <print value="p"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("expected number expression, got boolean", diagnostic["message"])
+        hint = diagnostic["hint"]
+        self.assertIn("condition, not a number", hint)
+        self.assertIn('<let name="flag" value="0"/>', hint)
+        self.assertIn('<set name="flag" value="1"/>', hint)
+
+    def test_number_as_a_condition_asks_for_a_comparison(self):
+        diagnostic = self.diagnose(program(
+            '<if test="42"><print value="1"/></if>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("expected boolean expression, got number", diagnostic["message"])
+        self.assertIn('test="n != 0"', diagnostic["hint"])
+
+    def test_print_with_child_text_gets_a_concrete_alternative(self):
+        diagnostic = self.diagnose(program(
+            '<print value="0">0</print>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK105_TEXT")
+        self.assertIn("cannot contain text", diagnostic["message"])
+        self.assertIn('<print value="x"/>', diagnostic["hint"])
+
+    def test_a_list_of_values_in_one_print_shows_the_split(self):
+        diagnostic = self.diagnose(program(
+            '<print value="1 1 2 3 5"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK201_EXPR")
+        self.assertIn("One <print> prints one number", diagnostic["hint"])
+        self.assertIn('<print value="1"/><print value="2"/>', diagnostic["hint"])
+
+    def test_indexed_write_names_store(self):
+        diagnostic = self.diagnose(program(
+            '<array name="flags" type="u64" length="2"/>\n'
+            '    <set name="flags[1]" value="1"/>\n'
+            '    <print value="flags[1]"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+        self.assertIn('<store name="a" index="i"', diagnostic["hint"])
+
+
+class BriefSheet(unittest.TestCase):
+    """`htmlk describe --brief` must state what the compiler enforces."""
+
+    def setUp(self):
+        self.sheet = brief()
+        self.text = render_brief(self.sheet)
+
+    def test_limits_match_the_compiler_constants(self):
+        limits = self.sheet["limits"]
+        self.assertEqual(limits["array_elements"], MAX_ARRAY_LENGTH)
+        self.assertEqual(limits["loop_iterations"], MAX_LOOP_TIMES)
+        self.assertEqual(limits["estimated_steps"], MAX_RUNTIME_STEPS)
+        for value in (MAX_ARRAY_LENGTH, MAX_LOOP_TIMES, MAX_RUNTIME_STEPS):
+            self.assertIn(str(value), self.text)
+
+    def test_the_sheet_stays_short_enough_to_read_first(self):
+        self.assertLessEqual(len(self.text.splitlines()), 70)
+        self.assertIn("before the first attempt", self.text)
+        self.assertIn("condition, not a number", self.text)
+
+    def test_every_pattern_compiles(self):
+        for pattern in self.sheet["patterns"]:
+            with self.subTest(pattern=pattern["name"]):
+                report = check(pattern["source"], target="linux", file="brief.html")
+                self.assertTrue(report["ok"], report["diagnostics"])
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on linux x86-64 only")
+    def test_every_pattern_prints_its_recorded_output(self):
+        for pattern in self.sheet["patterns"]:
+            with self.subTest(pattern=pattern["name"]):
+                with tempfile.TemporaryDirectory(prefix="htmlk-brief-") as directory:
+                    binary = Path(directory) / "program"
+                    compile_source(pattern["source"]).write(binary)
+                    executed = subprocess.run([str(binary)], capture_output=True, timeout=10)
+                self.assertEqual(executed.returncode, 0, executed.stderr)
+                self.assertEqual(executed.stdout.decode(), pattern["expected_stdout"])
+
+    def test_cli_prints_text_and_json(self):
+        text = subprocess.run([sys.executable, str(CLI), "describe", "--brief"],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn("HTMLK brief", text.stdout)
+        as_json = subprocess.run([sys.executable, str(CLI), "describe", "--brief", "--json"],
+                                 capture_output=True, text=True, timeout=120)
+        self.assertEqual(as_json.returncode, 0, as_json.stderr)
+        self.assertEqual(json.loads(as_json.stdout)["schema_version"], 1)
+
+
+class ExistingHintsAreKept(unittest.TestCase):
+    """The generic hints other catalog entries record must not drift."""
+
+    def test_unknown_tag_still_suggests_a_close_tag(self):
+        report = check(program("<print value=\"1\"/>\n    <pint value=\"2\"/>\n    <halt/>\n"),
+                       target="linux", file="agent.html")
+        diagnostic = report["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "HK101_TAG")
+        self.assertIn("Did you mean", diagnostic["hint"])
+
+    def test_output_budget_keeps_its_catalog_hint(self):
+        source = program(
+            "<print>" + "A" * 4095 + "</print><print>" + "B" * 4095 + "</print>"
+            "<print>" + "C" * 4095 + "</print><print>" + "D" * 4096 + "</print>\n    <halt/>\n")
+        diagnostic = check(source, target="kernel", file="agent.html")["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+        self.assertEqual(diagnostic["hint"],
+                         "Reduce input size, nesting, loop count, or static output budget.")
+
+
+if __name__ == "__main__":
+    unittest.main()

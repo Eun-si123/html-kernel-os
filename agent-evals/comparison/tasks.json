@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "note": "Four small stdout-only tasks for the HTMLK / Python / C / C++ / Rust comparison. Every task is solvable inside HTMLK's 64-element array, 64-iteration loop and 20000-step limits; agent-evals/comparison/reference/ holds one compiled-and-run reference per language. The expected_stdout values are computed independently (Python), not taken from any candidate program.",
+  "output_contract": "Write exactly the requested numbers to standard output, one number per line, and nothing else. Standard library only; no input, no files, no network.",
+  "tasks": [
+    {
+      "id": "print-1-2-3",
+      "prompt": "Print the numbers 1, 2 and 3, one number per line, in that order.",
+      "expected_stdout": "1\n2\n3\n"
+    },
+    {
+      "id": "sum-1-to-10",
+      "prompt": "Print the sum of every integer from 1 through 10 inclusive.",
+      "expected_stdout": "55\n"
+    },
+    {
+      "id": "sum-1-to-42",
+      "prompt": "Print the sum of every integer from 1 through 42 inclusive.",
+      "expected_stdout": "903\n"
+    },
+    {
+      "id": "fib-16",
+      "prompt": "Print the first 16 Fibonacci numbers, starting 1, 1, 2, 3, 5, in ascending order, one number per line.",
+      "expected_stdout": "1\n1\n2\n3\n5\n8\n13\n21\n34\n55\n89\n144\n233\n377\n610\n987\n"
+    },
+    {
+      "id": "primes-under-50",
+      "prompt": "On the first line print how many prime numbers are below 50. On the second line print the largest prime below 50.",
+      "expected_stdout": "15\n47\n"
+    },
+    {
+      "id": "sort-8",
+      "prompt": "The eight numbers 7, 3, 9, 1, 4, 8, 2, 6 are given. Sort them into ascending order and print them one per line.",
+      "expected_stdout": "1\n2\n3\n4\n6\n7\n8\n9\n"
+    }
+  ]
+}

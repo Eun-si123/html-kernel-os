@@ -1,0 +1,259 @@
+# Agent-facing diagnostics and a five-language comparison pilot — 2026-12-13
+
+**Scope.** This change does two things and claims nothing more:
+
+1. It makes HTMLK's near-limit and boolean-boundary refusals say *how far over the
+   limit* a program is and *what to write instead*, and adds
+   `htmlk describe --brief` so an agent can read the limits **before** its first
+   attempt. Both are presentation; no grammar, limit or check changed.
+2. It adds a model-agnostic comparison harness (`scripts/eval_language_comparison.py`,
+   `agent-evals/comparison/`) that measures HTMLK, Python, C, C++ and Rust on the same
+   six tasks with the same prompt shape, attempt budget and extraction rule, and it
+   records one real run of that harness with a small local model.
+
+This is **not** a language benchmark, a usability study or a claim that HTMLK is
+easier or harder than any language. Section 6 lists every limitation that the
+recorded run has, including the ones that work against HTMLK as well as for it.
+
+Base revision: `645726e` (`#221` on `main`). The run's manifest records the exact
+harness and task-file hashes.
+
+## 1. What the two previous notes left open
+
+[AGENT_MEMORY.md](AGENT_MEMORY.md) (PR #209) recorded one free-tier model's HTMLK
+failure sequence and [RESEARCH_IMPROVEMENTS_20261213.md](RESEARCH_IMPROVEMENTS_20261213.md)
+(PR #210) summarised the published evidence that compiler feedback is the lever for
+model self-repair. Two gaps stayed open:
+
+* **Before the first attempt**, the model was not told the array/loop/step limits or
+  the boolean boundary. Both of #209's first-attempt failures were *limit* failures
+  (`array length 101` against 64, `1 == 1` stored in a `u64` let), and the compiler
+  answered both with `HK100_COMPILE` and **no hint at all** — the specific
+  presentation gap this change closes.
+* **After the failure**, a near-limit program got one error and no headroom: "array
+  length must be a decimal integer between 1 and 64" does not tell a writer that 37
+  elements are over, or that two u64 words hold 128 flags.
+
+[M2_MODEL_TRIALS.md](M2_MODEL_TRIALS.md) recorded that the external model experiment
+was blocked (no authorized gateway). That is still true for a *provider* model; see
+section 5 for what was run instead and why.
+
+## 2. What other agent-oriented languages do (surveyed 2026-12-13)
+
+| Project | What it is | Transferable property | Source |
+| --- | --- | --- | --- |
+| **Zero** (Vercel Labs) | Experimental systems language; the semantic graph is the compiler input, `.0` files are projections | One JSON diagnostic schema for every subcommand, stable codes (`NAM003`), **typed repair metadata** and `zero fix --plan --json`; `zero skills` ships language rules, limits and stdlib docs **matched to the installed binary version**, so an agent never reads a stale reference | [zerolang.ai](https://zerolang.ai/), [docs](https://zerolang.app/docs/intro/), [InfoQ](https://www.infoq.com/news/2026/08/vercel-ships-zero-ai/) |
+| **Maxon** | Statically typed compiled language written by agents for agents | **Constraints in the type system**: `typealias Port = int(0 to 65535)` makes an out-of-range constant a compile error and checks the rest at run time; stable error codes per stage (`error E3014: path:line:col: message`); an MCP server exposes `lookup_error_code` and `breaking_changes` next to `check`/`build` | [maxon.dev introduction](https://maxon.dev/docs/getting-started/introduction/), [error codes](https://maxon.dev/docs/cli/error-codes/), [MCP server](https://maxon.dev/docs/cli/mcp-server/) |
+| **Jex** (Jexcmp) | Small self-hosting systems language with its own assembler and ELF writer; built on a phone | A plain `file:line:col:` diagnostic with the source line and a `^` caret is enough when the toolchain is small and the same compiler writes the error and the code; array literals and bounds checks are in the language, not a library | [C2k-studio/Jexcmp](https://github.com/C2k-studio/Jexcmp) |
+| **toke** | Language designed for token-efficient generation | **One canonical form per construct**, 14 keywords, no implicit conversions, backtrack-free grammar — the model never chooses between equivalent spellings. Its own metrics page **withdrew** earlier "40–75% fewer tokens" claims that compared a toke-trained tokenizer with `cl100k_base` and now reports 1.34× Python under one shared tokenizer | [design principles](https://tokelang.dev/docs/about/design), [tokelang.dev](https://www.tokelang.dev/) |
+| **Cairn** (found while surveying) | Agent-first x86-64 language, Windows PE output | `capabilities` prints every accepted form, limit, exit code and diagnostic **built from the same constants the parser uses**, and a test fails when a code is unregistered or undocumented; every diagnostic carries a stable code and a fix string | [AegeanWorks/Cairn](https://github.com/AegeanWorks/Cairn) |
+
+Three ideas were worth adopting and one was not:
+
+* **Adopted:** a pre-flight surface built from the compiler's own constants (Zero's
+  `skills`, Cairn's `capabilities`) → `htmlk describe --brief`.
+* **Adopted:** stable codes plus an actionable repair string (all four) → the hints in
+  `compiler/diagnostics.py` now carry the offending count, the headroom and a concrete
+  alternative, and `tests/test_agent_diagnostics.py` compiles and **runs** the
+  alternative.
+* **Adopted:** bounds as a first-class statement (Maxon's ranged types) → HTMLK keeps
+  its separate limits, but the *messages* now name the request against the limit.
+* **Not adopted:** a single canonical token-lean surface (toke). HTMLK's surface is
+  fixed by prior decisions, and toke's own measured result shows that token counts
+  depend on the tokenizer; changing the surface would invalidate the existing 48
+  feature contracts for no measured gain.
+
+## 3. What the repository already had, and what was reused
+
+* `agent-evals/` already held a feature-to-regression map, a six-example usability
+  baseline and a function-task grader, but **no cross-language comparator**;
+  `function-tasks.json` targets HTMLK and Python only.
+* `scripts/run_function_trials.py` already spoke to a loopback chat-completions
+  gateway with a frozen plan, bounded repairs and failure-preserving summaries. The
+  new comparison harness keeps that shape (plan → new directory → `attempts.jsonl`
+  flushed per cell → `summary.json`) and adds the per-cell build/run/grade step for
+  five languages.
+* `compiler/diagnostics.py` already produced stable codes and hints for tag,
+  attribute, nesting, module and target errors; the near-limit and boolean cases were
+  the ones without advice.
+
+## 4. Diagnostics: what changed
+
+`compiler/language.py` — the messages now carry the request:
+
+| Refusal | Before | After |
+| --- | --- | --- |
+| array literal | `array values require 1..64 decimal integer literals` | `… (this list has 101)` |
+| array length | `array length must be a decimal integer between 1 and 64` | `… (got '101')` |
+| `for` range | `for requires ascending inclusive u64 bounds and at most 64 iterations` | `… (from=2 to=100 spans 99, 35 over the limit)` |
+| `while`/`repeat` | `while max must be between 0 and 64` | `… (got 100)` |
+| literal index | `array index 9 out of bounds for length 4` | `… (valid indexes are 0..3)` |
+| static work | `estimated work exceeds 20000 steps` | `… (worst case 24000: 4000 over)` |
+| static output | `estimated output exceeds 16384 bytes` | `… (worst case 16385: 1 over)` |
+
+`compiler/diagnostics.py` — the codes and hints:
+
+| Case | Code | Hint now says |
+| --- | --- | --- |
+| array literal or length over 64 | `HK301_BOUNDS` (was `HK100_COMPILE`, no hint) | how far over, then `(flags[b / 64] >> (b % 64)) & 1` over two u64 words, or two arrays and two bounded loops |
+| `for` over 64 iterations | `HK301_BOUNDS` (was `HK100_COMPILE`) | the span, then splitting into `0..63` / `64..99` into one accumulator |
+| `while`/`repeat` over 64 | `HK301_BOUNDS` | the refused count and nested loops or an accumulator |
+| literal index outside the array | `HK301_BOUNDS` | the valid range and `a[length-1]` |
+| static work over budget | `HK301_BOUNDS` | the worst case, the budget and what to hoist out of the loop |
+| comparison stored or printed | `HK202_TYPE` (was `HK100_COMPILE`) | "a comparison is a condition, not a number", with the `<let flag 0>` / `<if><set flag 1>` recipe |
+| bare number in `test=` | `HK202_TYPE` (was `HK100_COMPILE`) | `test="n != 0"` |
+| `<set name="a[i]">` | `HK102_ATTRS` (was a wrong generic name hint) | `<store name="a" index="i" value="…"/>` |
+| `<print value="0">0</print>` | `HK105_TEXT` (was `HK100_COMPILE`, no hint) | drop the child text; one `<print>` per value |
+| `<print value="1 1 2 3 5"/>` | `HK201_EXPR` | one `<print>` prints one number; split the values |
+
+`htmlk describe --brief` (also `--json`) prints a one-screen sheet from the compiler's
+own constants: 64-element arrays, 16 arrays, 64 iteration loops, 20 000 steps, 16 384
+output bytes, the four integer types, the condition/not-a-number boundary, the three
+entrypoints, and **three patterns that the test suite compiles and runs** (array with a
+bounded `for` → `12`; a flag from a comparison → `1`; two-word bitset for 128 flags →
+`1`).
+
+Tests: `tests/test_agent_diagnostics.py` (18 tests) compiles every refusal above,
+asserts the code, the count in the message and a fragment of the hint, runs the
+brief's three patterns on the direct x86-64 backend, and pins two hints that other
+catalog entries record so the generic advice cannot drift silently.
+
+## 5. The comparison pilot
+
+### 5.1 Protocol
+
+| Condition | Value |
+| --- | --- |
+| Model | `Qwen2.5-Coder-0.5B-Instruct` Q4_K_M (491 MB GGUF), llama.cpp `b13171` prebuilt `llama-completion`, temperature 0, seed 20261213, greedy |
+| Tasks | 6, stdout-only, no input: `print-1-2-3`, `sum-1-to-10`, `sum-1-to-42`, `fib-16`, `primes-under-50`, `sort-8` (`agent-evals/comparison/tasks.json`) |
+| Languages | HTMLK (`htmlk check` + `--native` build), Python 3.12 (interpreter syntax check), C11 (`gcc-14`), C++20 (`g++-14`), Rust 2021 (`rustc 1.100.1`) |
+| Attempts per cell | 2 (one first attempt, one repair) |
+| max_new_tokens | 300 |
+| Prompt | Identical system message, identical task text, identical output contract; only the language reference differs |
+| Repair feedback | The language's own toolchain output, truncated to 1 200 characters; Python gets the traceback, compiled languages the compiler, HTMLK its `HKnnn` codes and hints |
+| Extraction | One fenced block if present, otherwise the whole reply — the same rule for every language |
+| Grading | Exact stdout after trailing-whitespace normalisation, against values computed independently in Python |
+
+**Fairness work that is worth naming.** Every task is solvable in every language
+inside HTMLK's limits: `agent-evals/comparison/reference/` holds 30 programs (6 tasks ×
+5 languages) and `--verify-references` compiled and ran all 30 with the expected output
+on this host before any model request was made. The language references are 117–196
+words (C++ 117, Python 119, C 129, Rust 152, HTMLK 196); they are not equalised —
+HTMLK needs more lines because the model has never seen it, and that asymmetry is
+recorded rather than hidden.
+
+### 5.2 Results (one trial per cell)
+
+Host: 4 vCPU x86-64 container, 2 GB data limit, 512 MiB per-file limit. Model and
+harness signatures are in `results.json`.
+
+| Language | First attempt compiled | First attempt correct | Solved after ≤2 attempts | Repair rounds | Prompt tokens | Completion tokens | Seconds |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Python | 6/6 | 1/6 | 1/6 | 5 | 4 543 | 484 | 82.9 |
+| C | 5/6 | 3/6 | 3/6 | 3 | 5 285 | 6 332 | 98.5 |
+| C++ | 3/6 | 0/6 | 0/6 | 6 | 7 649 | 8 881 | 139.3 |
+| Rust | 5/6 | 1/6 | 1/6 | 5 | 5 822 | 1 202 | 139.8 |
+| HTMLK | 1/6 | 1/6 | 1/6 | 5 | 7 906 | 1 427 | 104.2 |
+
+Per task (`1` = solved, `*` = compiled on the first attempt, `-` = did not compile):
+
+| Task | Python | C | C++ | Rust | HTMLK |
+| --- | --- | --- | --- | --- | --- |
+| print-1-2-3 | `1*` | `1*` | `0*` | `1*` | `1*` |
+| sum-1-to-10 | `0*` | `1*` | `0-` | `0*` | `0-` |
+| sum-1-to-42 | `0*` | `1*` | `0-` | `0*` | `0-` |
+| fib-16 | `0*` | `0*` | `0*` | `0*` | `0-` |
+| primes-under-50 | `0*` | `0-` | `0-` | `0*` | `0-` |
+| sort-8 | `0*` | `0*` | `0*` | `0-` | `0-` |
+
+### 5.3 Reading it honestly
+
+* **This run cannot rank the languages.** The model solved 3/6 in C and 1/6 in four
+  others; six tasks, one trial and one seed cannot separate those rates. The table
+  reports what happened, not a verdict. C++ at 0/6 is a model result (it emitted
+  `"\n"` inside `std::cout <<` as a literal newline, and its repair repeated the same
+  file), not a C++ verdict.
+* **The single most useful number for HTMLK is the first-attempt compile rate: 1/6.**
+  The five failures were all *syntax* failures, not limit failures: the model wrote
+  `let x = 1; for i in 0..7 { … }` (a C-like sketch inside `<program>`), `<print
+  value="1 1 2 3 5"/>` (five numbers in one attribute) and `<print value="0">0</print>`,
+  and bare `7 3 9 …` text in `<main>`. The brief and the hints exist for exactly these
+  shapes, but a 0.5B model does not use them — see the next point.
+* **The hints reached the model and did not change its repair.** After adding the
+  `<print>`-with-text and multi-value hints, the HTMLK cells were re-run with the same
+  model, seed and tasks (`results/htmlk-after-hints.json`): the recorded feedback now
+  contains `HK105_TEXT … write <print value="x"/> …` and `HK201_EXPR … split the
+  values …`, and **every failing cell's second attempt was byte-identical to its
+  first**. Compile rate stayed 1/6. The diagnostics are visible in the transcript;
+  whether a stronger model converts that into a repair is the open question this run
+  cannot answer.
+* **Token counts are one tokenizer's.** Every count comes from the model's own
+  `llama-tokenize`, prompt and completion together, which is why the C cells inflate:
+  the model narrated its program and burned 6 332 completion tokens for three
+  solutions. toke's withdrawn claim is the cautionary example — a token comparison
+  across tokenizers is not a comparison.
+* **The one solved HTMLK cell is the trivial one** (`print-1-2-3`), and it was solved
+  on the first attempt with 47 completion tokens. That is the only cell where the
+  language reference was sufficient on its own.
+
+### 5.4 Why a 0.5B model
+
+This host refuses any single file larger than 512 MiB and any process above 2 GB, so
+the weight files that fit are small: a 1.5B Q4_K_M GGUF is ~1 GB and a 3B/7B is
+larger still; no API key or local gateway was available (`models.github.ai` and the
+local ports answered nothing, `api.openai.com` returned 401). A 0.5B coder model was
+the largest that could run, and it is the binding constraint on this pilot's
+usefulness. The harness itself is model-agnostic: the same six tasks, references and
+graders run unchanged against any OpenAI-compatible loopback gateway.
+
+## 6. Limitations and threats to validity
+
+1. **One model, one seed, one trial per cell, six tasks.** No confidence interval is
+   claimed; the differences in the table are within what a 0.5B model's variance could
+   produce.
+2. **Language references are not token-equalised** (117–196 words). HTMLK's is the
+   longest.
+3. **HTMLK's feedback is richer by design** (stable codes + hints); the control
+   languages give their compilers' own text. That is the treatment, and it did not
+   produce a measurable advantage here.
+4. **The repair turn is a single-user-message transcript** (the CLI is single-turn):
+   the model sees the earlier program and the feedback inside one prompt, not a native
+   multi-turn conversation. Identical for all five languages.
+5. **Candidates ran as ordinary local processes** with a 10 s timeout in a temporary
+   directory. This host has no `unshare` and no `bwrap`, so **no sandbox or isolation
+   claim** is made; the repository's isolated grader (`eval_function_candidate.py`)
+   was not used for the comparison cells because it exists only for the five
+   function tasks.
+6. **Toolchain versions are fixed to this host**: gcc/g++ 14.2.0, rustc 1.100.1,
+   Python 3.12.16, llama.cpp b13171. A different compiler changes the error text and
+   therefore the repair input.
+7. **Nothing here is a boot, performance or memory result**, and no milestone or
+   acceptance gate changes.
+
+## 7. Reproduce
+
+```sh
+# 1. The diagnostics and the brief
+python3 -m unittest tests.test_agent_diagnostics -v
+python3 scripts/htmlk.py describe --brief
+python3 scripts/htmlk.py describe --brief --json
+
+# 2. Every task is solvable in every compared language (no model involved)
+python3 scripts/eval_language_comparison.py --verify-references
+
+# 3. The frozen plan, then a real run through any loopback gateway
+python3 scripts/eval_language_comparison.py --plan
+python3 scripts/eval_language_comparison.py --endpoint http://127.0.0.1:PORT/v1/chat/completions \
+  --model YOUR_MODEL --attempts 2 --max-tokens 300 --out build/language-comparison-001
+
+# 4. Or a local model through an adapter module (this is how the recorded run was made)
+export HTMLK_EVAL_LLAMA_CLI=/path/to/llama-completion
+export HTMLK_EVAL_GGUF=/path/to/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf
+export HTMLK_EVAL_TOKENIZE=/path/to/llama-tokenize
+python3 scripts/eval_language_comparison.py --adapter agent-evals/adapters/local_llama_gguf.py \
+  --attempts 2 --max-tokens 300 --out build/language-comparison-local
+```
+
+Recorded evidence: `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-0.5b/results.json`
+(every attempt's source, compiler output, stdout, token counts and seconds) and
+`…/htmlk-after-hints.json` (the re-run described in 5.3).

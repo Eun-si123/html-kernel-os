@@ -25,6 +25,20 @@ and grades bounded candidate functions in an opt-in Linux namespace.
 counts against a frozen plan. See [contract, commands and limitations](../docs/M2_FUNCTION_EVAL.md).
 Reference tests are not measured LLM outcomes.
 
+## Five-language comparison pilot
+
+`scripts/eval_language_comparison.py` runs the same six stdout-only tasks
+(`comparison/tasks.json`) in HTMLK, Python, C, C++ and Rust through one model, one
+prompt shape, one attempt budget and one extraction rule, and records first-attempt
+compile and functional results, repairs, tokens and time per cell. `--verify-references`
+compiles and runs the 30 reference programs (6 tasks x 5 languages) first, so a task
+that no language can solve is caught before any model request. A language whose
+toolchain is missing is reported `unavailable`, never as a failure.
+
+The harness is not a benchmark: see [the pilot report](../docs/AGENT_LANGUAGE_COMPARISON.md)
+for the recorded run with a 0.5B local model, its exact conditions and seven stated
+limitations.
+
 ## Model trial execution (M2-UX13)
 
 `scripts/run_function_trials.py` creates a dry-run plan or, only with

@@ -207,10 +207,12 @@ whole. No invalid input is accepted silently — each case raises
 | `<switch>` shape | no `<case>`, a duplicate case value, a `<case>` after `<default>`, a second `<default>`, a case value that is not an integer literal, more than 64 cases | positioned `a <switch> needs at least one <case>` / `duplicate <case> value 0x1 in one <switch>` / `<case> cannot follow the final <default>` / `a <switch> may contain at most one <default>` / `<case> value 'x' must be an integer literal` / `a <switch> supports at most 64 <case> elements` |
 | `<case>`/`<default>`/`<else>`/`<elseif>` placed wrongly around a switch | `<case>` under `<onboot>`, `<else>` after `</switch>` | positioned `<case> is not allowed under <onboot>` / `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |
 | Array attribute conflict | `values` with `length` | positioned `array values and length are mutually exclusive` |
-| Array literal / length problems | `values="1, 2.5"`, `length="65"` | positioned `array values require 1..64 decimal integer literals` / `array length must be a decimal integer between 1 and 64` |
-| Bad literal range | `from="3" to="1"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations` / `while max must be between 0 and 64` / `repeat times must be between 0 and 64` |
+| Array literal / length problems | `values="1, 2.5"`, `values` with 101 entries, `length="65"` | positioned `array values require 1..64 decimal integer literals (this list has 101)` / `array length must be a decimal integer between 1 and 64 (got '65')`; code `HK301_BOUNDS` with the headroom and a split or two-word-bitset alternative |
+| Bad literal range | `from="3" to="1"`, `from="2" to="100"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)` / `while max must be between 0 and 64 (got 65)` / `repeat times must be between 0 and 64 (got 65)`; `HK301_BOUNDS` names the remaining headroom |
 | Bad `halt code` | `code="256"`, or `code` on `kernel`/`linux` | positioned `halt code must be a decimal integer between 0 and 255` / `halt code is only valid for native Ring3 user programs` |
-| Output limit | 16,385 estimated bytes | positioned `estimated output exceeds 16384 bytes` |
+| Output limit | 16,385 estimated bytes | positioned `estimated output exceeds 16384 bytes (worst case 16385: 1 over)` |
+| Work limit | a program whose worst case passes 20,000 steps | positioned `estimated work exceeds 20000 steps (worst case N: M over)` with `HK301_BOUNDS` |
+| Literal array index | `a[9]` on `length="4"` | positioned `array index 9 out of bounds for length 4 (valid indexes are 0..3)` |
 | Text limit | `<print>` with 4097 bytes | positioned `<print> must contain 1..4096 UTF-8 bytes` |
 | Expression size / complexity | 401-byte expression, 83-node expression | positioned `expression must contain 1..256 UTF-8 bytes` / `expression too complex (over 64 AST nodes)` |
 | Structural size | 14 nested repeats, 1030 elements | positioned `source contains too many nodes or deeply nested elements` |

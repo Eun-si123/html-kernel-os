@@ -1060,7 +1060,8 @@ class _Lowerer:
             fail(node, "array index must be u32/u64 or a non-negative integer literal")
         constant = self._constant(index)
         if constant is not None and not 0 <= constant < length:
-            fail(node, f"array index {constant} out of bounds for length {length}")
+            fail(node, f"array index {constant} out of bounds for length {length} "
+                           f"(valid indexes are 0..{length - 1})")
         return index
 
     def _build_index(self, item: ast.AST, node: Node, length: int) -> ExprIR:
@@ -1369,7 +1370,8 @@ class _Lowerer:
         element, length = binding.type.element, binding.type.length
         constant = self._constant(index)
         if constant is not None and not 0 <= constant < length:
-            fail(node, f"array index {constant} out of bounds for length {length}")
+            fail(node, f"array index {constant} out of bounds for length {length} "
+                           f"(valid indexes are 0..{length - 1})")
         bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
                   else BoundsRule.RUNTIME_CHECKED)
         return ArrayLoadIR(element, index.pos, binding, index, bounds,

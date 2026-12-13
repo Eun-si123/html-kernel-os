@@ -1,0 +1,1209 @@
+{
+ "schema_version": 1,
+ "model": "Qwen2.5-Coder-0.5B-Instruct Q4_K_M (llama.cpp b13171, greedy, seed 20261213)",
+ "created": "2026-12-13T19:40:00Z",
+ "harness_signature": {
+  "harness_sha256": "89aecac83856c1db0b692e197c5e426f8ceb2534baa3e9b832675747d1059fd8",
+  "tasks_sha256": "52540fffd287d03565be048a931cf2d035cc94aa7bd9acf3a754d292a6227044",
+  "python": "3.12.16",
+  "platform": "Linux-6.12.118-guest-1.2-x86_64-with-glibc2.41"
+ },
+ "conditions": {
+  "attempts_per_cell": 2,
+  "max_new_tokens": 300,
+  "temperature": 0,
+  "seed": 20261213,
+  "languages": {
+   "python": {
+    "available": true,
+    "toolchain": "/usr/local/bin/python3",
+    "reference_words": 119
+   }
+  },
+  "task_file_sha256": "52540fffd287d03565be048a931cf2d035cc94aa7bd9acf3a754d292a6227044"
+ },
+ "per_language": {
+  "python": {
+   "cells": 6,
+   "first_attempt_compiled": 6,
+   "first_attempt_compile_rate": 1.0,
+   "first_attempt_functional": 1,
+   "first_attempt_functional_rate": 0.167,
+   "solved": 1,
+   "solved_rate": 0.167,
+   "repair_rounds": 5,
+   "prompt_tokens": 4543,
+   "completion_tokens": 484,
+   "tokens_per_solved_cell": 5027.0,
+   "seconds": 82.85
+  },
+  "c": {
+   "cells": 6,
+   "first_attempt_compiled": 5,
+   "first_attempt_compile_rate": 0.833,
+   "first_attempt_functional": 3,
+   "first_attempt_functional_rate": 0.5,
+   "solved": 3,
+   "solved_rate": 0.5,
+   "repair_rounds": 3,
+   "prompt_tokens": 5285,
+   "completion_tokens": 6332,
+   "tokens_per_solved_cell": 3872.3,
+   "seconds": 98.53
+  },
+  "cpp": {
+   "cells": 6,
+   "first_attempt_compiled": 3,
+   "first_attempt_compile_rate": 0.5,
+   "first_attempt_functional": 0,
+   "first_attempt_functional_rate": 0.0,
+   "solved": 0,
+   "solved_rate": 0.0,
+   "repair_rounds": 6,
+   "prompt_tokens": 7649,
+   "completion_tokens": 8881,
+   "tokens_per_solved_cell": null,
+   "seconds": 139.26
+  },
+  "rust": {
+   "cells": 6,
+   "first_attempt_compiled": 5,
+   "first_attempt_compile_rate": 0.833,
+   "first_attempt_functional": 1,
+   "first_attempt_functional_rate": 0.167,
+   "solved": 1,
+   "solved_rate": 0.167,
+   "repair_rounds": 5,
+   "prompt_tokens": 5822,
+   "completion_tokens": 1202,
+   "tokens_per_solved_cell": 7024.0,
+   "seconds": 139.76
+  },
+  "htmlk": {
+   "cells": 6,
+   "first_attempt_compiled": 1,
+   "first_attempt_compile_rate": 0.167,
+   "first_attempt_functional": 1,
+   "first_attempt_functional_rate": 0.167,
+   "solved": 1,
+   "solved_rate": 0.167,
+   "repair_rounds": 5,
+   "prompt_tokens": 7906,
+   "completion_tokens": 1427,
+   "tokens_per_solved_cell": 9333.0,
+   "seconds": 104.2
+  }
+ },
+ "cells": [
+  {
+   "language": "python",
+   "task": "print-1-2-3",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "for i in range(1, 4):\n    print(i)\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": true,
+     "prompt_tokens": 331,
+     "completion_tokens": 21,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.27,
+     "raw_reply_tail": "```python\nfor i in range(1, 4):\n    print(i)\n```"
+    }
+   ],
+   "solved": true,
+   "repairs": 0
+  },
+  {
+   "language": "python",
+   "task": "sum-1-to-10",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "for i in range(1, 11):\n    print(i)\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 325,
+     "completion_tokens": 22,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.04,
+     "raw_reply_tail": "```python\nfor i in range(1, 11):\n    print(i)\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "for i in range(1, 11):\n    print(i * i)\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n4\n9\n16\n25\n36\n49\n64\n81\n100\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 434,
+     "completion_tokens": 24,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 8.93,
+     "raw_reply_tail": "```python\nfor i in range(1, 11):\n    print(i * i)\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "python",
+   "task": "sum-1-to-42",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "for i in range(1, 43):\n    print(i)\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n41\n42\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 325,
+     "completion_tokens": 22,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 8.91,
+     "raw_reply_tail": "```python\nfor i in range(1, 43):\n    print(i)\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "for i in range(1, 43):\n    print(i * 2)\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "2\n4\n6\n8\n10\n12\n14\n16\n18\n20\n22\n24\n26\n28\n30\n32\n34\n36\n38\n40\n42\n44\n46\n48\n50\n52\n54\n56\n58\n60\n62\n64\n66\n68\n70\n72\n74\n76\n78\n80\n82\n84\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 563,
+     "completion_tokens": 25,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 2.79,
+     "raw_reply_tail": "```python\nfor i in range(1, 43):\n    print(i * 2)\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "python",
+   "task": "fib-16",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "x = 1\nfor i in range(1, 17):\n    print(x)\n    x = x + 1\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 344,
+     "completion_tokens": 37,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 8.89,
+     "raw_reply_tail": "```python\nx = 1\nfor i in range(1, 17):\n    print(x)\n    x = x + 1\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "x = 1\nfor i in range(1, 17):\n    print(x)\n    x = x + 1\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 551,
+     "completion_tokens": 37,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.37,
+     "raw_reply_tail": "```python\nx = 1\nfor i in range(1, 17):\n    print(x)\n    x = x + 1\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "python",
+   "task": "primes-under-50",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "# First line: print how many prime numbers are below 50\ncount = 0\nfor i in range(2, 50):\n    if is_prime(i):\n        count += 1\nprint(count)\n\n# Second line: print the largest prime below 50\nlargest_prime = 0\nfor i in range(2, 50):\n    if is_prime(i):\n        if i > largest_prime:\n            largest_prime = i\nprint(largest_prime)\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "",
+     "stderr": "Traceback (most recent call last):\n  File \"/tmp/htmlk-comparison-cj9_z5wl/cell/program.py\", line 4, in <module>\n    if is_prime(i):\n       ^^^^^^^^\nNameError: name 'is_prime' is not defined\n",
+     "exit_code": 1,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 338,
+     "completion_tokens": 119,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 4.05,
+     "raw_reply_tail": "ount)\n\n# Second line: print the largest prime below 50\nlargest_prime = 0\nfor i in range(2, 50):\n    if is_prime(i):\n        if i > largest_prime:\n            largest_prime = i\nprint(largest_prime)\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "# First line: print how many prime numbers are below 50\ncount = 0\nfor i in range(2, 50):\n    if is_prime(i):\n        count += 1\nprint(count)\n\n# Second line: print the largest prime below 50\nlargest_prime = 0\nfor i in range(2, 50):\n    if is_prime(i):\n        if i > largest_prime:\n            largest_prime = i\nprint(largest_prime)\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "",
+     "stderr": "Traceback (most recent call last):\n  File \"/tmp/htmlk-comparison-p_nirw97/cell/program.py\", line 4, in <module>\n    if is_prime(i):\n       ^^^^^^^^\nNameError: name 'is_prime' is not defined\n",
+     "exit_code": 1,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 521,
+     "completion_tokens": 119,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.16,
+     "raw_reply_tail": "ount)\n\n# Second line: print the largest prime below 50\nlargest_prime = 0\nfor i in range(2, 50):\n    if is_prime(i):\n        if i > largest_prime:\n            largest_prime = i\nprint(largest_prime)\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "python",
+   "task": "sort-8",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "7\n3\n9\n1\n4\n8\n2\n6\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 351,
+     "completion_tokens": 29,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 2.29,
+     "raw_reply_tail": "```python\n7\n3\n9\n1\n4\n8\n2\n6\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "1\n2\n3\n4\n6\n7\n8\n9\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 460,
+     "completion_tokens": 29,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.15,
+     "raw_reply_tail": "```python\n1\n2\n3\n4\n6\n7\n8\n9\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "c",
+   "task": "print-1-2-3",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    printf(\"%llu\\n\", (unsigned long long)1);\n    printf(\"%llu\\n\", (unsigned long long)2);\n    printf(\"%llu\\n\", (unsigned long long)3);\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": true,
+     "prompt_tokens": 350,
+     "completion_tokens": 418,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.77,
+     "raw_reply_tail": "ant\n```c\n#include <stdio.h>\n\nint main(void) {\n    printf(\"%llu\\n\", (unsigned long long)1);\n    printf(\"%llu\\n\", (unsigned long long)2);\n    printf(\"%llu\\n\", (unsigned long long)3);\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": true,
+   "repairs": 0
+  },
+  {
+   "language": "c",
+   "task": "sum-1-to-10",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 10; i++) {\n        sum += i;\n    }\n    printf(\"%llu\\n\", sum);\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "55\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": true,
+     "prompt_tokens": 344,
+     "completion_tokens": 415,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.97,
+     "raw_reply_tail": "ssistant\n\nassistant\n```c\n#include <stdio.h>\n\nint main(void) {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 10; i++) {\n        sum += i;\n    }\n    printf(\"%llu\\n\", sum);\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": true,
+   "repairs": 0
+  },
+  {
+   "language": "c",
+   "task": "sum-1-to-42",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 42; i++) {\n        sum += i;\n    }\n    printf(\"%llu\\n\", sum);\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "903\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": true,
+     "prompt_tokens": 344,
+     "completion_tokens": 415,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.81,
+     "raw_reply_tail": "ssistant\n\nassistant\n```c\n#include <stdio.h>\n\nint main(void) {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 42; i++) {\n        sum += i;\n    }\n    printf(\"%llu\\n\", sum);\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": true,
+   "repairs": 0
+  },
+  {
+   "language": "c",
+   "task": "fib-16",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 16; i++) {\n        printf(\"%llu\\n\", (unsigned long long)x);\n        x = x + 1;\n    }\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 363,
+     "completion_tokens": 441,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.98,
+     "raw_reply_tail": "```c\n#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 16; i++) {\n        printf(\"%llu\\n\", (unsigned long long)x);\n        x = x + 1;\n    }\n    return 0;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 16; i++) {\n        printf(\"%llu\n\", (unsigned long long)x);\n        x = x + 1;\n    }\n    return 0;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-_mjo2cxb/cell/program.c: In function ‘main’:\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:6:16: warning: missing terminating \" character\n    6 |         printf(\"%llu\n      |                ^\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:6:16: error: missing terminating \" character\n    6 |         printf(\"%llu\n      |                ^~~~~\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:7:1: warning: missing terminating \" character\n    7 | \", (unsigned long long)x);\n      | ^\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:7:1: error: missing terminating \" character\n    7 | \", (unsigned long long)x);\n      | ^~~~~~~~~~~~~~~~~~~~~~~~~~\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:8:18: error: expected ‘)’ before ‘;’ token\n    8 |         x = x + 1;\n      |                  ^\n      |                  )\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:6:15: note: to match this ‘(’\n    6 |         printf(\"%llu\n      |               ^\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:8:11: error: passing argument 1 of ‘printf’ makes pointer from integer without a cast [-Wint-conversion]\n    8 |         x = x + 1;\n      |         ~~^~~~~~~\n      |           |\n      |           long long unsigned int\nIn file included from /tmp/htmlk-comparison-_mjo2cxb/cell/program.c:1:\n/workspace/work/toolchain/root/usr/include/stdio.h:363:43: note: expected ‘const char * restrict’ but argument is of type ‘long long unsigned int’\n  363 | extern int printf (const char *__restrict __format, ...);\n      |                    ~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~\n/tmp/htmlk-comparison-_mjo2cxb/cell/program.c:8:19: error: expected ‘;’ before ‘}’ token\n    8 |         x = x + 1;\n      |                   ^\n      |                   ;\n    9 |     }\n      |     ~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 974,
+     "completion_tokens": 1047,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.43,
+     "raw_reply_tail": "\n```c\n#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 16; i++) {\n        printf(\"%llu\n\", (unsigned long long)x);\n        x = x + 1;\n    }\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "c",
+   "task": "primes-under-50",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long count = 0;\n    unsigned long long largest = 0;\n\n    for (unsigned long long i = 2; i < 50; i++) {\n        if (is_prime(i)) {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n\n    printf(\"%llu\\n\", count);\n    printf(\"%llu\\n\", largest);\n\n    return 0;\n}\n\nstatic unsigned long long is_prime(unsigned long long num) {\n    if (num <= 1) return 0;\n    if (num <= 3) return 1;\n    if (num % 2 == 0 || num % 3 == 0) return 0;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return 0;\n    }\n\n    return 1;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-byp9cft1/cell/program.c: In function ‘main’:\n/tmp/htmlk-comparison-byp9cft1/cell/program.c:8:13: error: implicit declaration of function ‘is_prime’ [-Wimplicit-function-declaration]\n    8 |         if (is_prime(i)) {\n      |             ^~~~~~~~\n/tmp/htmlk-comparison-byp9cft1/cell/program.c: At top level:\n/tmp/htmlk-comparison-byp9cft1/cell/program.c:22:27: error: conflicting types for ‘is_prime’; have ‘long long unsigned int(long long unsigned int)’\n   22 | static unsigned long long is_prime(unsigned long long num) {\n      |                           ^~~~~~~~\n/tmp/htmlk-comparison-byp9cft1/cell/program.c:8:13: note: previous implicit declaration of ‘is_prime’ with type ‘int()’\n    8 |         if (is_prime(i)) {\n      |             ^~~~~~~~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 357,
+     "completion_tokens": 603,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.27,
+     "raw_reply_tail": "turn 1;\n    if (num % 2 == 0 || num % 3 == 0) return 0;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return 0;\n    }\n\n    return 1;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long count = 0;\n    unsigned long long largest = 0;\n\n    for (unsigned long long i = 2; i < 50; i++) {\n        if (is_prime(i)) {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n\n    printf(\"%llu\n\", count);\n    printf(\"%llu\n\", largest);\n\n    return 0;\n}\n\nstatic unsigned long long is_prime(unsigned long long num) {\n    if (num <= 1) return 0;\n    if (num <= 3) return 1;\n    if (num % 2 == 0 || num % 3 == 0) return 0;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return 0;\n    }\n\n    return 1;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-l5ym_dad/cell/program.c: In function ‘main’:\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:8:13: error: implicit declaration of function ‘is_prime’ [-Wimplicit-function-declaration]\n    8 |         if (is_prime(i)) {\n      |             ^~~~~~~~\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:16:12: warning: missing terminating \" character\n   16 |     printf(\"%llu\n      |            ^\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:16:12: error: missing terminating \" character\n   16 |     printf(\"%llu\n      |            ^~~~~\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:17:1: warning: missing terminating \" character\n   17 | \", count);\n      | ^\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:17:1: error: missing terminating \" character\n   17 | \", count);\n      | ^~~~~~~~~~\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:18:12: warning: missing terminating \" character\n   18 |     printf(\"%llu\n      |            ^\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:18:12: error: missing terminating \" character\n   18 |     printf(\"%llu\n      |            ^~~~~\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:19:1: warning: missing terminating \" character\n   19 | \", largest);\n      | ^\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:19:1: error: missing terminating \" character\n   19 | \", largest);\n      | ^~~~~~~~~~~~\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:21:5: error: expected expression before ‘return’\n   21 |     return 0;\n      |     ^~~~~~\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:21:14: error: expected ‘)’ before ‘}’ token\n   21 |     return 0;\n      |              ^\n      |              )\n   22 | }\n      | ~             \n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:16:11: note: to match this ‘(’\n   16 |     printf(\"%llu\n      |           ^\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:21:14: error: expected ‘;’ before ‘}’ token\n   21 |     return 0;\n      |              ^\n      |              ;\n   22 | }\n      | ~             \n/tmp/htmlk-comparison-l5ym_dad/cell/program.c: At top level:\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:24:27: error: conflicting types for ‘is_prime’; have ‘long long unsigned int(long long unsigned int)’\n   24 | static unsigned long long is_prime(unsigned long long num) {\n      |                           ^~~~~~~~\n/tmp/htmlk-comparison-l5ym_dad/cell/program.c:8:13: note: previous implicit declaration of ‘is_prim",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 1241,
+     "completion_tokens": 1482,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 14.82,
+     "raw_reply_tail": "turn 1;\n    if (num % 2 == 0 || num % 3 == 0) return 0;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return 0;\n    }\n\n    return 1;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "c",
+   "task": "sort-8",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long numbers[] = {7, 3, 9, 1, 4, 8, 2, 6};\n    unsigned long long n = sizeof(numbers) / sizeof(numbers[0]);\n\n    for (int i = 0; i < n; i++) {\n        printf(\"%llu\\n\", numbers[i]);\n    }\n\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "7\n3\n9\n1\n4\n8\n2\n6\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 370,
+     "completion_tokens": 472,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.36,
+     "raw_reply_tail": "mbers[] = {7, 3, 9, 1, 4, 8, 2, 6};\n    unsigned long long n = sizeof(numbers) / sizeof(numbers[0]);\n\n    for (int i = 0; i < n; i++) {\n        printf(\"%llu\\n\", numbers[i]);\n    }\n\n    return 0;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long numbers[] = {7, 3, 9, 1, 4, 8, 2, 6};\n    unsigned long long n = sizeof(numbers) / sizeof(numbers[0]);\n\n    for (int i = 0; i < n; i++) {\n        printf(\"%llu\n\", numbers[i]);\n    }\n\n    return 0;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-j9kler_w/cell/program.c: In function ‘main’:\n/tmp/htmlk-comparison-j9kler_w/cell/program.c:8:16: warning: missing terminating \" character\n    8 |         printf(\"%llu\n      |                ^\n/tmp/htmlk-comparison-j9kler_w/cell/program.c:8:16: error: missing terminating \" character\n    8 |         printf(\"%llu\n      |                ^~~~~\n/tmp/htmlk-comparison-j9kler_w/cell/program.c:9:1: warning: missing terminating \" character\n    9 | \", numbers[i]);\n      | ^\n/tmp/htmlk-comparison-j9kler_w/cell/program.c:9:1: error: missing terminating \" character\n    9 | \", numbers[i]);\n      | ^~~~~~~~~~~~~~~\n/tmp/htmlk-comparison-j9kler_w/cell/program.c:10:5: error: expected expression before ‘}’ token\n   10 |     }\n      |     ^\n/tmp/htmlk-comparison-j9kler_w/cell/program.c:8:16: error: expected ‘;’ before ‘}’ token\n    8 |         printf(\"%llu\n      |                ^\n      |                ;\n    9 | \", numbers[i]);\n   10 |     }\n      |     ~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 942,
+     "completion_tokens": 1039,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.12,
+     "raw_reply_tail": "umbers[] = {7, 3, 9, 1, 4, 8, 2, 6};\n    unsigned long long n = sizeof(numbers) / sizeof(numbers[0]);\n\n    for (int i = 0; i < n; i++) {\n        printf(\"%llu\n\", numbers[i]);\n    }\n\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "cpp",
+   "task": "print-1-2-3",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << 1 << \" \"\n           << 2 << \" \"\n           << 3 << \" \"\n           << endl;\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1 2 3 \n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 330,
+     "completion_tokens": 386,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.7,
+     "raw_reply_tail": " network.\n\nassistant\n\nassistant\n```cpp\n#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << 1 << \" \"\n           << 2 << \" \"\n           << 3 << \" \"\n           << endl;\n    return 0;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << 1 << \" \"\n           << 2 << \" \"\n           << 3 << \" \"\n           << endl;\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1 2 3 \n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 784,
+     "completion_tokens": 835,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.54,
+     "raw_reply_tail": "ode block.\nassistant\n\nassistant\n```cpp\n#include <iostream>\nusing namespace std;\n\nint main() {\n    cout << 1 << \" \"\n           << 2 << \" \"\n           << 3 << \" \"\n           << endl;\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "cpp",
+   "task": "sum-1-to-10",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 10; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-uebuflyg/cell/program.cpp:9:25: warning: missing terminating \" character\n    9 |     std::cout << sum << \"\n      |                         ^\n/tmp/htmlk-comparison-uebuflyg/cell/program.cpp:9:25: error: missing terminating \" character\n/tmp/htmlk-comparison-uebuflyg/cell/program.cpp:10:1: warning: missing terminating \" character\n   10 | \";\n      | ^\n/tmp/htmlk-comparison-uebuflyg/cell/program.cpp:10:1: error: missing terminating \" character\n   10 | \";\n      | ^~\n/tmp/htmlk-comparison-uebuflyg/cell/program.cpp: In function ‘int main()’:\n/tmp/htmlk-comparison-uebuflyg/cell/program.cpp:11:5: error: expected primary-expression before ‘return’\n   11 |     return 0;\n      |     ^~~~~~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 324,
+     "completion_tokens": 400,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.7,
+     "raw_reply_tail": "t\n```cpp\n#include <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 10; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 10; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-a10r39h9/cell/program.cpp:9:25: warning: missing terminating \" character\n    9 |     std::cout << sum << \"\n      |                         ^\n/tmp/htmlk-comparison-a10r39h9/cell/program.cpp:9:25: error: missing terminating \" character\n/tmp/htmlk-comparison-a10r39h9/cell/program.cpp:10:1: warning: missing terminating \" character\n   10 | \";\n      | ^\n/tmp/htmlk-comparison-a10r39h9/cell/program.cpp:10:1: error: missing terminating \" character\n   10 | \";\n      | ^~\n/tmp/htmlk-comparison-a10r39h9/cell/program.cpp: In function ‘int main()’:\n/tmp/htmlk-comparison-a10r39h9/cell/program.cpp:11:5: error: expected primary-expression before ‘return’\n   11 |     return 0;\n      |     ^~~~~~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 996,
+     "completion_tokens": 1067,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.7,
+     "raw_reply_tail": "t\n```cpp\n#include <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (int i = 1; i <= 10; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "cpp",
+   "task": "sum-1-to-42",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (unsigned long long i = 1; i <= 42; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-8su5puwx/cell/program.cpp:9:25: warning: missing terminating \" character\n    9 |     std::cout << sum << \"\n      |                         ^\n/tmp/htmlk-comparison-8su5puwx/cell/program.cpp:9:25: error: missing terminating \" character\n/tmp/htmlk-comparison-8su5puwx/cell/program.cpp:10:1: warning: missing terminating \" character\n   10 | \";\n      | ^\n/tmp/htmlk-comparison-8su5puwx/cell/program.cpp:10:1: error: missing terminating \" character\n   10 | \";\n      | ^~\n/tmp/htmlk-comparison-8su5puwx/cell/program.cpp: In function ‘int main()’:\n/tmp/htmlk-comparison-8su5puwx/cell/program.cpp:11:5: error: expected primary-expression before ‘return’\n   11 |     return 0;\n      |     ^~~~~~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 324,
+     "completion_tokens": 402,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.19,
+     "raw_reply_tail": "de <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (unsigned long long i = 1; i <= 42; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (unsigned long long i = 1; i <= 42; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-y3e_82ny/cell/program.cpp:9:25: warning: missing terminating \" character\n    9 |     std::cout << sum << \"\n      |                         ^\n/tmp/htmlk-comparison-y3e_82ny/cell/program.cpp:9:25: error: missing terminating \" character\n/tmp/htmlk-comparison-y3e_82ny/cell/program.cpp:10:1: warning: missing terminating \" character\n   10 | \";\n      | ^\n/tmp/htmlk-comparison-y3e_82ny/cell/program.cpp:10:1: error: missing terminating \" character\n   10 | \";\n      | ^~\n/tmp/htmlk-comparison-y3e_82ny/cell/program.cpp: In function ‘int main()’:\n/tmp/htmlk-comparison-y3e_82ny/cell/program.cpp:11:5: error: expected primary-expression before ‘return’\n   11 |     return 0;\n      |     ^~~~~~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 1004,
+     "completion_tokens": 1077,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.05,
+     "raw_reply_tail": "de <iostream>\n#include <array>\n\nint main() {\n    unsigned long long sum = 0;\n    for (unsigned long long i = 1; i <= 42; ++i) {\n        sum += i;\n    }\n    std::cout << sum << \"\n\";\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "cpp",
+   "task": "fib-16",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <iostream>\n#include <vector>\n\nint main() {\n    for (int i = 0; i < 16; i++) {\n        std::cout << i << \" \";\n    }\n    std::cout << std::endl;\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 \n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 343,
+     "completion_tokens": 411,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.71,
+     "raw_reply_tail": "\nassistant\n\nassistant\n```cpp\n#include <iostream>\n#include <vector>\n\nint main() {\n    for (int i = 0; i < 16; i++) {\n        std::cout << i << \" \";\n    }\n    std::cout << std::endl;\n    return 0;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <iostream>\n#include <vector>\n\nint main() {\n    for (int i = 0; i < 16; i++) {\n        std::cout << i << \" \";\n    }\n    std::cout << std::endl;\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 \n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 908,
+     "completion_tokens": 971,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.89,
+     "raw_reply_tail": "\nassistant\n\nassistant\n```cpp\n#include <iostream>\n#include <vector>\n\nint main() {\n    for (int i = 0; i < 16; i++) {\n        std::cout << i << \" \";\n    }\n    std::cout << std::endl;\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "cpp",
+   "task": "primes-under-50",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <iostream>\n#include <cmath>\n#include <vector>\n\nint main() {\n    unsigned long long count = 0;\n    unsigned long long largest = 0;\n\n    for (unsigned long long i = 2; i < 50; ++i) {\n        if (std::is_prime(i)) {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n\n    std::cout << count << \" \";\n    std::cout << largest << std::endl;\n\n    return 0;\n}\n\nbool is_prime(unsigned long long num) {\n    if (num <= 1) return false;\n    if (num <= 3) return true;\n    if (num % 2 == 0 || num % 3 == 0) return false;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return false;\n    }\n\n    return true;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-udgvozlg/cell/program.cpp: In function ‘int main()’:\n/tmp/htmlk-comparison-udgvozlg/cell/program.cpp:10:18: error: ‘is_prime’ is not a member of ‘std’\n   10 |         if (std::is_prime(i)) {\n      |                  ^~~~~~~~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 337,
+     "completion_tokens": 588,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.33,
+     "raw_reply_tail": " if (num % 2 == 0 || num % 3 == 0) return false;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return false;\n    }\n\n    return true;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <iostream>\n#include <cmath>\n#include <vector>\n\nint main() {\n    unsigned long long count = 0;\n    unsigned long long largest = 0;\n\n    for (unsigned long long i = 2; i < 50; ++i) {\n        if (std::is_prime(i)) {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n\n    std::cout << count << \" \";\n    std::cout << largest << std::endl;\n\n    return 0;\n}\n\nbool is_prime(unsigned long long num) {\n    if (num <= 1) return false;\n    if (num <= 3) return true;\n    if (num % 2 == 0 || num % 3 == 0) return false;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return false;\n    }\n\n    return true;\n}\n",
+     "compiled": false,
+     "build_output": "/tmp/htmlk-comparison-8xqkzytx/cell/program.cpp: In function ‘int main()’:\n/tmp/htmlk-comparison-8xqkzytx/cell/program.cpp:10:18: error: ‘is_prime’ is not a member of ‘std’\n   10 |         if (std::is_prime(i)) {\n      |                  ^~~~~~~~",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 1054,
+     "completion_tokens": 1300,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 14.65,
+     "raw_reply_tail": " if (num % 2 == 0 || num % 3 == 0) return false;\n\n    for (unsigned long long i = 5; i * i <= num; i += 6) {\n        if (num % i == 0 || num % (i + 2) == 0) return false;\n    }\n\n    return true;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "cpp",
+   "task": "sort-8",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "#include <iostream>\n#include <algorithm>\n#include <vector>\n\nint main() {\n    std::vector<unsigned long long> numbers = {7, 3, 9, 1, 4, 8, 2, 6};\n    std::sort(numbers.begin(), numbers.end());\n\n    for (unsigned long long num : numbers) {\n        std::cout << num << \" \";\n    }\n\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1 2 3 4 6 7 8 9 ",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 350,
+     "completion_tokens": 452,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.39,
+     "raw_reply_tail": " long long> numbers = {7, 3, 9, 1, 4, 8, 2, 6};\n    std::sort(numbers.begin(), numbers.end());\n\n    for (unsigned long long num : numbers) {\n        std::cout << num << \" \";\n    }\n\n    return 0;\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "#include <iostream>\n#include <algorithm>\n#include <vector>\n\nint main() {\n    std::vector<unsigned long long> numbers = {7, 3, 9, 1, 4, 8, 2, 6};\n    std::sort(numbers.begin(), numbers.end());\n\n    for (unsigned long long num : numbers) {\n        std::cout << num << \" \";\n    }\n\n    return 0;\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1 2 3 4 6 7 8 9 ",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 895,
+     "completion_tokens": 992,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.41,
+     "raw_reply_tail": " long long> numbers = {7, 3, 9, 1, 4, 8, 2, 6};\n    std::sort(numbers.begin(), numbers.end());\n\n    for (unsigned long long num : numbers) {\n        std::cout << num << \" \";\n    }\n\n    return 0;\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "rust",
+   "task": "print-1-2-3",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "fn main() {\n    println!(\"1\\n2\\n3\");\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "1\n2\n3\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": true,
+     "prompt_tokens": 390,
+     "completion_tokens": 24,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.53,
+     "raw_reply_tail": "```rust\nfn main() {\n    println!(\"1\\n2\\n3\");\n}\n```"
+    }
+   ],
+   "solved": true,
+   "repairs": 0
+  },
+  {
+   "language": "rust",
+   "task": "sum-1-to-10",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "fn main() {\n    let mut x: u64 = 1;\n    for i in 1..=10 {\n        println!(\"{}\", i);\n    }\n}\n",
+     "compiled": true,
+     "build_output": "warning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-fxmhkcgu/cell/program.rs:2:9\n  |\n2 |     let mut x: u64 = 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `x`\n --> /tmp/htmlk-comparison-fxmhkcgu/cell/program.rs:2:9\n  |\n2 |     let mut x: u64 = 1;\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_x`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 2 warnings emitted",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 384,
+     "completion_tokens": 46,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.93,
+     "raw_reply_tail": "```rust\nfn main() {\n    let mut x: u64 = 1;\n    for i in 1..=10 {\n        println!(\"{}\", i);\n    }\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "fn main() {\n    let mut x: u64 = 1;\n    for i in 1..=10 {\n        println!(\"{}\", i * i);\n    }\n}\n",
+     "compiled": true,
+     "build_output": "warning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-laeiawet/cell/program.rs:2:9\n  |\n2 |     let mut x: u64 = 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `x`\n --> /tmp/htmlk-comparison-laeiawet/cell/program.rs:2:9\n  |\n2 |     let mut x: u64 = 1;\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_x`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 2 warnings emitted",
+     "stdout": "1\n4\n9\n16\n25\n36\n49\n64\n81\n100\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 517,
+     "completion_tokens": 48,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.14,
+     "raw_reply_tail": "```rust\nfn main() {\n    let mut x: u64 = 1;\n    for i in 1..=10 {\n        println!(\"{}\", i * i);\n    }\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "rust",
+   "task": "sum-1-to-42",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "fn main() {\n    let mut x = 1;\n    for i in 1..=42 {\n        println!(\"{}\", i);\n    }\n}\n",
+     "compiled": true,
+     "build_output": "warning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-nui54lkc/cell/program.rs:2:9\n  |\n2 |     let mut x = 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `x`\n --> /tmp/htmlk-comparison-nui54lkc/cell/program.rs:2:9\n  |\n2 |     let mut x = 1;\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_x`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 2 warnings emitted",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n41\n42\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 384,
+     "completion_tokens": 42,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 11.95,
+     "raw_reply_tail": "```rust\nfn main() {\n    let mut x = 1;\n    for i in 1..=42 {\n        println!(\"{}\", i);\n    }\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "fn main() {\n    let mut x = 1;\n    for i in 1..=42 {\n        println!(\"{}\", i);\n    }\n}\n",
+     "compiled": true,
+     "build_output": "warning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-7fqilmph/cell/program.rs:2:9\n  |\n2 |     let mut x = 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `x`\n --> /tmp/htmlk-comparison-7fqilmph/cell/program.rs:2:9\n  |\n2 |     let mut x = 1;\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_x`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 2 warnings emitted",
+     "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n41\n42\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 642,
+     "completion_tokens": 42,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.46,
+     "raw_reply_tail": "```rust\nfn main() {\n    let mut x = 1;\n    for i in 1..=42 {\n        println!(\"{}\", i);\n    }\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "rust",
+   "task": "fib-16",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "fn main() {\n    let mut x = 1;\n    let mut y = x + 1;\n    let mut a = [7, 3, 9, 0, 0, 0, 0, 0];\n    let mut i = 0;\n\n    while i < 8 {\n        println!(\"{}\", a[i]);\n        i += 1;\n    }\n}\n",
+     "compiled": true,
+     "build_output": "warning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-qnx9v4m9/cell/program.rs:2:9\n  |\n2 |     let mut x = 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-qnx9v4m9/cell/program.rs:3:9\n  |\n3 |     let mut y = x + 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n\nwarning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-qnx9v4m9/cell/program.rs:4:9\n  |\n4 |     let mut a = [7, 3, 9, 0, 0, 0, 0, 0];\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n\nwarning: unused variable: `y`\n --> /tmp/htmlk-comparison-qnx9v4m9/cell/program.rs:3:9\n  |\n3 |     let mut y = x + 1;\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_y`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 4 warnings emitted",
+     "stdout": "7\n3\n9\n0\n0\n0\n0\n0\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 403,
+     "completion_tokens": 96,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.85,
+     "raw_reply_tail": "```rust\nfn main() {\n    let mut x = 1;\n    let mut y = x + 1;\n    let mut a = [7, 3, 9, 0, 0, 0, 0, 0];\n    let mut i = 0;\n\n    while i < 8 {\n        println!(\"{}\", a[i]);\n        i += 1;\n    }\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "fn main() {\n    let mut x = 1;\n    let mut y = x + 1;\n    let mut a = [7, 3, 9, 0, 0, 0, 0, 0];\n    let mut i = 0;\n\n    while i < 8 {\n        println!(\"{}\", a[i]);\n        i += 1;\n    }\n}\n",
+     "compiled": true,
+     "build_output": "warning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-x37tk2es/cell/program.rs:2:9\n  |\n2 |     let mut x = 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-x37tk2es/cell/program.rs:3:9\n  |\n3 |     let mut y = x + 1;\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n\nwarning: variable does not need to be mutable\n --> /tmp/htmlk-comparison-x37tk2es/cell/program.rs:4:9\n  |\n4 |     let mut a = [7, 3, 9, 0, 0, 0, 0, 0];\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n\nwarning: unused variable: `y`\n --> /tmp/htmlk-comparison-x37tk2es/cell/program.rs:3:9\n  |\n3 |     let mut y = x + 1;\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_y`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 4 warnings emitted",
+     "stdout": "7\n3\n9\n0\n0\n0\n0\n0\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 638,
+     "completion_tokens": 96,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.69,
+     "raw_reply_tail": "```rust\nfn main() {\n    let mut x = 1;\n    let mut y = x + 1;\n    let mut a = [7, 3, 9, 0, 0, 0, 0, 0];\n    let mut i = 0;\n\n    while i < 8 {\n        println!(\"{}\", a[i]);\n        i += 1;\n    }\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "rust",
+   "task": "primes-under-50",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "fn main() {\n    let mut x = 1;\n    while x < 50 {\n        if is_prime(x) {\n            println!(\"{}\", x);\n        }\n        x += 1;\n    }\n\n    let mut y = 50;\n    while y > 0 {\n        if is_prime(y) {\n            println!(\"{}\", y);\n        }\n        y -= 1;\n    }\n}\n\nfn is_prime(n: u64) -> bool {\n    if n <= 1 {\n        return false;\n    }\n    if n <= 3 {\n        return true;\n    }\n    if n % 2 == 0 || n % 3 == 0 {\n        return false;\n    }\n    let mut i = 5;\n    while i * i <= n {\n        if n % i == 0 || n % (i + 2) == 0 {\n            return false;\n        }\n        i += 6;\n    }\n    true\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n31\n37\n41\n43\n47\n47\n43\n41\n37\n31\n29\n23\n19\n17\n13\n11\n7\n5\n3\n2\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 397,
+     "completion_tokens": 238,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 14.17,
+     "raw_reply_tail": " n % 3 == 0 {\n        return false;\n    }\n    let mut i = 5;\n    while i * i <= n {\n        if n % i == 0 || n % (i + 2) == 0 {\n            return false;\n        }\n        i += 6;\n    }\n    true\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "fn main() {\n    let mut x = 1;\n    while x < 50 {\n        if is_prime(x) {\n            println!(\"{}\", x);\n        }\n        x += 1;\n    }\n\n    let mut y = 50;\n    while y > 0 {\n        if is_prime(y) {\n            println!(\"{}\", y);\n        }\n        y -= 1;\n    }\n}\n\nfn is_prime(n: u64) -> bool {\n    if n <= 1 {\n        return false;\n    }\n    if n <= 3 {\n        return true;\n    }\n    if n % 2 == 0 || n % 3 == 0 {\n        return false;\n    }\n    let mut i = 5;\n    while i * i <= n {\n        if n % i == 0 || n % (i + 2) == 0 {\n            return false;\n        }\n        i += 6;\n    }\n    true\n}\n",
+     "compiled": true,
+     "build_output": "",
+     "stdout": "2\n3\n5\n7\n11\n13\n17\n19\n23\n29\n31\n37\n41\n43\n47\n47\n43\n41\n37\n31\n29\n23\n19\n17\n13\n11\n7\n5\n3\n2\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 807,
+     "completion_tokens": 238,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 14.58,
+     "raw_reply_tail": " n % 3 == 0 {\n        return false;\n    }\n    let mut i = 5;\n    while i * i <= n {\n        if n % i == 0 || n % (i + 2) == 0 {\n            return false;\n        }\n        i += 6;\n    }\n    true\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "rust",
+   "task": "sort-8",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "fn main() {\n    let mut x: u64 = 1;\n    let mut y = x + 1;\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n    read a[i], write a[i] = v;\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n\nfn read(a: [u64; 8], v: u64) {\n    a[i] = v;\n}\n\nfn f(a: u64, b: u64) -> u64 {\n    a + b\n}\n",
+     "compiled": false,
+     "build_output": "error: expected one of `!`, `.`, `::`, `;`, `?`, `{`, `}`, or an operator, found `a`\n --> /tmp/htmlk-comparison-h5z5uafq/cell/program.rs:5:10\n  |\n5 |     read a[i], write a[i] = v;\n  |          ^ expected one of 8 possible tokens\n\nerror[E0425]: cannot find value `i` in this scope\n  --> /tmp/htmlk-comparison-h5z5uafq/cell/program.rs:12:7\n   |\n12 |     a[i] = v;\n   |       ^ not found in this scope\n   |\nhelp: a local variable with a similar name exists\n   |\n12 -     a[i] = v;\n12 +     a[a] = v;\n   |\n\nerror: aborting due to 2 previous errors\n\nFor more information about this error, try `rustc --explain E0425`.",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 410,
+     "completion_tokens": 166,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 12.9,
+     "raw_reply_tail": " 0, 0, 0, 0, 0];\n    read a[i], write a[i] = v;\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n\nfn read(a: [u64; 8], v: u64) {\n    a[i] = v;\n}\n\nfn f(a: u64, b: u64) -> u64 {\n    a + b\n}\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "fn main() {\n    let mut x: u64 = 1;\n    let mut y = x + 1;\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n    read a[i], write a[i] = v;\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n\nfn read(a: [u64; 8], v: u64) {\n    a[i] = v;\n}\n\nfn f(a: u64, b: u64) -> u64 {\n    a + b\n}\n",
+     "compiled": false,
+     "build_output": "error: expected one of `!`, `.`, `::`, `;`, `?`, `{`, `}`, or an operator, found `a`\n --> /tmp/htmlk-comparison-e32l5m0h/cell/program.rs:5:10\n  |\n5 |     read a[i], write a[i] = v;\n  |          ^ expected one of 8 possible tokens\n\nerror[E0425]: cannot find value `i` in this scope\n  --> /tmp/htmlk-comparison-e32l5m0h/cell/program.rs:12:7\n   |\n12 |     a[i] = v;\n   |       ^ not found in this scope\n   |\nhelp: a local variable with a similar name exists\n   |\n12 -     a[i] = v;\n12 +     a[a] = v;\n   |\n\nerror: aborting due to 2 previous errors\n\nFor more information about this error, try `rustc --explain E0425`.",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 850,
+     "completion_tokens": 166,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 13.56,
+     "raw_reply_tail": " 0, 0, 0, 0, 0];\n    read a[i], write a[i] = v;\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n\nfn read(a: [u64; 8], v: u64) {\n    a[i] = v;\n}\n\nfn f(a: u64, b: u64) -> u64 {\n    a + b\n}\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "print-1-2-3",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n    </main>\n</program>\n",
+     "compiled": true,
+     "build_output": "Built /tmp/htmlk-comparison-9p4xbkgr/cell/program.bin (linux, 480 bytes, direct x86-64 machine code, no C compiler)",
+     "stdout": "1\n2\n3\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": true,
+     "prompt_tokens": 590,
+     "completion_tokens": 47,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.15,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": true,
+   "repairs": 0
+  },
+  {
+   "language": "htmlk",
+   "task": "sum-1-to-10",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-3jj1vy_9/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 584,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.14,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-wrfm5l0h/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 861,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.09,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "sum-1-to-42",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-pxs08wmd/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 584,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.9,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-37l1jjmi/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 861,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.46,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "fib-16",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK201_EXPR\", \"column\": 9, \"hint\": \"Use a typed expression in quotes; raw < or HTML &lt; are supported inside an attribute.\", \"line\": 3, \"message\": \"invalid expression '1 1 2 3 5': invalid syntax\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-ifwj2k_9/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"88014717f93aae0c21912ca6a8d49edd6f7fca5035c3fb06edb4e2b59f845ff5\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 603,
+     "completion_tokens": 39,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.0,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK201_EXPR\", \"column\": 9, \"hint\": \"Use a typed expression in quotes; raw < or HTML &lt; are supported inside an attribute.\", \"line\": 3, \"message\": \"invalid expression '1 1 2 3 5': invalid syntax\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-rkhxiou8/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"88014717f93aae0c21912ca6a8d49edd6f7fca5035c3fb06edb4e2b59f845ff5\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 873,
+     "completion_tokens": 39,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.65,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "primes-under-50",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 9, \"hint\": null, \"line\": 3, \"message\": \"<print value=\\\"...\\\"/> cannot contain text\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-mt4ln7zw/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"e2877a2c7b24b70c40621c2baacbfc4590828eaa1884c08214a969daef7c078c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 597,
+     "completion_tokens": 49,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 3.27,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 9, \"hint\": null, \"line\": 3, \"message\": \"<print value=\\\"...\\\"/> cannot contain text\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-6ghx12a_/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"e2877a2c7b24b70c40621c2baacbfc4590828eaa1884c08214a969daef7c078c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 853,
+     "completion_tokens": 895,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.34,
+     "raw_reply_tail": "omplete corrected program in one fenced code block.\nassistant\n\nassistant\n```html\n<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "sort-8",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-z_wr9jay/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"014010f2287acf11e121e037a342c0a5719bb10f8012196c852afe3a50f5911c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 610,
+     "completion_tokens": 63,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.84,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-kuad1429/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"014010f2287acf11e121e037a342c0a5719bb10f8012196c852afe3a50f5911c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 890,
+     "completion_tokens": 63,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.36,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  }
+ ],
+ "limitations": [
+  "One model, one trial per cell, four tasks: a pilot, not a benchmark.",
+  "The language reference in each prompt differs in wording and length; the reference word count is recorded but not equalised.",
+  "HTMLK diagnostics carry hints by design; control-language compilers do not.",
+  "Candidate programs run as ordinary local processes with a timeout; this host has no namespace isolation, so no sandbox claim is made."
+ ]
+}

@@ -892,6 +892,36 @@ report budget, the grammar metadata and the `--native` refusal. The generated-C
 runs are CI's (this sandbox has no `gcc`); no QEMU boot of the new example is
 claimed. [Implementation, lowering and limits](M2_SWITCH_STRUCTS.md).
 
+## M2-UX22 pre-flight brief and near-limit hints (Issue #104, #209, #210)
+
+The error catalog explains a code *after* a refusal. The recorded agent failures in
+[AGENT_MEMORY.md](AGENT_MEMORY.md) were first-attempt failures: the writer had not been
+told the array, loop, step and boolean boundaries, so the first refusal it saw was
+`array length must be a decimal integer between 1 and 64` with no hint at all. Two
+additions answer that, and neither changes the language:
+
+```sh
+python3 scripts/htmlk.py describe --brief        # one screen: limits, boundary, 3 patterns
+python3 scripts/htmlk.py describe --brief --json # the same sheet as version-1 JSON
+```
+
+- The sheet states the compiler's own constants (64-element arrays, 16 arrays,
+  64-iteration loops, 20 000 estimated steps, 16 384 output bytes, the four integer
+  types), the condition/not-a-number boundary, the three entrypoints and three patterns
+  that `tests/test_agent_diagnostics.py` compiles **and runs**.
+- Near-limit refusals now name the request against the limit
+  (`array length must be a decimal integer between 1 and 64 (got '101')`,
+  `for … at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)`) and carry
+  `HK301_BOUNDS` with the headroom and a concrete alternative (two u64 words for 128
+  flags, two bounded loops for a longer range).
+- A comparison stored or printed is `HK202_TYPE` with the `<let flag 0>` / `<if><set
+  flag 1>` recipe instead of `HK100_COMPILE` with no hint.
+
+What it is **not**: the brief is a summary of constants the compiler already enforces,
+not a relaxed grammar; it cannot prove a program correct, and the five-language pilot in
+[AGENT_LANGUAGE_COMPARISON.md](AGENT_LANGUAGE_COMPARISON.md) shows that a small model
+can ignore the sheet and the hints entirely.
+
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies
@@ -922,9 +952,11 @@ libraries, a package registry, qualified names, separate compilation and
 explicit permissions/unsafe boundaries remain OPEN, with positive and negative
 conformance tests required before shipping.
 
-**Measured human/agent usability:** matched beginner and coding-agent tasks
-versus a Python baseline should record time, correction cycles, correctness,
-code size and native execution. Real user studies are **NOT RUN**. Do not
+**Measured human/agent usability:** the fixed-task, five-language model pilot
+that records first-attempt compile success, functional correctness, repair rounds,
+tokens and time now exists ([pilot report](AGENT_LANGUAGE_COMPARISON.md)), but it
+ran one 0.5B local model on six tasks with one trial per cell: it cannot rank the
+languages and is not a beginner study. Real user studies are **NOT RUN**. Do not
 claim Python-level ease or C++/Rust performance parity without measurements.
 
 Canonical language semantics: [M2 language contract](M2_LANGUAGE_CONTRACT.md);

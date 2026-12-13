@@ -1,0 +1,18 @@
+<program>
+  <main>
+    <array name="a" values="7, 3, 9, 1, 4, 8, 2, 6"/>
+    <for name="i" from="0" to="7">
+      <for name="j" from="0" to="6">
+        <if test="a[j] &gt; a[j + 1]">
+          <let name="t" value="a[j]"/>
+          <store name="a" index="j" value="a[j + 1]"/>
+          <store name="a" index="j + 1" value="t"/>
+        </if>
+      </for>
+    </for>
+    <for name="i" from="0" to="7">
+      <print value="a[i]"/>
+    </for>
+    <halt/>
+  </main>
+</program>
