@@ -275,7 +275,7 @@ reachable for it: the root `arch` rejection is now its own message mapped to
 tests; exact PR CI, merge and any usability study remain separate gates.
 [Error catalog](LANGUAGE_HUMAN_AGENT.md#m2-ux18-error-catalog-htmlk-explain-issue-104).
 
-**M2-UX20 flat branch chains `<elseif>`/`<elif>` (development branch):**
+**M2-UX20 flat branch chains `<elseif>`/`<elif>` (merged PR #207; exact PR-head CI and merged main CI PASS):**
 `<elseif test="...">` (alias `<elif>`) continues the `<if>` before it at the
 same level and one statement-level `<else>` closes the chain, replacing one
 `<else><if>` indentation level per branch. The parser lowers the chain into the
@@ -289,8 +289,9 @@ instead of two, and every static bound (largest branch for work/output,
 Local Linux C execution, direct-backend ELF execution, typed-IR evaluation,
 formatter/grammar/CLI coverage and negative controls pass, and
 `scripts/test_else.py` runs the chain example and a source-mutated copy through
-its existing Linux and real BIOS QEMU path in CI; any measured usability study
-remains a separate gate. [Contract](M2_BRANCH_CHAINS.md).
+its existing Linux and real BIOS QEMU path, which passed on the PR head and on
+merged `main`; any measured usability study remains a separate gate.
+[Contract](M2_BRANCH_CHAINS.md).
 
 **M2-UX16 first-run starters and one failure contract (merged PR #165; exact PR-head CI and newest main CI PASS):**
 `htmlk starters` and `htmlk new` ship five templates from `examples/starters/`
