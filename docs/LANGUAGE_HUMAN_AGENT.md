@@ -752,7 +752,10 @@ Local evidence: `tests/test_elseif.py` (22 tests) runs the generated C on a
 real host CPU and the direct backend's ELF with identical bytes, compares
 generated C against the nested form for all three targets, and covers the
 placement/attribute/duplicate-`<else>` refusals, the depth saving of an
-eleven-branch chain and the worst-branch output budget.
+eleven-branch chain and the worst-branch output budget. `scripts/test_else.py`
+also boots the chain example and a source-mutated copy in its existing real
+BIOS QEMU guest, so the kernel target has the same guest evidence as the
+nested spelling it lowers to.
 [Implementation, lowering and limits](M2_BRANCH_CHAINS.md).
 
 ## Future M2 language usability work — proposed, NOT shipped

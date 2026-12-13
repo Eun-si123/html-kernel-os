@@ -285,9 +285,10 @@ existing diagnostic catalog, a chain branch costs one node and one open element
 instead of two, and every static bound (largest branch for work/output,
 64 iterations, 16 KiB output, arrays, functions, Ring3 reports) is unchanged.
 Local Linux C execution, direct-backend ELF execution, typed-IR evaluation,
-formatter/grammar/CLI coverage and negative controls pass; a chain-specific QEMU
-boot and any measured usability study remain separate gates.
-[Contract](M2_BRANCH_CHAINS.md).
+formatter/grammar/CLI coverage and negative controls pass, and
+`scripts/test_else.py` runs the chain example and a source-mutated copy through
+its existing Linux and real BIOS QEMU path in CI; any measured usability study
+remains a separate gate. [Contract](M2_BRANCH_CHAINS.md).
 
 **M2-UX16 first-run starters and one failure contract (merged PR #165; exact PR-head CI and newest main CI PASS):**
 `htmlk starters` and `htmlk new` ship five templates from `examples/starters/`

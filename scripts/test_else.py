@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify real QEMU and Linux if/else behavior, changed source, invalid branches."""
+"""Verify real QEMU and Linux if/else behavior, flat chains, changed source, invalid branches."""
 from __future__ import annotations
 
 import argparse
@@ -55,6 +55,36 @@ def main() -> None:
                     print("IF/ELSE WRONG-OUTPUT NEGATIVE CONTROL PASS")
                 else:
                     raise AssertionError("wrong expected output was accepted")
+
+        # M2-UX19: a flat <elseif> chain must behave exactly like the nesting it
+        # lowers to. The generated C is byte-identical (tests/test_elseif.py),
+        # so a real guest printing the chain's branch is the QEMU evidence for
+        # the kernel target of that lowering.
+        chained = ROOT / "examples/elseif-kernel.html"
+        chain_out = "Flat branch chains!\nchain PASS\n4\n3\n2\n1\n22\n"
+        chain_mutated = chain_out.replace("chain PASS", "wrong branch")
+        previous_chain_iso = None
+        for name, source, expected in (
+            ("chain", chained, chain_out),
+            ("chain-mutated", work / "chain-mutated.html", chain_mutated),
+        ):
+            if name == "chain-mutated":
+                source.write_text(
+                    chained.read_text(encoding="utf-8").replace(
+                        '<let name="score" value="85"/>',
+                        '<let name="score" value="95"/>'),
+                    encoding="utf-8")
+            build_and_run(source, work, expected)
+            iso = work / f"{name}.iso"
+            result = build(source, iso, args.cache_dir, args.work_dir)
+            if result.returncode:
+                raise AssertionError(f"QEMU image build failed: {result.stdout}")
+            assert_boot(iso, expected)
+            if previous_chain_iso is None:
+                previous_chain_iso = iso.read_bytes()
+            elif previous_chain_iso == iso.read_bytes():
+                raise AssertionError("chain source change did not affect ISO bytes")
+        print("FLAT ELSEIF CHAIN LINUX + REAL QEMU BOOT PASS")
 
         invalid_sources = {
             "orphan": original.replace(

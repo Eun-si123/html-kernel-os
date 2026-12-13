@@ -442,13 +442,17 @@ budget, grammar metadata, `htmlk fmt` spelling/idempotence and
 `htmlk_check --json` returning `HK108_CHAIN` with its line and column. The
 example `examples/elseif-kernel.html` is in the native kernel object corpus
 (`tests/test_native_kernel.py`) and the typed-IR/recorded-output corpus
-(`tests/test_typed_ir.py`); `python3 -m unittest discover -s tests` fails in
-this sandbox on exactly the same 34 environment-dependent tests as unmodified
-`main` (UBSan runtime and the QEMU/xorriso/tcc host tools are absent here), and
-on nothing else.
-[Implementation, lowering and limits](M2_BRANCH_CHAINS.md). No new QEMU boot,
-physical-hardware, Ring3-execution or measured usability claim is made for the
-chain itself.
+(`tests/test_typed_ir.py`), and `scripts/test_else.py` grew the same Linux plus
+real BIOS QEMU run for the chain and a source-mutated copy (the guest must print
+the chain's branch, and the mutation must print the other one and change the ISO
+bytes); that QEMU run belongs to the CI job, which has qemu-system-x86, xorriso
+and gcc while this sandbox does not. `python3 -m unittest discover -s tests`
+fails in this sandbox on exactly the same 34 environment-dependent tests as
+unmodified `main` (UBSan runtime and the QEMU/xorriso/tcc host tools are absent
+here), and on nothing else.
+[Implementation, lowering and limits](M2_BRANCH_CHAINS.md). No UEFI,
+physical-hardware, Ring3 execution of this example or measured usability claim
+is made.
 
 ## M2-UX5 continuation — canonical `fmt`/`explain` in the editor protocol, and `--native` in the unified CLI (PRs #186 and #191 merged; Issues #104 / #118)
 

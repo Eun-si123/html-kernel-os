@@ -118,6 +118,7 @@ python3 scripts/htmlk.py run --native examples/elseif-kernel.html
 python3 scripts/htmlk.py fmt --check examples/elseif-kernel.html
 python3 scripts/htmlk_check.py examples/elseif-kernel.html --target linux
 python3 scripts/htmlk_explain.py HK108_CHAIN
+python3 scripts/test_else.py        # needs gcc, xorriso and qemu-system-x86
 ```
 
 `tests/test_elseif.py` proves, locally and in CI:
@@ -139,14 +140,19 @@ python3 scripts/htmlk_explain.py HK108_CHAIN
 
 The kernel-target example is also part of the native kernel object corpus in
 `tests/test_native_kernel.py` and the typed-IR/recorded-output corpus in
-`tests/test_typed_ir.py`.
+`tests/test_typed_ir.py`, and `scripts/test_else.py` now runs it a second time
+through its existing Linux and real BIOS QEMU path: the guest's COM1 transcript
+must be the chain's own output, and a source-mutated copy (score 85 → 95) must
+print the other branch and change the ISO bytes. That QEMU run is the CI job's,
+not this sandbox's — no QEMU is installed here.
 
 ## What this does not claim
 
-- No new QEMU boot, UEFI, physical-hardware or browser-native guest claim is
-  made for the chain itself. The lowering is inert below the parser, and CI
-  keeps running the existing QEMU corpora; a chain-specific QEMU fixture is not
-  added by this change.
+- No UEFI, physical-hardware, Ring3 execution of this example or
+  browser-native guest claim is made. The BIOS QEMU evidence is the existing
+  `scripts/test_else.py` guest running this example and its source mutation;
+  the image is the same generated-C path the nested spelling produces, byte for
+  byte.
 - No measured human or model usability result. The example is a reference
   program, not a study.
 - No new runtime safety: a chain branch runs the same checked statements with
