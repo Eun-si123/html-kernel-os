@@ -734,7 +734,14 @@ N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
   and 15 kernel objects byte-identical; 450 generated programs differentially
   matched the same emitter with all five passes off. [N2 §13](N2_NATIVE_BACKEND.md),
   [runner and tables](../benchmarks/compute/README.md),
-  [raw report](../benchmarks/compute/n29-20261213.json).
+  [raw report](../benchmarks/compute/n29-20261213.json). PR head `e0efa34` passed
+  `Validate prototype` `49090356881` (the `test` job, 10m23s), `CodeQL`
+  `49090356915`, dependency review `49090356891`, `Agent standards integrity`
+  `49090356931` and `Gitleaks` `49090355139`; squash merged as `7b52402`. That
+  merge commit's own `main` push run `49091773046` was cancelled by the next
+  merge under the workflow's `cancel-in-progress` group (a cancelled run is not
+  a pass), so the first completed `main` run carrying the same gate,
+  `49092545755` at `b3c4fd7`, is the main-branch PASS for this code.
 
 Honest shared limits: **N2.5–N2.8 were measured on a host with no C toolchain**,
 so their GCC columns and `scripts/benchmark_compute.py` were **NOT RUN** there
