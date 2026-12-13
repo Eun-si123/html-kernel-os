@@ -831,7 +831,7 @@ also boots the chain example and a source-mutated copy in its existing real
 BIOS QEMU guest, so the kernel target has the same guest evidence as the
 nested spelling it lowers to.
 [Implementation, lowering and limits](M2_BRANCH_CHAINS.md).
-## M2-UX21 expression power: `<switch>` and struct members (development branch)
+## M2-UX21 expression power: `<switch>` and struct members (merged PR #216)
 
 A decision on one value can be written as one switch instead of a chain of
 comparisons, and a declared `<struct>` can now be a function parameter and an
