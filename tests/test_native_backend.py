@@ -1562,7 +1562,8 @@ class NativeConstantExecutionTests(unittest.TestCase):
         self.assertEqual(self.execute(source), (0, b"30\n", b""))
         self.assert_matches_reference(source)
         nested = program('<array name="a" type="u64" length="2"/>'
-                         '<store name="a" index="0" value="6"/><store name="a" index="1" value="7"/>'
+                         '<store name="a" index="0" value="6"/>'
+                         '<store name="a" index="1" value="7"/>'
                          '<print value="a[0] * (a[1] + 1)"/>')
         self.assertEqual(self.execute(nested), (0, b"48\n", b""))
         self.assert_matches_reference(nested)
