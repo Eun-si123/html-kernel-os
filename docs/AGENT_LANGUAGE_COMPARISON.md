@@ -409,3 +409,77 @@ comparative interpretation, not its preserved historical artifacts.
 
 Evidence:
 `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-0.5b-isolated-full/`.
+
+### 8.4 Optional syntax-repair treatment (negative functional result)
+
+The 1.5B model's three initially unsolved HTMLK tasks were replayed in a
+fresh loopback server with the same model/runtime/context/temperature,
+two attempts and 300 completion tokens per attempt. The control used
+unmodified compiler feedback. The optional `--targeted-repair` condition
+appends bounded syntax advice only for specific HTMLK compiler errors:
+array declarations, indexed assignments and undefined functions. It does
+not change first-attempt prompts, source programs, the compiler, or
+grading. Other languages and unrelated diagnostic codes are unaffected.
+The new run records the condition, finish reason and actual compile
+repair prompt. This is experimental and off by default.
+
+The two manifests match except condition and timestamp. All three
+first-attempt sources and compiler reports matched byte-for-byte between
+conditions, and all twelve responses stayed within the token budget.
+Results:
+
+| Task | Control second compile | Targeted second compile | Control correct | Targeted correct |
+| --- | --- | --- | --- | --- |
+| Fibonacci | No | Yes | No | No |
+| Primes under 50 | No | No | No | No |
+| Sort eight | No | No | No | No |
+
+The Fibonacci repair replaced the invalid array declaration and writes
+with valid `<array>` / `<store>` statements, but copied the hint's example
+values (4, 5) instead of preserving its initial values and used an
+incorrect update order. The sorting repair also copied the example
+values and omitted output. The prime repair added a helper but placed
+it inside `<main>`, an invalid parent, and retained an invalid numeric
+condition. Compilation improved from 0/3 to 1/3, but correctness stayed
+0/3. The extra advice therefore did not establish an improvement in
+functional correctness. The example copying is a reason not to enable
+this treatment by default; future variants should test value-preserving
+syntax guidance separately. This targeted replay uses the same three
+known failures that motivated the hints; it is not a held-out evaluation.
+
+Evidence:
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-repair-ab/`.
+
+### 8.5 3B HTMLK-only exploratory baseline
+
+The official Qwen2.5-Coder-3B-Instruct Q4_K_M GGUF (2,104,932,800 bytes)
+was verified against SHA-256
+`724fb256bec1ff062b2f65e4569e871ad2e95ab2a3989723d1769c54294730b7`
+([model revision](https://huggingface.co/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/tree/f74adce6aa16316c625447af059dbebe4983757c)).
+The same llama.cpp b13171 CPU runtime, host, four threads, 4096 context,
+temperature zero, original prompt and feedback, two attempts and
+300-token limit were used. Only HTMLK was evaluated in this exploratory
+run; the other four languages have no 3B result yet. The runner revision
+adds evidence fields, but targeted repair was disabled.
+
+| HTMLK task | 0.5B | 1.5B | 3B |
+| --- | --- | --- | --- |
+| Print 1, 2, 3 | Pass | Pass | Fail |
+| Sum 1 to 10 | Fail | Pass | Pass |
+| Sum 1 to 42 | Fail | Pass | Pass |
+| Fibonacci | Fail | Fail | Fail |
+| Primes under 50 | Fail | Fail | Fail |
+| Sort eight | Fail | Fail | Fail |
+| Total | 1/6 | 3/6 | 2/6 |
+
+The 3B run made ten requests, reported at most 295 completion tokens,
+and had no infrastructure errors. It failed four tasks at compilation:
+a halt outside explicit main, invalid array declaration attributes,
+and nonliteral for-loop bounds. All four failed repairs repeated the
+first diagnostic category. These observations do not support a monotonic
+relationship between parameter count and HTMLK success. They also do not
+establish a ranking between model checkpoints or languages; the task set
+is small and the 3B controls are absent.
+
+Evidence:
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-3b-htmlk/`.

@@ -500,8 +500,39 @@ class _tempdir:
         return False
 
 
+def repair_compile_feedback(outcome: Outcome, *, targeted: bool = False) -> str:
+    """Optional experimental syntax hints; never alter the candidate or oracle."""
+    original = outcome.build_output[:FEEDBACK_LIMIT] or outcome.error or "no compiler output"
+    if not targeted:
+        return original
+    try:
+        diagnostic = json.loads(outcome.build_output)["diagnostics"][0]
+        message, code = diagnostic["message"], diagnostic["code"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return original
+    if not isinstance(message, str) or not isinstance(code, str):
+        return original
+    hint = None
+    if code == "HK102_ATTRS" and "invalid attributes on <let>" in message and "'values'" in message:
+        hint = ('Declare a list with <array name="a" values="4, 5"/> (not <let>). '
+                'Read a[i]; write <store name="a" index="i" value="expression"/>. '
+                '<let> declares a single scalar with value=; <set> changes a scalar.')
+    elif code == "HK102_ATTRS" and "invalid attributes on <set>" in message and "'index'" in message:
+        hint = ('Replace <set name="a" index="i" value="expression"/> with '
+                '<store name="a" index="i" value="expression"/> for an array element.')
+    elif code == "HK100_COMPILE" and message.startswith("undefined function "):
+        hint = ('There are no implicit algorithm helper functions. Define each called '
+                'function explicitly before <main>, with typed parameters and a final '
+                '<return value="expression"/>, or implement the logic in <main>. '
+                'Numeric results in test= require a comparison such as helper(n) != 0.')
+    if hint is None:
+        return original
+    suffix = "\nSyntax repair hint: " + hint
+    return original[:FEEDBACK_LIMIT - len(suffix)] + suffix
+
+
 def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
-             adapter, attempts: int, max_tokens: int) -> list[dict[str, Any]]:
+             adapter, attempts: int, max_tokens: int, *, targeted_repair: bool = False) -> list[dict[str, Any]]:
     """Attempts for one (language, task) cell; never raises on model or toolchain error."""
     messages = [
         {"role": "system", "content": SYSTEM},
@@ -544,13 +575,18 @@ def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
             "model": reply.get("model"),
             "seconds": elapsed,
             "raw_reply_tail": reply["text"][-200:],
+            "finish_reason": reply.get("finish_reason"),
         })
         if correct:
             break
         messages = messages + [{"role": "assistant", "content": reply["text"]}]
+        if attempt == attempts:
+            break
         if not outcome.ok:
-            messages.append({"role": "user", "content": REPAIR_COMPILE.format(
-                feedback=outcome.build_output[:FEEDBACK_LIMIT] or outcome.error or "no compiler output")})
+            feedback = REPAIR_COMPILE.format(feedback=repair_compile_feedback(
+                outcome, targeted=targeted_repair and language.ident == "htmlk"))
+            records[-1]["repair_prompt"] = feedback
+            messages.append({"role": "user", "content": feedback})
         else:
             messages.append({"role": "user", "content": REPAIR_OUTPUT.format(
                 actual=(outcome.stdout[:FEEDBACK_LIMIT] or "(no output)") +
@@ -627,6 +663,8 @@ def main() -> int:
                         help="Restrict to one language; repeatable")
     parser.add_argument("--task", action="append", help="Restrict to one task id; repeatable")
     parser.add_argument("--out", help="New directory for manifest/attempts/summary JSON")
+    parser.add_argument("--targeted-repair", action="store_true",
+                        help="Experimental HTMLK syntax hints for compile failures only")
     args = parser.parse_args()
 
     tasks = load_tasks()
@@ -647,8 +685,8 @@ def main() -> int:
         return 0 if report["ok"] else 1
 
     if args.plan or not (args.endpoint or args.adapter):
-        print(json.dumps(plan_document(tasks, languages, args.attempts, args.max_tokens),
-                         ensure_ascii=False, indent=2))
+        print(json.dumps({**plan_document(tasks, languages, args.attempts, args.max_tokens),
+                          "targeted_repair": args.targeted_repair}, ensure_ascii=False, indent=2))
         if not args.plan:
             print("No --endpoint or --adapter: nothing was requested.", file=sys.stderr)
         return 0
@@ -689,6 +727,7 @@ def main() -> int:
         "max_new_tokens": args.max_tokens,
         "temperature": 0,
         "execution_isolation": "bubblewrap-required",
+        "targeted_repair": args.targeted_repair,
         "signature": signature(),
         "languages": {language.ident: {"available": language.available(),
                                        "toolchain": " ".join(language.command() or []),
@@ -716,7 +755,8 @@ def main() -> int:
             continue
         for task in selected:
             record = {"language": language.ident, "task": task["id"]}
-            attempts = run_cell(language, task, tasks, adapter, args.attempts, args.max_tokens)
+            attempts = run_cell(language, task, tasks, adapter, args.attempts, args.max_tokens,
+                                targeted_repair=args.targeted_repair)
             record["attempts"] = attempts
             record["solved"] = bool(attempts and attempts[-1].get("functional"))
             record["repairs"] = max(len(attempts) - 1, 0) if attempts else 0
