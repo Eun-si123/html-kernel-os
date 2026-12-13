@@ -351,16 +351,27 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
         function = ir.functions[0]
         frame = _make_frame(function.body, function.params, register_locals=True)
         saved = frame.stored_registers()
-        self.assertEqual(saved, (R12, R13))          # parameter x, then local t
+        # parameter x, then local t, then the loop counter the repeat keeps in
+        # a register (N2.9); the ABI order is ascending.
+        self.assertEqual(saved, (RBX, R12, R13))
         code = bytes(generator.asm.code)
         start = generator.asm._labels[generator._function_labels["f"]]
-        prologue = b"".join(bytes([0x41, 0x50 | (reg & 7)]) for reg in saved)
+        # R8-R15 need the REX prefix; RBX, the loop counter's home, does not.
+        def saved_push(reg):
+            return (bytes([0x41, 0x50 | (reg & 7)]) if reg >= 8
+                    else bytes([0x50 | reg]))
+
+        def saved_pop(reg):
+            return (bytes([0x41, 0x58 | (reg & 7)]) if reg >= 8
+                    else bytes([0x58 | reg]))
+
+        prologue = b"".join(saved_push(reg) for reg in saved)
         self.assertEqual(code[start:start + len(prologue) + 4],
                          prologue + b"\x55\x48\x89\xe5")
         end = min((generator.asm._labels[label] for label in generator._helper_labels.values()),
                   default=len(code))
         epilogue = (b"\xc9"
-                    + b"".join(bytes([0x41, 0x58 | (reg & 7)]) for reg in reversed(saved))
+                    + b"".join(saved_pop(reg) for reg in reversed(saved))
                     + b"\xc3")
         self.assertEqual(code[end - len(epilogue):end], epilogue)
 
@@ -824,15 +835,16 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
         with mock.patch.object(_CodeGen, "_forwarded_load", return_value=False):
             fused = compile_source(program(
                 '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
-            # MOV RAX,R12 / SHR RAX,3 / MOV RCX,R12 / XOR RAX,RCX
-            self.assertIn(bytes.fromhex("4c89e048c1e8034c89e14831c8"), fused.text)
+            # MOV RAX,R12 / SHR RAX,3 / XOR RAX,R12 -- the homed ``x`` is the
+            # instruction's source operand, so no RCX copy is emitted (N2.9).
+            self.assertIn(bytes.fromhex("4c89e048c1e8034c31e0"), fused.text)
             # The PUSH/POP pair that used to keep the left value alive is gone.
             self.assertNotIn(bytes.fromhex("4c89e050"), fused.text)
             with mock.patch.object(_CodeGen, "_is_leaf", return_value=False):
                 spilled = compile_source(program(
                     '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
-            # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 5 bytes longer.
-            self.assertEqual(len(spilled.text) - len(fused.text), 5)
+            # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 8 bytes longer.
+            self.assertEqual(len(spilled.text) - len(fused.text), 8)
             self.assertEqual(fused.elf, compile_source(program(
                 '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>')).elf)
 
@@ -1037,7 +1049,8 @@ class NativeArrayElementSelectionTests(unittest.TestCase):
         self.assertEqual(frame.element_home(bindings["a"].id, 3), R15)
         # The slot block stays reserved, so no other binding moves.
         self.assertLess(frame.slot(bindings["a"].id), 0)
-        self.assertEqual(frame.stored_registers(), (R12, R13, R14, R15))
+        # The repeat's own counter takes the last callee-saved register left.
+        self.assertEqual(frame.stored_registers(), (RBX, R12, R13, R14, R15))
 
     def test_a_scalar_home_is_never_taken_away_from_an_element(self):
         source = array_program(
