@@ -373,12 +373,13 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     fields = structs[typ].fields
                     zero = f"htmlk_array_init_{binding_id}"
                     lines.append(f"{pad}struct htmlk_struct_{typ} {symbol}[{size}];")
+                    # The loop variable lives in the for statement's own scope,
+                    # and it is used by the condition, so no (void) is needed.
                     lines.append(f"{pad}for (uint64_t {zero} = 0; "
                                  f"{zero} < UINT64_C({size}); ++{zero}) {{")
                     for field, _field_type in fields:
                         lines.append(f"{pad}  {symbol}[{zero}].{struct_member(field)} = 0;")
                     lines.append(f"{pad}}}")
-                    lines.append(f"{pad}(void){zero};")
                     lines.append(f"{pad}(void){symbol};")
                 else:
                     lines.extend([

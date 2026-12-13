@@ -151,12 +151,14 @@ def compile_functions(functions: dict[str, FunctionDef],
                         fields = structs[typ].fields
                         zero = f"htmlk_array_init_{fn.name}_{bindings}"
                         code.append(f"{pad}struct htmlk_struct_{typ} {symbol}[{size}];")
+                        # The loop variable is scoped to its for statement and
+                        # used by the condition, so it needs no (void) line.
                         code.append(f"{pad}for (uint64_t {zero} = 0; "
                                     f"{zero} < UINT64_C({size}); ++{zero}) {{")
                         for field, _field_type in fields:
                             code.append(f"{pad}  {symbol}[{zero}].{struct_member(field)} = 0;")
                         code.append(f"{pad}}}")
-                        code.extend((f"{pad}(void){zero};", f"{pad}(void){symbol};"))
+                        code.append(f"{pad}(void){symbol};")
                     else:
                         code.extend((f"{pad}{c_type(typ)} {symbol}[{size}] = {{0}};",
                                      f"{pad}(void){symbol};"))

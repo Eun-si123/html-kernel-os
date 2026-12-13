@@ -63,8 +63,8 @@ HOST_EXECUTES_X86_64_LINUX = (sys.platform.startswith("linux")
 
 POINT = ('<struct name="Point"><field name="x" type="i64"/>'
          '<field name="y" type="i64"/></struct>')
-MIX = ('<struct name="Mix"><field name="a" type="u32"/><field name="b" type="u64"/>'
-       '<field name="c" type="i32"/></struct>')
+SIGNED = ('<struct name="Signed"><field name="a" type="i32"/>'
+          '<field name="b" type="i64"/></struct>')
 
 # The example's stdout: the typed IR evaluation recorded here, reproduced by the
 # generated C on a real host CPU in CI (test_example_generated_c_matches_the_
@@ -697,21 +697,26 @@ class NativeScopeBoundaryTests(unittest.TestCase):
 # Real execution: the example and a differential corpus
 # --------------------------------------------------------------------------
 
+def app(functions: str, body: str, structs: str = POINT) -> str:
+    """A Linux application with its structs and functions at program level."""
+    return f"<program>{structs}{functions}<main>{body}</main></program>"
+
+
 SWITCH_STRUCT_CORPUS: list[tuple[str, str]] = [
-    ("switch on a call with a default", program(
+    ("switch on a call with a default", app(
         '<function name="kind" params="n:u64" returns="u64">'
         '<switch expr="n">'
         '<case value="0"><return value="10"/></case>'
         '<case value="1"><return value="11"/></case>'
         '<default><return value="19"/></default></switch>'
-        '<return value="0"/></function>'
+        '<return value="0"/></function>',
         '<print value="kind(0)"/><print value="kind(1)"/><print value="kind(7)"/>'
         '<let name="x" value="2"/><switch expr="x * 3">'
         '<case value="5"><print>five</print></case>'
         '<case value="6"><print>six</print></case></switch><halt/>')),
-    ("struct parameter copy and struct array fields", program(
+    ("struct parameter copy and struct array fields", app(
         '<function name="area" params="p:Point, k:i64" returns="i64">'
-        '<set name="p.x" value="p.x * k"/><return value="p.x * p.y"/></function>'
+        '<set name="p.x" value="p.x * k"/><return value="p.x * p.y"/></function>',
         '<array name="pts" type="Point" length="3"/>'
         '<set name="pts[0].x" value="3"/><set name="pts[0].y" value="4"/>'
         '<let name="i" type="u64" value="1"/><set name="pts[i].x" value="i64(5)"/>'
@@ -721,20 +726,33 @@ SWITCH_STRUCT_CORPUS: list[tuple[str, str]] = [
         '<print value="pts[i].x"/>'
         '<repeat times="2"><set name="pts[i].y" value="pts[i].y + i64(3)"/></repeat>'
         '<print value="pts[1].y"/><halt/>')),
-    ("signed fields and a negative case", program(
-        '<struct name="Mix"><field name="a" type="i32"/><field name="b" type="i64"/>'
-        '</struct><array name="ms" type="Mix" length="2"/>'
+    ("signed fields and a negative case", app(
+        '',
+        '<array name="ms" type="Signed" length="2"/>'
         '<set name="ms[0].a" value="i32(-2147483648)"/>'
         '<set name="ms[1].b" value="-9223372036854775808"/>'
         '<print value="ms[0].a"/><print value="ms[1].b"/>'
         '<switch expr="ms[0].a">'
         '<case value="-2147483648"><print>min</print></case>'
-        '<default><print>other</print></default></switch><halt/>', MIX)),
-    ("struct array bounds fault at run time", program(
+        '<default><print>other</print></default></switch><halt/>', SIGNED)),
+    ("struct array bounds fault at run time", app(
+        '',
         '<array name="pts" type="Point" length="2"/>'
         '<print>before</print><let name="i" type="u64" value="2"/>'
         '<print value="pts[i].x"/><halt/>')),
 ]
+
+class CorpusSourceTests(unittest.TestCase):
+    def test_every_corpus_source_compiles_for_the_generated_c_target(self) -> None:
+        """The corpus is checked here, so a syntax slip fails without gcc."""
+        for label, source in SWITCH_STRUCT_CORPUS:
+            with self.subTest(label=label):
+                self.assertIn("int main(void)", compile_html(source, target="linux"))
+
+    def test_the_recorded_example_output_is_what_the_ir_evaluates(self) -> None:
+        from tests.test_typed_ir import _Interpreter, _example_source
+        _, _, typed = _example_source(EXAMPLE)
+        self.assertEqual(_Interpreter(typed).run(), EXAMPLE_OUTPUT)
 
 
 @unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX and GCC,
@@ -750,7 +768,7 @@ class GeneratedCExecutionTests(unittest.TestCase):
 
     def test_corpus_runs_on_a_real_host_cpu(self) -> None:
         expected = {
-            "switch on a call with a default": "10\n11\n19\n6\n",
+            "switch on a call with a default": "10\n11\n19\nsix\n",
             "struct parameter copy and struct array fields":
                 "24\n3\n3\n5\n6\n",
             "signed fields and a negative case":
