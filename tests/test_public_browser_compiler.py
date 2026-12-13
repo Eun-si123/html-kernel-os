@@ -38,6 +38,7 @@ from scripts.htmlk_explain import CATALOG, explain_document, resolve
 from scripts.htmlk_fmt import format_source
 from scripts.htmlk_report import UsageError
 from scripts.ir_export import export_source, to_json
+from scripts import test_browser_compiler_real as browser_parity
 
 ROOT = Path(__file__).resolve().parents[1]
 LIVE = ROOT / 'site/live'
@@ -45,6 +46,44 @@ INSPECT = LIVE / 'inspect.mjs'
 
 
 class BrowserCompilerTests(unittest.TestCase):
+    def test_real_browser_runner_stages_worker_imports_and_checks_hkex_bytes(self):
+        # Load the staged module graph without starting Pyodide or requiring a
+        # CDN. Chromium itself is covered by the opt-in runner.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            browser_parity.prepare_site(root)
+            for name in ('compiler-worker.mjs', 'x86.mjs'):
+                self.assertEqual((root/'live'/name).read_bytes(), (LIVE/name).read_bytes())
+            if node_binary() is None:
+                self.skipTest("Node.js required for the offline HKEX comparison")
+            items = {item['name']: item for item in browser_parity.fixtures()}
+            fixture = items['struct']
+            self.assertNotEqual(items['original']['expected']['hkex'],
+                                items['mutated']['expected']['hkex'])
+            script = browser_parity.COMPARE + """
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+globalThis.self = globalThis;
+await import('./live/compiler-worker.mjs');
+assert.equal(typeof self.onmessage, 'function');
+const {compileIrToHkex} = await import('./live/x86.mjs');
+const {expected, ir, invalid} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const actual = {...expected, hkex: compileIrToHkex(ir).image};
+assert.deepEqual(mismatchesFor(actual, expected), []);
+assert.deepEqual(mismatchesFor({...actual, hkex: null}, expected), ['hkex']);
+assert.deepEqual(mismatchesFor({...actual, hkex_sha256: ''}, expected), ['hkex_sha256']);
+actual.hkex[32] ^= 1;
+assert.deepEqual(mismatchesFor(actual, expected), ['hkex']);
+assert.deepEqual(mismatchesFor({...invalid, hkex: actual.hkex}, invalid), ['unexpected hkex']);
+"""
+            result = subprocess.run(
+                [node_binary(), '--input-type=module', '-e', script], cwd=root,
+                input=json.dumps(dict(expected=fixture['expected'],
+                                      ir=export_source(fixture['source']),
+                                      invalid=items['unknown-tag']['expected'])),
+                capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_manifest_is_deterministic_and_contains_exact_canonical_sources(self):
         with tempfile.TemporaryDirectory() as td:
             directory = Path(td)/'compiler'

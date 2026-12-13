@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Opt-in actual Chromium/Pyodide parity; needs a local Chromium and CDN access.
+"""Opt-in Chromium/Pyodide parity against CPython and the Node HKEX build.
 
 Serves synthetic fixtures and canonical modules from a temporary loopback
-directory; does not deploy or use the user's browser profile.
+directory. Requires Chromium, CDN access and Node for the offline images.
+This compares compiler output only. It does not boot a guest.
 """
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -21,9 +23,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from compiler.diagnostics import check
 from compiler.htmlk import compile_html
+from scripts.build_browser_hkex import build as build_hkex
 from scripts.build_public_browser_compiler import build
 
-PAGE = """<!doctype html><meta charset="utf-8"><script type="module">
+COMPARE = """
+function mismatchesFor(actual, expected) {
+  const keys = ['schema_version','target','source_sha256','generated_c_sha256','ok','diagnostics','c'];
+  const mismatches = keys.filter(k => JSON.stringify(actual[k]) !== JSON.stringify(expected[k]));
+  if (expected.ok) {
+    if (!(actual.hkex instanceof Uint8Array) || actual.hkex.length !== expected.hkex.length ||
+        actual.hkex.some((byte, i) => byte !== expected.hkex[i])) mismatches.push('hkex');
+    if (actual.hkex_sha256 !== expected.hkex_sha256) mismatches.push('hkex_sha256');
+  } else if (actual.hkex != null) {
+    mismatches.push('unexpected hkex');
+  }
+  return mismatches;
+}
+"""
+
+PAGE = """<!doctype html><meta charset="utf-8"><script type="module">""" + COMPARE + """
 const fixtures = await (await fetch('./fixtures.json')).json();
 const results = [];
 for (const item of fixtures) {
@@ -42,8 +60,7 @@ for (const item of fixtures) {
       };
       worker.postMessage({requestId:1,source:item.source});
     });
-    const keys = ['schema_version','target','source_sha256','generated_c_sha256','ok','diagnostics','c'];
-    const mismatches = keys.filter(k => JSON.stringify(actual[k]) !== JSON.stringify(item.expected[k]));
+    const mismatches = mismatchesFor(actual, item.expected);
     results.push({name:item.name,mismatches,ms:Math.round(performance.now()-start)});
   } catch (error) {
     results.push({name:item.name,error:String(error?.message || error)});
@@ -73,6 +90,7 @@ def fixtures():
         ('signed-width-boundaries', (examples/'user-programs/html-i64-report.html').read_text(), True),
         ('unsigned-width-boundaries', (examples/'user-programs/html-u64-report.html').read_text(), True),
         ('text', (examples/'user-programs/html-message.html').read_text(), True),
+        ('struct', (examples/'user-programs/html-struct-report.html').read_text(), True),
         ('unknown-tag', base.replace('<print ', '<prnit '), False),
         ('unknown-attribute', base.replace('value=', 'val='), False),
         ('wrong-nesting', base.replace('</main>', '</program>'), False),
@@ -87,8 +105,23 @@ def fixtures():
             raise RuntimeError(f'fixture {name} has wrong native validity: {checked}')
         expected = {k: v for k, v in checked.items() if k != 'file'}
         expected['c'] = compile_html(source,target='user') if valid else None
+        if valid:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'fixture.html'
+                path.write_text(source, encoding='utf-8')
+                image = build_hkex(path, path.with_suffix('.hke'))
+            expected['hkex'] = list(image)
+            expected['hkex_sha256'] = sha256(image).hexdigest()
         items.append(dict(name=name, source=source, expected=expected))
     return items
+
+
+def prepare_site(root: Path) -> None:
+    build(root/'compiler')
+    (root/'live').mkdir()
+    for name in ('compiler-worker.mjs', 'x86.mjs'):
+        shutil.copyfile(ROOT/'site/live'/name, root/'live'/name)
+    (root/'index.html').write_text(PAGE, encoding='utf-8')
 
 
 def main():
@@ -101,12 +134,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='htmlk-browser-parity-') as tmp:
         root = Path(tmp)/'www'
         root.mkdir()
-        build(root/'compiler')
-        (root/'live').mkdir()
-        shutil.copyfile(ROOT/'site/live/compiler-worker.mjs', root/'live/compiler-worker.mjs')
+        prepare_site(root)
         items = fixtures()
         (root/'fixtures.json').write_text(json.dumps(items), encoding='utf-8')
-        (root/'index.html').write_text(PAGE, encoding='utf-8')
         done = threading.Event()
         outcome = []
 
