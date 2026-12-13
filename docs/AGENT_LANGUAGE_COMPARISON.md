@@ -347,3 +347,31 @@ server, not independently reconstructed from token IDs.
 
 Manifests and attempt summaries are preserved under
 `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-smoke/`.
+
+### 8.2 Full six-task 1.5B rerun
+
+A fresh server with the same model, runtime, host, runner and settings as
+section 8.1 evaluated all six tasks (30 cells, 43 attempts). All completion
+counts were reported by the server and stayed within the 300-token budget
+(maximum 159). No provider or sandbox failure occurred. The measured
+outcomes were:
+
+| Language | First compile | First correct | Final correct | Prompt tokens | Completion tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HTMLK | 3/6 | 3/6 | 3/6 | 6056 | 838 |
+| Python | 6/6 | 4/6 | 5/6 | 2801 | 307 |
+| C | 6/6 | 3/6 | 3/6 | 3543 | 917 |
+| C++ | 6/6 | 3/6 | 4/6 | 3307 | 849 |
+| Rust | 6/6 | 4/6 | 4/6 | 3458 | 611 |
+
+HTMLK solved the print and two sum tasks. Fibonacci and sorting used
+`<let values="..."/>` instead of `<array>`; the Fibonacci candidate also
+used `<set index="..."/>` instead of `<store>`. The prime candidate called
+an undefined `is_prime` helper. None of the three repairs passed. These
+are candidates for more specific diagnostic hints, not grounds to expand
+the grammar automatically. The six fixed-output tasks and one run per
+cell remain too small for a general ranking or inference about algorithmic
+correctness. The original two-task smoke is preserved separately and is
+not added to the six-task totals.
+
+Evidence: `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-full/`.
