@@ -1,0 +1,131 @@
+# M3 — bounded kernel heap over owned 4KiB frames (opt-in)
+
+**Scope:** a deliberately bounded, freestanding **kernel-only** heap allocator that serves
+variable-size, aligned blocks out of the same owned 4KiB physical frames the M3 memory
+bootstrap and frame registry already prove. It is not a virtual memory manager, not a
+general-purpose allocator, and not reachable from HTML user programs.
+
+## What actually runs
+
+- `boot/kernel_heap.c/.h` is pure C11 with no IO, libc, heap-in-heap or implicit physical
+  access. Every byte it touches is reached through a caller-supplied HHDM base, so the same
+  object code runs over a page-aligned host arena (`base 0`) and over real Limine HHDM frames.
+- A heap owns **at most 16 DATA-tagged frames** claimed through `boot/frame_owner.c`.
+  Frames are taken only when a request cannot be served by the frames already owned, each new
+  frame is zeroed before use, and blocks never cross a frame boundary.
+- Each block carries a 64-byte header (type magic, block size, payload size, payload offset,
+  requested alignment, flags, an FNV-style checksum of those words) and an 8-byte tail canary
+  tied to the block size. Block sizes are multiples of 16 bytes; the minimum block is 80 bytes.
+- `htmlk_kalloc(heap, size, align)` accepts `size` in `1..4016` and a power-of-two `align` up to
+  **2048**. Requests with size 0, size above the per-frame maximum, a non-power-of-two
+  alignment, a page-or-larger alignment, or a missing heap are refused *before* any frame is
+  claimed, so a rejected call cannot change the arena.
+- `htmlk_kfree(heap, pointer)` accepts only the exact pointer `htmlk_kalloc` returned. It
+  rejects NULL, pointers outside every owned frame, interior/misaligned pointers, pointers into
+  an already free block, a repeated free, and any block whose magic, header checksum or tail
+  canary no longer matches. Every rejection leaves the heap walkable and the live counters
+  unchanged; a damaged neighbour header is checked *before* the release mutates anything.
+- On release the block is coalesced with its next neighbour and then with its previous
+  neighbour, and every wholly free trailing frame is handed straight back to the frame
+  registry. A drained heap therefore owns **zero frames**, which is what the leak gate asserts.
+- Freed payload bytes and freshly claimed frames are zeroed, so a reused block never exposes a
+  previous owner's data.
+- `htmlk_heap_validate()` re-walks every owned frame and checks magic, checksum, tail canaries,
+  16-byte size multiples, per-frame extent, payload alignment, the no-adjacent-free-blocks
+  coalescing invariant, and that the walked used-block/payload totals equal the live counters.
+
+## What the native probe does
+
+`python3 scripts/build_boot.py --heap-probe --test-exit --out build/html-kernel-m3-heap.iso`
+builds an opt-in image. `--heap-probe` runs **alone**: memory, paging, IDT/TSS, ROMFS and Ring3
+proof images are separate boots, and the build refuses to combine them. Before the unchanged
+HTML-derived kernel runs, the guest:
+
+1. validates the real Limine memory map and HHDM, selects the bounded 16-page USABLE pool and
+   initializes the empty frame registry and heap (`M3_HEAP_READY`);
+2. allocates a real block, verifies the payload is zeroed, inside an owned frame and 16-byte
+   aligned, writes a pattern through the HHDM and reads it back, then frees it and requires the
+   frame registry to be empty again (`M3_HEAP_ALLOC_OK`);
+3. repeats aligned allocation/read/free for 1, 8, 16, 64, 256, 1024 and 2048 byte alignment
+   (`M3_HEAP_ALIGN_OK`);
+4. frees a block and requires the next equal request to return the *same* address with zeroed
+   contents inside the same frame (`M3_HEAP_REUSE_OK`);
+5. frees two adjacent blocks and requires one larger request to be served from the merged
+   region without claiming another frame (`M3_HEAP_COALESCE_OK`);
+6. corrupts the on-frame header magic, the header checksum and the tail canary in turn and
+   requires `htmlk_kfree` **and** the structural audit to reject each, then restores the bytes
+   and requires the block to be freeable again (`M3_HEAP_CORRUPTION_OK`);
+7. requires size 0, oversize, non-power-of-two and oversized alignment requests, a NULL free,
+   an interior pointer, a foreign pointer and a double free to be rejected while the live
+   block stays intact (`M3_HEAP_NEGATIVE_OK`);
+8. allocates 4000-byte blocks until the 16-frame registry is exhausted, requires exactly 16
+   successes and a clean NULL on the 17th, then frees them in reverse order requiring
+   `frame_count`, live blocks, live payload and registry claims to reach zero — and that the
+   same heap can own a frame again afterwards (`M3_HEAP_OOM_HANDLED`, `M3_HEAP_NO_LEAK`).
+
+Expected debugcon output of the opt-in image, followed by the normal source-derived kernel
+output and QEMU test-exit status 33:
+
+```text
+M3_HEAP_READY
+M3_HEAP_ALLOC_OK
+M3_HEAP_ALIGN_OK
+M3_HEAP_REUSE_OK
+M3_HEAP_COALESCE_OK
+M3_HEAP_CORRUPTION_OK
+M3_HEAP_NEGATIVE_OK
+M3_HEAP_OOM_HANDLED
+M3_HEAP_NO_LEAK
+Hello from HTML Kernel!
+Native code, not a browser.
+```
+
+Any failed phase prints its own `M3_HEAP_*` marker and exits QEMU with the non-success status
+**59**, never 33.
+
+## Reproducibility gates
+
+```sh
+python3 -m unittest tests.test_kernel_heap -v
+python3 scripts/test_m3_heap.py
+```
+
+- **Host oracle** (`tests/native/test_kernel_heap.c`, also run directly by
+  `tests/test_kernel_heap.py`): the allocator and the *identical* probe scenario are compiled
+  with GCC `-O0` and `-O3` under `-fsanitize=undefined,address
+  -fno-sanitize-recover=all` over a real page-aligned 16 x 4KiB arena. Beyond the phase checks
+  it runs a deterministic pseudo-random 4000-step allocate/free/validate soak
+  (`-DSTRESS_STEPS`, `-DSTRESS_SEED` deepen it locally) that mixes sizes, alignments and
+  out-of-memory outcomes.
+- **Native QEMU** (`scripts/test_m3_heap.py`): the host oracle, then a real BIOS Limine boot
+  with the exact marker sequence and status 33, a changed-source image that must print the
+  altered HTML text *after* the heap markers (provenance), and CLI rejection of
+  `--heap-probe` combined with `--memory-probe` or `--exception-idt`.
+
+The shared scenario lives in `boot/kernel_heap_selftest.c` so the host run and the guest run
+execute the same checks; only the address base differs (host arena with base 0 versus Limine
+HHDM over real frames).
+
+## What this does not imply
+
+- No virtual-to-physical mapping, no page-table changes and no user (ring3) reachability: the
+  only way to touch a block is a kernel pointer. The frames remain `DATA`-tagged in the existing
+  registry, so the arena stays bounded to 16 x 4KiB and a block can never be handed to user
+  code.
+- No concurrency, locks, SMP or interrupt-time allocation; the heap is single-CPU, boot-time
+  only, like every other opt-in M3 slice.
+- Blocks never span frames, so a single allocation is limited to 4016 payload bytes and a
+  payload can never be page-aligned (its own header must precede it inside the same frame);
+  alignment above 2048 is rejected rather than approximated.
+- Free-space search is a first-fit walk over a bounded implicit list. It is simple and auditable
+  rather than fast; nothing here is a measured allocator performance claim.
+- A stale pointer cannot be told apart from a live one if the same payload address has since
+  been allocated again: there are no tagged pointers or per-allocation cookies in the ABI. The
+  immediate double free, the freed-block pointer and every damaged header are detected.
+- UEFI, physical hardware, arbitrary memory regions and production kernel use remain
+  **NOT VERIFIED / NOT IMPLEMENTED**.
+
+See [M3 memory bootstrap](M3_MEMORY_BOOTSTRAP.md) for the physical pool, [M3 ownership and
+recovery](M3_FAULT_RECOVERY.md) for the frame registry this heap claims from, and
+[M3 multi-page](M3_MULTIPAGE.md) for the bounded mapping evidence that is deliberately *not*
+used here.

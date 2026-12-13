@@ -141,6 +141,8 @@ jobs:
         run: python scripts/test_m2_gate.py
       - name: Verify M3 Limine memory-map, 16 physical page readbacks and malformed map in real QEMU
         run: python scripts/test_m3_memory.py
+      - name: Verify bounded M3 kernel heap allocation, coalescing, corruption rejection and OOM drain in real QEMU
+        run: python scripts/test_m3_heap.py
       - name: Verify real CPU IDT exceptions in BIOS QEMU, normal HTML and map/video composition
         run: python scripts/test_exception_idt.py
       - name: Verify private CR3 4KiB virtual map/unmap and actual post-unmap #PF in QEMU
