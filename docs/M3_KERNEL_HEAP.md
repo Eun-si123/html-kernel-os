@@ -83,6 +83,25 @@ Native code, not a browser.
 Any failed phase prints its own `M3_HEAP_*` marker and exits QEMU with the non-success status
 **59**, never 33.
 
+## Verified evidence
+
+- **Host (CI):** `Validate prototype` compiled and ran the allocator together with the *identical*
+guest scenario under GCC `-O0` and `-O3` with `-fsanitize=undefined,address
+  -fno-sanitize-recover=all` over a real page-aligned 16 x 4KiB arena, and the unit suite ran
+  `tests/test_kernel_heap.py`. PR #208 CI run `49078819837` (job `150968999537`) SUCCESS at
+  `5fdca36`, printing `M3 HOST KERNEL HEAP -O0 UBSAN+ASAN PASS` and `-O3 ... PASS`.
+- **Guest (CI):** the same run booted the opt-in `--heap-probe` ISO in real BIOS Limine QEMU and
+  printed the exact marker sequence, `M3 QEMU OWNED-FRAME HEAP ALLOC/WRITE/READ/FREE/REUSE/COALESCE/CORRUPTION/OOM PASS`,
+  `M3 HEAP CHANGED-SOURCE PROVENANCE PASS`, both `M3 HEAP PROBE CLI REJECTION PASS` lines and
+  `M3 BOUNDED KERNEL HEAP E2E PASS` with QEMU exit 33.
+- **Main branch:** PR #208 was squash-merged as `edcada4`. Its own push run `49080133153` was
+  cancelled twice by the following merge's push under the workflow's `cancel-in-progress`
+  concurrency group (not a failure); the first completed main run carrying the same gate,
+  `49080548463` at `d22675f`, was SUCCESS with the heap step green.
+- **Deeper local soak (host only):** 300,000 and five-seed 120,000-step runs of the same
+  deterministic mixed-size/alignment stress loop under ASan+UBSan on a clang toolchain. This is
+  not a guest run and is not counted as QEMU evidence.
+
 ## Reproducibility gates
 
 ```sh
