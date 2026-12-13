@@ -89,3 +89,59 @@ Measured on AMD Ryzen 5 5625U, Linux 7.0.0-48-generic, Python 3.14.4, GCC/G++ 15
 Interpretation: direct emission avoids external compiler startup and produces smaller raw artifacts for these examples. **Do not infer a CPU speed ratio**: all inputs are fixed, the optimizer may fold work, bounded programs are tiny, and startup/output dominates these measurements. Native ELF has no libc; GCC/C++ use different link/runtime packaging, Rust includes its own runtime and distribution-specific symbol/metadata content. File sizes are raw/unstripped, not normalized code size or memory use. The numbers are not comparable to QEMU boot timings or a general language ranking. The independent references cover only the Monte Carlo example, not all language features.
 
 Next evidence gate: separately design an identical, input-dependent computation workload with observable output and controlled work size, isolate computation from startup/I/O, measure repeated native trials under lower contention, inspect optimizer elimination and assembly, and report uncertainty. Preserve the existing fixed-width, array and execution-budget semantics; no relaxation or optimization is implied by this baseline.
+
+## N2.9 — same-host, same-driver comparison with GCC, G++ and Rust (2026-12-13)
+
+Fixed-function evidence, not a language ranking. The four
+[compute fixtures](../benchmarks/compute/README.md) are 64-round `u64` mixing
+functions (`mix`, `branch`, `array`, `calls`) driven by one C driver through the
+same calling convention for every backend; 50,000 calls per trial, 21 trials per
+backend per run, CPU affinity pinned to one core, seed 20261212, the order of
+backends shuffled per trial with that seed, and every single trial validated
+against an independent Python oracle with empty stderr before being timed.
+`gcc -O2`, `g++ -O2` and `rustc opt-level=2` were built from the repository's own
+fixtures and flags; all four toolchains ran on the same host in the same session.
+Median wall clock of the measured call loop, ms (run A / run B), and the
+compiled size of the timed function:
+
+| Workload | N2.0 | N2.8 | **N2.9** | gcc -O2 | N2.8→N2.9 | N2.0→N2.9 | N2.9 fn bytes (gcc) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 11.465 / 11.462 | 11.457 / 11.614 | **11.380 / 11.495** | 11.37–11.54 | −0.9% | −0.2% | 155 (112) |
+| branch | 12.215 / 12.250 | 8.640 / 8.604 | **7.721 / 7.723** | 6.61–6.62 | **−10.4%** | **−36.9%** | 128 (61) |
+| array | 12.472 / 12.483 | 4.753 / 4.768 | **4.425 / 4.429** | 4.41–4.45 | **−7.0%** | **−64.5%** | 158 (67) |
+| calls | 9.657 / 9.682 | 3.610 / 3.609 | **3.608 / 3.597** | 3.50–3.53 | −0.2% | **−62.8%** | 170 (56) |
+
+N2.9 is register-direct operands (an operand that already lives in a register is
+named by the instruction instead of copied through `RCX`), loop counters in
+callee-saved registers instead of a stack slot, a pool of repeated 64-bit
+literals loaded once in the prologue, and two peepholes (`(x & mask) == 0` as one
+`TEST`, `CMP r64, 0` as `TEST r64, r64`). Design, refusals and per-workload
+evidence: [N2 backend §13](N2_NATIVE_BACKEND.md); raw samples and hashes:
+[n29 report](../benchmarks/compute/n29-20261213.json).
+
+Reading it honestly:
+
+- **`mix` is at its arithmetic floor for everyone.** Its 64-round body is a
+  single dependency chain — `(v ^ (v>>30)) * C` twice and `(v ^ (v>>31)) + C`
+  once = 13 cycles per iteration at the measured 3.66 GHz — and this emitter,
+  GCC, G++ and Rust all measure 13.0 cycles per iteration (3.54 ns). No compiler
+  can go faster on this function, so `mix` carries no speed signal in either
+  direction and is the control row. It is also why the 22.02 ms vs 11.74 ms pair
+  recorded on the Ryzen 5 5625U host is not reproduced: on this server part a
+  spilled loop-carried value is forwarded without extending the chain.
+- **The 22.02 ms figure is a different CPU, not a different compiler.** The
+  original N5 baseline and the N2.1–N2.8 slices were measured on a mobile
+  Ryzen 5 5625U; this table is an EPYC 9R14 guest. Only same-host rows are
+  compared here, which is why the N2.0 column is re-measured rather than quoted.
+- **Where the workload has real headroom, the gap is now small.** `array` and
+  `calls` are at GCC parity (1.00× and 1.03×), `mix` is at the chain floor for
+  every backend, and `branch` is 1.17× GCC because GCC updates its loop-carried
+  value in place while this emitter copies it through `RAX` per statement —
+  closing that needs a destination-directed lowering that this backend
+  deliberately does not have.
+
+Not claimed: general language performance, whole-program or kernel speed, Ring3
+timing, or transferability to another microarchitecture. Frequency, sibling
+contention and code placement are uncontrolled; the process CPU clock is
+quantised in this guest, so wall clock around the call loop is the metric
+([runner notes](../benchmarks/compute/README.md)).

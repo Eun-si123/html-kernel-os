@@ -811,3 +811,163 @@ in-range indices — so the division evidence here is artifact size and
 instruction mix only. There is no GCC column on this host (no C toolchain), no
 QEMU, kernel, Ring3, whole-program or physical-hardware timing, and the
 measured gap to GCC is not claimed to be closed.
+
+## 13. N2.9 — register-direct operands, register loop counters and a wide-literal pool
+
+Linux only, delivered on top of N2.5–N2.8 (#189, #192, #197, #201; merges
+`4501e0b`, `9dff873`, `c93432d`, `26df711`). No IR, ABI, budget, workflow, site
+or LSP change, and the Ring3 and kernel emitters are untouched: all 6 accepted
+Ring3 `HKEX` user images and all 15 kernel objects are byte-identical (§13.3).
+
+This slice is about the two things the accumulator model still did by hand: it
+copied an operand that already lived in a register, and it kept a loop counter
+and a repeated 64-bit constant in memory or in a fresh `MOVABS` at every use.
+
+### 13.1 Rule
+
+Five decisions, all behind the existing Linux-only `_optimize_operands` gate (the
+same condition N2.6–N2.8 use), all with the previous encoding as their fallback.
+
+* **Register-direct operand.** `_CodeGen._homed_operand` returns a register that
+  already holds an operand's value — a register scalar home (N2.5), an element
+  of a statically indexed array in a register (N2.7), or a pooled literal — and
+  the caller passes it to `alu_rr`/`imul_rr` instead of copying through `RCX`:
+  `MOV RCX,R12; XOR RAX,RCX` becomes `XOR RAX,R12`. Nothing is emitted by the
+  lookup itself, so evaluation order, faults and every other register are
+  unchanged. `SHL`/`SHR` and `DIV`/`MOD` keep the `RCX` path because the
+  encoding requires the count in `CL` and the divisor in `RCX`, and `RAX` is
+  never returned because it is the accumulator.
+* **Loop counters in registers.** `_Frame.counters` gives a bounded
+  `<repeat>`/`<while>` counter a callee-saved register nobody else holds, and
+  the loop emits `CMP reg, count` / `INC reg` instead of `CMP [rbp-x], count` /
+  `ADD [rbp-x], 1`. `ADD [mem], 1` is a load, an add and a store on a
+  dependency chain that runs once per iteration; a register home removes the
+  round trip and shortens the chain. The counter is saved and restored exactly
+  like a homed local (`_Frame.stored_registers`), and a loop with no register
+  left keeps its slot, so no frame displacement moves.
+* **Wide-literal pool.** `_Frame.constants` homes a literal that no
+  sign-extended imm32 encodes and that the expanded program uses at least twice
+  (`_constant_pool_homes`, ranked by weighted use count then first appearance).
+  The prologue loads it once with `MOVABS`, and every use names the register:
+  a ten-byte `MOVABS RCX, imm64` plus a copy becomes a three-byte register
+  operand. A literal only earns the home when the encoding can actually name
+  it: a shift count or divisor is excluded, and a literal inside a constant
+  subtree is counted as the *folded* value N2.8 emits, not as itself.
+* **Masked equality.** `(x & mask) == 0` and `!= 0` lower to one
+  `TEST r64, imm32` (`_emit_masked_test`): `AND` already set the flags from its
+  result, so the following test asked the same question twice. Only an equality
+  against a literal zero qualifies, only a mask whose sign-extended imm32 is the
+  exact 64-bit value (the same rule every other immediate follows), and the
+  masked side is still lowered once, in the same order.
+* **Zero comparison.** `CMP r64, 0` becomes `TEST r64, r64`, which leaves
+  `ZF`/`SF`/`PF` identical and clears `CF`/`OF` for every condition this backend
+  selects, four bytes shorter.
+
+### 13.2 Fail-closed behaviour
+
+Every decision sits behind `_optimize_operands` and reaches Ring3 or kernel
+emission never: `test_ring3_and_kernel_never_run_the_new_passes` makes
+`_loop_counter_homes` and `_constant_pool_homes` raise and requires both
+artifacts to build unchanged. The frame builder homes counters and literals only
+when the caller asks for it, which is the same flag that keeps every other
+selection off the Ring3/kernel path. A value that is not already in a register
+keeps the `RCX` copy; an operand of a shift or a division keeps `RCX`; a mask or
+a pool candidate the encoding cannot express keeps the general path; a loop that
+finds no free callee-saved register keeps its slot. No new register class is
+introduced: counters and pooled literals use the same callee-saved set the ABI
+already requires this backend to preserve, so a call or a helper cannot clobber
+them. Ancestor frames (`_Frame` of an inlined body) have no counters and no
+pool, so an inlined expression keeps its previous encoding exactly.
+
+### 13.3 Evidence
+
+**Instruction mix** of the extracted function of the
+[compute fixtures](../benchmarks/compute/README.md), N2.8 → N2.9. The loop body
+is the instruction count between the loop head and its backward jump, which is
+what actually runs 64 times per call.
+
+| Workload | `.text` bytes | loop-body instructions | what changed |
+| --- | ---: | ---: | --- |
+| `mix` | 156 → 155 | 22 → 18 | 3 pooled constants, `XOR RAX,R12`, register counter |
+| `branch` | 132 → 128 | 12 → 11 | `TEST R12,1`, pooled constant, register counter |
+| `array` | 170 → 158 | 20 → 16 | element homes as operands (counter keeps its slot: all five callee-saved registers hold elements) |
+| `calls` | 177 → 170 | 22 → 18 | inlined operand from `R9`, register counter |
+
+**Timing**, same host, same driver, four compiler revisions from their own
+worktrees in a pyramid order (N2.0 A, N2.4 A, N2.8 A, N2.9 A, N2.9 B, N2.8 B,
+N2.4 B, N2.0 B), 21 trials per backend per run, 50,000 calls × 64 rounds, seed
+20261212, CPU affinity 3. Host AMD EPYC 9R14 (4 vCPU guest), Linux
+6.12.118-guest-1.2; a dependent-add chain measured 3.66 GHz during the session.
+This is the first N2.x row set measured with GCC, G++ and Rust on the same host
+(the previous host had no C toolchain); the Debian 14.2.0 G++/GCC and rustc
+1.93.1 packages were extracted into a local root because the image ships none,
+and every trial of every backend matched the independent Python oracle.
+
+| Workload | N2.0 | N2.4 | N2.8 | N2.9 | gcc -O2 | N2.8→N2.9 | N2.0→N2.9 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `mix` (ms) | 11.465 / 11.462 | 11.370 / 11.431 | 11.457 / 11.614 | 11.380 / 11.495 | 11.37–11.54 | −0.9% | −0.2% |
+| `branch` (ms) | 12.215 / 12.250 | 10.850 / 10.557 | 8.640 / 8.604 | 7.721 / 7.723 | 6.61–6.62 | −10.4% | −36.9% |
+| `array` (ms) | 12.472 / 12.483 | 6.765 / 6.699 | 4.753 / 4.768 | 4.425 / 4.429 | 4.41–4.45 | −7.0% | −64.5% |
+| `calls` (ms) | 9.657 / 9.682 | 5.237 / 5.273 | 3.610 / 3.609 | 3.608 / 3.597 | 3.50–3.53 | −0.2% | −62.8% |
+
+`mix` quotes its dedicated 31-trial re-run because the pyramid's two `mix`
+rounds drifted with the host load; `mix` and `calls` differences are inside the
+noise, and are reported as no measurable change rather than as a speedup.
+`mix` is exactly its own arithmetic chain (13 cycles per 64-round iteration =
+`SHR`+`XOR`+`IMUL` twice plus `SHR`+`XOR`+`ADD`) and every backend — this
+emitter, GCC, G++ and rustc — sits on that floor, which is why the 22.02 ms →
+11.74 ms pair recorded on the Ryzen 5 5625U is not reproduced here: on this
+microarchitecture a spilled loop-carried value is forwarded without extending
+the chain. Per-iteration cycles for N2.9 are 13.0 / 8.8 / 5.1 / 4.1 against GCC's
+13.0 / 7.6 / 5.0 / 4.0. `branch` remains 1.17× GCC because GCC keeps `v` in one
+register and updates it in place while this emitter copies through `RAX` and
+back for each `<set>`; that needs a destination-directed lowering this module
+does not have, and it is not part of N2.9. [Raw report](../benchmarks/compute/n29-20261213.json).
+
+**Artifacts.** The 25 accepted Linux example images rebuild: `.text` 10,681 →
+10,428 bytes (−2.37%), 18 images smaller (`m2-exercises-kernel.html` −27,
+`block-locals.html` −26, `branch-budget.html` −23, `while-kernel.html` −22,
+`signed-bits-kernel.html` −18), 7 byte-identical and none larger. The 6 accepted
+Ring3 `HKEX` user images and 15 kernel objects are byte-identical
+(`test_ring3_and_kernel_never_run_the_new_passes`). The pool's first version
+grew `division-kernel.html` by 10 bytes by homing a literal that only appeared
+inside a constant subtree N2.8 folds away; the rule now counts the folded value,
+so that image is back to its N2.8 size — the measured fixtures' function bytes
+(155/128/158/170) are the same before and after that correction, which is what
+keeps the timing rows above valid.
+
+**Differential against the passes being off.** 450 generated programs across
+three seeds — `u64`/`u32`/`i64`/`i32`, arrays of 2–4 elements with mixed
+register/slot homes, `<repeat>` and `<while>` loops with `break`/`continue`,
+`<if>`/`<else>` over masked and ordering comparisons, wide literals from
+`2**31` to `2**64-1` — were compiled twice, once normally and once with
+`_loop_counter_homes`, `_constant_pool_homes`, `_homed_operand`,
+`_emit_masked_test` and `_emit_constant_homes` disabled, and executed. Exit
+status, stdout and stderr matched in all 450.
+
+**Regression tests.** `tests/test_native_x86_n29.py` (28 tests): which loops and
+literals earn a home and which keep their slot, determinism, the exact bytes of
+a register counter (`CMP reg`/`INC reg`, no `CMP [rbp-x]`/`ADD [rbp-x]`), one
+prologue `MOVABS` per pooled literal and its use as the operand, a homed local
+and a homed element as the source operand, a slot-bound operand still on `RCX`,
+shift/division counts still on `RCX`, the masked `TEST` and its four refusals
+(non-imm32 mask, ordering comparison, non-zero right side, Ring3/kernel), plus
+executed results against an independent Python model for 6 masks × 6 values,
+wide-literal arithmetic at both signednesses and `break`/`continue`. The
+existing byte assertions in `tests/test_native_backend.py` that pinned the old
+`MOV RCX,R12` sequence, the four-register `stored_registers()` tuples and the
+`0x41`-prefixed prologue bytes were updated to the new encoding with the same
+intent (N2.6/N2.7/N2.8 did the same for their own sequences).
+
+### 13.4 Not claimed
+
+This is not a register allocator: a home is a fixed place per binding, chosen
+once per frame, with no live-range analysis, and nothing here spills or
+re-colours anything. Loop control is unchanged in shape (a head compare and a
+tail increment), so a countdown loop and a fused compare-and-branch tail are not
+included. There is no destination-directed lowering, which is the remaining
+`branch` gap. `calls` does not pool the constant of an inlined body, because the
+inline frame carries no pool. No QEMU, kernel, Ring3, whole-program or
+physical-hardware timing claim is made, frequency and sibling contention are not
+controlled, and the GCC/G++/Rust columns are locally extracted Debian and
+rustc-dist packages rather than the host distribution's build.

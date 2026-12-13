@@ -572,20 +572,23 @@ carries the older "building or running a native artifact" wording (`meaning` and
 two-line follow-up, not a behaviour difference — `explain` only describes the
 code and never emits it.
 
-## N2 Linux backend optimisation slices — N2.4–N2.8 (merged PRs #185, #189, #192, #197, #201)
+## N2 Linux backend optimisation slices — N2.4–N2.9 (merged PRs #185, #189, #192, #197, #201, #217)
 
-Five bounded, separately measured slices of the direct x86-64 **Linux** emitter
-(`compiler/native_x86.py`) merged in that order; N2.7 and N2.8 keep their own
-evidence ledgers in [N2 backend §11–§12](N2_NATIVE_BACKEND.md), and N2.8 is the
-first slice that moves the measured time on this host. None touches the IR, the
+Six bounded, separately measured slices of the direct x86-64 **Linux** emitter
+(`compiler/native_x86.py`) merged in that order; N2.7–N2.9 keep their own
+evidence ledgers in [N2 backend §11–§13](N2_NATIVE_BACKEND.md), and N2.8 is the
+first slice that moves the measured time on the host it was measured on. None
+touches the IR, the
 ABI, the static work budget, the workflows or the site, and the Ring3 and kernel
 emitters are not touched at all: every Ring3 `HKEX` and kernel object artifact
 stays byte-identical — pinned image digests in the Ring3 and kernel suites, and
-for N2.5/N2.6 a test that disables the selection and compares the artifacts
+for N2.5/N2.6/N2.9 a test that disables the selection and compares the artifacts
 (`test_ring3_and_kernel_artifacts_ignore_this_optimization`,
-`test_ring3_and_kernel_emission_never_runs_these_passes`). Each slice has its own
-regression tests — `tests/test_native_small_inline.py` for N2.4 and the N2.5/N2.6
-sections of `tests/test_native_backend.py` — and the GCC differential suite runs
+`test_ring3_and_kernel_emission_never_runs_these_passes`,
+`test_ring3_and_kernel_never_run_the_new_passes`). Each slice has its own
+regression tests — `tests/test_native_small_inline.py` for N2.4,
+`tests/test_native_x86_n29.py` for N2.9, and the N2.5/N2.6 sections of
+`tests/test_native_backend.py` — and the GCC differential suite runs
 in CI. Each
 PR head passed all five pull-request checks — N2.4 `Validate prototype`
 `48924480180`, `CodeQL` `48924480222`, dependency review `48924480187`,
@@ -661,16 +664,48 @@ N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
   `main` head `7214746`, which contains #201, passed `Validate prototype`
   `49075416914`, `CodeQL` `49075416899`, `Gitleaks` `49075416984` and `Agent
   standards integrity` `49075416983`.
+- **N2.9 — register-direct operands, register loop counters and a wide-literal
+  pool (PR #217).** An operand that already lives in a register (a scalar home,
+  a statically indexed element, or a pooled literal) is named by the ALU
+  instruction instead of copied through `RCX`; a bounded loop keeps its counter
+  in a callee-saved register (`CMP reg`/`INC reg` instead of
+  `CMP [rbp-x]`/`ADD [rbp-x], 1`); a 64-bit literal no imm32 encodes and the
+  program uses at least twice is loaded once in the prologue and named as the
+  operand; `(x & mask) == 0` lowers to one `TEST r64, imm32`; `CMP r64, 0`
+  becomes `TEST r64, r64`. This is the first N2.x slice measured with GCC, G++
+  and Rust on the same host and in the same session (pyramid order over four
+  compiler revisions, 21 trials per backend, 50,000 calls × 64 rounds, pinned
+  CPU, every trial equal to an independent Python oracle): `mix` 11.457/11.614 →
+  11.380/11.495 ms, `branch` 8.640/8.604 → 7.721/7.723 ms (−10.4%), `array`
+  4.753/4.768 → 4.425/4.429 ms (−7.0%), `calls` 3.610/3.609 → 3.608/3.597 ms
+  (no change outside the noise), against GCC 11.37–11.54 / 6.61–6.62 / 4.41–4.45
+  / 3.50–3.53 ms in the same runs. Cumulative N2.0 → N2.9 on that host:
+  `branch` −36.9%, `array` −64.5%, `calls` −62.8%, `mix` −0.2%. `mix` is exactly
+  its own arithmetic chain (13 cycles per iteration) and every backend, GCC
+  included, sits on that floor, so it carries no speed signal; `branch` remains
+  1.17× GCC because GCC updates its loop-carried value in place while this
+  emitter still copies it through `RAX` (there is no destination-directed
+  lowering). 25 accepted Linux example images: `.text` 10,681 → 10,428 bytes
+  (−2.37%), 18 smaller, 7 byte-identical, none larger; all 6 Ring3 `HKEX` images
+  and 15 kernel objects byte-identical; 450 generated programs differentially
+  matched the same emitter with all five passes off. [N2 §13](N2_NATIVE_BACKEND.md),
+  [runner and tables](../benchmarks/compute/README.md),
+  [raw report](../benchmarks/compute/n29-20261213.json).
 
-Honest shared limits: the measuring host had **no C toolchain**, so the GCC
-columns for N2.5–N2.8 and `scripts/benchmark_compute.py` were **NOT RUN** there
-(the GCC differential runs in CI); code placement, host load and frequency were
-not fully controlled; there is no QEMU, kernel, Ring3, whole-program or
+Honest shared limits: **N2.5–N2.8 were measured on a host with no C toolchain**,
+so their GCC columns and `scripts/benchmark_compute.py` were **NOT RUN** there
+(the GCC differential runs in CI); N2.9 was measured on a different host that
+has one, so its rows are same-host, same-session comparisons against real GCC,
+G++ and rustc. Across both, code placement, host load and frequency were not
+fully controlled; there is no QEMU, kernel, Ring3, whole-program or
 physical-hardware timing claim, these slices are not a register allocator, and
-the measured gap to GCC is **not** closed. Raw reports and reproduction commands:
-[N2 backend §9–12](N2_NATIVE_BACKEND.md),
+the measured gap to GCC is **not** closed (`branch` is still 1.17×). The measured
+`mix` rows are at the function's own dependency-chain floor for every backend and
+must not be read as a speed comparison. Raw reports and reproduction commands:
+[N2 backend §9–13](N2_NATIVE_BACKEND.md),
 [N2.4 report](../benchmarks/optimization/small-inline.md),
-[differential suite](../benchmarks/optimization/README.md).
+[differential suite](../benchmarks/optimization/README.md),
+[N2.9 compute tables](../benchmarks/compute/README.md).
 
 ## M2-UX7-C2 — the browser-generated HKEX read back as a verified listing (merged PR #187)
 
