@@ -1,0 +1,1021 @@
+{
+  "schema_version": 2,
+  "model": "qwen2.5-coder-1.5b-q4km",
+  "cells": [
+    {
+      "language": "htmlk",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"x\" value=\"1\"/>\n    <print value=\"x\"/>\n    <set name=\"x\" value=\"x + 1\"/>\n    <print value=\"x\"/>\n    <set name=\"x\" value=\"x + 1\"/>\n    <print value=\"x\"/>\n  </main>\n</program>\n",
+          "compiled": true,
+          "build_output": "Built /work/program.bin (linux, 488 bytes, direct x86-64 machine code, no C compiler)",
+          "stdout": "1\n2\n3\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 563,
+          "completion_tokens": 80,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 9.72,
+          "raw_reply_tail": "  <main>\n    <let name=\"x\" value=\"1\"/>\n    <print value=\"x\"/>\n    <set name=\"x\" value=\"x + 1\"/>\n    <print value=\"x\"/>\n    <set name=\"x\" value=\"x + 1\"/>\n    <print value=\"x\"/>\n  </main>\n</program>\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "htmlk",
+      "task": "sum-1-to-10",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"10\">\n      <set name=\"sum\" value=\"sum + i\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n",
+          "compiled": true,
+          "build_output": "Built /work/program.bin (linux, 520 bytes, direct x86-64 machine code, no C compiler)",
+          "stdout": "55\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 557,
+          "completion_tokens": 71,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.71,
+          "raw_reply_tail": "```htmlk\n<program>\n  <main>\n    <let name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"10\">\n      <set name=\"sum\" value=\"sum + i\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "htmlk",
+      "task": "sum-1-to-42",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"42\">\n      <set name=\"sum\" value=\"sum + i\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n",
+          "compiled": true,
+          "build_output": "Built /work/program.bin (linux, 520 bytes, direct x86-64 machine code, no C compiler)",
+          "stdout": "903\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 557,
+          "completion_tokens": 71,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.8,
+          "raw_reply_tail": "```htmlk\n<program>\n  <main>\n    <let name=\"sum\" value=\"0\"/>\n    <for name=\"i\" from=\"1\" to=\"42\">\n      <set name=\"sum\" value=\"sum + i\"/>\n    </for>\n    <print value=\"sum\"/>\n  </main>\n</program>\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "htmlk",
+      "task": "fib-16",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"a\" values=\"1, 1\"/>\n    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <set name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <set name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"6c928a13d59558f8da0be0f24d7d5b4399ef361018f5783b19b83449538ba9c9\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 576,
+          "completion_tokens": 105,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 9.6,
+          "raw_reply_tail": "\"/>\n    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <set name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <set name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <let name=\"a\" type=\"u64\" values=\"1, 1\"/>\n    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <set name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <set name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"4278f1c6d9ec52d536425e7643a8294bdb1ef83c4c8d94e6b5323a65cd32e357\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 898,
+          "completion_tokens": 111,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 7.29,
+          "raw_reply_tail": "\"/>\n    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <set name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <set name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "htmlk",
+      "task": "primes-under-50",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"count\" value=\"0\"/>\n    <let name=\"largest\" value=\"0\"/>\n    <for name=\"i\" from=\"2\" to=\"49\">\n      <if test=\"is_prime(i)\">\n        <set name=\"count\" value=\"count + 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 7, \"hint\": null, \"line\": 6, \"message\": \"undefined function 'is_prime'\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"32615022f0596b62c64e0ab20bae71e2e44150fe0d56235529f6d9119d10ddf2\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 570,
+          "completion_tokens": 132,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 10.28,
+          "raw_reply_tail": " 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <let name=\"count\" value=\"0\"/>\n    <let name=\"largest\" value=\"0\"/>\n    <for name=\"i\" from=\"2\" to=\"49\">\n      <if test=\"is_prime(i)\">\n        <set name=\"count\" value=\"count + 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 7, \"hint\": null, \"line\": 6, \"message\": \"undefined function 'is_prime'\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"32615022f0596b62c64e0ab20bae71e2e44150fe0d56235529f6d9119d10ddf2\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 889,
+          "completion_tokens": 132,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 7.6,
+          "raw_reply_tail": " 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "htmlk",
+      "task": "sort-8",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"a\" values=\"7, 3, 9\"/>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"a[i]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"e89a1f1ffb592d2321e25044a4adec319e87729f157ba15b30a554885d27bd90\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 583,
+          "completion_tokens": 65,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.74,
+          "raw_reply_tail": "```htmlk\n<program>\n  <main>\n    <let name=\"a\" values=\"7, 3, 9\"/>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"a[i]\"/>\n    </for>\n  </main>\n</program>\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <let name=\"a\" type=\"u64\" values=\"7, 3, 9\"/>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"a[i]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"d39779335675e2d577d4f9ebf1cf6154bd6d89c035ea675f208f0f851fcc6024\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 863,
+          "completion_tokens": 71,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.43,
+          "raw_reply_tail": "```htmlk\n<program>\n  <main>\n    <let name=\"a\" type=\"u64\" values=\"7, 3, 9\"/>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"a[i]\"/>\n    </for>\n  </main>\n</program>\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "python",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "print(1)\nprint(2)\nprint(3)\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 311,
+          "completion_tokens": 17,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 3.65,
+          "raw_reply_tail": "```python\nprint(1)\nprint(2)\nprint(3)\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "python",
+      "task": "sum-1-to-10",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "for i in range(1, 11):\n    print(i)\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 305,
+          "completion_tokens": 20,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 3.71,
+          "raw_reply_tail": "```python\nfor i in range(1, 11):\n    print(i)\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "print(sum(range(1, 11)))\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "55\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 405,
+          "completion_tokens": 15,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 1.65,
+          "raw_reply_tail": "```python\nprint(sum(range(1, 11)))\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 1
+    },
+    {
+      "language": "python",
+      "task": "sum-1-to-42",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "for i in range(1, 43):\n    print(i)\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n41\n42\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 305,
+          "completion_tokens": 20,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 3.36,
+          "raw_reply_tail": "```python\nfor i in range(1, 43):\n    print(i)\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "for i in range(1, 43):\n    print(i)\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\n21\n22\n23\n24\n25\n26\n27\n28\n29\n30\n31\n32\n33\n34\n35\n36\n37\n38\n39\n40\n41\n42\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 502,
+          "completion_tokens": 20,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 3.06,
+          "raw_reply_tail": "```python\nfor i in range(1, 43):\n    print(i)\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "python",
+      "task": "fib-16",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "a = [1, 1, 2, 3, 5]\nfor i in range(5, 16):\n    a.append(a[i-1] + a[i-2])\nfor num in a:\n    print(num)\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n1\n2\n3\n5\n8\n13\n21\n34\n55\n89\n144\n233\n377\n610\n987\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 324,
+          "completion_tokens": 56,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 4.97,
+          "raw_reply_tail": "```python\na = [1, 1, 2, 3, 5]\nfor i in range(5, 16):\n    a.append(a[i-1] + a[i-2])\nfor num in a:\n    print(num)\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "python",
+      "task": "primes-under-50",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "def is_prime(n):\n    if n <= 1:\n        return False\n    for i in range(2, int(n**0.5) + 1):\n        if n % i == 0:\n            return False\n    return True\n\ncount = 0\nlargest_prime = 0\n\nfor i in range(2, 50):\n    if is_prime(i):\n        count += 1\n        if i > largest_prime:\n            largest_prime = i\n\nprint(count)\nprint(largest_prime)\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "15\n47\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 318,
+          "completion_tokens": 113,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 6.91,
+          "raw_reply_tail": "turn True\n\ncount = 0\nlargest_prime = 0\n\nfor i in range(2, 50):\n    if is_prime(i):\n        count += 1\n        if i > largest_prime:\n            largest_prime = i\n\nprint(count)\nprint(largest_prime)\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "python",
+      "task": "sort-8",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "a = [7, 3, 9, 1, 4, 8, 2, 6]\na.sort()\nfor i in range(8):\n    print(a[i])\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n4\n6\n7\n8\n9\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 331,
+          "completion_tokens": 46,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 4.7,
+          "raw_reply_tail": "```python\na = [7, 3, 9, 1, 4, 8, 2, 6]\na.sort()\nfor i in range(8):\n    print(a[i])\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "c",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <stdio.h>\n\nint main(void) {\n    printf(\"%llu\\n\", (unsigned long long)1);\n    printf(\"%llu\\n\", (unsigned long long)2);\n    printf(\"%llu\\n\", (unsigned long long)3);\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 327,
+          "completion_tokens": 59,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.5,
+          "raw_reply_tail": "```\n#include <stdio.h>\n\nint main(void) {\n    printf(\"%llu\\n\", (unsigned long long)1);\n    printf(\"%llu\\n\", (unsigned long long)2);\n    printf(\"%llu\\n\", (unsigned long long)3);\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "c",
+      "task": "sum-1-to-10",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 10; i++) {\n        x += i + 1;\n    }\n    printf(\"%llu\\n\", x);\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "56\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 321,
+          "completion_tokens": 66,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.38,
+          "raw_reply_tail": "```c\n#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 10; i++) {\n        x += i + 1;\n    }\n    printf(\"%llu\\n\", x);\n    return 0;\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 10; i++) {\n        x += i + 1;\n    }\n    printf(\"%llu\\n\", x);\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "56\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 449,
+          "completion_tokens": 66,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 3.21,
+          "raw_reply_tail": "```c\n#include <stdio.h>\n\nint main(void) {\n    unsigned long long x = 1;\n    for (int i = 0; i < 10; i++) {\n        x += i + 1;\n    }\n    printf(\"%llu\\n\", x);\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "c",
+      "task": "sum-1-to-42",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <stdio.h>\n\nunsigned long long f(unsigned long long a, unsigned long long b) {\n  return a + b;\n}\n\nint main(void) {\n  unsigned long long x = 1;\n  for (int i = 0; i < 8; i++) {\n    x = f(x, 7);\n    printf(\"%llu\\n\", x);\n  }\n  return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "8\n15\n22\n29\n36\n43\n50\n57\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 321,
+          "completion_tokens": 88,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.38,
+          "raw_reply_tail": "ned long long a, unsigned long long b) {\n  return a + b;\n}\n\nint main(void) {\n  unsigned long long x = 1;\n  for (int i = 0; i < 8; i++) {\n    x = f(x, 7);\n    printf(\"%llu\\n\", x);\n  }\n  return 0;\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "#include <stdio.h>\n\nunsigned long long f(unsigned long long a, unsigned long long b) {\n  return a + b;\n}\n\nint main(void) {\n  unsigned long long x = 1;\n  for (int i = 0; i < 8; i++) {\n    x = f(x, 7);\n    printf(\"%llu\\n\", x);\n  }\n  return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "8\n15\n22\n29\n36\n43\n50\n57\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 492,
+          "completion_tokens": 88,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 4.24,
+          "raw_reply_tail": "ned long long a, unsigned long long b) {\n  return a + b;\n}\n\nint main(void) {\n  unsigned long long x = 1;\n  for (int i = 0; i < 8; i++) {\n    x = f(x, 7);\n    printf(\"%llu\\n\", x);\n  }\n  return 0;\n}\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "c",
+      "task": "fib-16",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <stdio.h>\n\nunsigned long long f(unsigned long long a, unsigned long long b) {\n  return a + b;\n}\n\nint main(void) {\n  unsigned long long x = 1;\n  unsigned long long y = 1;\n  unsigned long long z = 2;\n  for (int i = 0; i < 16; i++) {\n    printf(\"%llu\\n\", z);\n    x = y;\n    y = z;\n    z = f(x, y);\n  }\n  return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "2\n3\n5\n8\n13\n21\n34\n55\n89\n144\n233\n377\n610\n987\n1597\n2584\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 340,
+          "completion_tokens": 116,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 7.28,
+          "raw_reply_tail": "unsigned long long x = 1;\n  unsigned long long y = 1;\n  unsigned long long z = 2;\n  for (int i = 0; i < 16; i++) {\n    printf(\"%llu\\n\", z);\n    x = y;\n    y = z;\n    z = f(x, y);\n  }\n  return 0;\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "#include <stdio.h>\n\nunsigned long long f(unsigned long long a, unsigned long long b) {\n  return a + b;\n}\n\nint main(void) {\n  unsigned long long x = 1;\n  unsigned long long y = 1;\n  unsigned long long z = 2;\n  for (int i = 0; i < 16; i++) {\n    printf(\"%llu\\n\", z);\n    x = y;\n    y = z;\n    z = f(x, y);\n  }\n  return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "2\n3\n5\n8\n13\n21\n34\n55\n89\n144\n233\n377\n610\n987\n1597\n2584\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 612,
+          "completion_tokens": 116,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 6.16,
+          "raw_reply_tail": "unsigned long long x = 1;\n  unsigned long long y = 1;\n  unsigned long long z = 2;\n  for (int i = 0; i < 16; i++) {\n    printf(\"%llu\\n\", z);\n    x = y;\n    y = z;\n    z = f(x, y);\n  }\n  return 0;\n}\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "c",
+      "task": "primes-under-50",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long count = 0;\n    unsigned long long largest = 0;\n    for (unsigned long long i = 2; i < 50; i++) {\n        unsigned long long isPrime = 1;\n        for (unsigned long long j = 2; j * j <= i; j++) {\n            if (i % j == 0) {\n                isPrime = 0;\n                break;\n            }\n        }\n        if (isPrime) {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n    printf(\"%llu\\n\", count);\n    printf(\"%llu\\n\", largest);\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "15\n47\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 334,
+          "completion_tokens": 159,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.88,
+          "raw_reply_tail": "sPrime) {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n    printf(\"%llu\\n\", count);\n    printf(\"%llu\\n\", largest);\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "c",
+      "task": "sort-8",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <stdio.h>\n\nint main(void) {\n    unsigned long long a[8] = {7, 3, 9, 1, 4, 8, 2, 6};\n    for (int i = 0; i < 8; i++) {\n        for (int j = i + 1; j < 8; j++) {\n            if (a[i] > a[j]) {\n                unsigned long long temp = a[i];\n                a[i] = a[j];\n                a[j] = temp;\n            }\n        }\n    }\n    for (int i = 0; i < 8; i++) {\n        printf(\"%llu\\n\", a[i]);\n    }\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n4\n6\n7\n8\n9\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 347,
+          "completion_tokens": 159,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.89,
+          "raw_reply_tail": "ng long temp = a[i];\n                a[i] = a[j];\n                a[j] = temp;\n            }\n        }\n    }\n    for (int i = 0; i < 8; i++) {\n        printf(\"%llu\\n\", a[i]);\n    }\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "cpp",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <iostream>\n\nint main() {\n    std::cout << 1 << \"\\n\";\n    std::cout << 2 << \"\\n\";\n    std::cout << 3 << \"\\n\";\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 310,
+          "completion_tokens": 52,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.15,
+          "raw_reply_tail": "```cpp\n#include <iostream>\n\nint main() {\n    std::cout << 1 << \"\\n\";\n    std::cout << 2 << \"\\n\";\n    std::cout << 3 << \"\\n\";\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "cpp",
+      "task": "sum-1-to-10",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <iostream>\n\nint main() {\n    unsigned long long x = 1;\n    for (int i = 0; i < 8; i++) {\n        std::cout << x << \"\\n\";\n        x = x + 1;\n    }\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n4\n5\n6\n7\n8\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 304,
+          "completion_tokens": 65,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.58,
+          "raw_reply_tail": "```cpp\n#include <iostream>\n\nint main() {\n    unsigned long long x = 1;\n    for (int i = 0; i < 8; i++) {\n        std::cout << x << \"\\n\";\n        x = x + 1;\n    }\n    return 0;\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "#include <iostream>\n\nint main() {\n    unsigned long long x = 1;\n    unsigned long long sum = 0;\n    for (int i = 0; i < 8; i++) {\n        sum += x;\n        x = x + 1;\n    }\n    std::cout << sum << \"\\n\";\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "36\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 444,
+          "completion_tokens": 79,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 4.16,
+          "raw_reply_tail": "nt main() {\n    unsigned long long x = 1;\n    unsigned long long sum = 0;\n    for (int i = 0; i < 8; i++) {\n        sum += x;\n        x = x + 1;\n    }\n    std::cout << sum << \"\\n\";\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "cpp",
+      "task": "sum-1-to-42",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <iostream>\n\nint main() {\n    unsigned long long x = 1;\n    for (int i = 0; i < 42; i++) {\n        x += i + 1;\n    }\n    std::cout << x << \"\\n\";\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "904\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 304,
+          "completion_tokens": 66,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.41,
+          "raw_reply_tail": "```cpp\n#include <iostream>\n\nint main() {\n    unsigned long long x = 1;\n    for (int i = 0; i < 42; i++) {\n        x += i + 1;\n    }\n    std::cout << x << \"\\n\";\n    return 0;\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "#include <iostream>\n\nint main() {\n    unsigned long long x = 1;\n    for (int i = 0; i < 42; i++) {\n        x += i + 1;\n    }\n    std::cout << x - 1 << \"\\n\";\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "903\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 434,
+          "completion_tokens": 69,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 3.76,
+          "raw_reply_tail": "```cpp\n#include <iostream>\n\nint main() {\n    unsigned long long x = 1;\n    for (int i = 0; i < 42; i++) {\n        x += i + 1;\n    }\n    std::cout << x - 1 << \"\\n\";\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 1
+    },
+    {
+      "language": "cpp",
+      "task": "fib-16",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <iostream>\n\nunsigned long long f(unsigned long long a, unsigned long long b) {\n    return a + b;\n}\n\nint main() {\n    unsigned long long x = 1;\n    unsigned long long a[8] = {7, 3, 9};\n    for (int i = 0; i < 8; i++) {\n        std::cout << a[i] << \"\\n\";\n    }\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "7\n3\n9\n0\n0\n0\n0\n0\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 323,
+          "completion_tokens": 99,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 6.84,
+          "raw_reply_tail": "\n    return a + b;\n}\n\nint main() {\n    unsigned long long x = 1;\n    unsigned long long a[8] = {7, 3, 9};\n    for (int i = 0; i < 8; i++) {\n        std::cout << a[i] << \"\\n\";\n    }\n    return 0;\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "#include <iostream>\n\nunsigned long long f(unsigned long long a, unsigned long long b) {\n    return a + b;\n}\n\nint main() {\n    unsigned long long x = 1;\n    unsigned long long a[8] = {1, 1, 2, 3, 5, 8, 13, 21};\n    for (int i = 0; i < 8; i++) {\n        std::cout << a[i] << \"\\n\";\n    }\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n1\n2\n3\n5\n8\n13\n21\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 541,
+          "completion_tokens": 116,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 6.28,
+          "raw_reply_tail": ";\n}\n\nint main() {\n    unsigned long long x = 1;\n    unsigned long long a[8] = {1, 1, 2, 3, 5, 8, 13, 21};\n    for (int i = 0; i < 8; i++) {\n        std::cout << a[i] << \"\\n\";\n    }\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "cpp",
+      "task": "primes-under-50",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <iostream>\n\nint main() {\n    unsigned long long count = 0;\n    unsigned long long largest = 0;\n    for (unsigned long long i = 2; i < 50; i++) {\n        bool isPrime = true;\n        for (unsigned long long j = 2; j * j <= i; j++) {\n            if (i % j == 0) {\n                isPrime = false;\n                break;\n            }\n        }\n        if (isPrime) {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n    std::cout << count << \"\\n\";\n    std::cout << largest << \"\\n\";\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "15\n47\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 317,
+          "completion_tokens": 157,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.66,
+          "raw_reply_tail": ") {\n            count++;\n            if (i > largest) {\n                largest = i;\n            }\n        }\n    }\n    std::cout << count << \"\\n\";\n    std::cout << largest << \"\\n\";\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "cpp",
+      "task": "sort-8",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "#include <iostream>\n\nint main() {\n    unsigned long long a[8] = {7, 3, 9, 1, 4, 8, 2, 6};\n    for (int i = 0; i < 8; i++) {\n        for (int j = i + 1; j < 8; j++) {\n            if (a[i] > a[j]) {\n                std::swap(a[i], a[j]);\n            }\n        }\n    }\n    for (int i = 0; i < 8; i++) {\n        std::cout << a[i] << \"\\n\";\n    }\n    return 0;\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n4\n6\n7\n8\n9\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 330,
+          "completion_tokens": 146,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.77,
+          "raw_reply_tail": "++) {\n            if (a[i] > a[j]) {\n                std::swap(a[i], a[j]);\n            }\n        }\n    }\n    for (int i = 0; i < 8; i++) {\n        std::cout << a[i] << \"\\n\";\n    }\n    return 0;\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "rust",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "fn main() {\n    println!(\"{}\", 1);\n    println!(\"{}\", 2);\n    println!(\"{}\", 3);\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "1\n2\n3\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 369,
+          "completion_tokens": 28,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.33,
+          "raw_reply_tail": "```rust\nfn main() {\n    println!(\"{}\", 1);\n    println!(\"{}\", 2);\n    println!(\"{}\", 3);\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "rust",
+      "task": "sum-1-to-10",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "fn main() {\n    let mut sum = 0;\n    for i in 1..=10 {\n        sum += i;\n    }\n    println!(\"{}\", sum);\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "55\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 363,
+          "completion_tokens": 41,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.0,
+          "raw_reply_tail": "```rust\nfn main() {\n    let mut sum = 0;\n    for i in 1..=10 {\n        sum += i;\n    }\n    println!(\"{}\", sum);\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "rust",
+      "task": "sum-1-to-42",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "fn main() {\n    let mut sum = 0;\n    for i in 1..43 {\n        sum += i;\n    }\n    println!(\"{}\", sum);\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "903\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 363,
+          "completion_tokens": 40,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 4.94,
+          "raw_reply_tail": "```rust\nfn main() {\n    let mut sum = 0;\n    for i in 1..43 {\n        sum += i;\n    }\n    println!(\"{}\", sum);\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "rust",
+      "task": "fib-16",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "fn main() {\n    let mut x: u64 = 1;\n    let mut y: u64 = 1;\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n\n    for _ in 0..16 {\n        println!(\"{}\", x);\n        x = y;\n        y = x + y;\n    }\n}\n",
+          "compiled": true,
+          "build_output": "warning: variable does not need to be mutable\n --> /work/program.rs:4:9\n  |\n4 |     let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `a`\n --> /work/program.rs:4:9\n  |\n4 |     let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_a`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 2 warnings emitted",
+          "stdout": "1\n1\n2\n4\n8\n16\n32\n64\n128\n256\n512\n1024\n2048\n4096\n8192\n16384\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 382,
+          "completion_tokens": 101,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 7.75,
+          "raw_reply_tail": "n() {\n    let mut x: u64 = 1;\n    let mut y: u64 = 1;\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n\n    for _ in 0..16 {\n        println!(\"{}\", x);\n        x = y;\n        y = x + y;\n    }\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "fn main() {\n    let mut x: u64 = 1;\n    let mut y: u64 = 1;\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n\n    for _ in 0..16 {\n        println!(\"{}\", x);\n        x = y;\n        y = x + y;\n    }\n}\n",
+          "compiled": true,
+          "build_output": "warning: variable does not need to be mutable\n --> /work/program.rs:4:9\n  |\n4 |     let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n  |         ----^\n  |         |\n  |         help: remove this `mut`\n  |\n  = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default\n\nwarning: unused variable: `a`\n --> /work/program.rs:4:9\n  |\n4 |     let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n  |         ^^^^^ help: if this is intentional, prefix it with an underscore: `_a`\n  |\n  = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\n\nwarning: 2 warnings emitted",
+          "stdout": "1\n1\n2\n4\n8\n16\n32\n64\n128\n256\n512\n1024\n2048\n4096\n8192\n16384\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 643,
+          "completion_tokens": 101,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.88,
+          "raw_reply_tail": "n() {\n    let mut x: u64 = 1;\n    let mut y: u64 = 1;\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n\n    for _ in 0..16 {\n        println!(\"{}\", x);\n        x = y;\n        y = x + y;\n    }\n}\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "rust",
+      "task": "primes-under-50",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "fn main() {\n    let mut count = 0;\n    let mut largest_prime = 0;\n\n    for i in 2..50 {\n        let mut is_prime = true;\n        for j in 2..i {\n            if i % j == 0 {\n                is_prime = false;\n                break;\n            }\n        }\n        if is_prime {\n            count += 1;\n            largest_prime = i;\n        }\n    }\n\n    println!(\"{}\", count);\n    println!(\"{}\", largest_prime);\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "15\n47\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": true,
+          "prompt_tokens": 376,
+          "completion_tokens": 108,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 7.84,
+          "raw_reply_tail": "        break;\n            }\n        }\n        if is_prime {\n            count += 1;\n            largest_prime = i;\n        }\n    }\n\n    println!(\"{}\", count);\n    println!(\"{}\", largest_prime);\n}\n```"
+        }
+      ],
+      "solved": true,
+      "repairs": 0
+    },
+    {
+      "language": "rust",
+      "task": "sort-8",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "fn main() {\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n    for i in 0..8 {\n        a[i] = a[i].max(a[(i + 1) % 8]);\n    }\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "7\n9\n9\n0\n0\n0\n0\n7\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 389,
+          "completion_tokens": 96,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 7.56,
+          "raw_reply_tail": "```rust\nfn main() {\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n    for i in 0..8 {\n        a[i] = a[i].max(a[(i + 1) % 8]);\n    }\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n```"
+        },
+        {
+          "attempt": 2,
+          "source": "fn main() {\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n    for i in 0..8 {\n        a[i] = a[i].max(a[(i + 1) % 8]);\n    }\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n",
+          "compiled": true,
+          "build_output": "",
+          "stdout": "7\n9\n9\n0\n0\n0\n0\n7\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 573,
+          "completion_tokens": 96,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 4.93,
+          "raw_reply_tail": "```rust\nfn main() {\n    let mut a: [u64; 8] = [7, 3, 9, 0, 0, 0, 0, 0];\n    for i in 0..8 {\n        a[i] = a[i].max(a[(i + 1) % 8]);\n    }\n    for i in 0..8 {\n        println!(\"{}\", a[i]);\n    }\n}\n```"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    }
+  ],
+  "per_language": {
+    "htmlk": {
+      "cells": 6,
+      "first_attempt_compiled": 3,
+      "first_attempt_observed_cells": 6,
+      "first_attempt_compile_rate": 0.5,
+      "first_attempt_functional": 3,
+      "first_attempt_functional_rate": 0.5,
+      "solved": 3,
+      "completed_cells": 6,
+      "solved_rate": 0.5,
+      "repair_rounds": 3,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 6056,
+      "completion_tokens": 838,
+      "tokens_per_solved_cell": 2298.0,
+      "seconds": 76.17
+    },
+    "python": {
+      "cells": 6,
+      "first_attempt_compiled": 6,
+      "first_attempt_observed_cells": 6,
+      "first_attempt_compile_rate": 1.0,
+      "first_attempt_functional": 4,
+      "first_attempt_functional_rate": 0.667,
+      "solved": 5,
+      "completed_cells": 6,
+      "solved_rate": 0.833,
+      "repair_rounds": 2,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 2801,
+      "completion_tokens": 307,
+      "tokens_per_solved_cell": 621.6,
+      "seconds": 32.01
+    },
+    "c": {
+      "cells": 6,
+      "first_attempt_compiled": 6,
+      "first_attempt_observed_cells": 6,
+      "first_attempt_compile_rate": 1.0,
+      "first_attempt_functional": 3,
+      "first_attempt_functional_rate": 0.5,
+      "solved": 3,
+      "completed_cells": 6,
+      "solved_rate": 0.5,
+      "repair_rounds": 3,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 3543,
+      "completion_tokens": 917,
+      "tokens_per_solved_cell": 1486.7,
+      "seconds": 54.92
+    },
+    "cpp": {
+      "cells": 6,
+      "first_attempt_compiled": 6,
+      "first_attempt_observed_cells": 6,
+      "first_attempt_compile_rate": 1.0,
+      "first_attempt_functional": 3,
+      "first_attempt_functional_rate": 0.5,
+      "solved": 4,
+      "completed_cells": 6,
+      "solved_rate": 0.667,
+      "repair_rounds": 3,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 3307,
+      "completion_tokens": 849,
+      "tokens_per_solved_cell": 1039.0,
+      "seconds": 54.61
+    },
+    "rust": {
+      "cells": 6,
+      "first_attempt_compiled": 6,
+      "first_attempt_observed_cells": 6,
+      "first_attempt_compile_rate": 1.0,
+      "first_attempt_functional": 4,
+      "first_attempt_functional_rate": 0.667,
+      "solved": 4,
+      "completed_cells": 6,
+      "solved_rate": 0.667,
+      "repair_rounds": 2,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 3458,
+      "completion_tokens": 611,
+      "tokens_per_solved_cell": 1017.2,
+      "seconds": 49.23
+    }
+  }
+}

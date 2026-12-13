@@ -187,13 +187,15 @@ Per task (`1` = solved, `*` = compiled on the first attempt, `-` = did not compi
   first**. Compile rate stayed 1/6. The diagnostics are visible in the transcript;
   whether a stronger model converts that into a repair is the open question this run
   cannot answer.
-* **Token counts are one tokenizer's.** Every count comes from the model's own
-  `llama-tokenize`, prompt and completion together, which is why the C cells inflate:
-  the model narrated its program and burned 6 332 completion tokens for three
-  solutions. toke's withdrawn claim is the cautionary example — a token comparison
-  across tokenizers is not a comparison.
+* **Historical token counts are not reliable.** A subsequent audit found 22 of the
+  54 recorded attempts reporting more than the configured 300 completion tokens
+  (up to 1,482). The old CLI adapter attempted to strip the echoed prompt by exact
+  string matching, then retokenized the remaining text. Some recorded replies
+  include prompt/role text. The numbers in section 5.2 are retained as historical
+  evidence, not valid generated-token measurements. Do not draw token-efficiency
+  or model-quality rankings from this run. A controlled rerun is required.
 * **The one solved HTMLK cell is the trivial one** (`print-1-2-3`), and it was solved
-  on the first attempt with 47 completion tokens. That is the only cell where the
+  on the first attempt. The historical token count is unverified. That is the only cell where the
   language reference was sufficient on its own.
 
 ### 5.4 Why a 0.5B model
@@ -250,10 +252,9 @@ python3 scripts/eval_language_comparison.py --plan
 python3 scripts/eval_language_comparison.py --endpoint http://127.0.0.1:PORT/v1/chat/completions \
   --model YOUR_MODEL --attempts 2 --max-tokens 300 --out build/language-comparison-001
 
-# 4. Or a local model through an adapter module (this is how the recorded run was made)
+# 4. Or a local ChatML model through the revised text-only adapter (no token usage)
 export HTMLK_EVAL_LLAMA_CLI=/path/to/llama-completion
 export HTMLK_EVAL_GGUF=/path/to/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf
-export HTMLK_EVAL_TOKENIZE=/path/to/llama-tokenize
 python3 scripts/eval_language_comparison.py --adapter agent-evals/adapters/local_llama_gguf.py \
   --attempts 2 --max-tokens 300 --out build/language-comparison-local
 ```
@@ -261,3 +262,150 @@ python3 scripts/eval_language_comparison.py --adapter agent-evals/adapters/local
 Recorded evidence: `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-0.5b/results.json`
 (every attempt's source, compiler output, stdout, token counts and seconds) and
 `…/htmlk-after-hints.json` (the re-run described in 5.3).
+
+## 8. Follow-up: safer, auditable comparison runs (schema 2)
+
+The original artifacts are preserved unchanged. Their scoring was also too
+permissive: a program printing the expected answer and exiting nonzero could
+pass. All six previously reported correct attempts actually exited zero with
+empty stderr, so this particular check does not itself change those recorded
+successes. However, the old prompt handling and token accounting mean the pilot
+must not be treated as a controlled language comparison.
+
+New runs require Linux bubblewrap isolation. A missing or unusable sandbox
+refuses execution; there is no direct-host fallback. Both compilation and
+execution are isolated with no inherited environment, host home or host network
+namespace. Only the system toolchain tree and dedicated disposable inputs are
+mounted; HTMLK compiler source is mounted read-only for its build. CPU, address
+space, file size, descriptor count, process count, wall time and captured output
+are bounded. This is defense in depth, not a VM or a proof of containment against
+kernel/toolchain vulnerabilities. System toolchains and local model adapters
+are trusted dependencies. Use the system Python, C/C++ compiler and Rust
+toolchain under /usr, not a home-directory toolchain.
+
+The revised ChatML CLI adapter requests no prompt display, no conversation
+wrapping and no escape expansion (see the upstream [llama-completion
+options](https://github.com/ggml-org/llama.cpp/tree/master/tools/completion)).
+Its text-only output deliberately reports unknown token counts. For measured
+usage use a compatible loopback chat-completions server that returns usage
+counts; invalid or over-budget counts are rejected. Unknown usage stays null,
+not zero. Infrastructure failures are recorded separately, and summaries
+include the observed/complete cell denominators. A passing candidate must exit
+zero, produce the expected stdout and have empty stderr.
+
+Validation on a Linux x86-64 development host: all 30 reference programs
+compiled and executed in the new isolation, and the comparison tests exercise
+sandbox refusal, network namespace separation, host-file/environment
+visibility, read-only inputs, nonzero exit handling, invalid usage and mocked
+CLI echo handling. Real sandbox tests skip explicitly on hosts where the
+required namespaces are unavailable. No new model inference was used for this
+validation. The six fixed-output tasks still measure output reproduction;
+they cannot establish algorithmic correctness or general language usability.
+
+### 8.1 Real-model integration smoke
+
+A separate, deliberately small integration run on 2026-12-13 used
+Qwen2.5-Coder-1.5B-Instruct Q4_K_M via llama.cpp b13171 on a Ryzen 5 5625U
+Linux x86-64 host. The official CPU release archive and model file were checked
+against their published SHA-256 digests:
+
+- llama.cpp b13171 Ubuntu x64 archive:
+  `9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b`.
+- Qwen model revision `f86cb2c1fa58255f8052cc32aeede1b7482d4361`,
+  Q4_K_M file: `cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046`.
+
+Sources: [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases/tag/b13171),
+[Qwen model revision](https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/tree/f86cb2c1fa58255f8052cc32aeede1b7482d4361).
+
+The server bound only to loopback, used four CPU threads, context 4096,
+one slot, temperature zero, and no explicit request seed. Two of the six
+existing tasks (`print-1-2-3` and `sum-1-to-42`) were evaluated in all five
+languages with at most two attempts, maximum 300 completion tokens per
+attempt. This tests integration, not a controlled replication of schema 1.
+All ten first attempts compiled. Seven first attempts and eight final cells
+passed. All 13 server-reported completion counts were within budget (maximum
+88); no provider or sandbox errors occurred. The server was stopped after
+the run. A separate real llama-completion invocation (C, print-1-2-3, one
+attempt, 128-token budget) passed and correctly reported token usage as null.
+
+| Language | First compile | First correct | Final correct |
+| --- | ---: | ---: | ---: |
+| HTMLK | 2/2 | 2/2 | 2/2 |
+| Python | 2/2 | 1/2 | 1/2 |
+| C | 2/2 | 1/2 | 1/2 |
+| C++ | 2/2 | 1/2 | 2/2 |
+| Rust | 2/2 | 2/2 | 2/2 |
+
+The HTMLK sum program used an accumulator in a bounded loop and printed 903.
+Python printed the integers instead of summing them; C repeatedly generated
+an unrelated loop. C++ corrected its off-by-one output on the second try.
+These are observations of this model on these two prompts, not evidence that
+one language is easier than another. The different model size, host,
+protocol and task subset prevent attributing the change from the old pilot
+to the new hints or adapter alone. The usage counts are reported by the
+server, not independently reconstructed from token IDs.
+
+Manifests and attempt summaries are preserved under
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-smoke/`.
+
+### 8.2 Full six-task 1.5B rerun
+
+A fresh server with the same model, runtime, host, runner and settings as
+section 8.1 evaluated all six tasks (30 cells, 43 attempts). All completion
+counts were reported by the server and stayed within the 300-token budget
+(maximum 159). No provider or sandbox failure occurred. The measured
+outcomes were:
+
+| Language | First compile | First correct | Final correct | Prompt tokens | Completion tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| HTMLK | 3/6 | 3/6 | 3/6 | 6056 | 838 |
+| Python | 6/6 | 4/6 | 5/6 | 2801 | 307 |
+| C | 6/6 | 3/6 | 3/6 | 3543 | 917 |
+| C++ | 6/6 | 3/6 | 4/6 | 3307 | 849 |
+| Rust | 6/6 | 4/6 | 4/6 | 3458 | 611 |
+
+HTMLK solved the print and two sum tasks. Fibonacci and sorting used
+`<let values="..."/>` instead of `<array>`; the Fibonacci candidate also
+used `<set index="..."/>` instead of `<store>`. The prime candidate called
+an undefined `is_prime` helper. None of the three repairs passed. These
+are candidates for more specific diagnostic hints, not grounds to expand
+the grammar automatically. The six fixed-output tasks and one run per
+cell remain too small for a general ranking or inference about algorithmic
+correctness. The original two-task smoke is preserved separately and is
+not added to the six-task totals.
+
+Evidence: `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-full/`.
+
+### 8.3 Matched 0.5B / 1.5B comparison
+
+The 0.5B Qwen2.5-Coder-Instruct Q4_K_M model was rerun on the same host
+with the same llama.cpp b13171 server, thread count, context, task order,
+references, runner and attempt/token budgets as section 8.2. The official
+GGUF was verified against SHA-256
+`1d9614638d18024d0fbb36575a15f1302a3adf044df10345688ec4f6e1c4ff32`
+([model revision](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF/tree/ebb2015119c907b064c512bf053e945850b5875f)).
+Both run manifests match on the harness/sandbox/task hashes, toolchains,
+reference word counts and evaluation settings. Temperature was zero,
+with no explicit server request seed. The runs were sequential, not
+interleaved, so elapsed times are not a controlled performance comparison.
+
+| Language | 0.5B first compile | 1.5B first compile | 0.5B final correct | 1.5B final correct |
+| --- | ---: | ---: | ---: | ---: |
+| HTMLK | 1/6 | 3/6 | 1/6 | 3/6 |
+| Python | 6/6 | 6/6 | 2/6 | 5/6 |
+| C | 4/6 | 6/6 | 3/6 | 3/6 |
+| C++ | 5/6 | 6/6 | 4/6 | 4/6 |
+| Rust | 5/6 | 6/6 | 3/6 | 4/6 |
+| Total | 21/30 | 27/30 | 13/30 | 19/30 |
+
+The 0.5B rerun completed 47 attempts and had no infrastructure errors.
+Across both full runs, all 90 server-reported completion counts were
+within the configured budget. The larger checkpoint solved more of
+these tasks, but six tasks and one trial per cell do not establish
+a scaling law, a statistically general language ranking, or a benefit
+caused specifically by diagnostics. Fixed expected outputs also do not
+prove general algorithms. These runs supersede the old pilot for
+comparative interpretation, not its preserved historical artifacts.
+
+Evidence:
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-0.5b-isolated-full/`.

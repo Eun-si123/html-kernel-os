@@ -27,7 +27,7 @@ Honesty rules built into the harness:
     report must say so.
   * A language whose toolchain is missing on this host is reported as
     `unavailable`, never as a failure of that language.
-  * The runner never claims a benchmark. One model, one seed, four tasks and
+  * The runner never claims a benchmark. One model, one seed, a small task set and
     one trial per cell is a pilot; docs/AGENT_LANGUAGE_COMPARISON.md records
     that limitation next to the numbers.
 
@@ -59,18 +59,23 @@ import os
 from pathlib import Path
 import platform
 import re
-import shutil
 import subprocess
 import sys
 import time
 from typing import Any, Callable
-from urllib.parse import urlparse
+
+if __package__:
+    from .comparison_sandbox import isolated, probe, SandboxError
+    from .run_function_trials import endpoint as validate_endpoint, request as request_completion
+else:
+    from comparison_sandbox import isolated, probe, SandboxError
+    from run_function_trials import endpoint as validate_endpoint, request as request_completion
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPARISON = ROOT / "agent-evals" / "comparison"
 TASKS_FILE = COMPARISON / "tasks.json"
 REFERENCE = COMPARISON / "reference"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SYSTEM = ("You write small programs that are compiled or interpreted and run. "
           "Reply with one fenced code block containing only the complete program. "
@@ -108,79 +113,84 @@ BLOCK = re.compile(r"```[a-zA-Z0-9_+-]*\s*\n(?P<body>.*?)```", re.S)
 
 
 def _which(*names: str) -> str | None:
+    # Only system toolchains visible in the sandbox are eligible. Never mount
+    # a developer's home or inherit a user-configured compiler executable.
     for name in names:
-        found = shutil.which(name)
-        if found:
-            return found
+        found = Path("/usr/bin") / name
+        if found.is_file() and os.access(found, os.X_OK):
+            resolved = found.resolve()
+            if resolved.is_relative_to("/usr"):
+                return str(resolved)
     return None
 
 
 def _cc_command() -> list[str] | None:
-    cc = _which("cc", "gcc")
-    if cc:
-        return [cc]
-    zig = _which("zig")  # a Zig toolchain also provides a C compiler
-    return [zig, "cc"] if zig else None
+    cc = _which("gcc", "clang")
+    return [cc] if cc else None
 
 
 def _cxx_command() -> list[str] | None:
-    cxx = _which("c++", "g++")
-    if cxx:
-        return [cxx]
-    zig = _which("zig")
-    return [zig, "c++"] if zig else None
+    cxx = _which("g++", "clang++")
+    return [cxx] if cxx else None
 
 
 def _rust_command() -> list[str] | None:
     rustc = _which("rustc")
-    return [rustc] if rustc else None
+    return [rustc] if rustc and _cc_command() else None
+
+
+def _python_command() -> list[str] | None:
+    python = _which("python3")
+    return [python] if python else None
 
 
 def _plain_build(command: list[str], flags: list[str], source: Path,
                  output: Path) -> tuple[bool, str]:
-    done = subprocess.run(command + flags + [str(source), "-o", str(output)],
-                          capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+    done = isolated(source.parent, command + flags + ["/work/" + source.name,
+                    "-o", "/work/" + output.name], timeout=BUILD_TIMEOUT, build=True)
     text = "\n".join(part for part in (done.stdout.strip(), done.stderr.strip()) if part)
-    return done.returncode == 0 and output.exists(), text
+    return done.returncode == 0 and output.is_file() and not output.is_symlink(), text
 
 
 def _htmlk_build(source: Path, output: Path) -> tuple[bool, str]:
-    """Check with the real compiler, then build with the direct x86-64 backend.
-
-    The check is what emits `HKnnn` codes and hints; the build needs no C
-    compiler. Both come from the language's own toolchain, the same way `cargo`
-    and `rustc` are Rust's.
-    """
-    checked = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "htmlk.py"), "check", str(source),
-         "--target", "linux", "--json"],
-        capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+    """Check and build the real native backend inside the build sandbox."""
+    command = _python_command()
+    if command is None:
+        raise RuntimeError("system Python unavailable")
+    args = command + ["-B", "/repo/scripts/htmlk.py"]
+    checked = isolated(source.parent, args + ["check", "/work/" + source.name,
+                       "--target", "linux", "--json"], timeout=BUILD_TIMEOUT,
+                       build=True, compiler_root=ROOT)
     try:
         report = json.loads(checked.stdout)
     except json.JSONDecodeError:
         return False, (checked.stdout + checked.stderr).strip() or "check produced no JSON"
-    if not report.get("ok"):
+    if checked.returncode != 0 or not report.get("ok"):
         return False, checked.stdout.strip()
-    built = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "htmlk.py"), "build", str(source),
-         "--target", "linux", "--native", "--out", str(output)],
-        capture_output=True, text=True, timeout=BUILD_TIMEOUT)
-    return built.returncode == 0 and output.exists(), (built.stdout + built.stderr).strip()
+    built = isolated(source.parent, args + ["build", "/work/" + source.name,
+                      "--target", "linux", "--native", "--out", "/work/" + output.name],
+                     timeout=BUILD_TIMEOUT, build=True, compiler_root=ROOT)
+    return (built.returncode == 0 and output.is_file() and not output.is_symlink(),
+            (built.stdout + built.stderr).strip())
 
 
 def _python_build(source: Path, output: Path) -> tuple[bool, str]:
-    """Python's compile step: the interpreter's own syntax check."""
-    done = subprocess.run(
-        [sys.executable, "-c",
-         "import sys;compile(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1],'exec')",
-         str(source)], capture_output=True, text=True, timeout=BUILD_TIMEOUT)
+    command = _python_command()
+    if command is None:
+        raise RuntimeError("system Python unavailable")
+    done = isolated(source.parent, command + ["-I", "-B", "-c",
+        "import sys;compile(open(sys.argv[1],encoding='utf-8').read(),sys.argv[1],'exec')",
+        "/work/" + source.name], timeout=BUILD_TIMEOUT, build=True)
     return done.returncode == 0, (done.stdout + done.stderr).strip()
 
 
 def _run_process(path: Path, prefix_python: bool = False) -> tuple[int, str, str]:
-    command = ([sys.executable] if prefix_python else []) + [str(path)]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=RUN_TIMEOUT,
-                          cwd=str(path.parent))
+    command = (_python_command() if prefix_python else [])
+    if command is None:
+        raise RuntimeError("system Python unavailable")
+    if prefix_python:
+        command += ["-I", "-B"]
+    done = isolated(path.parent, command + ["/input/" + path.name], timeout=RUN_TIMEOUT)
     return done.returncode, done.stdout, done.stderr
 
 
@@ -292,7 +302,8 @@ def _rust_build(source: Path, output: Path) -> tuple[bool, str]:
     command = _rust_command()
     if command is None:
         raise RuntimeError("no Rust compiler")
-    return _plain_build(command, ["-O", "--edition", "2021"], source, output)
+    return _plain_build(command, ["-O", "--edition", "2021",
+                                  "-C", "linker=" + _cc_command()[0]], source, output)
 
 
 def _python_run(path: Path) -> tuple[int, str, str]:
@@ -301,11 +312,11 @@ def _python_run(path: Path) -> tuple[int, str, str]:
 
 LANGUAGES: tuple[Language, ...] = (
     Language("htmlk", "HTML Kernel Language (HTMLK)", ".html", HTMLK_DOC,
-             lambda: ([sys.executable] if sys.platform.startswith("linux")
+             lambda: (_python_command() if sys.platform.startswith("linux")
                       and platform.machine() == "x86_64" else None),
              _htmlk_build, _run_process),
     Language("python", "Python 3", ".py", PYTHON_DOC,
-             lambda: [sys.executable], _python_build, _python_run, interpreter=True),
+             _python_command, _python_build, _python_run, interpreter=True),
     Language("c", "C (C11)", ".c", C_DOC, _cc_command, _c_build, _run_process),
     Language("cpp", "C++ (C++20)", ".cpp", CPP_DOC, _cxx_command, _cpp_build, _run_process),
     Language("rust", "Rust (2021)", ".rs", RUST_DOC, _rust_command, _rust_build, _run_process),
@@ -320,7 +331,7 @@ def extract_block(text: str) -> str:
 
 
 def normalise(stdout: str) -> str:
-    return "\n".join(line.rstrip() for line in stdout.strip().splitlines()) + "\n"
+    return "\n".join(line.rstrip() for line in stdout.rstrip("\n").splitlines()) + "\n"
 
 
 def load_tasks() -> dict[str, Any]:
@@ -334,6 +345,8 @@ def signature() -> dict[str, Any]:
     return {
         "harness_sha256": digest(Path(__file__).resolve()),
         "tasks_sha256": digest(TASKS_FILE),
+        "sandbox_sha256": digest(ROOT / "scripts/comparison_sandbox.py"),
+        "transport_sha256": digest(ROOT / "scripts/run_function_trials.py"),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
     }
@@ -353,10 +366,14 @@ def run_once(language: Language, source: str, workdir: Path) -> Outcome:
     """Build and run one candidate; every refusal is an outcome, not an exception."""
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / f"program{language.suffix}"
+    if len(source.encode("utf-8")) > 128 * 1024:
+        return Outcome(False, error="source exceeds 128 KiB")
     path.write_text(source, encoding="utf-8")
     binary = workdir / "program.bin"
     try:
         compiled, text = language.build(path, binary)
+    except SandboxError:
+        raise
     except (subprocess.TimeoutExpired, RuntimeError) as error:
         return Outcome(False, error=f"build error: {error}")
     if not compiled:
@@ -368,32 +385,39 @@ def run_once(language: Language, source: str, workdir: Path) -> Outcome:
     return Outcome(True, build_output=text, stdout=stdout, stderr=stderr, exit_code=code)
 
 
+def is_correct(outcome: Outcome, task: dict[str, Any]) -> bool:
+    return (outcome.ok and outcome.error is None and outcome.exit_code == 0
+            and not outcome.stderr and normalise(outcome.stdout) == task["expected_stdout"])
+
+
+def validate_reply(reply: dict[str, Any], max_tokens: int) -> None:
+    if not isinstance(reply.get("text"), str):
+        raise ValueError("adapter did not return text")
+    for key in ("prompt_tokens", "completion_tokens"):
+        count = reply.get(key)
+        if count is not None and (type(count) is not int or count < 0):
+            raise ValueError(f"invalid {key}: {count!r}")
+    count = reply.get("completion_tokens")
+    if count is not None and count > max_tokens:
+        raise ValueError(f"completion token count {count} exceeds budget {max_tokens}")
+
+
 class GatewayAdapter:
     """OpenAI-compatible loopback chat completions, one request per attempt."""
 
     def __init__(self, endpoint: str, model: str, key: str | None):
-        parsed = urlparse(endpoint)
-        if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
-            raise ValueError("only a loopback endpoint is accepted; see M2_MODEL_TRIALS.md")
+        validate_endpoint(endpoint)
         self.endpoint = endpoint
         self.model = model
         self.key = key
 
     def generate(self, messages: list[dict[str, str]], max_new_tokens: int) -> dict[str, Any]:
-        import urllib.request
-
-        payload = json.dumps({"model": self.model, "messages": messages, "temperature": 0,
-                              "max_tokens": max_new_tokens, "stream": False}).encode()
-        request = urllib.request.Request(self.endpoint, payload, {
-            "Content-Type": "application/json",
-            **({"Authorization": f"Bearer {self.key}"} if self.key else {})})
-        with urllib.request.urlopen(request, timeout=600) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        usage = body.get("usage") or {}
-        return {"text": body["choices"][0]["message"]["content"],
-                "prompt_tokens": usage.get("prompt_tokens"),
-                "completion_tokens": usage.get("completion_tokens"),
-                "model": body.get("model", self.model)}
+        reply = request_completion(self.endpoint, self.model, messages,
+                                   key=self.key, max_tokens=max_new_tokens, timeout=600)
+        return {"text": reply["source"], "prompt_tokens": reply["input_tokens"],
+                "completion_tokens": reply["output_tokens"],
+                "model": reply["returned_model"] or self.model,
+                "finish_reason": reply["finish_reason"]}
 
 
 def load_adapter(path: str):
@@ -418,7 +442,7 @@ def plan_document(tasks: dict[str, Any], languages: tuple[Language, ...],
                 "task": task["id"],
                 "available": command is not None,
                 "toolchain": " ".join(command) if command else None,
-                "reference_tokens_approx": len(language.reference.split()),
+                "reference_words": len(language.reference.split()),
             })
     return {
         "schema_version": SCHEMA_VERSION,
@@ -435,9 +459,9 @@ def plan_document(tasks: dict[str, Any], languages: tuple[Language, ...],
     }
 
 
-def verify_references(languages: tuple[Language, ...]) -> dict[str, Any]:
+def verify_references(languages: tuple[Language, ...], tasks=None) -> dict[str, Any]:
     """Prove every task is solvable in every compared language, by running it."""
-    tasks = load_tasks()
+    tasks = load_tasks() if tasks is None else tasks
     results = []
     ok = True
     for language in languages:
@@ -453,21 +477,14 @@ def verify_references(languages: tuple[Language, ...]) -> dict[str, Any]:
                 continue
             with _tempdir() as directory:
                 workdir = Path(directory) / f"{language.ident}-{task['id']}"
-                workdir.mkdir(parents=True)
-                binary = workdir / "program.bin"
-                compiled, text = language.build(path, binary)
-                if not compiled:
-                    results.append({"language": language.ident, "task": task["id"],
-                                    "status": "did not compile", "build_output": text[:FEEDBACK_LIMIT]})
-                    ok = False
-                    continue
-                code, stdout, stderr = language.run(binary if not language.interpreter else path)
-            correct = normalise(stdout) == task["expected_stdout"]
+                outcome = run_once(language, path.read_text(encoding="utf-8"), workdir)
+            correct = is_correct(outcome, task)
             ok = ok and correct
             results.append({"language": language.ident, "task": task["id"],
-                            "status": "ok" if correct else "wrong output",
-                            "stdout": stdout if not correct else "",
-                            "exit_code": code})
+                            "status": "ok" if correct else "failed",
+                            "stdout": outcome.stdout if not correct else "",
+                            "build_output": outcome.build_output[:FEEDBACK_LIMIT] if not correct else "",
+                            "error": outcome.error, "exit_code": outcome.exit_code})
     return {"schema_version": SCHEMA_VERSION, "ok": ok, "results": results}
 
 
@@ -498,16 +515,20 @@ def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
         started = time.time()
         try:
             reply = adapter.generate(messages, max_tokens)
+            validate_reply(reply, max_tokens)
         except Exception as error:  # adapter, network or gateway refusal
             records.append({"attempt": attempt, "status": "provider_error",
                             "error": f"{type(error).__name__}: {error}"})
             break
         source = extract_block(reply["text"])
-        with _tempdir() as directory:
-            outcome = run_once(language, source, Path(directory) / "cell")
+        try:
+            with _tempdir() as directory:
+                outcome = run_once(language, source, Path(directory) / "cell")
+        except SandboxError as error:
+            records.append({"attempt": attempt, "status": "sandbox_error", "error": str(error)})
+            break
         elapsed = round(time.time() - started, 2)
-        correct = (outcome.ok and outcome.error is None
-                   and normalise(outcome.stdout) == task["expected_stdout"])
+        correct = is_correct(outcome, task)
         records.append({
             "attempt": attempt,
             "source": source,
@@ -529,10 +550,11 @@ def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
         messages = messages + [{"role": "assistant", "content": reply["text"]}]
         if not outcome.ok:
             messages.append({"role": "user", "content": REPAIR_COMPILE.format(
-                feedback=outcome.build_output[:FEEDBACK_LIMIT] or "no compiler output")})
+                feedback=outcome.build_output[:FEEDBACK_LIMIT] or outcome.error or "no compiler output")})
         else:
             messages.append({"role": "user", "content": REPAIR_OUTPUT.format(
-                actual=outcome.stdout[:FEEDBACK_LIMIT] or "(no output)",
+                actual=(outcome.stdout[:FEEDBACK_LIMIT] or "(no output)") +
+                f"\nExit: {outcome.exit_code}; error: {outcome.error or 'none'}; stderr: {outcome.stderr[:FEEDBACK_LIMIT]}",
                 expected=task["expected_stdout"])})
     return records
 
@@ -543,32 +565,47 @@ def summarise(cells: list[dict[str, Any]], languages: tuple[Language, ...]) -> d
         own = [cell for cell in cells if cell["language"] == language.ident]
         if not own:
             continue
+        if all(cell.get("status") == "unavailable" for cell in own):
+            per_language[language.ident] = {"status": "unavailable", "cells": 0}
+            continue
         first_compile = sum(1 for cell in own
                             if cell["attempts"] and cell["attempts"][0].get("compiled"))
         first_correct = sum(1 for cell in own
                             if cell["attempts"] and cell["attempts"][0].get("functional"))
         final_correct = sum(1 for cell in own if cell["solved"])
         repairs = sum(max(len(cell["attempts"]) - 1, 0) for cell in own)
-        prompt_tokens = sum(record.get("prompt_tokens") or 0
-                            for cell in own for record in cell["attempts"])
-        completion_tokens = sum(record.get("completion_tokens") or 0
-                                for cell in own for record in cell["attempts"])
+        records = [record for cell in own for record in cell["attempts"]]
+        def total_tokens(key: str) -> int | None:
+            counts = [record.get(key) for record in records]
+            if not counts or any(type(n) is not int or n < 0 for n in counts):
+                return None
+            return sum(counts)
+        prompt_tokens = total_tokens("prompt_tokens")
+        completion_tokens = total_tokens("completion_tokens")
         elapsed = round(sum(record.get("seconds") or 0
                             for cell in own for record in cell["attempts"]), 2)
         total = len(own)
+        observed = sum(bool(cell["attempts"] and "compiled" in cell["attempts"][0])
+                       for cell in own)
+        complete = sum(bool(cell["solved"] or (cell["attempts"] and
+                            "compiled" in cell["attempts"][-1])) for cell in own)
         per_language[language.ident] = {
             "cells": total,
             "first_attempt_compiled": first_compile,
-            "first_attempt_compile_rate": round(first_compile / total, 3),
+            "first_attempt_observed_cells": observed,
+            "first_attempt_compile_rate": round(first_compile / observed, 3) if observed else None,
             "first_attempt_functional": first_correct,
-            "first_attempt_functional_rate": round(first_correct / total, 3),
+            "first_attempt_functional_rate": round(first_correct / observed, 3) if observed else None,
             "solved": final_correct,
-            "solved_rate": round(final_correct / total, 3),
+            "completed_cells": complete,
+            "solved_rate": round(final_correct / complete, 3) if complete else None,
             "repair_rounds": repairs,
+            "infrastructure_error_cells": sum(any(r.get("status") in ("provider_error", "sandbox_error")
+                                                    for r in cell["attempts"]) for cell in own),
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
             "tokens_per_solved_cell": round((prompt_tokens + completion_tokens) / final_correct, 1)
-            if final_correct else None,
+            if final_correct and prompt_tokens is not None and completion_tokens is not None else None,
             "seconds": elapsed,
         }
     return {"per_language": per_language}
@@ -593,11 +630,19 @@ def main() -> int:
     args = parser.parse_args()
 
     tasks = load_tasks()
+    if args.task and set(args.task) - {task["id"] for task in tasks["tasks"]}:
+        parser.error("unknown task id")
+    tasks = {**tasks, "tasks": [task for task in tasks["tasks"]
+                               if not args.task or task["id"] in args.task]}
     languages = tuple(language for language in LANGUAGES
                       if not args.language or language.ident in args.language)
 
     if args.verify_references:
-        report = verify_references(languages)
+        try:
+            probe()
+        except (SandboxError, subprocess.TimeoutExpired) as exc:
+            parser.error(str(exc))
+        report = verify_references(languages, tasks)
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
 
@@ -618,6 +663,11 @@ def main() -> int:
     if out.exists():
         parser.error(f"{out} already exists; a new directory keeps runs separate")
 
+    try:
+        probe()
+    except (SandboxError, subprocess.TimeoutExpired) as exc:
+        parser.error(str(exc))
+
     if args.adapter:
         adapter = load_adapter(args.adapter)
         model_label = f"adapter:{args.adapter}"
@@ -628,7 +678,7 @@ def main() -> int:
         model_label = args.model
 
     out.mkdir(mode=0o700)
-    selected = [task for task in tasks["tasks"] if not args.task or task["id"] in args.task]
+    selected = tasks["tasks"]
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -638,6 +688,7 @@ def main() -> int:
         "attempts_per_cell": args.attempts,
         "max_new_tokens": args.max_tokens,
         "temperature": 0,
+        "execution_isolation": "bubblewrap-required",
         "signature": signature(),
         "languages": {language.ident: {"available": language.available(),
                                        "toolchain": " ".join(language.command() or []),
@@ -645,12 +696,13 @@ def main() -> int:
                       for language in languages},
         "tasks": [task["id"] for task in selected],
         "limitations": [
-            "One model, one trial per cell, four tasks: a pilot, not a benchmark.",
+            f"One model, one trial per cell, {len(selected)} tasks: a pilot, not a benchmark.",
             "The language reference in each prompt differs in wording and length; the "
             "reference word count is recorded but not equalised.",
             "HTMLK diagnostics carry hints by design; control-language compilers do not.",
-            "Candidate programs run as ordinary local processes with a timeout; this host "
-            "has no namespace isolation, so no sandbox claim is made.",
+            "Build and execution use separate bubblewrap namespaces with resource limits; "
+            "system toolchains remain trusted dependencies, not a hardened VM.",
+            "Fixed stdout tasks measure output reproduction, not general algorithm correctness.",
         ],
     }
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
