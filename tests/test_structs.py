@@ -504,16 +504,31 @@ class StructDifferentialTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
-# The browser IR schema stays honest about what it can encode
+# The browser IR schema and backend carry what the checked IR already has
 # --------------------------------------------------------------------------
 
 class StructExportTests(unittest.TestCase):
-    def test_browser_ir_export_refuses_struct_programs(self) -> None:
-        from scripts.ir_export import ExportError, export_source
+    def test_browser_ir_export_encodes_struct_declarations_and_fields(self) -> None:
+        from scripts.ir_export import export_source
         source = program('<let name="p" type="Point"/><set name="p.x" value="1"/>'
                          '<print value="p.x"/><halt/>')
-        with self.assertRaises(ExportError):
-            export_source(source)
+        document = export_source(source)
+        declared, write = document['entry'][0], document['entry'][1]
+        self.assertEqual(declared['kind'], 'struct_decl')
+        self.assertEqual(declared['binding']['type']['kind'], 'struct')
+        self.assertEqual([field['name'] for field in
+                          declared['binding']['type']['fields']], ['x', 'y'])
+        self.assertEqual((write['kind'], write['index'], write['field']),
+                         ('set_field', 0, 'x'))
+        read = document['entry'][2]['value']
+        self.assertEqual((read['kind'], read['binding'], read['index']),
+                         ('struct_field', 0, 0))
+
+    def test_an_unknown_struct_field_is_still_refused(self) -> None:
+        from compiler.ir import lower
+        source = program('<let name="p" type="Point"/><print value="p.z"/><halt/>')
+        with self.assertRaisesRegex(CompileError, "has no field 'z'"):
+            lower(source, target="user")
 
     def test_a_literal_only_struct_program_still_lowers(self) -> None:
         source = kernel('<let name="p" type="Point"/><set name="p.y" value="2"/>'

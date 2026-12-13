@@ -48,6 +48,10 @@ FIXTURES = {
                          (9223372036854775807, True), (0, True),
                          (18446744073709551615, False)), (), 0),
     'html-tcc-stress': (((14, False), (4611686018427387904, False), (3, False)), (), 0),
+    # M2-UX22: value structs read/write the same 8-byte slots as every other
+    # backend, including signed i64/i32 fields and unsigned u32 wrapping.
+    'html-struct-report': (((-21, True), (4294967295, False), (-1, True),
+                            (0, False), (6, True)), (b'struct parity\n',), 0),
 }
 PATHS = {
     'html-message': 'examples/user-programs/html-message.html',
@@ -55,6 +59,7 @@ PATHS = {
     'html-u64-report': 'examples/user-programs/html-u64-report.html',
     'html-i64-report': 'examples/user-programs/html-i64-report.html',
     'html-tcc-stress': 'examples/user-programs/html-tcc-stress.html',
+    'html-struct-report': 'examples/user-programs/html-struct-report.html',
 }
 
 

@@ -70,6 +70,7 @@
       <details id="grammar-guide" class="fold-panel">
         <summary>지원되는 HTML Kernel 언어 태그·속성 보기 <span>실제 컴파일러 정의 기반</span></summary>
         <div class="fold-body"><p>이 목록은 기존 Python 컴파일러에서 빌드 시 생성한 문법 메타데이터야. 웹에서 HTML 코드를 실행하거나 구문 검사를 흉내 내지 않아. 표현식·타깃별 제약은 실제 컴파일러로 검사해야 해.</p>
+          <p><code>&lt;import&gt;</code> 모듈은 여러 파일을 실제 경로로 해석하는 <strong>파싱 전 단계</strong>라, 파일이 하나뿐인 이 편집기에서는 해석하지 않고 <code>HK230_IMPORT</code>로 정직하게 거부해. 모듈은 저장소의 CLI(<code>htmlk check/build</code>)에서 같은 소스로 동작해.</p>
           <label for="grammar-search">태그·속성·허용 위치 검색 <input id="grammar-search" type="search" placeholder="예: print, value, main" autocomplete="off"></label>
           <p id="grammar-status" role="status" aria-live="polite">문법 데이터 준비 중…</p>
           <ul id="grammar-list" class="grammar-list" aria-label="HTML Kernel 문법 참조"></ul>

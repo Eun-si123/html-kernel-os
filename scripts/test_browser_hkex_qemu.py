@@ -57,6 +57,17 @@ MODES = {
         ROOT / 'examples/human-agent-program.html',
         ((b'M5_C_USER_VALUE=6\n', 3), (b'M5_C_USER_VALUE=4294967296\n', 1)),
         b'M5_RUN_DONE\n'),
+    # M2-UX22: a browser-built struct program must print the same signed and
+    # unsigned field values a CPL3 task really reports, not a JS-side claim.
+    'struct': (
+        ROOT / 'examples/user-programs/html-struct-report.html',
+        ((b'M5_C_USER_VALUE=-21\n', 1),
+         (b'M5_C_USER_VALUE=4294967295\n', 1),
+         (b'M5_C_USER_VALUE=-1\n', 1),
+         (b'M5_C_USER_VALUE=0\n', 1),
+         (b'M5_C_USER_VALUE=6\n', 1),
+         (b'M5_F2_USER_TEXT=struct parity\n', 1)),
+        b'M5_RUN_DONE\n'),
 }
 
 
@@ -142,7 +153,7 @@ def main() -> None:
         cache = Path(os.environ.get('HTMLK_CACHE_DIR', str(ROOT / 'build/.cache')))
         for name, (source, expected, exit_marker) in MODES.items():
             image = run_source(name, source, expected, exit_marker, folder, cache)
-            if name in ('multiple', 'u64'):
+            if name in ('multiple', 'u64', 'struct'):
                 trace, _uart = boot(folder / (name + '.iso'))
                 compare_with_gcc(name, source, image, trace, folder, cache)
 

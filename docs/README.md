@@ -20,6 +20,7 @@ Start with [AGENTS.md](../AGENTS.md) for AI collaborators and [README.md](../REA
 | Where are runnable algorithm examples and independent output checks? | [Algorithm examples](../examples/algorithms/README.md) |
 | Which source forms compile, and which inputs are rejected with what diagnostic? | [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md) |
 | How do I write a flat multi-way branch without nested `<else><if>`? | [M2_BRANCH_CHAINS.md](M2_BRANCH_CHAINS.md) |
+| Which language features work on Linux, kernel, Ring3 and the browser, and what is refused by name? | [TARGET_PARITY.md](TARGET_PARITY.md) |
 | How can we reach C++/Rust-class native speed? | [PERFORMANCE.md](PERFORMANCE.md) |
 | Can HTMLK compile directly to native code without C, and which backend? | [NATIVE_BACKEND.md](NATIVE_BACKEND.md) |
 | Does the direct x86-64 backend actually emit and execute real machine code, and what is still missing? | [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) |

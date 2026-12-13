@@ -4,7 +4,7 @@
 
 ## Why this is a real compiler rather than a demonstration
 
-A visitor to the static Live page can edit an HTML Kernel Language user program and expand **실제 Python 컴파일러로 브라우저에서 C 생성 (실험)**. Only after the visitor deliberately clicks **실제 HTMLK → C 컴파일**, the page starts a fresh module Web Worker. The Worker loads Pyodide 0.29.5 (Python 3.13.2 WebAssembly) and the **exact six unchanged Python compiler modules** exported from the repository into a private virtual filesystem. It calls `compiler.diagnostics.check_with_c`, sharing the same canonical compiler as native CLI and LSP checks. The validated C and its hash are obtained from one compiler invocation rather than compiling valid inputs twice. No parallel JavaScript parser or simulated UART print output exists.
+A visitor to the static Live page can edit an HTML Kernel Language user program and expand **실제 Python 컴파일러로 브라우저에서 C 생성 (실험)**. Only after the visitor deliberately clicks **실제 HTMLK → C 컴파일**, the page starts a fresh module Web Worker. The Worker loads Pyodide 0.29.5 (Python 3.13.2 WebAssembly) and the **exact seven unchanged Python compiler modules** (including the `<import>` resolver `modules.py` that `compiler.diagnostics` imports) exported from the repository into a private virtual filesystem. It calls `compiler.diagnostics.check_with_c`, sharing the same canonical compiler as native CLI and LSP checks. The validated C and its hash are obtained from one compiler invocation rather than compiling valid inputs twice. No parallel JavaScript parser or simulated UART print output exists.
 
 The real generated C is returned to a read-only display and can be downloaded as `htmlk-generated-user.c`, with an actual compiler-generated SHA-256 and source hash. Invalid source returns the compiler's true error code, line/column and hint, with no C download. The browser's normal source editor still saves the original HTML file. **Neither action generates a native x86-64 binary or ISO, and clicking the existing virtual CPU button runs only an already-built ISO.**
 
@@ -18,7 +18,7 @@ The real generated C is returned to a read-only display and can be downloaded as
 
 ## Independent actual Chromium differential evidence
 
-Actual standalone Chromium execution, **not a fake Worker test**, loaded Pyodide WebAssembly and the six exact Python files; Python 3.13.2 in browser and Python 3.14.4 on the Ubuntu PC produced **byte-exact identical x86-64-target C** from the HTML editor's real exported template:
+Actual standalone Chromium execution, **not a fake Worker test**, loaded Pyodide WebAssembly and the seven exact Python files; Python 3.13.2 in browser and Python 3.14.4 on the Ubuntu PC produced **byte-exact identical x86-64-target C** from the HTML editor's real exported template:
 
 | HTML source | Browser Python→C SHA-256 | Native CPython→C SHA-256 | Outcome |
 | --- | --- | --- | --- |
