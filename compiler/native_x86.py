@@ -462,6 +462,17 @@ class _Assembler:
                       + self._modrm(0, dst, 4)
                       + self._sib({1: 0, 2: 1, 4: 2, 8: 3}[scale], index, base))
 
+    def lea_scaled_disp(self, dst: int, base: int, index: int, scale: int,
+                        displacement: int) -> None:
+        """LEA with a signed displacement (including R13/R12 bases)."""
+        if scale not in (1, 2, 4, 8) or index == RSP:
+            raise NativeBackendError("native backend: invalid scaled LEA operand")
+        short = -128 <= displacement <= 127
+        self.code += (self._rex(1, dst, index, base) + b"\x8D"
+                      + self._modrm(1 if short else 2, dst, 4)
+                      + self._sib({1: 0, 2: 1, 4: 2, 8: 3}[scale], index, base)
+                      + (struct.pack("<b", displacement) if short else self._i32(displacement)))
+
     def cmp_ri32(self, reg: int, value: int) -> None:
         """CMP r/m64, imm32."""
         self.code += (self._rex(1, 0, 0, reg) + b"\x81"
@@ -1155,7 +1166,8 @@ def _wide_literal(value: int) -> bool:
     return not -2 ** 31 <= value < 2 ** 31
 
 
-def _constant_pool_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
+def _constant_pool_homes(statements: tuple, taken: set[int],
+                         inline_functions: dict | None = None) -> dict[int, int]:
     """Home the body's repeated wide literals in the registers still free.
 
     ``<repeat times="64"> v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9`` needs a
@@ -1176,6 +1188,13 @@ def _constant_pool_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
     first_seen: dict[int, int] = {}
 
     def note_expr(expr: ExprIR, weight: int) -> None:
+        if isinstance(expr, CallIR) and expr.name in (inline_functions or {}):
+            # The approved inline body is call-free; count its literals at
+            # the call site's loop weight, not at the callee's own weight.
+            for argument in expr.args:
+                note_expr(argument, weight)
+            note_expr(inline_functions[expr.name][1], weight)
+            return
         value = expr.value if isinstance(expr, LiteralIR) else _constant_value(expr)
         if value is not None:
             # N2.8 folds a constant subtree to one value, so that value is what
@@ -1233,7 +1252,8 @@ def _constant_pool_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
 
 
 def _make_frame(statements: tuple, params: tuple = (),
-                *, register_locals: bool = False) -> _Frame:
+                *, register_locals: bool = False,
+                inline_functions: dict | None = None) -> _Frame:
     """Reserve a slot per binding and per bounded loop, in source order."""
     registers = _register_locals(statements, params) if register_locals else None
     elements = (_array_element_homes(statements, set(registers.values()))
@@ -1242,8 +1262,38 @@ def _make_frame(statements: tuple, params: tuple = (),
     for homes in (elements or {}).values():
         taken.update(reg for reg in homes if reg is not None)
     counters = _loop_counter_homes(statements, taken) if register_locals else None
+    if register_locals and len(taken) == len(CALLEE_SAVED_HOMES):
+        first_loop = next((i for i, n in enumerate(statements)
+                           if isinstance(n, (RepeatIR, WhileIR))), None)
+        if first_loop is not None:
+            def mentions(nodes, binding_id):
+                def reads(expr):
+                    return (isinstance(expr, VarIR) and expr.binding.id == binding_id
+                            or any(reads(c) for c in expr.children()))
+                for n in nodes:
+                    if isinstance(n, (LetIR, SetIR, SetFieldIR, PrintValueIR, ReturnIR)):
+                        if reads(n.value) or (isinstance(n, SetIR) and n.binding.id == binding_id):
+                            return True
+                    elif isinstance(n, (StoreIR, ArraySetFieldIR)):
+                        if reads(n.index) or reads(n.value):
+                            return True
+                    elif isinstance(n, (IfIR, RepeatIR, WhileIR)):
+                        if isinstance(n, (IfIR, WhileIR)) and reads(n.test):
+                            return True
+                        if mentions(n.body, binding_id) or (isinstance(n, IfIR)
+                                                           and mentions(n.alternative, binding_id)):
+                            return True
+                    elif not isinstance(n, (ArrayDeclIR, StructDeclIR, PrintTextIR,
+                                            BreakIR, ContinueIR, HaltIR)):
+                        return True
+                return False
+            for param in params:
+                if param.id in registers and not mentions(statements[first_loop:], param.id):
+                    taken.remove(registers.pop(param.id))
+                    counters = _loop_counter_homes(statements, taken)
+                    break
     taken.update((counters or {}).values())
-    constants = (_constant_pool_homes(statements, taken)
+    constants = (_constant_pool_homes(statements, taken, inline_functions)
                  if register_locals else None)
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
@@ -1420,7 +1470,8 @@ class _CodeGen:
     def _emit_entry(self) -> None:
         asm = self.asm
         frame = _make_frame(self.program.entry,
-                            register_locals=self._optimize_operands)
+                            register_locals=self._optimize_operands,
+                            inline_functions=self._inline_functions)
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
         # The process entry never returns to a caller, so its own use of the
@@ -1543,7 +1594,8 @@ class _CodeGen:
     def _emit_function(self, function) -> None:
         asm = self.asm
         frame = _make_frame(function.body, function.params,
-                            register_locals=self._optimize_operands)
+                            register_locals=self._optimize_operands,
+                            inline_functions=self._inline_functions)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
@@ -1631,9 +1683,10 @@ class _CodeGen:
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, SetIR):
-            self._emit_expr(node.value, frame)
-            frame.store(asm, node.binding.id)
-            self._note_forward(("scalar", node.binding.id))
+            if not self._emit_scalar_update(node, frame):
+                self._emit_expr(node.value, frame)
+                frame.store(asm, node.binding.id)
+                self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, ArrayDeclIR):
             length = _slot_count(node.binding.type)
             homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
@@ -2102,6 +2155,87 @@ class _CodeGen:
             value -= 2 ** 64
         return value if -2 ** 31 <= value < 2 ** 31 else None
 
+    def _emit_scalar_update(self, node: SetIR, frame: _Frame) -> bool:
+        """Lower a fault-free 64-bit left chain into its own stable home.
+
+        Plan the entire chain before emitting anything. The right operands
+        must be literals or distinct stable homes, never a second read of
+        the original destination after it has been updated.
+        """
+        if not self._optimize_operands or node.binding.type not in (Type.U64, Type.I64):
+            return False
+        dst = (frame.registers or {}).get(node.binding.id)
+        if dst not in CALLEE_SAVED_HOMES:
+            return False
+        ops = []
+
+        def plan(expr: ExprIR) -> bool:
+            if isinstance(expr, VarIR):
+                return expr.binding.id == node.binding.id
+            if not isinstance(expr, BinaryIR) or expr.type != node.binding.type:
+                return False
+            rhs = expr.right
+            immediate = self._signed_imm32(rhs)
+            if (expr.op is BinaryOp.ADD and immediate is not None
+                    and isinstance(expr.left, BinaryIR) and expr.left.op is BinaryOp.MUL
+                    and isinstance(expr.left.right, LiteralIR)
+                    and expr.left.right.value in (3, 5, 9)):
+                if not plan(expr.left.left):
+                    return False
+                ops.append(("lea", expr.left.right.value - 1, immediate))
+                return True
+            if not plan(expr.left):
+                return False
+            if expr.op in (BinaryOp.SHL, BinaryOp.SHR) and isinstance(rhs, LiteralIR):
+                ops.append(("shift", expr.op is BinaryOp.SHL, rhs.value))
+                return True
+            if expr.op not in _BINARY_ALU and expr.op is not BinaryOp.MUL:
+                return False
+            if immediate is not None:
+                if expr.op is BinaryOp.MUL and immediate in (3, 5, 9):
+                    ops.append(("lea", immediate - 1, 0))
+                else:
+                    ops.append(("imm", expr.op, immediate))
+                return True
+            reg = self._homed_operand(rhs, frame)
+            if reg is not None and reg != dst:
+                ops.append(("reg", expr.op, reg))
+                return True
+            if isinstance(rhs, LiteralIR):
+                ops.append(("literal", expr.op, rhs.value))
+                return True
+            return False
+
+        if not plan(node.value) or not ops:
+            return False
+        asm = self.asm
+        # No RAX forwarding fact survives a store to this home.
+        self._forward = None
+        digits = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
+                  BinaryOp.SUB: 5, BinaryOp.XOR: 6}
+        for form, op, value in ops:
+            if form == "lea":
+                asm.lea_scaled_disp(dst, dst, dst, op, value)
+            elif form == "shift":
+                if value >= 64:
+                    asm.mov_ri(dst, 0, bits=32)
+                elif value:
+                    asm.shift_imm(dst, left=op, count=value)
+            elif form == "imm":
+                if op is BinaryOp.MUL:
+                    asm.imul_imm(dst, dst, value)
+                else:
+                    asm.alu_imm(digits[op], dst, value)
+            else:
+                if form == "literal":
+                    asm.mov_ri(RCX, value)
+                    value = RCX
+                if op is BinaryOp.MUL:
+                    asm.imul_rr(dst, value)
+                else:
+                    asm.alu_rr(_ALU[_BINARY_ALU[op]], dst, value)
+        return True
+
     def _emit_binary(self, expr: BinaryIR, frame: _Frame) -> None:
         asm = self.asm
         if self._optimize_constants:
@@ -2419,6 +2553,29 @@ class _CodeGen:
         parameters = self._parameters[expr.name]
         if len(parameters) != len(expr.args):
             raise NativeBackendError("native backend: inconsistent call arity")
+        inline = self._inline_functions.get(expr.name)
+        def call_free(argument: ExprIR) -> bool:
+            return not isinstance(argument, CallIR) and all(call_free(c) for c in argument.children())
+
+        if inline is not None and all(call_free(arg) for arg in expr.args):
+            params, value = inline
+            regs = (R8, R9, R10, R11)
+            homes = {}
+            for param, arg, reg in zip(params, expr.args, regs):
+                # An immutable argument value already in a stable caller
+                # home cannot be changed by these call-free arguments.
+                home = self._homed_operand(arg, frame)
+                if home in CALLEE_SAVED_HOMES:
+                    homes[param.id] = home
+                    continue
+                if not self._emit_leaf(arg, frame, reg):
+                    self._emit_expr(arg, frame)
+                    asm.mov_rr(reg, RAX)
+                homes[param.id] = reg
+            inline_frame = _Frame({}, {}, 0, homes, constants=frame.constants)
+            self._emit_expr(value, inline_frame)
+            self._normalize(expr.type)
+            return
         for argument, param in zip(expr.args, parameters):
             if isinstance(param.type, StructType):
                 if not isinstance(argument, VarIR) or argument.binding.type != param.type:
@@ -2438,7 +2595,8 @@ class _CodeGen:
             regs = (R8, R9, R10, R11)
             for index in reversed(range(len(expr.args))):
                 asm.pop(regs[index])
-            inline_frame = _Frame({}, {}, 0, {p.id: regs[i] for i, p in enumerate(params)})
+            inline_frame = _Frame({}, {}, 0, {p.id: regs[i] for i, p in enumerate(params)},
+                                  constants=frame.constants)
             self._emit_expr(value, inline_frame)
         else:
             for index in reversed(range(len(expr.args))):
