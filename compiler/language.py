@@ -52,17 +52,32 @@ CHILDREN["for"] = set(CHILDREN["repeat"])
 for parents in CHILDREN.values():
     if "repeat" in parents:
         parents.add("for")
+# A flat branch chain: <elseif> continues the nearest preceding </if> or
+# </elseif> in the same block, and <else> may close that chain at the same
+# level instead of nesting <else><if>. Both are lowered in the parser into the
+# existing <if>/<else> statement tree, so every backend sees one shape.
+CHILDREN["elseif"] = set(CHILDREN["if"])
+CHILDREN["else"] = set(CHILDREN["if"])
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "program": {"arch"}, "main": set(), "print": {"value"},
            "let": {"name", "type", "value"}, "set": {"name", "value"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
            "function": {"name", "params", "returns"}, "return": {"value"},
+           "elseif": {"test"},
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name", "value"}, "set": {"name", "value"},
             "array": {"name"}, "store": {"name", "index", "value"},
             "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"},
+            "elseif": {"test"},
             "function": {"name", "params", "returns"}, "return": {"value"}}
+# Surface spelling -> canonical tag. <elif> is an accepted alias of <elseif>;
+# the original spelling is kept in Node.source_tag for diagnostics and fmt.
+TAG_ALIASES = {"program": "kernel", "main": "onboot", "for": "repeat",
+               "elif": "elseif"}
+# Placement message for a chain element with no branch directly before it.
+CHAIN_NEEDS_HEAD = ("an <{tag}> must directly follow an </if>, </elseif> or "
+                    "</elif> in the same block")
 
 
 class CompileError(ValueError):
@@ -78,6 +93,7 @@ class Node:
     children: list["Node"] = field(default_factory=list)
     text: list[str] = field(default_factory=list)
     source_tag: str = ""  # preserve original closing-tag spelling for aliases
+    desugared: bool = False  # synthetic <else> created for a flat branch chain
 
 
 def fail(node: Node, message: str) -> None:
@@ -146,20 +162,30 @@ class KernelParser(HTMLParser):
         self.source_lines: list[str] = []
         self.root_form = "kernel"
         self.implicit_main = False
+        # Node id -> innermost <if> a chain element belongs to.
+        self.chain_target: dict[int, Node] = {}
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         line, col = self.getpos()
         pairs = {k: v for k, v in attrs}
         # Normalize surface aliases into the original checked statement tree.
         # The for node retains its source tag for the local index binding.
-        canonical = {"program": "kernel", "main": "onboot", "for": "repeat"}.get(tag, tag)
+        canonical = TAG_ALIASES.get(tag, tag)
+        # The original spelling owns the table row when it has one (<for>,
+        # <main>, <program> keep their own attributes); only a pure alias such
+        # as <elif> borrows the canonical row.
+        table_tag = tag if tag in CHILDREN else canonical
         node = Node(canonical, pairs, line, col, source_tag=tag)
         parent = self.stack[-1].tag if self.stack else None
         source_parent = self.stack[-1].source_tag if self.stack else None
+        # An <elseif> body holds the same statements as an <if> body; only the
+        # element itself is new, so children are checked against "if".
+        parent = {"elseif": "if"}.get(parent, parent)
         # Direct program statements are an implicit entrypoint, never a kernel
         # entrypoint. Do not permit mixing direct statements with explicit main
         # or functions (keep the short form deliberately unambiguous).
-        direct = source_parent == "program" and tag in CHILDREN and "onboot" in CHILDREN[tag]
+        direct = (source_parent == "program" and canonical in CHILDREN
+                  and "onboot" in CHILDREN[canonical])
         if direct:
             if (self.boot_seen and not self.implicit_main) or self.functions:
                 fail(node, "implicit program statements cannot mix with <main> or <function>")
@@ -174,8 +200,20 @@ class KernelParser(HTMLParser):
                     (tag == "main" and source_parent == "program")):
                 fail(node, f"<{tag}> is not allowed under <{source_parent}>")
         elif (tag == "onboot" and source_parent == "program") or (
-                tag not in CHILDREN or parent not in CHILDREN[tag]):
+                table_tag not in CHILDREN or parent not in CHILDREN[table_tag]):
             fail(node, f"<{tag}> is not allowed under <{source_parent}>")
+        # A flat branch chain lowers into the existing <if>/<else> tree here,
+        # so the C backend, the typed IR and every native backend agree by
+        # construction: no second conditional form exists below the parser.
+        if canonical == "elseif":
+            self.chain_target[id(node)] = self._chain_head(node)
+        elif canonical == "else" and parent != "if":
+            self.chain_target[id(node)] = self._chain_head(node)
+        elif canonical == "else" and self._continues_chain(parent):
+            # <if> body: <else> is either this <if>'s alternative or the end of
+            # a chain that started as a sibling; a chain wins when one exists,
+            # because that is the nearest preceding <if> (as in C and Python).
+            self.chain_target[id(node)] = self._chain_head(node)
         inside_function = any(item.tag == "function" for item in self.stack)
         if self.halted and (direct or any(item.tag == "onboot" for item in self.stack)):
             fail(node, "no statements are allowed after <halt/>")
@@ -188,7 +226,7 @@ class KernelParser(HTMLParser):
         # A bare allowed name such as <print value> carries no value at all;
         # name it instead of a generic summary with empty unknown/missing lists.
         valueless = sorted(name for name, value in pairs.items()
-                           if value is None and name in ALLOWED[tag])
+                           if value is None and name in ALLOWED[table_tag])
         if len(valueless) == 1:
             name = valueless[0]
             fail(node, f"missing value for attribute {name!r} on <{tag}>; "
@@ -196,8 +234,8 @@ class KernelParser(HTMLParser):
         if valueless:
             fail(node, "missing values for attributes "
                        + ", ".join(repr(name) for name in valueless) + f" on <{tag}>")
-        unknown = set(pairs) - ALLOWED[tag]
-        missing = REQUIRED.get(tag, set()) - set(pairs)
+        unknown = set(pairs) - ALLOWED[table_tag]
+        missing = REQUIRED.get(table_tag, set()) - set(pairs)
         if unknown or missing:
             fail(node, f"invalid attributes on <{tag}>; unknown={sorted(unknown)}, missing={sorted(missing)}")
         if canonical == "kernel":
@@ -282,6 +320,63 @@ class KernelParser(HTMLParser):
         self.handle_starttag(tag, attrs)
         self.handle_endtag(tag)
 
+    def _chain_tail(self, node: Node) -> Node:
+        """Innermost <if> of the chain that starts at this <if> element.
+
+        Only synthetic branches are followed, so an <else> body that happens to
+        hold exactly one user-written <if> is never mistaken for a chain.
+        """
+        while (node.tag == "if" and node.children and
+               node.children[-1].tag == "else" and
+               node.children[-1].desugared and
+               len(node.children[-1].children) == 1 and
+               node.children[-1].children[0].tag == "if"):
+            node = node.children[-1].children[0]
+        return node
+
+    def _continues_chain(self, parent: str | None) -> bool:
+        """True when this <else> closes a sibling <elseif> chain.
+
+        Inside an <if> body, <else> keeps its original meaning (this <if>'s
+        alternative) unless an <elseif> chain was actually opened there, which
+        is the nearest preceding <if> rule C and Python readers expect.
+        """
+        if parent != "if":
+            return False
+        siblings = self.stack[-1].children
+        return bool(siblings and siblings[-1].tag == "if" and
+                    self._chain_tail(siblings[-1]).source_tag in {"elseif", "elif"})
+
+    def _chain_head(self, node: Node) -> Node:
+        """Check branch placement and return the <if> this element continues.
+
+        A flat <else> is accepted here on purpose. Without an <elseif> before
+        it, `<if>...</if><else>...</else>` can only mean that <if>'s
+        alternative, so refusing it would reject an unambiguous source; the
+        older nested spelling keeps working beside it.
+        """
+        siblings = self.stack[-1].children if self.stack else []
+        previous = siblings[-1] if siblings else None
+        if previous is not None and previous.tag == "else":
+            if node.tag == "else":
+                fail(node, "the branch before this <else> already ends with "
+                           "<else>; remove the duplicate <else>")
+            fail(node, f"an <{node.source_tag}> cannot follow a final <else>; "
+                       "put every <elseif> before the <else> that closes the branch")
+        if previous is None or previous.tag != "if":
+            if node.tag == "else":
+                fail(node, "a top-level <else> must directly follow an </if>, "
+                           "</elseif> or </elif> in the same block")
+            fail(node, CHAIN_NEEDS_HEAD.format(tag=node.source_tag))
+        tail = self._chain_tail(previous)
+        if tail.children and tail.children[-1].tag == "else":
+            if node.tag == "else":
+                fail(node, "the branch before this <else> already ends with "
+                           "<else>; remove the duplicate <else>")
+            fail(node, f"an <{node.source_tag}> cannot follow a final <else>; "
+                       "put every <elseif> before the <else> that closes the branch")
+        return tail
+
     def handle_endtag(self, tag: str) -> None:
         if not self.stack or self.stack[-1].source_tag != tag:
             line, col = self.getpos()
@@ -297,13 +392,13 @@ class KernelParser(HTMLParser):
             self.saw_print = True
         elif node.text:
             fail(node, f"text is only permitted inside <print>, not <{tag}>")
-        if tag == "if":
+        if tag in {"if", "elseif", "elif"}:
             else_positions = [i for i, child in enumerate(node.children)
                               if child.tag == "else"]
             if len(else_positions) > 1:
-                fail(node, "<if> may contain at most one <else>")
+                fail(node, f"<{tag}> may contain at most one <else>")
             if else_positions and else_positions[0] != len(node.children) - 1:
-                fail(node, "<else> must be the final child of <if>")
+                fail(node, f"<else> must be the final child of <{tag}>")
         if tag == "program" and self.implicit_main:
             self.program = node.children
         elif node.tag == "onboot":
@@ -316,7 +411,20 @@ class KernelParser(HTMLParser):
                 fail(node, f"at most {MAX_FUNCTIONS} functions are supported")
         elif tag == "halt":
             self.halted = True
-        if self.stack:
+        target = self.chain_target.pop(id(node), None)
+        if target is not None:
+            # <elseif> becomes the <if> of a synthetic <else> branch, and a
+            # statement-level <else> closes the chain it was opened from.
+            if node.tag == "elseif":
+                node.tag = "if"
+                wrapper = Node("else", {}, node.line, node.col, [node],
+                               source_tag="else")
+                wrapper.desugared = True
+                target.children.append(wrapper)
+            else:
+                node.desugared = True
+                target.children.append(node)
+        elif self.stack:
             self.stack[-1].children.append(node)
             if tag == "array" and "values" in node.attrs:
                 values = node.attrs.pop("values").split(",")

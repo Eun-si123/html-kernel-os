@@ -23,6 +23,12 @@ LOCATION = re.compile(r"^line (?P<line>[0-9]+), column (?P<column>[0-9]+): (?P<m
 BAD_TAG = re.compile(r"<([a-z][a-z0-9_-]*)> is not allowed under ")
 BAD_ATTRS = re.compile(r"invalid attributes on <([a-z][a-z0-9_-]*)>")
 MISSING_VALUE = re.compile(r"missing values? for attributes? .*on <([a-z][a-z0-9_-]*)>")
+# A flat <elseif> chain is placed, not nested; its rejections keep one code.
+CHAIN_ERRORS = (
+    "must directly follow an </if>, </elseif> or </elif>",
+    "the branch before this <else> already ends with <else>",
+    "cannot follow a final <else>",
+)
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,12 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    chain = next((fragment for fragment in CHAIN_ERRORS if fragment in message), None)
+    if chain:
+        return "HK108_CHAIN", (
+            'Place each <elseif test="..."> (or <elif>) directly after the </if> '
+            'or </elseif> it continues, at the same level, and at most one <else> '
+            'after it; <else> is also accepted as the final child of <if>.')
     tag = BAD_TAG.search(message)
     if tag:
         name = tag.group(1)
@@ -167,6 +179,7 @@ def describe() -> dict[str, Any]:
             "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
+            "A flat branch chain writes <if>...</if> then <elseif test=\"...\">...</elseif> (alias <elif>) at the same level and at most one final <else>; it lowers to the same nested tree as <else><if>, so chains cost no nesting depth.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",

@@ -576,6 +576,48 @@ CATALOG: tuple[Entry, ...] = (
         related=("HK105_TEXT", "HK103_NESTING"),
         docs=(SYNTAX_DOC, EXPLAIN_DOC)),
     Entry(
+        code="HK108_CHAIN",
+        title="A flat <elseif> branch chain is placed wrong",
+        category="language",
+        meaning=(
+            "A branch element is read from the nearest preceding branch in the "
+            "same block. <elseif> only continues an </if>, </elseif> or </elif> "
+            "directly before it, and an <else> only closes the branch directly "
+            "before it. Placement is checked before the chain is lowered into "
+            "the same tree as nested <else><if>, so a branch can never attach "
+            "itself to the wrong <if>."),
+        causes=("an <elseif> with no <if> or <elseif> directly before it",
+                "an <elseif> after the <else> that closed that branch",
+                "a second <else> for the same branch",
+                "an <else> with no <if> or <elseif> directly before it"),
+        fix=("Write <if test=\"...\">...</if>, then <elseif test=\"...\">"
+             "...</elseif> as siblings at the same level, then at most one final "
+             "<else>. <else> as the final child of <if> is the same thing; "
+             "`htmlk fmt` prints the canonical chain."),
+        failing=Example(
+            kind="source",
+            description="<elseif> is a sibling of <print>, not of an <if>.",
+            target="linux",
+            source='<program>\n  <main>\n    <print value="42"/>\n'
+                   '    <elseif test="1 == 1">\n      <print value="7"/>\n'
+                   '    </elseif>\n    <halt/>\n  </main>\n</program>\n',
+            produces=Observed("HK108_CHAIN", 4, 5,
+                              'Place each <elseif test="..."> (or <elif>) directly '
+                              'after the </if> or </elseif> it continues, at the '
+                              'same level, and at most one <else> after it; '
+                              '<else> is also accepted as the final child of '
+                              '<if>.')),
+        fixed=Example(
+            kind="source",
+            description="The <elseif> directly follows the </if> it continues.",
+            target="linux",
+            source='<program>\n  <main>\n    <if test="1 == 2">\n'
+                   '      <print value="42"/>\n    </if>\n'
+                   '    <elseif test="1 == 1">\n      <print value="7"/>\n'
+                   '    </elseif>\n    <halt/>\n  </main>\n</program>\n'),
+        related=("HK101_TAG", "HK103_NESTING", "HK201_EXPR"),
+        docs=(SYNTAX_DOC, EXPLAIN_DOC)),
+    Entry(
         code="HK201_EXPR",
         title="An attribute holds an invalid expression",
         category="language",

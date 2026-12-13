@@ -82,6 +82,7 @@ NATIVE_VERIFIED_OUTPUT = {
     "block-locals.html": "26\n9\n12\n",
     "branch-budget.html": "12288\n",
     "human-agent-program.html": "6\n6\n6\n4294967296\n",
+    "elseif-kernel.html": ("Flat branch chains!\nchain PASS\n4\n3\n2\n1\n22\n"),
 }
 
 
