@@ -46,9 +46,13 @@ def _type_ref(type_ref) -> dict:
         return {'kind': 'array', 'element': type_ref.element.value,
                 'length': type_ref.length}
     if isinstance(type_ref, StructType):
-        # The browser x86-64 backend has no struct lowering yet; keep the
-        # schema honest about the type instead of guessing a scalar width.
-        raise ExportError('struct values are not supported by the browser IR schema yet')
+        # M2-UX22: a value struct is carried into the browser as its declared
+        # ordered fields, the same 8-byte-slot layout the C and native backends
+        # use. The browser backend refuses an unknown field instead of guessing
+        # a width, so this describes the type exactly and adds no semantics.
+        return {'kind': 'struct', 'name': type_ref.name,
+                'fields': [{'name': field, 'type': {'kind': 'int', 'name': typ.value}}
+                           for field, typ in type_ref.fields]}
     if isinstance(type_ref, Type):
         if type_ref is Type.BOOL:
             raise ExportError('boolean storage is not a value type')
@@ -70,7 +74,10 @@ def _pos(node) -> dict:
 def _expr(expr) -> dict:
     base = {'type': expr.type.value, 'pos': _pos(expr)}
     if isinstance(expr, FieldIR):
-        raise ExportError('struct field reads are not supported by the browser IR schema yet')
+        # The checked field's own type is ``expr.type``; ``index`` is its
+        # position in the declared struct, never a byte offset.
+        return {**base, 'kind': 'struct_field', 'binding': expr.binding.id,
+                'field': expr.field, 'index': expr.index}
     if isinstance(expr, LiteralIR):
         return {**base, 'kind': 'literal', 'value': str(expr.value)}
     if isinstance(expr, VarIR):
@@ -109,8 +116,12 @@ def _expr(expr) -> dict:
 
 def _stmt(stmt) -> dict:
     base = {'pos': _pos(stmt), 'weight': stmt.weight}
-    if isinstance(stmt, (StructDeclIR, SetFieldIR)):
-        raise ExportError('struct statements are not supported by the browser IR schema yet')
+    if isinstance(stmt, StructDeclIR):
+        return {**base, 'kind': 'struct_decl', 'binding': _binding(stmt.binding)}
+    if isinstance(stmt, SetFieldIR):
+        return {**base, 'kind': 'set_field', 'binding': stmt.binding.id,
+                'field': stmt.field, 'index': stmt.index,
+                'value': _expr(stmt.value)}
     if isinstance(stmt, PrintTextIR):
         return {**base, 'kind': 'print_text', 'text': stmt.text,
                 'payload_hex': stmt.payload.hex()}

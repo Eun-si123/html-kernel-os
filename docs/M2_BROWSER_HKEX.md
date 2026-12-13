@@ -236,13 +236,18 @@ and the page shows both ISO hashes so that is checkable.
 Language coverage emitted today: `u32/u64/i32/i64` literals and conversions,
 `let/set`, `+ - * / %` with the contract's wrapping and truncating-division
 rules (`INT_MIN / -1`, `INT_MIN % -1`), unsigned `& | ^ << >>` with
-`shift >= width → 0`, comparisons, `and/or/not`, `if/else`, `repeat`, `for`,
-`while` with its static cap, `break/continue`, checked zero-initialised arrays
-with runtime bounds traps, bounded pure functions (0..4 parameters, nested
-calls), text and numeric reports, and `<halt code>`.
+`shift >= width → 0`, comparisons, `and/or/not`, `if/else`, flat
+`<elseif>`/`<elif>` chains (the same nested tree), `repeat`, `for`, `while` with
+its static cap, `break/continue`, checked zero-initialised arrays with runtime
+bounds traps, bounded pure functions (0..4 parameters, nested calls), value
+structs (`<struct>`, zero-initialised `<let type="Name"/>`, checked field reads
+and writes in the same one-slot-per-field layout as the C and native backends),
+text and numeric reports, and `<halt code>`.
 
-Not emitted (rejected or unavailable): structs, modules, recursion beyond the
-compiler's own depth budget, floats, and any host/network/file I/O.
+Not emitted (rejected or unavailable): file modules (`<import>` needs a real
+file system; the single-document editor refuses it with `HK230_IMPORT`),
+recursion beyond the compiler's own depth budget, floats, and any
+host/network/file I/O.
 
 ## Evidence
 
@@ -258,9 +263,10 @@ compiler's own depth budget, floats, and any host/network/file I/O.
 | PAGE CONTROLLER (CI, stubbed Worker) | same test file, minimal DOM + canned Worker replies | a verified result replaces the editor (`120 → 127바이트` case included), undo restores the exact pre-format text, a refused source is left untouched while its catalog `meaning`/`fix` renders between the jump button and the source frame |
 | PYODIDE (local, 2026-12-12) | real Pyodide 0.29.5 (CPython 3.13 WASM) under Node 24, loading the files the Pages bundler publishes, then the Worker's own glue | messy source → `changed=true`, `linux·user`, 120 → 127 bytes; broken source → `HK101_TAG` at 3:5 with the catalog title/meaning/fix returned (so `htmlk_explain` imports and runs inside Pyodide) |
 | BROWSER (local Chromium, 2026-12-12) | headless Chromium on `site/` + `build/browser-compiler` (`/compiler/htmlk_fmt.py` … HTTP 200), real Worker | Format applied `120 → 127바이트 · 검증 타깃 linux·user`, undo restored the original, broken source kept the editor byte-identical and showed `무슨 뜻이야 / 고치는 법 / 관련 코드` directly under the jump button (caret at byte 147), and compilation still produced the unchanged `7089af04…` image |
-| CPU (optional local) | `scripts/test_browser_hkex_cpu.py` — Unicorn 2.1.4, QEMU's CPU core, with the kernel's exact two-page layout | 5 fixtures executed instruction by instruction; reports/text/exit exact; unmapped absolute access detected |
+| CPU (optional local) | `scripts/test_browser_hkex_cpu.py` — Unicorn 2.1.4, QEMU's CPU core, with the kernel's exact two-page layout | 6 fixtures (including the struct program) executed instruction by instruction; reports/text/exit exact; unmapped absolute access detected |
 | DIFFERENTIAL (local) | 300 randomised typed programs (`u32/u64/i32/i64`, `+ - * / % & \| ^ << >>`, division traps) compared against an independent Python model of the language semantics | 300/300 identical on real executed machine code |
-| GUEST (CI, `qemu64,+x2apic`) | `scripts/test_browser_hkex_qemu.py`, invoked from the existing TinyCC-proof step: builds the ISO with `--user-app-js-proof`, boots it, and also boots a GCC image of the same source | exact COM1 `M5_F2_USER_TEXT=` / `M5_C_USER_VALUE=` bytes, exit status, exit OK, six frames reclaimed, live shell; GCC and browser images differ in bytes yet give identical guest output; mismatched/tampered images refused before ISO creation |
+| GUEST (CI, `qemu64,+x2apic`) | `scripts/test_browser_hkex_qemu.py`, invoked from the existing TinyCC-proof step: builds the ISO with `--user-app-js-proof`, boots it, and also boots a GCC image of the same source | exact COM1 `M5_F2_USER_TEXT=` / `M5_C_USER_VALUE=` bytes, exit status, exit OK, six frames reclaimed, live shell; GCC and browser images differ in bytes yet give identical guest output; mismatched/tampered images refused before ISO creation. The `struct` mode runs `examples/user-programs/html-struct-report.html` the same way, so a browser-built struct program must report `-21`, `4294967295`, `-1`, `0`, `6` and its text in a real CPL3 task |
+| PARITY (CI) | `tests/test_target_parity.py` | every documented feature × target cell is driven through the real front ends: struct/`elseif`/logic/array/function/loop programs build a valid HKEX in `x86.mjs`, out-of-range field indexes fail closed, the published Worker bundle equals the canonical module list (including `modules.py`), and `docs/TARGET_PARITY.md` must agree with the tested matrix |
 
 `--user-app-js-proof` mirrors the existing TinyCC proof: `build_boot.py`
 snapshots the HTML, rebuilds the entire HKEX with the browser backend and

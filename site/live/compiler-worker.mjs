@@ -17,8 +17,13 @@ const MAX_OUTPUT_BYTES = 131072;
 const MAX_IR_BYTES = 262144;
 const MAX_COMPILER_FILE_BYTES = 100000;
 const SCHEMA_VERSION = 2;
+/* M2-UX22: this list must equal scripts/build_public_browser_compiler.py's
+ * COMPILER_FILES. `compiler.diagnostics` imports `compiler.modules` (M2-UX19),
+ * so a bundle without modules.py cannot even be imported, and the manifest's
+ * exact file count is checked below. tests/test_target_parity.py fails if the
+ * two lists ever differ again. */
 const FILES = ['__init__.py','numeric_types.py','language.py',
-               'function_codegen.py','htmlk.py','diagnostics.py'];
+               'function_codegen.py','htmlk.py','modules.py','diagnostics.py'];
 /* Exported front end + IR serialiser: the same canonical bytes the offline
  * proof uses, so the browser cannot diverge from `scripts/build_browser_hkex.py`. */
 const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','scripts/ir_export.py':'ir_export.py',

@@ -25,6 +25,9 @@ export const MAX_PARAMS = 4;
 export const SCHEMA_VERSION = 1;
 export const MAX_FUNCTIONS = 64;
 export const MAX_FRAME_BYTES = 3072;
+/* One struct declaration carries at most this many 8-byte field slots, the same
+ * bound compiler/language.py enforces for every other backend. */
+export const MAX_STRUCT_FIELDS = 8;
 /* M2-UX7-C2: bounded layout metadata (function/data/statement ranges) that lets
  * `site/live/inspect.mjs` decode these exact bytes into a readable listing.
  * The layout never changes the emitted machine code; it is a debug side table. */
@@ -300,6 +303,12 @@ function statementSummary(stmt) {
       const type = stmt.binding.type;
       return 'array[' + (type && type.kind === 'array' ? type.length : '?') + '] = 0';
     }
+    case 'struct_decl': {
+      const type = stmt.binding.type;
+      const count = type && type.kind === 'struct' ? type.fields.length : '?';
+      return 'struct ' + (type && type.name ? type.name : '?') + ' (' + count + ' fields) = 0';
+    }
+    case 'set_field': return 'field write ' + String(stmt.field);
     case 'store': return 'array store';
     case 'if': return 'condition';
     case 'repeat': return stmt.source_form === 'for' ? 'for (' + stmt.count + ')' : 'repeat ' + stmt.count;
@@ -317,6 +326,8 @@ function statementSummary(stmt) {
 /* ------------------------------------------------------------------ */
 
 const INT_TYPES = new Set(['u32', 'u64', 'i32', 'i64']);
+const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const SLOT_BYTES = 8;
 const isSignedType = type => type === 'i32' || type === 'i64';
 const bitsOf = type => {
   if (type === 'u32' || type === 'i32') return 32;
@@ -332,6 +343,29 @@ function checkIntType(type) {
 function checkTypeRef(type) {
   require(type && typeof type === 'object', 'HKX_TYPE', 'missing type reference');
   if (type.kind === 'int') return checkIntType(type.name);
+  if (type.kind === 'struct') {
+    /* M2-UX22: a value struct crosses into the browser as its declared field
+     * list, because every field is one 8-byte slot with a canonical value.
+     * An unknown field or a non-integer field type fails closed: the backend
+     * never guesses a width or a layout. */
+    require(typeof type.name === 'string' && NAME_PATTERN.test(type.name),
+            'HKX_TYPE', 'bad struct name');
+    require(Array.isArray(type.fields) && type.fields.length >= 1 &&
+            type.fields.length <= MAX_STRUCT_FIELDS, 'HKX_TYPE',
+            'a struct declares 1..' + MAX_STRUCT_FIELDS + ' fields');
+    const names = new Set();
+    const fields = [];
+    for (const field of type.fields) {
+      require(field && typeof field.name === 'string' && NAME_PATTERN.test(field.name),
+              'HKX_TYPE', 'bad struct field name');
+      require(!names.has(field.name), 'HKX_TYPE', 'duplicate struct field');
+      names.add(field.name);
+      const info = checkIntType(field.type && field.type.name);
+      fields.push({name: field.name, bits: info.bits, signed: info.signed,
+                   type: field.type.name});
+    }
+    return {kind: 'struct', name: type.name, fields, size: SLOT_BYTES * fields.length};
+  }
   require(type.kind === 'array', 'HKX_TYPE', 'unknown type reference kind');
   const element = checkIntType(type.element);
   require(Number.isInteger(type.length) && type.length >= 1 && type.length <= 64,
@@ -372,6 +406,13 @@ function validateExpr(expr, depth = 0) {
     case 'array_load':
       require(Number.isInteger(expr.array), 'HKX_IR', 'bad array reference');
       validateExpr(expr.index, depth + 1);
+      return;
+    case 'struct_field':
+      require(Number.isInteger(expr.binding), 'HKX_IR', 'bad struct reference');
+      require(typeof expr.field === 'string' && NAME_PATTERN.test(expr.field),
+              'HKX_IR', 'bad struct field name');
+      require(Number.isInteger(expr.index) && expr.index >= 0 &&
+              expr.index < MAX_STRUCT_FIELDS, 'HKX_IR', 'struct field index out of range');
       return;
     case 'call':
       require(typeof expr.name === 'string', 'HKX_IR', 'bad call name');
@@ -423,6 +464,17 @@ function validateStmt(stmt, depth = 0) {
       return;
     case 'array_decl':
       require(validateBinding(stmt.binding).info.kind === 'array', 'HKX_IR', 'not an array');
+      return;
+    case 'struct_decl':
+      require(validateBinding(stmt.binding).info.kind === 'struct', 'HKX_IR', 'not a struct');
+      return;
+    case 'set_field':
+      require(Number.isInteger(stmt.binding), 'HKX_IR', 'bad struct target');
+      require(typeof stmt.field === 'string' && NAME_PATTERN.test(stmt.field),
+              'HKX_IR', 'bad struct field name');
+      require(Number.isInteger(stmt.index) && stmt.index >= 0 &&
+              stmt.index < MAX_STRUCT_FIELDS, 'HKX_IR', 'struct field index out of range');
+      validateExpr(stmt.value);
       return;
     case 'store':
       require(Number.isInteger(stmt.array), 'HKX_IR', 'bad array reference');
@@ -562,7 +614,8 @@ class Backend {
     let cursor = 8;                       // [rbp-8, rbp) is the entry stack probe slot
     for (const binding of bindings) {
       const info = binding.info;
-      const size = info.kind === 'array' ? align(info.length * info.bytes, 8) : 8;
+      const size = info.kind === 'array' ? align(info.length * info.bytes, 8) :
+                   info.kind === 'struct' ? align(info.size, 8) : 8;
       cursor += size;
       this.slots.set(binding.id, { disp: -cursor, info });
     }
@@ -583,6 +636,25 @@ class Backend {
     const slot = this.slots.get(id);
     if (!slot) fail('HKX_IR', 'reference to an unknown binding');
     return slot;
+  }
+
+  /* One declared field of one struct binding. The index and the name must
+   * agree with the exported type; a mismatch is an IR defect, not a guess. */
+  structField(slot, index, name) {
+    if (!slot.info || slot.info.kind !== 'struct') {
+      fail('HKX_IR', 'field access on a non-struct binding');
+    }
+    if (!Number.isInteger(index) || index < 0 || index >= slot.info.fields.length) {
+      fail('HKX_IR', 'struct field index outside the declared fields');
+    }
+    const field = slot.info.fields[index];
+    if (field.name !== name) fail('HKX_IR', 'struct field index and name disagree');
+    return field;
+  }
+
+  /* Displacement of one 8-byte field slot inside its struct binding. */
+  fieldDisp(slot, index) {
+    return slot.disp + SLOT_BYTES * index;
   }
 
   /* ---- helpers ---- */
@@ -620,7 +692,16 @@ class Backend {
       case 'var': {
         const slot = this.slotOf(expr.binding);
         if (slot.info.kind === 'array') fail('HKX_IR', 'arrays must be indexed');
+        if (slot.info.kind === 'struct') fail('HKX_IR', 'struct values have no scalar value');
         movRFromSlot(enc, RAX, slot.disp);
+        this.normalize(expr.type);
+        return;
+      }
+      case 'struct_field': {
+        const slot = this.slotOf(expr.binding);
+        const field = this.structField(slot, expr.index, expr.field);
+        require(field.type === expr.type, 'HKX_TYPE', 'struct field type mismatch');
+        movRFromSlot(enc, RAX, this.fieldDisp(slot, expr.index));
         this.normalize(expr.type);
         return;
       }
@@ -832,8 +913,31 @@ class Backend {
         const id = stmt.kind === 'let' ? stmt.binding.id : stmt.binding;
         const slot = this.slotOf(id);
         if (slot.info.kind === 'array') fail('HKX_IR', 'arrays cannot be assigned');
+        if (slot.info.kind === 'struct') fail('HKX_IR', 'struct values cannot be assigned');
         this.emitExpr(stmt.value);
         movSlotFromR(enc, RAX, slot.disp);
+        return;
+      }
+      case 'struct_decl': {
+        const slot = this.slotOf(stmt.binding.id);
+        if (slot.info.kind !== 'struct') fail('HKX_IR', 'struct declaration without a struct type');
+        /* Every field starts zero, exactly like the generated C's explicit
+         * per-field stores and the native backend's zeroed slots. */
+        movRI(enc, RAX, 0);
+        for (let index = 0; index < slot.info.fields.length; index++) {
+          movSlotFromR(enc, RAX, this.fieldDisp(slot, index));
+        }
+        return;
+      }
+      case 'set_field': {
+        const slot = this.slotOf(stmt.binding);
+        const field = this.structField(slot, stmt.index, stmt.field);
+        require(stmt.value.type === field.type, 'HKX_TYPE', 'struct field write type mismatch');
+        /* emitExpr already leaves the checked value in its canonical 64-bit
+         * form (unsigned zero-extended, signed sign-extended), which is exactly
+         * the form the C backend stores into the same slot. */
+        this.emitExpr(stmt.value);
+        movSlotFromR(enc, RAX, this.fieldDisp(slot, stmt.index));
         return;
       }
       case 'array_decl': {
@@ -1023,7 +1127,7 @@ class Backend {
     };
     const walk = block => {
       for (const node of block) {
-        if (node.kind === 'let' || node.kind === 'array_decl') add(node.binding);
+        if (node.kind === 'let' || node.kind === 'array_decl' || node.kind === 'struct_decl') add(node.binding);
         else if (node.kind === 'repeat' && node.index) add(node.index);
         if (node.kind === 'if') { walk(node.body); walk(node.alternative); }
         else if (node.kind === 'repeat' || node.kind === 'while') walk(node.body);

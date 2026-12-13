@@ -1,0 +1,36 @@
+<!-- M2-UX22: value structs reach Ring3 through the same HTML language, with the
+     browser-built HKEX and the generated-C HKEX producing identical guest output. -->
+<program>
+  <struct name="Point">
+    <field name="x" type="i64"/>
+    <field name="y" type="i64"/>
+  </struct>
+  <struct name="Pair">
+    <field name="a" type="u32"/>
+    <field name="b" type="i32"/>
+  </struct>
+  <function name="norm1" params="v:i64" returns="i64">
+    <let name="p" type="Point"/>
+    <set name="p.x" value="v"/>
+    <set name="p.y" value="i64(1)"/>
+    <if test="p.x &lt; i64(0)">
+      <return value="i64(0) - p.x + p.y"/>
+    </if>
+    <return value="p.x + p.y"/>
+  </function>
+  <main>
+    <let name="p" type="Point"/>
+    <set name="p.x" value="i64(-7)"/>
+    <set name="p.y" value="i64(3)"/>
+    <print value="p.x * p.y"/>
+    <let name="q" type="Pair"/>
+    <set name="q.a" value="u32(4294967295)"/>
+    <set name="q.b" value="i32(-1)"/>
+    <print value="q.a"/>
+    <print value="q.b"/>
+    <print value="q.a + u32(1)"/>
+    <print value="norm1(i64(-5))"/>
+    <print>struct parity</print>
+    <halt/>
+  </main>
+</program>
