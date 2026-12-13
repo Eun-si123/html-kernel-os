@@ -5,6 +5,9 @@ The original Gemini fixtures are retained separately from runnable examples.
 """
 from pathlib import Path
 import hashlib
+import bisect
+import random
+import zlib
 import platform
 import shutil
 import subprocess
@@ -114,7 +117,8 @@ def rule30_lines(seed=1337):
 
 class AlgorithmSourceTests(unittest.TestCase):
     def test_all_examples_compile(self):
-        for name in ('fibonacci.html', 'rule30.html', 'xoshiro256.html', 'monte-carlo-pi.html'):
+        for name in ('fibonacci.html', 'rule30.html', 'xoshiro256.html', 'monte-carlo-pi.html',
+                     'crc32.html', 'sort-search.html'):
             with self.subTest(name=name):
                 text = source(name)
                 compile_html(text, target='linux')
@@ -194,6 +198,65 @@ class AlgorithmExecutionTests(unittest.TestCase):
                 self.assertEqual(self.native(variant), output(expected))
                 instrumented = variant.replace(anchor, anchor + '<print value="r"/>')
                 self.assertEqual(self.native(instrumented), output(expected[:3] + values + expected[3:]))
+
+    def test_bounded_algorithm_ports(self):
+        """Vary input literals without changing the algorithm under test."""
+        rng = random.Random(20261214)
+        crc_cases = [b"123456789", b"", b"\x00", b"\xff", bytes(range(64)),
+                     bytes([255]) * 64, bytes(rng.randrange(256) for _ in range(63)),
+                     bytes(rng.randrange(256) for _ in range(64))]
+        for data in crc_cases:
+            with self.subTest(algorithm="crc32", data=data.hex()):
+                text = source("crc32.html")
+                original = '<array name="data" type="u32" values="49, 50, 51, 52, 53, 54, 55, 56, 57"/>'
+                self.assertEqual(text.count(original), 1)
+                values = ", ".join(map(str, data or b"\x00"))
+                variant = text.replace(original, f'<array name="data" type="u32" values="{values}"/>')
+                variant = variant.replace('<let name="length" value="9"/>',
+                                          f'<let name="length" value="{len(data)}"/>')
+                expected = output([zlib.crc32(data)])
+                self.assertEqual(self.native(variant), expected)
+                if GCC:
+                    self.assertEqual(self.via_c(variant), expected)
+
+        sort_cases = [
+            ([9, 0, 5, 3, 5, MASK, 2, 1], [0, 5, 6, MASK]),
+            ([], [0, MASK]),
+            ([MASK], [0, MASK]),
+            (list(range(31, -1, -1)), [0, 1, 15, 16, 30, 31, 32, MASK]),
+            (list(range(32)), [0, 31, 32]),
+            ([7] * 32, [0, 6, 7, 8, MASK]),
+            ([0, MASK] * 16, [0, 1, MASK - 1, MASK]),
+            ([rng.randrange(1 << 64) for _ in range(32)], []),
+        ]
+        for _ in range(4):
+            items = [rng.randrange(16) for _ in range(rng.randrange(2, 33))]
+            sort_cases.append((items, [items[0], items[-1], 0, 15, 16, MASK]))
+        for items, queries in sort_cases:
+            with self.subTest(algorithm="sort-search", items=items, queries=queries):
+                text = source("sort-search.html")
+                replacements = {
+                    '<array name="items" values="9, 0, 5, 3, 5, 18446744073709551615, 2, 1"/>':
+                        '<array name="items" values="' + ", ".join(map(str, items or [0])) + '"/>',
+                    '<let name="length" value="8"/>': f'<let name="length" value="{len(items)}"/>',
+                    '<array name="queries" values="0, 5, 6, 18446744073709551615"/>':
+                        '<array name="queries" values="' + ", ".join(map(str, queries or [0])) + '"/>',
+                    '<let name="query_count" value="4"/>':
+                        f'<let name="query_count" value="{len(queries)}"/>',
+                }
+                for old, new in replacements.items():
+                    self.assertEqual(text.count(old), 1)
+                    text = text.replace(old, new)
+                ordered = sorted(items)
+                results = []
+                for query in queries:
+                    index = bisect.bisect_left(ordered, query)
+                    results.append(index if index < len(ordered) and ordered[index] == query
+                                   else len(ordered))
+                expected = output(ordered + results) if ordered or results else b""
+                self.assertEqual(self.native(text), expected)
+                if GCC:
+                    self.assertEqual(self.via_c(text), expected)
 
     def test_original_high_compiles_but_is_not_standard_splitmix(self):
         text = (ORIGINALS / 'xoshiro-original.html').read_text(encoding='utf-8')

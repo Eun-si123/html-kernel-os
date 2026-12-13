@@ -1,0 +1,27 @@
+<program>
+  <function name="crc32_byte" params="crc:u32,octet:u32" returns="u32">
+    <let name="state" type="u32" value="crc ^ octet"/>
+    <repeat times="8">
+      <if test="(state &amp; 1) == 1">
+        <set name="state" value="(state &gt;&gt; 1) ^ 0xEDB88320"/>
+        <else>
+          <set name="state" value="state &gt;&gt; 1"/>
+        </else>
+      </if>
+    </repeat>
+    <return value="state"/>
+  </function>
+  <main>
+    <!-- ASCII bytes of the standard CRC-32 check string "123456789". -->
+    <array name="data" type="u32" values="49, 50, 51, 52, 53, 54, 55, 56, 57"/>
+    <let name="length" value="9"/>
+    <let name="crc" type="u32" value="0xFFFFFFFF"/>
+    <let name="i" value="0"/>
+    <while test="i &lt; length" max="64">
+      <set name="crc" value="crc32_byte(crc, data[i])"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <print value="crc ^ 0xFFFFFFFF"/>
+    <halt/>
+  </main>
+</program>
