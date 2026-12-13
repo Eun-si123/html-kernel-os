@@ -47,6 +47,7 @@ Start with [AGENTS.md](../AGENTS.md) for AI collaborators and [README.md](../REA
 | Where are durable lessons kept? | [AGENT_MEMORY.md](AGENT_MEMORY.md) |
 | Which files own which implementation? | [../CODEMAP.md](../CODEMAP.md) |
 | How are regressions routed across agents? | [../agent-evals/README.md](../agent-evals/README.md) |
+| Which external research informed the next improvements, and is the published site really the committed build? | [RESEARCH_IMPROVEMENTS_20261213.md](RESEARCH_IMPROVEMENTS_20261213.md) |
 
 ## One authoritative owner per fact
 
