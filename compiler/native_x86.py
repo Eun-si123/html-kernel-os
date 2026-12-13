@@ -1817,6 +1817,27 @@ class _CodeGen:
         home = frame.counter(node)
         counter = None if home is not None else frame.temp(node)
         head, advance, end = asm.label(), asm.label(), asm.label()
+        # A positive, unindexed repeat has no observable iteration number.
+        # Count down to zero at the tail, avoiding the head CMP and the
+        # unconditional back edge. Continue still consumes exactly one turn.
+        # Keep indexed and zero-count loops on the existing path.
+        if self._optimize_operands and node.index is None and node.count > 0:
+            if home is None:
+                asm.mov_store_imm32(counter, node.count)
+            else:
+                asm.mov_ri(home, node.count, bits=32)
+            asm.bind(head)
+            self._loops.append((advance, end))
+            self._emit_stmts(node.body, frame)
+            self._loops.pop()
+            asm.bind(advance)
+            if home is None:
+                asm.mem_add_imm8(counter, 255)  # sign-extended imm8 = -1
+            else:
+                asm.dec_rr(home)
+            asm.jcc(CONDITIONS["ne"], head)
+            asm.bind(end)
+            return
         if home is None:
             asm.mov_store_imm32(counter, 0)
         else:
