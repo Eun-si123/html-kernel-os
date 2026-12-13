@@ -409,7 +409,7 @@ Merged as PR #173; PR #186 then exposed the same catalog through the editor
 protocol (see the section below), and any QEMU or measured usability evidence
 remains a separate gate.
 
-### M2-UX20 — flat branch chains `<elseif>`/`<elif>` (development branch)
+### M2-UX20 — flat branch chains `<elseif>`/`<elif>` (merged PR #207; exact PR-head CI and merged-main CI PASS)
 
 `<elseif test="...">` (alias `<elif>`) is a statement-level continuation of the
 `<if>` before it, and a statement-level `<else>` closes the branch directly
@@ -422,10 +422,10 @@ unchanged branches. The existing nested `<else>` inside `<if>` keeps its
 meaning, so older sources parse and generate identical code.
 
 Placement is checked as it is read: `<elseif>` must directly follow an `</if>`,
-`</elseif>` or `</elif>` in the same block, cannot follow the branch's final
-`<else>`, and a statement-level `<else>` closes the branch directly before it,
-so a two-way branch may be written flat or nested. All of those failures are one
-positioned code, `HK108_CHAIN`, cataloged in `htmlk explain` with a fix hint;
+`</elseif>` or `</elif>` in the same block, it cannot follow the branch's final
+`<else>`, and a statement-level `<else>` is the last element of the branch it
+follows. All of those failures are one positioned code, `HK108_CHAIN`,
+cataloged in `htmlk explain` with a fix hint;
 `test`, attribute, text and duplicate-`<else>` rules are the shared ones.
 `describe()`, the public grammar JSON and the LSP expose `<elseif>` with
 `<if>`'s parents and `test` as its only attribute, and `<elif>` as an alias
@@ -457,6 +457,17 @@ here), and on nothing else.
 [Implementation, lowering and limits](M2_BRANCH_CHAINS.md). No UEFI,
 physical-hardware, Ring3 execution of this example or measured usability claim
 is made.
+
+Exact PR-head `Validate prototype` `49081214573` (10m37s, including the QEMU
+steps that now boot the chain example), `CodeQL` `49081214559`,
+`Agent standards integrity` `49081214534`, dependency review `49081214563` and
+`Gitleaks` `49081213039` SUCCESS on head `8961fb0`; merged as PR #207 at
+`58548eb`, whose five `main` workflows — `Validate prototype` `49082491183`,
+`CodeQL` `49082491144`, `Publish HTML Kernel OS browser boot lab`
+`49082491155`, `Agent standards integrity` `49082491152` and `Gitleaks`
+`49082491182` — all succeeded. The branch was merged with `main` `d22675f`
+(merge `8961fb0`, resolved against static modules, value structs and the kernel
+heap), and the milestone id is M2-UX20 because the module work took M2-UX19.
 
 ## M2-UX5 continuation — canonical `fmt`/`explain` in the editor protocol, and `--native` in the unified CLI (PRs #186 and #191 merged; Issues #104 / #118)
 
