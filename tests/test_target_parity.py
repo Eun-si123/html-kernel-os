@@ -52,6 +52,9 @@ MATRIX = {
     'logic': dict.fromkeys(TARGETS, 'full'),
     'branches': dict.fromkeys(TARGETS, 'full'),
     'branch_chain': dict.fromkeys(TARGETS, 'full'),
+    # M2-UX21: a <switch> is lowered into the same if/else tree while parsing, so
+    # every target — including the browser IR — carries it with no new node.
+    'switch': dict.fromkeys(TARGETS, 'full'),
     'loops': dict.fromkeys(TARGETS, 'full'),
     'arrays': dict.fromkeys(TARGETS, 'full'),
     'functions': dict.fromkeys(TARGETS, 'full'),
@@ -103,6 +106,10 @@ BODIES = {
                      '</if><elseif test="n == 2"><print value="22"/></elseif>'
                      '<elif test="n == 3"><print value="33"/></elif>'
                      '<else><print value="44"/></else>'),
+    'switch': ('<let name="n" value="2"/><switch expr="n * 2">'
+               '<case value="4"><print value="40"/></case>'
+               '<case value="6"><print value="60"/></case>'
+               '<default><print value="0"/></default></switch>'),
     'loops': ('<let name="n" type="u64" value="0"/><let name="acc" type="u64" value="0"/>'
               '<repeat times="3"><set name="acc" value="acc + 1"/></repeat>'
               '<for name="i" from="1" to="3"><set name="acc" value="acc + i"/></for>'
