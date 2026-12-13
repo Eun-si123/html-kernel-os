@@ -2,11 +2,14 @@
  * native QEMU probe. No IO, no libc: the caller supplies the reporter.
  *
  * Every payload written here is a real block inside an owned frame. In the
- * native probe the frame addresses come from the Limine HHDM, so these writes
+ * native probe the frame addresses come from the Limine HHDM (or, with a
+ * kernel virtual window, from the window's page table entries), so these writes
  * and reads are genuine guest RAM accesses; on the host the same code runs over
  * a page-aligned arena with a direct (base 0) view.
  */
 #include "kernel_heap_selftest.h"
+
+#include "kernel_vm.h"
 
 #define REQUIRE(condition, marker) do { \
     if (!(condition)) return marker; \
@@ -16,13 +19,28 @@
     if (reporter != 0) reporter(marker); \
 } while (0)
 
+static uint64_t heap_frame_base(const struct htmlk_heap *heap, uint32_t index) {
+    return heap->vm != 0 ? heap->va[index]
+                         : heap->hhdm + heap->phys[index];
+}
+
 static bool inside_owned_frame(const struct htmlk_heap *heap,
                                uint64_t address) {
     for (uint32_t i = 0; i < heap->frame_count; ++i) {
-        const uint64_t base = heap->hhdm + heap->phys[i];
+        const uint64_t base = heap_frame_base(heap, i);
         if (address >= base && address - base < HTMLK_PAGE_SIZE) return true;
     }
     return false;
+}
+
+/* Frames this heap can still claim: the smaller of its own bound and what the
+ * registry has left. A window-backed heap starts with its page-table frames
+ * already claimed, so the same scenario drains 16 frames on the host and 12 in
+ * the guest instead of hard-coding either number. */
+static uint32_t heap_capacity(const struct htmlk_heap *heap) {
+    const uint32_t free_frames = (uint32_t)(HTMLK_POOL_PAGES - heap->frames->live);
+    return free_frames > HTMLK_HEAP_MAX_FRAMES ? HTMLK_HEAP_MAX_FRAMES
+                                               : free_frames;
 }
 
 static const char *check_zeroed(const uint64_t *payload, uint64_t words) {
@@ -176,11 +194,13 @@ static const char *phase_negative(struct htmlk_heap *heap) {
 
 static const char *phase_exhaustion(struct htmlk_heap *heap,
                                     uint64_t **blocks) {
+    const uint32_t capacity = heap_capacity(heap);
+    const uint32_t baseline = heap->frames->live;
     unsigned count = 0;
     for (;;) {
         uint64_t *block = htmlk_kalloc(heap, 4000, 16);
         if (block == 0) break;
-        REQUIRE(count < HTMLK_HEAP_MAX_FRAMES, "M3_HEAP_OOM_OVERRUN\n");
+        REQUIRE(count < capacity, "M3_HEAP_OOM_OVERRUN\n");
         blocks[count++] = block;
         /* 4000 bytes == 500 real 8-byte words inside the owned frame. */
         write_pattern(block, 500, UINT64_C(0x4D334F4F4D000000));
@@ -189,10 +209,10 @@ static const char *phase_exhaustion(struct htmlk_heap *heap,
         REQUIRE(error == 0, error);
         REQUIRE(htmlk_heap_validate(heap), "M3_HEAP_OOM_VALIDATE\n");
     }
-    REQUIRE(count == HTMLK_HEAP_MAX_FRAMES, "M3_HEAP_OOM_EARLY\n");
-    REQUIRE(htmlk_heap_frame_count(heap) == HTMLK_HEAP_MAX_FRAMES,
+    REQUIRE(count == capacity, "M3_HEAP_OOM_EARLY\n");
+    REQUIRE(htmlk_heap_frame_count(heap) == capacity,
             "M3_HEAP_OOM_FRAME_ACCOUNTING\n");
-    REQUIRE(heap->frames->live == HTMLK_HEAP_MAX_FRAMES,
+    REQUIRE(heap->frames->live == baseline + capacity,
             "M3_HEAP_OOM_FRAME_ACCOUNTING\n");
     for (unsigned i = 0; i < count; ++i) {
         REQUIRE(htmlk_kfree(heap, blocks[count - 1 - i]), "M3_HEAP_OOM_FREE\n");
@@ -201,7 +221,7 @@ static const char *phase_exhaustion(struct htmlk_heap *heap,
     REQUIRE(htmlk_heap_frame_count(heap) == 0, "M3_HEAP_OOM_LEAK\n");
     REQUIRE(htmlk_heap_live_blocks(heap) == 0, "M3_HEAP_OOM_LEAK\n");
     REQUIRE(htmlk_heap_live_payload(heap) == 0, "M3_HEAP_OOM_LEAK\n");
-    REQUIRE(heap->frames->live == 0, "M3_HEAP_OOM_LEAK\n");
+    REQUIRE(heap->frames->live == baseline, "M3_HEAP_OOM_LEAK\n");
     REQUIRE(htmlk_heap_idle(heap), "M3_HEAP_OOM_LEAK\n");
     /* Reclaimed frames are owned again by this heap, not lost. */
     uint64_t *last = htmlk_kalloc(heap, 128, 16);
@@ -210,6 +230,117 @@ static const char *phase_exhaustion(struct htmlk_heap *heap,
             "M3_HEAP_DRAIN_ALIAS_OUTSIDE\n");
     REQUIRE(htmlk_kfree(heap, last), "M3_HEAP_DRAIN_FINAL\n");
     REQUIRE(htmlk_heap_idle(heap), "M3_HEAP_DRAIN_FINAL\n");
+    return 0;
+}
+
+/* Kernel virtual window phases: only run when the heap is backed by a window.
+ * Proves that payloads are reached through the window's page table entries, that
+ * every leaf is supervisor RW data (never executable, never user), that the
+ * entries name exactly the frames the registry owns, and that unmapping happens
+ * before ownership is dropped. The guest probe adds the hardware half (real
+ * translation, HHDM alias equivalence, revoked-page #PF and NX fetch denial). */
+static const char *phase_vm_window(struct htmlk_heap *heap) {
+    struct htmlk_vm *vm = heap->vm;
+    REQUIRE(vm != 0, "M3_VM_DESCRIPTOR_MISSING\n");
+    REQUIRE(vm->frames == heap->frames, "M3_VM_REGISTRY_MISMATCH\n");
+    REQUIRE(htmlk_vm_validate(vm), "M3_VM_WINDOW_INVALID\n");
+    REQUIRE(htmlk_vm_idle(vm), "M3_VM_WINDOW_NOT_IDLE\n");
+    const uint64_t window_end =
+        vm->base + (uint64_t)HTMLK_VM_MAX_PAGES * HTMLK_PAGE_SIZE;
+    uint64_t *blocks[3];
+    uint64_t addresses[3];
+    uint64_t frames[3];
+    for (unsigned i = 0; i < 3; ++i) {
+        blocks[i] = htmlk_kalloc(heap, 4000, 16);
+        REQUIRE(blocks[i] != 0, "M3_VM_ALLOC_NULL\n");
+        addresses[i] = (uint64_t)(uintptr_t)blocks[i];
+        frames[i] = addresses[i] & ~(HTMLK_PAGE_SIZE - 1);
+        REQUIRE(addresses[i] >= vm->base && addresses[i] < window_end,
+                "M3_VM_ADDRESS_OUTSIDE_WINDOW\n");
+        REQUIRE(htmlk_vm_translate(vm, frames[i]) != 0,
+                "M3_VM_LEAF_MISSING\n");
+        REQUIRE(htmlk_vm_translate(vm, frames[i]) == htmlk_vm_translate(vm, addresses[i]),
+                "M3_VM_LEAF_SPLIT\n");
+        REQUIRE(htmlk_vm_translate(vm, frames[i]) == heap->phys[i],
+                "M3_VM_LEAF_FRAME_MISMATCH\n");
+        const uint64_t entry = htmlk_vm_entry(vm, frames[i]);
+        REQUIRE((entry & (HTMLK_VM_ENTRY_PRESENT | HTMLK_VM_ENTRY_RW |
+                          HTMLK_VM_ENTRY_NX)) ==
+                (HTMLK_VM_ENTRY_PRESENT | HTMLK_VM_ENTRY_RW |
+                 HTMLK_VM_ENTRY_NX),
+                "M3_VM_LEAF_FLAGS\n");
+        REQUIRE((entry & HTMLK_VM_ENTRY_USER) == 0, "M3_VM_LEAF_USER\n");
+        REQUIRE((entry & UINT64_C(0x80)) == 0, "M3_VM_LEAF_HUGE\n");
+        for (unsigned j = 0; j < i; ++j) {
+            REQUIRE(frames[i] != frames[j], "M3_VM_ALIASED_WINDOW\n");
+            REQUIRE(heap->phys[i] != heap->phys[j], "M3_VM_ALIASED_FRAME\n");
+        }
+        write_pattern(blocks[i], 500, UINT64_C(0xA0A000) + i);
+        const char *error = check_pattern(blocks[i], 500,
+                                          UINT64_C(0xA0A000) + i);
+        REQUIRE(error == 0, error);
+        REQUIRE(htmlk_heap_validate(heap), "M3_VM_HEAP_VALIDATE\n");
+    }
+    REQUIRE(vm->mapped == 3, "M3_VM_WINDOW_ACCOUNTING\n");
+    REQUIRE(heap->frames->live == heap->frame_baseline + 3,
+            "M3_VM_FRAME_ACCOUNTING\n");
+    /* Re-read every block after all three writes: a window slot that aliased
+     * another slot would have clobbered an earlier pattern. */
+    for (unsigned i = 0; i < 3; ++i) {
+        const char *error = check_pattern(blocks[i], 500, UINT64_C(0xA0A000) + i);
+        REQUIRE(error == 0, error);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        REQUIRE(htmlk_kfree(heap, blocks[2 - i]), "M3_VM_FREE\n");
+        REQUIRE(htmlk_heap_validate(heap), "M3_VM_DRAIN_VALIDATE\n");
+    }
+    REQUIRE(htmlk_vm_idle(vm), "M3_VM_SLOT_LEAK\n");
+    REQUIRE(htmlk_heap_idle(heap), "M3_VM_DRAIN_LEAK\n");
+    for (unsigned slot = 0; slot < HTMLK_VM_MAX_PAGES; ++slot) {
+        const uint64_t address = vm->base + (uint64_t)slot * HTMLK_PAGE_SIZE;
+        REQUIRE(htmlk_vm_entry(vm, address) == 0, "M3_VM_LEAF_RESIDUE\n");
+        REQUIRE(htmlk_vm_translate(vm, address) == 0, "M3_VM_LEAF_RESIDUE\n");
+    }
+
+    /* Rejections must not corrupt the window or the registry. */
+    uint64_t scratch = 0;
+    REQUIRE(!htmlk_vm_unmap(vm, vm->base), "M3_VM_UNMAPPED_UNACCEPTED\n");
+    REQUIRE(!htmlk_vm_unmap(vm, window_end), "M3_VM_OUTSIDE_UNMAP\n");
+    REQUIRE(!htmlk_vm_unmap(vm, vm->base + 8), "M3_VM_UNALIGNED_UNMAP\n");
+    REQUIRE(!htmlk_vm_map(vm, 0, &scratch), "M3_VM_ZERO_PHYS\n");
+    REQUIRE(!htmlk_vm_map(vm, heap->frames->base + 8, &scratch),
+            "M3_VM_UNALIGNED_PHYS\n");
+    REQUIRE(!htmlk_vm_map(vm, heap->frames->base, &scratch),
+            "M3_VM_UNOWNED_MAP\n");
+    REQUIRE(!htmlk_vm_map(vm, UINT64_MAX & ~(HTMLK_PAGE_SIZE - 1), &scratch),
+            "M3_VM_WIDE_PHYS\n");
+    REQUIRE(htmlk_vm_validate(vm), "M3_VM_NEGATIVE_STATE\n");
+
+    /* A mapping cannot outlive ownership: releasing the frame first makes the
+     * unmap refuse, so the kernel never keeps a translation over memory it no
+     * longer owns. The frame is immediately reclaimed to keep the state clean. */
+    uint64_t orphan = 0;
+    REQUIRE(htmlk_frame_claim(heap->frames, HTMLK_FRAME_DATA, &orphan),
+            "M3_VM_ORPHAN_CLAIM\n");
+    uint64_t orphan_va = 0;
+    REQUIRE(htmlk_vm_map(vm, orphan, &orphan_va), "M3_VM_ORPHAN_MAP\n");
+    uint64_t duplicate = UINT64_MAX;
+    REQUIRE(!htmlk_vm_map(vm, orphan, &duplicate), "M3_VM_DUPLICATE_MASKED\n");
+    REQUIRE(duplicate == UINT64_MAX, "M3_VM_DUPLICATE_MASKED\n");
+    REQUIRE(vm->mapped == 1 && htmlk_vm_validate(vm), "M3_VM_ORPHAN_STATE\n");
+    REQUIRE(htmlk_frame_release(heap->frames, HTMLK_FRAME_DATA, orphan),
+            "M3_VM_ORPHAN_RELEASE\n");
+    REQUIRE(!htmlk_vm_unmap(vm, orphan_va), "M3_VM_STALE_UNMAP_ACCEPTED\n");
+    REQUIRE(!htmlk_vm_validate(vm), "M3_VM_STALE_MAPPING_VALIDATED\n");
+    uint64_t reclaimed = 0;
+    REQUIRE(htmlk_frame_claim(heap->frames, HTMLK_FRAME_DATA, &reclaimed),
+            "M3_VM_ORPHAN_RECLAIM\n");
+    REQUIRE(reclaimed == orphan, "M3_VM_ORPHAN_RECLAIM_FRAME\n");
+    REQUIRE(htmlk_vm_unmap(vm, orphan_va), "M3_VM_ORPHAN_UNMAP\n");
+    REQUIRE(htmlk_vm_validate(vm) && htmlk_vm_idle(vm), "M3_VM_ORPHAN_LEAK\n");
+    REQUIRE(htmlk_frame_release(heap->frames, HTMLK_FRAME_DATA, reclaimed),
+            "M3_VM_ORPHAN_FINAL\n");
+    REQUIRE(htmlk_heap_idle(heap), "M3_VM_ORPHAN_LEAK\n");
     return 0;
 }
 
@@ -248,6 +379,12 @@ const char *htmlk_kernel_heap_selftest(struct htmlk_heap *heap,
     error = phase_exhaustion(heap, blocks);
     REQUIRE(error == 0, error);
     REPORT("M3_HEAP_OOM_HANDLED\n");
+
+    if (heap->vm != 0) {
+        error = phase_vm_window(heap);
+        REQUIRE(error == 0, error);
+        REPORT("M3_VM_WINDOW_OK\n");
+    }
 
     REQUIRE(htmlk_heap_validate(heap), "M3_HEAP_FINAL_STATE_INVALID\n");
     REQUIRE(htmlk_heap_idle(heap), "M3_HEAP_NO_LEAK_FAILED\n");
