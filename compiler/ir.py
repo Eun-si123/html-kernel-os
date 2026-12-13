@@ -47,16 +47,18 @@ from typing import Iterator
 
 if __package__:
     from .language import (
-        CompileError, FunctionDef, MAX_FUNCTION_DEPTH, MAX_OUTPUT_BYTES,
-        MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program, UINT64_MAX,
-        estimate_bounds, fail, parse, validate_name,
+        CompileError, FIELD_ACCESS_ERROR, FunctionDef, MAX_FUNCTION_DEPTH,
+        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
+        UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
+        validate_name,
     )
     from .numeric_types import INTEGER_TYPE_SET
 else:
     from language import (
-        CompileError, FunctionDef, MAX_FUNCTION_DEPTH, MAX_OUTPUT_BYTES,
-        MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program, UINT64_MAX,
-        estimate_bounds, fail, parse, validate_name,
+        CompileError, FIELD_ACCESS_ERROR, FunctionDef, MAX_FUNCTION_DEPTH,
+        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
+        UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
+        validate_name,
     )
     from numeric_types import INTEGER_TYPE_SET
 
@@ -90,9 +92,13 @@ class Type(Enum):
 
 @dataclass(frozen=True)
 class ArrayType:
-    """Bounded stack array type: element width plus fixed length."""
+    """Bounded stack array type: element type plus fixed length.
 
-    element: Type
+    The element is a scalar ``Type`` or a declared ``StructType``; a struct
+    array is a fixed-length array of value structs, one slot block per element.
+    """
+
+    element: TypeRef
     length: int
 
 
@@ -299,6 +305,21 @@ class FieldIR(ExprIR):
 
 
 @dataclass(frozen=True)
+class ArrayFieldIR(ExprIR):
+    """One field of one struct array element: ``p[i].x``."""
+
+    array: Binding
+    index: "ExprIR"
+    field: str
+    field_index: int
+    bounds: BoundsRule
+    fault: FaultRule
+
+    def children(self) -> tuple[ExprIR, ...]:
+        return (self.index,)
+
+
+@dataclass(frozen=True)
 class CallIR(ExprIR):
     name: str
     args: tuple["ExprIR", ...]
@@ -436,6 +457,19 @@ class SetFieldIR(StmtIR):
 
 
 @dataclass(frozen=True)
+class ArraySetFieldIR(StmtIR):
+    """``<set name="p[i].x" .../>``: write one field of one struct array element."""
+
+    array: Binding
+    index: ExprIR
+    field: str
+    field_index: int
+    value: ExprIR
+    bounds: BoundsRule
+    fault: FaultRule
+
+
+@dataclass(frozen=True)
 class StoreIR(StmtIR):
     array: Binding
     index: ExprIR
@@ -531,6 +565,9 @@ class ProgramIR:
             elif isinstance(node, (LetIR, SetIR, ReturnIR)):
                 yield from walk_expr(node.value)
             elif isinstance(node, SetFieldIR):
+                yield from walk_expr(node.value)
+            elif isinstance(node, ArraySetFieldIR):
+                yield from walk_expr(node.index)
                 yield from walk_expr(node.value)
             elif isinstance(node, StoreIR):
                 yield from walk_expr(node.index)
@@ -659,6 +696,31 @@ class _Lowerer:
                 return scope[name]
         return None
 
+    def _param_type(self, kind: str) -> TypeRef:
+        """One declared parameter type: a scalar, or a by-value struct."""
+        struct_name = struct_details(kind)
+        if struct_name is not None:
+            return self.structs[struct_name]
+        return Type(kind)
+
+    def _struct_argument(self, argument: ast.AST, node: Node, name: str,
+                         param: str, required: str) -> Binding:
+        """Resolve one by-value struct argument to the caller's variable.
+
+        The callee receives a copy, exactly as a C struct argument does, so a
+        field or an array element is refused rather than copied implicitly.
+        """
+        if not isinstance(argument, ast.Name):
+            fail(node, f"function {name!r} parameter {param!r} takes a struct "
+                       f"{required} value; pass a {required} variable")
+        binding = self._lookup(argument.id)
+        if binding is None:
+            fail(node, f"undefined variable {argument.id!r}")
+        if not isinstance(binding.type, StructType) or binding.type.name != required:
+            fail(node, f"function {name!r} parameter {param!r} requires struct "
+                       f"{required}; pass a {required} variable")
+        return binding
+
     # -- program --------------------------------------------------------
     def lower(self) -> ProgramIR:
         self._push_scope()
@@ -702,7 +764,8 @@ class _Lowerer:
         try:
             params = tuple(
                 self._declare(definition.source_node, param,
-                              Type(definition.param_types.get(param, "u64")), "param")
+                              self._param_type(definition.param_types.get(param, "u64")),
+                              "param")
                 for param in definition.params
             )
             body = self._stmts(definition.body, weight=1)
@@ -788,7 +851,10 @@ class _Lowerer:
             return LetIR(pos, scope, weight, binding, value)
         if tag == "array":
             name = validate_name(node)
-            type_ref = ArrayType(Type(node.attrs["type"]), int(node.attrs["length"]))
+            declared = node.attrs["type"]
+            element: TypeRef = (Type(declared) if declared in INTEGER_TYPE_SET
+                                else self.structs[declared])
+            type_ref = ArrayType(element, int(node.attrs["length"]))
             binding = self._declare(node, name, type_ref, "array")
             return ArrayDeclIR(pos, scope, weight, binding)
         if tag == "store":
@@ -796,15 +862,44 @@ class _Lowerer:
             array = self._lookup(name)
             if array is None or not isinstance(array.type, ArrayType):
                 fail(node, f"undefined array {name!r}; declare <array> first")
+            if isinstance(array.type.element, StructType):
+                fail(node, f"array {name!r} holds struct "
+                           f"{array.type.element.name} elements; write one field "
+                           f'with <set name="{name}[index].field">')
             load = self._lower_index(node, array, node.attrs["index"])
             value = self._lower_expr(node.attrs["value"], node,
                                      expected=array.type.element)
             return StoreIR(pos, scope, weight, array, load.index, value,
                            load.bounds, FaultRule.ARRAY_BOUNDS)
         if tag == "set":
-            raw = node.attrs["name"]
-            if "." in raw:
-                base, field = raw.split(".", 1)
+            base, index_source, field = set_target(node)
+            if index_source is not None:
+                binding = self._lookup(base)
+                if binding is None:
+                    fail(node, f"undefined variable {base!r}")
+                if not isinstance(binding.type, ArrayType):
+                    fail(node, f"variable {base!r} is not an array; only an array "
+                               f"element takes an index")
+                element = binding.type.element
+                if not isinstance(element, StructType):
+                    fail(node, f"array {base!r} holds {element.value} elements and "
+                               f"no struct fields; store a value with <store>")
+                if field is None:
+                    fail(node, f"array {base!r} holds struct {element.name} "
+                               f"elements; write one field with "
+                               f'<set name="{base}[index].field">')
+                fields = element.field_types
+                if field not in fields:
+                    fail(node, f"struct {element.name} has no field {field!r}")
+                index = self._lower_index_source(index_source, node,
+                                                 binding.type.length)
+                value = self._lower_expr(node.attrs["value"], node,
+                                         expected=fields[field])
+                return ArraySetFieldIR(pos, scope, weight, binding, index, field,
+                                       element.field_index(field), value,
+                                       self._bounds_rule(index, binding.type.length),
+                                       FaultRule.ARRAY_BOUNDS)
+            if field is not None:
                 binding = self._lookup(base)
                 if binding is None:
                     fail(node, f"undefined variable {base!r}")
@@ -818,7 +913,7 @@ class _Lowerer:
                                          expected=fields[field])
                 return SetFieldIR(pos, scope, weight, binding, field,
                                   binding.type.field_index(field), value)
-            name = raw
+            name = base
             binding = self._lookup(name)
             if binding is None:
                 fail(node, f"undefined variable {name!r}")
@@ -916,22 +1011,69 @@ class _Lowerer:
             return preferred or Type.U64
         return preferred or Type.I64
 
-    def _field_info(self, item: ast.Attribute, node: Node) -> tuple[Binding, str, Type, int]:
-        """Resolve ``name.field`` to (binding, field, type, slot index)."""
-        if not isinstance(item.value, ast.Name):
-            fail(node, "only a struct variable field (name.field) can be accessed")
-        base = item.value.id
+    def _field_info(self, item: ast.Attribute, node: Node
+                    ) -> tuple[Binding, str, Type, int, ExprIR | None, StructType | None]:
+        """Resolve ``name.field`` or ``name[index].field``.
+
+        Returns (binding, field, field type, slot, index expression or None,
+        struct type). The index is built here so a struct array element field
+        obeys the canonical index rule and static bounds check.
+        """
+        if isinstance(item.value, ast.Name):
+            base, index_ast = item.value.id, None
+        elif isinstance(item.value, ast.Subscript):
+            subscript = item.value
+            if not isinstance(subscript.value, ast.Name):
+                fail(node, "only a declared array can be indexed")
+            base, index_ast = subscript.value.id, subscript.slice
+        else:
+            fail(node, FIELD_ACCESS_ERROR)
         binding = self._lookup(base)
         if binding is None:
             fail(node, f"undefined variable {base!r}")
-        if not isinstance(binding.type, StructType):
+        index: ExprIR | None = None
+        struct_type: StructType | None = None
+        if index_ast is not None:
+            if not isinstance(binding.type, ArrayType):
+                fail(node, f"variable {base!r} is not an array; only an array "
+                           f"element takes an index")
+            element = binding.type.element
+            if not isinstance(element, StructType):
+                fail(node, f"array {base!r} holds {element.value} elements and no "
+                           f"struct fields; read {base}[index]")
+            struct_type = element
+            index = self._build_index(index_ast, node, binding.type.length)
+        elif isinstance(binding.type, StructType):
+            struct_type = binding.type
+        if struct_type is None:
             fail(node, f"variable {base!r} is not a struct; field access needs "
                        f'<let name="{base}" type="StructName"/>')
-        fields = binding.type.field_types
+        fields = struct_type.field_types
         if item.attr not in fields:
-            fail(node, f"struct {binding.type.name} has no field {item.attr!r}")
+            fail(node, f"struct {struct_type.name} has no field {item.attr!r}")
         return (binding, item.attr, fields[item.attr],
-                binding.type.field_index(item.attr))
+                struct_type.field_index(item.attr), index, struct_type)
+
+    def _checked_index_ir(self, index: ExprIR, node: Node, length: int) -> ExprIR:
+        """Apply the one documented index rule and static bounds check."""
+        if index.type not in (Type.U32, Type.U64):
+            fail(node, "array index must be u32/u64 or a non-negative integer literal")
+        constant = self._constant(index)
+        if constant is not None and not 0 <= constant < length:
+            fail(node, f"array index {constant} out of bounds for length {length}")
+        return index
+
+    def _build_index(self, item: ast.AST, node: Node, length: int) -> ExprIR:
+        """Build one array index expression (from `p[i].x`) under that rule."""
+        return self._checked_index_ir(self._build(item, node), node, length)
+
+    def _lower_index_source(self, source: str, node: Node, length: int) -> ExprIR:
+        """Build one array index written as text (`<set name="p[i].x">`)."""
+        return self._checked_index_ir(self._lower_expr(source, node), node, length)
+
+    def _bounds_rule(self, index: ExprIR, length: int) -> BoundsRule:
+        return (BoundsRule.STATIC_IN_RANGE if self._constant(index) is not None
+                else BoundsRule.RUNTIME_CHECKED)
 
     def _kind(self, item: ast.AST, node: Node) -> str:
         """Type-or-literal classification, mirroring the canonical checker."""
@@ -946,7 +1088,11 @@ class _Lowerer:
             index_kind = self._kind(item.slice, node)
             if index_kind not in ("u32", "u64", "literal"):
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
-            return binding.type.element.value
+            element = binding.type.element
+            if isinstance(element, StructType):
+                fail(node, f"array {item.value.id!r} holds struct {element.name} "
+                           f"elements; read {item.value.id}[index].field")
+            return element.value
         if isinstance(item, ast.Constant) and type(item.value) is int:
             if not 0 <= item.value <= UINT64_MAX:
                 fail(node, "integer literal outside u64 range")
@@ -980,8 +1126,12 @@ class _Lowerer:
                 fail(node, f"function {name!r} expects {len(definition.params)} "
                            f"arguments; got {len(item.args)}")
             for argument, param in zip(item.args, definition.params):
-                actual = self._kind(argument, node)
                 required = definition.param_types.get(param, "u64")
+                struct_name = struct_details(required)
+                if struct_name is not None:
+                    self._struct_argument(argument, node, name, param, struct_name)
+                    continue
+                actual = self._kind(argument, node)
                 if actual == "boolean":
                     fail(node, f"function arguments must be {required}")
                 if actual not in LITERAL_KINDS and actual != required:
@@ -1076,8 +1226,13 @@ class _Lowerer:
             return LiteralIR(type_, pos, item.value)
 
         if isinstance(item, ast.Attribute):
-            binding, field, field_type, index = self._field_info(item, node)
-            return FieldIR(field_type, pos, binding, field, index)
+            binding, field, field_type, slot, index, _struct = self._field_info(item, node)
+            if index is None:
+                return FieldIR(field_type, pos, binding, field, slot)
+            assert isinstance(binding.type, ArrayType)
+            return ArrayFieldIR(field_type, pos, binding, index, field, slot,
+                                self._bounds_rule(index, binding.type.length),
+                                FaultRule.ARRAY_BOUNDS)
 
         if isinstance(item, ast.Subscript):
             binding = self._lookup(item.value.id)
@@ -1100,11 +1255,17 @@ class _Lowerer:
                 return ConvertIR(target, pos, argument, argument.type,
                                  conversion_rule(argument.type, target))
             definition = self.functions[name]
-            args = tuple(
-                self._build(arg, node,
-                            preferred=Type(definition.param_types.get(param, "u64")))
-                for arg, param in zip(item.args, definition.params)
-            )
+            built: list[ExprIR] = []
+            for argument, param in zip(item.args, definition.params):
+                required = definition.param_types.get(param, "u64")
+                struct_name = struct_details(required)
+                if struct_name is not None:
+                    binding = self._struct_argument(argument, node, name, param,
+                                                    struct_name)
+                    built.append(VarIR(binding.type, pos, binding))
+                    continue
+                built.append(self._build(argument, node, preferred=Type(required)))
+            args = tuple(built)
             return CallIR(Type(definition.return_type), pos, name, args,
                           tuple(arg.type for arg in args))
 

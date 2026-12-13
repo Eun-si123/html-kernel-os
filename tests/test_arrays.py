@@ -111,7 +111,7 @@ class ArrayTests(unittest.TestCase):
     def test_reject_bad_arrays_and_type_mismatches(self):
         self.reject('<array name="a" type="u64" length="0"/>', "length must")
         self.reject('<array name="a" type="u64" length="65"/>', "length must")
-        self.reject('<array name="a" type="float" length="2"/>', "array type")
+        self.reject('<array name="a" type="float" length="2"/>', "array element type")
         self.reject('<array name="a" type="u64" length="2" extra="x"/>',
                     "invalid attributes")
         self.reject('<array name="a" type="u64" length="1"/>'

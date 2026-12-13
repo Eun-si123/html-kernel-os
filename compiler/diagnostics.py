@@ -16,6 +16,7 @@ from . import modules
 from .language import (
     ALLOWED, CHILDREN, REQUIRED, INT_TYPES, CompileError, MAX_SOURCE_BYTES,
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
+    MAX_SWITCH_CASES,
     MAX_ARRAY_DECLS, MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
     MAX_OUTPUT_BYTES, source_size_error,
 )
@@ -29,6 +30,16 @@ CHAIN_ERRORS = (
     "must directly follow an </if>, </elseif> or </elif>",
     "the branch before this <else> already ends with <else>",
     "cannot follow a final <else>",
+    "cannot continue a <switch>",
+)
+# A <switch> is placed and read as it is lowered; its rejections keep one code.
+SWITCH_ERRORS = (
+    "needs at least one <case>",
+    "may contain at most one <default>",
+    "cannot follow the final <default>",
+    "duplicate <case> value",
+    "must be an integer literal",
+    "supports at most",
 )
 
 
@@ -49,6 +60,17 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'Place each <elseif test="..."> (or <elif>) directly after the </if> '
             'or </elseif> it continues, at the same level, and at most one <else> '
             'after it; <else> is also accepted as the final child of <if>.')
+    switch = next((fragment for fragment in SWITCH_ERRORS if fragment in message), None)
+    if switch:
+        return "HK110_SWITCH", (
+            'Write <switch expr="..."> as one or more <case value="N"> and at '
+            'most one final <default>; every case value is a unique integer '
+            'literal and is compared with the subject once.')
+    if "direct x86-64 backend" in message:
+        return "HK212_NATIVE_SCOPE", (
+            'The direct machine-code backend has no struct parameters or struct '
+            'arrays. Build the generated-C target (kernel, linux or user) '
+            'without --native, or pass scalars and one <let> per struct value.')
     tag = BAD_TAG.search(message)
     if tag:
         name = tag.group(1)
@@ -116,6 +138,10 @@ def hint_for(message: str) -> tuple[str, str | None]:
             '<import path="./lib/math.html"/>.')
     if "source exceeds" in message or "too many" in message or "exceeds" in message:
         return "HK301_BOUNDS", "Reduce input size, nesting, loop count, or static output budget."
+    if "outside" in message and "range" in message:
+        return "HK202_TYPE", (
+            "Use a literal that fits the declared type, or an explicit "
+            "u32(...)/u64(...)/i32(...)/i64(...) conversion.")
     if "invalid expression" in message:
         return "HK201_EXPR", ('Use a typed expression in quotes; raw < or HTML &lt; are supported '
                               'inside an attribute.')
@@ -234,7 +260,8 @@ def describe() -> dict[str, Any]:
             "source_bytes": MAX_SOURCE_BYTES, "ast_nodes": MAX_NODES,
             "estimated_steps": MAX_RUNTIME_STEPS,
             "estimated_output_bytes": MAX_OUTPUT_BYTES,
-            "loop_max": MAX_LOOP_TIMES, "array_length": MAX_ARRAY_LENGTH,
+            "loop_max": MAX_LOOP_TIMES, "switch_cases": MAX_SWITCH_CASES,
+            "array_length": MAX_ARRAY_LENGTH,
             "array_declarations": MAX_ARRAY_DECLS,
             "functions": MAX_FUNCTIONS, "function_parameters": MAX_FUNCTION_ARGS,
             "function_depth": MAX_FUNCTION_DEPTH,
@@ -251,6 +278,8 @@ def describe() -> dict[str, Any]:
             "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields, at most 16 structs). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: no literal, pointer, comparison, parameter or return yet.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
             "A flat branch chain writes <if>...</if> then <elseif test=\"...\">...</elseif> (alias <elif>) at the same level and at most one final <else>; it lowers to the same nested tree as <else><if>, so chains cost no nesting depth.",
+            "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
+            "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">; a whole element, a field or a number is never copied into a struct parameter implicitly.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",

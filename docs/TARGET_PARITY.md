@@ -23,6 +23,7 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 | logic | full | full | full | full |
 | branches | full | full | full | full |
 | branch_chain | full | full | full | full |
+| switch | full | full | full | full |
 | loops | full | full | full | full |
 | arrays | full | full | full | full |
 | functions | full | full | full | full |
@@ -41,7 +42,7 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 
 - 문법·타입 검사·`HK` 진단 카탈로그는 네 타깃이 **같은 모듈**을 쓴다. 같은 잘못된 소스는 타깃과 무관하게 같은 코드를 낸다(예: 알 수 없는 태그 → `HK101_TAG`). `diagnostics.check(..., target=...)`는 진단을 타깃별로 다시 쓰지 않고, 타깃 제약만 코드로 추가한다.
 - 값 구조체는 여덟 바이트 슬롯 하나에 필드 하나를 두는 **한 가지 레이아웃**을 쓴다. 생성 C는 `struct htmlk_struct_X { uint64_t htmlk_f_a; ... }`를 내고, N2/N3/N4 직접 기계어 백엔드와 브라우저 `x86.mjs`도 같은 슬롯을 같은 부호 확장 규칙으로 읽고 쓴다. 그래서 `structs`는 모든 타깃에서 `full`이고, M2-UX22 이전에 브라우저 IR 스키마와 `x86.mjs`가 구조체를 거부하던 격차는 닫혔다.
-- `<elseif>`/`<elif>`는 중첩 `<else><if>`와 같은 트리로 내려가므로 어떤 타깃도 추가 비용이나 추가 노드를 요구하지 않는다(`branch_chain` = `full`).
+- `<elseif>`/`<elif>`는 중첩 `<else><if>`와 같은 트리로 내려가므로 어떤 타깃도 추가 비용이나 추가 노드를 요구하지 않는다(`branch_chain` = `full`). `<switch expr="...">`/`<case value="...">`/`<default>`(M2-UX21)도 파서가 읽는 순간 같은 `<if>/<else>` 트리로 내려가므로 네 타깃 모두 `full`이다 — 브라우저 IR 스키마와 `x86.mjs`에는 새 노드가 생기지 않는다. 다만 구조체를 **매개변수**로 받거나 **배열 원소**로 쓰는 것은 M2-UX21에서 생성 C 타깃(linux·kernel·ring3)만 지원하고, 브라우저 IR 스키마는 `ExportError`로, 직접 기계어 백엔드는 `HK212_NATIVE_SCOPE`로 이름 붙여 거부한다. `structs` 행은 값 구조체 선언·필드 읽기/쓰기만 뜻하므로 그대로 `full`이다.
 
 ### Linux · Kernel
 

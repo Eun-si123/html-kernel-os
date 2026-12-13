@@ -30,8 +30,11 @@ from compiler.native_x86 import compile_source  # noqa: E402
 
 EXAMPLES = ROOT / "examples"
 # libraries-app.html only compiles after bundling; html-u64-report.html is a
-# Ring3 program whose halt code the Linux target rejects on purpose.
-SKIPPED = {"libraries-app.html", "html-u64-report.html"}
+# Ring3 program whose halt code the Linux target rejects on purpose;
+# switch-structs-kernel.html holds a struct array, which the direct backend
+# refuses on purpose (HK212_NATIVE_SCOPE) and the generated-C path covers.
+SKIPPED = {"libraries-app.html", "html-u64-report.html",
+           "switch-structs-kernel.html"}
 TIMEOUT = 20
 
 

@@ -47,7 +47,9 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | --- | --- | --- | --- |
 | `<array>` | `length`, `name`, `type`, `values` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<break>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
+| `<case>` | `value` | `value` | `switch` |
 | `<continue>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
+| `<default>` | — | — | `switch` |
 | `<else>` | — | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<elseif>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<field>` | `name`, `type` | `name`, `type` | `struct` |
@@ -66,6 +68,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<set>` | `name`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<store>` | `index`, `name`, `value` | `index`, `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<struct>` | `name` | `name` | `kernel`, `program` |
+| `<switch>` | `expr` | `expr` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<while>` | `max`, `test` | `max`, `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 
 `<for>` is an inclusive ascending literal range that reuses the `<repeat>`
@@ -196,7 +199,13 @@ whole. No invalid input is accepted silently — each case raises
 | Unknown or missing field | `p.z`, `<set name="p.z">` | positioned `struct Point has no field 'z'` |
 | Field access on a non-struct | `n.real`, `<set name="n.x">` for an integer `n` | positioned `variable 'n' is not a struct; field access needs <let name="n" type="StructName"/>` |
 | Struct used as a value | `p + 1`, `<set name="p">` | positioned `struct value 'p' requires a field; read p.field` / `struct value 'p' requires a field; use <set name="p.field">` |
-| Struct parameter, return or array | `params="p:Point"`, `returns="Point"`, `<array type="Point">` | positioned `bad typed parameter 'p:Point'; expected name:u32/u64/i32/i64` / `only returns=u32/u64/i32/i64 is implemented` / `array type must be u32/u64/i32/i64` |
+| Struct return, parameter type or element type that is not a declared struct | `returns="Point"`, `params="p:Missing"`, `type="Missing"`, `params="p:i16"` | positioned `only returns=u32/u64/i32/i64 is implemented` / `unknown struct type 'Missing' in parameter 'p:Missing'` / `unknown array element type 'Missing'` / `bad typed parameter 'p:i16'` |
+| Struct parameter called with a value that is not a whole struct variable | `f(1)`, `f(q.x)`, `f(pts[0])`, `f(otherStruct)` | positioned `function 'f' parameter 'p' takes a struct Point value; pass a Point variable` / `function 'f' parameter 'p' requires struct Point; pass a Point variable` |
+| Whole struct array element read or written | `pts[0]`, `<store name="pts">`, `<set name="pts[0]">` | positioned `array 'pts' holds struct Point elements; read pts[index].field` / `array 'pts' holds Point elements; write one field with <set name="pts[index].field">` |
+| Field access on a scalar array element | `a[0].x`, `<set name="a[0].x">` | positioned `array 'a' holds u64 elements and no struct fields; read a[index]` / `array 'a' holds u64 elements and no struct fields; store a value with <store>` |
+| Struct array initialiser literals | `<array type="Point" values="1,2">` | positioned `a struct array (Point) needs length= and no values=; every element is a zero-initialised struct value` |
+| `<switch>` shape | no `<case>`, a duplicate case value, a `<case>` after `<default>`, a second `<default>`, a case value that is not an integer literal, more than 64 cases | positioned `a <switch> needs at least one <case>` / `duplicate <case> value 0x1 in one <switch>` / `<case> cannot follow the final <default>` / `a <switch> may contain at most one <default>` / `<case> value 'x' must be an integer literal` / `a <switch> supports at most 64 <case> elements` |
+| `<case>`/`<default>`/`<else>`/`<elseif>` placed wrongly around a switch | `<case>` under `<onboot>`, `<else>` after `</switch>` | positioned `<case> is not allowed under <onboot>` / `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |
 | Array attribute conflict | `values` with `length` | positioned `array values and length are mutually exclusive` |
 | Array literal / length problems | `values="1, 2.5"`, `length="65"` | positioned `array values require 1..64 decimal integer literals` / `array length must be a decimal integer between 1 and 64` |
 | Bad literal range | `from="3" to="1"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations` / `while max must be between 0 and 64` / `repeat times must be between 0 and 64` |

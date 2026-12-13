@@ -90,6 +90,19 @@ SURFACE: list[tuple[str, str, str]] = [
      '<kernel><function name="double" params="x:u64" returns="u64">'
      '<return value="x * 2"/></function>'
      '<onboot><print value="double(2)"/></onboot></kernel>', "kernel"),
+    ("switch with cases and a default",
+     kernel('<let name="x" value="2"/><switch expr="x">'
+            '<case value="1"><print>one</print></case>'
+            '<case value="2"><print value="x"/></case>'
+            '<default><print>other</print></default></switch><halt/>'), "kernel"),
+    ("struct parameter and struct array",
+     '<kernel><struct name="Point"><field name="x" type="i64"/></struct>'
+     '<function name="get" params="p:Point" returns="i64">'
+     '<return value="p.x"/></function>'
+     '<onboot><array name="pts" type="Point" length="2"/>'
+     '<let name="p" type="Point"/><set name="p.x" value="5"/>'
+     '<set name="pts[1].x" value="p.x"/>'
+     '<print value="get(p)"/><print value="pts[1].x"/><halt/></onboot></kernel>', "kernel"),
     ("halt", kernel("<print>x</print><halt/>"), "kernel"),
     ("halt code for Ring3", program('<print value="1"/><halt code="0"/>'), "user"),
 ]
@@ -296,6 +309,36 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
      '<kernel><function name="f" params="a:u64" returns="u64"><return value="a"/></function>'
      '<onboot><print value="f(1, 2)"/></onboot></kernel>',
      "kernel", r"function 'f' expects 1 arguments; got 2", True),
+    # <switch> placement and values.
+    ("switch without a case", kernel('<switch expr="1"><default><print>x</print>'
+                                      '</default></switch>'),
+     "kernel", r"a <switch> needs at least one <case>", True),
+    ("duplicate case value", kernel('<let name="x" value="1"/><switch expr="x">'
+                                     '<case value="1"><print>a</print></case>'
+                                     '<case value="0x1"><print>b</print></case>'
+                                     '</switch>'),
+     "kernel", r"duplicate <case> value 0x1 in one <switch>", True),
+    ("two defaults", kernel('<let name="x" value="1"/><switch expr="x">'
+                             '<case value="1"><print>a</print></case>'
+                             '<default><print>b</print></default>'
+                             '<default><print>c</print></default></switch>'),
+     "kernel", r"a <switch> may contain at most one <default>", True),
+    ("case after the default", kernel('<let name="x" value="1"/><switch expr="x">'
+                                       '<default><print>b</print></default>'
+                                       '<case value="1"><print>a</print></case>'
+                                       '</switch>'),
+     "kernel", r"<case> cannot follow the final <default>", True),
+    ("case value is not a literal", kernel('<let name="x" value="1"/>'
+                                            '<switch expr="x">'
+                                            '<case value="x"><print>a</print></case>'
+                                            '</switch>'),
+     "kernel", r"<case> value 'x' must be an integer literal", True),
+    ("case outside a switch", kernel('<case value="1"><print>a</print></case>'),
+     "kernel", r"<case> is not allowed under <onboot>", True),
+    ("else after a switch", kernel('<let name="x" value="1"/><switch expr="x">'
+                                    '<case value="1"><print>a</print></case>'
+                                    '</switch><else><print>b</print></else>'),
+     "kernel", r"an <else> cannot continue a <switch>", True),
 ]
 
 

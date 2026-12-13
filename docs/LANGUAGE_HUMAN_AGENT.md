@@ -831,6 +831,67 @@ also boots the chain example and a source-mutated copy in its existing real
 BIOS QEMU guest, so the kernel target has the same guest evidence as the
 nested spelling it lowers to.
 [Implementation, lowering and limits](M2_BRANCH_CHAINS.md).
+## M2-UX21 expression power: `<switch>` and struct members (development branch)
+
+A decision on one value can be written as one switch instead of a chain of
+comparisons, and a declared `<struct>` can now be a function parameter and an
+array element:
+
+```html
+<switch expr="mode">
+  <case value="1">
+    <print>one</print>
+  </case>
+  <case value="2">
+    <print>two</print>
+  </case>
+  <default>
+    <print>other</print>
+  </default>
+</switch>
+<function name="area" params="p:Point, scale:i64" returns="i64">
+  <set name="p.x" value="p.x * scale"/>
+  <return value="p.x * p.y"/>
+</function>
+<array name="pts" type="Point" length="3"/>
+<set name="pts[1].x" value="7"/>
+<print value="pts[1].x"/>
+```
+
+The parser lowers a `<switch>` while it reads it into the `<if>/<else>` tree the
+language already had, so generated C is **byte-identical** to the hand-nested
+spelling for kernel, Linux and Ring3, the typed IR lowers to the same `IfIR`
+chain, and the direct backend needs no new instruction. A case value is an
+integer literal, values are unique after normalisation, at most one `<default>`
+closes the switch, and a subject that is not a bare variable or literal is
+evaluated once through one temporary `htmlk_switch_N`. Every shape mistake is
+one positioned code, `HK110_SWITCH`; `<else>`/`<elseif>` after a switch is
+`HK108_CHAIN`, and a case outside a switch is `HK101_TAG`.
+
+`params="p:Point"` is a **by-value** struct parameter: the callee owns a copy of
+every field slot, exactly as a C struct argument does, so a write inside the
+function never changes the caller's variable. `<array type="Point" length="3"/>`
+is a fixed-length array of zero-initialised struct values; `pts[i].x` reads one
+field and `<set name="pts[i].x">` writes it through the same index rule and
+runtime bound guard as a scalar array. A whole element, a field or a number is
+never copied into a struct parameter implicitly — each is refused with a message
+naming the parameter and the type.
+
+`python3 scripts/htmlk.py check/build/run --native` refuses a struct parameter or
+a struct array with `HK212_NATIVE_SCOPE` (the direct backend has one 8-byte slot
+per binding and would overlap a neighbour); the generated-C targets compile the
+same source unchanged, and the backend itself fails closed on the struct-array
+nodes. `htmlk fmt` keeps switch sources canonical and re-proves the tree, the
+typed IR and per-target C before writing.
+
+Local evidence: `tests/test_switch_structs.py` (30 tests) compares generated C
+against the hand-nested form for all three targets, checks the typed IR shapes,
+runs the generated C of the example and a differential corpus on a real host CPU
+under GCC `-fsanitize=undefined`, and covers every refusal above plus the Ring3
+report budget, the grammar metadata and the `--native` refusal. The generated-C
+runs are CI's (this sandbox has no `gcc`); no QEMU boot of the new example is
+claimed. [Implementation, lowering and limits](M2_SWITCH_STRUCTS.md).
+
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies

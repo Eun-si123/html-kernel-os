@@ -22,6 +22,7 @@
 | M2 static file modules (M2-UX19) | LOCAL PASS: one composed document, artifact identical to the single-file program | `compiler/modules.py` resolves `<import path="./lib/math.html"/>` before parsing: each module is a function fragment spliced in document order, once, and the unchanged canonical front end parses the composed text exactly once. `tests/test_modules.py` (38 tests) proves nested/repeated/diamond imports, generated C for kernel/Linux/Ring3 and the native `.text`/code sections **byte-identical** to the same program written in one file, a diagnostic reported at `lib/bad.html:2:3` inside the module, and every refusal: malformed or misplaced declaration, missing file, absolute path, `..` escape, symlinked file and directory, non-UTF-8 module, program-as-module, module without exports, circular chain, duplicate function across modules and between application and module, module count, nesting depth, and an in-memory source with no file path. `htmlk check/build/run --native` and `htmlk fmt` operate on module files (imports are preserved, never expanded); `examples/modules/app.html` prints 25 and 109 through a nested import. Executing the resolved kernel/Ring3 artifact in QEMU is the existing `scripts/test_native_*.py` path and is not re-run here — the byte-identical artifacts are those programs. Qualified names, versioning, visibility, conditional imports, separate compilation and a package registry are NOT IMPLEMENTED. |
 | M2 value structs (`<struct>`, merged PR #205) | PR #205 CI run `49079533915` and merged main CI run `49080548463` SUCCESS; merged as `d22675f` | `compiler/language.py` declares 1..8 integer fields (`u32`/`u64`/`i32`/`i64`), at most 16 structs per program, and `<let name="p" type="Point"/>` zero-initialises one struct value; `p.x` reads and `<set name="p.x" value="..."/>` writes are checked with the same scalar types, conversions and wrapping rules in `onboot`/`main`, nested blocks and typed functions. `compiler/htmlk.py`, `compiler/function_codegen.py`, `compiler/ir.py` and `compiler/native_x86.py` give the generated C and the direct x86-64 backend one field layout (one 8-byte canonical slot per field). `tests/test_structs.py` covers the accepted surface, 27 rejection cases with identical positioned diagnostics on both paths, IR structure and real host-process execution of the direct image; `examples/structs-kernel.html` prints its recorded output. When a host `gcc` exists (CI) the generated C for the corpus is compiled and compared with the direct image, including a divide-by-zero fault. CI executed those differential cases and the full QEMU/ISO suite on the merged tree. Struct parameters/returns, pointers, whole-struct assignment, heap allocation remain NOT IMPLEMENTED; the browser IR/`site/live/x86.mjs` encoding of structs was added in M2-UX22 (row below). QEMU boot of the new example itself and physical hardware NOT RUN in this row. |
 | M2 target parity (M2-UX22) | LOCAL PASS: parities driven through every real front end; browser struct HKEX executed on Unicorn | `docs/TARGET_PARITY.md` records one feature × target matrix (Linux, Kernel, Ring3 HKEX, Browser `/live/`) and `tests/test_target_parity.py` re-derives it: every `full`/`bounded`/`ring3`/`none` cell is compiled for its target, every refusal must carry the documented code (`HK210_USER_TARGET`, `HK211_TARGET`, `HK230_IMPORT`), and the document is parsed so it cannot drift from the tested matrix. Two real gaps were closed: (1) the published Worker bundle now lists all **seven** canonical modules including `modules.py` — `compiler.diagnostics` imports it, so the previous six-file list failed the manifest check and the public `/live/` compiler stopped with "지원하지 않는 컴파일러 소스 명세" (verified against the deployed `compiler/manifest.json`); a regression test now compares both lists. (2) `scripts/ir_export.py` and `site/live/x86.mjs` now encode/lower value structs (declaration, checked field read, field write) in the same one-8-byte-slot-per-field layout as the C and native backends, with out-of-range indexes failing closed (`HKX_IR`/`HKX_TYPE`). Evidence: `examples/user-programs/html-struct-report.html` executes its browser-built HKEX on the Unicorn CPU oracle (reports `-21`, `4294967295`, `-1`, `0`, `6`) and is a new `struct` mode in `scripts/test_browser_hkex_qemu.py` (real CPL3, browser vs GCC image parity). **NOT RUN here:** full QEMU/ISO CI and the public Pages re-check happen on the PR/main workflows; browser `modules` stay refused by design (no file system in a single-document editor). |
+| M2-UX21 `<switch>` and struct members (struct parameter, struct array) | IMPLEMENTED on the development branch: PR-head CI PASS (`Validate prototype` 10m45s, including the QEMU steps) and 32 new local tests | `compiler/language.py` lowers `<switch expr="..."><case value="N">...` and one final `<default>` into the existing `<if>/<else>` tree while it reads it, so generated C is byte-identical to the hand-nested spelling for kernel, Linux and Ring3, the typed IR lowers to the same `IfIR` chain and `compiler/native_x86.py` is unchanged; a case value is an integer literal, values are unique after normalisation, at most one `<default>` is last, a switch with no case is refused and at most 64 cases are accepted. A non-trivial subject is evaluated once through one `htmlk_switch_N` temporary. `params="p:Point"` is a by-value struct parameter (the callee owns a copy) and `<array type="Point" length="3"/>` is a fixed-length struct array whose fields are read as `pts[i].x` and written as `<set name="pts[i].x">` through the same index rule and runtime bound guard as a scalar element. `tests/test_switch_structs.py` compares generated C with the nested form for all three targets, checks the typed IR shapes, runs the generated C of `examples/switch-structs-kernel.html` and a differential corpus under GCC `-fsanitize=undefined` (CI; this sandbox has no `gcc`), and covers every refusal with identical messages from both code paths. `HK110_SWITCH` and `HK212_NATIVE_SCOPE` are in `htmlk explain`; `--native` refuses a struct parameter or struct array explicitly instead of encoding a wrong program. Merged-main CI runs and the merged SHA are recorded in a follow-up STATUS commit. Struct return, pointer, whole-struct assignment, whole-element copy, QEMU boot of the new example and physical hardware NOT RUN. |
 | Linux userland program from shared HTML-like language | LOCAL + CI PASS (PR #19) | Same parser and M2 math source compiled to a normal unprivileged x86-64 Linux executable, executes with correct stdout and exit code 0; mutation and malformed-input negative control in scripts/test_linux.py; NO Linux OS/desktop implemented |
 | Linker/bootloader integration | LOCAL PASS | `boot/`, `scripts/build_boot.py`; pinned Limine 12.11.1 and protocol header, generated ELF + hybrid bootable ISO |
 | QEMU kernel boot | LOCAL PASS + CI PASS (M1) | `scripts/test_boot.py` real x86_64 BIOS QEMU, original and altered HTML source both boot; debugcon output + exit code 33; negative controls pass. GitHub PR #13 Actions run `45027891902` SUCCESS and main run `45029073618` SUCCESS |
@@ -470,6 +471,50 @@ steps that now boot the chain example), `CodeQL` `49081214559`,
 `49082491182` — all succeeded. The branch was merged with `main` `d22675f`
 (merge `8961fb0`, resolved against static modules, value structs and the kernel
 heap), and the milestone id is M2-UX20 because the module work took M2-UX19.
+
+### M2-UX21 — `<switch>` and struct members (development branch; exact PR/merge CI runs in the follow-up STATUS commit)
+
+`<switch expr="...">` holds one typed expression and only `<case value="...">`
+children plus at most one final `<default>`. The parser lowers it while it reads
+it into the statement tree the language already had, so no second conditional
+form exists below the front end: generated C for `kernel`, `linux` and `user` is
+byte-identical to the hand-nested `<if>/<else>` spelling, the typed IR lowers to
+the same nested `IfIR` chain, and the direct x86-64 backend emits the branches it
+already emitted. A case value is an integer literal (decimal or `0x`, optionally
+signed), values are unique after normalisation, a case never follows the
+`<default>`, a switch needs at least one case, and at most 64 cases bound the
+lowered chain depth. A subject that is not a bare variable or literal is bound to
+one `htmlk_switch_N` temporary in front of the chain, so a call or arithmetic
+subject is evaluated exactly once, as in C and Zig. Placement is checked as the
+elements are read: `HK110_SWITCH` for the switch's own shape, `HK108_CHAIN` when
+an `<else>`/`<elseif>` tries to continue a switch, `HK101_TAG` for a case or
+default outside one; every code is in `htmlk explain` with a real failing and
+fixed example.
+
+`<function params="p:Point">` declares a by-value struct parameter: the callee
+owns a copy of every field slot, exactly as a C struct argument does, so a write
+inside the function leaves the caller's variable unchanged. `<array type="Point"
+length="3"/>` is a fixed-length array of zero-initialised struct values;
+`pts[i].x` reads one field and `<set name="pts[i].x" value="..."/>` writes it
+through the same index rule and `htmlk_checked_index` guard as a scalar element,
+and a whole element, a field or a number is never copied into a struct parameter
+implicitly (each is one positioned message naming the parameter and type). The
+generated C, the typed IR and the diagnostics are pinned by
+`tests/test_switch_structs.py`, which also runs the example and a differential
+corpus under GCC `-fsanitize=undefined` in CI.
+
+The direct x86-64 backend gives every binding one 8-byte frame slot, so a struct
+parameter or a struct array would overlap its neighbour. `htmlk check/build/run
+--native` refuses both with `HK212_NATIVE_SCOPE` and a hint to build the
+generated-C target, the backend fails closed on the struct-array statement and
+expression nodes, and `scripts/ir_export.py` keeps the M2-UX22 browser
+value-struct encoding while refusing a struct parameter or struct array by name
+(`ExportError`). `examples/switch-structs-kernel.html` is therefore listed
+as explicitly excluded from the "every example compiles with the direct
+backend" corpora, and the generated-C differential test carries it instead.
+[Implementation, lowering, limits and design context](M2_SWITCH_STRUCTS.md). No
+UEFI, physical-hardware, Ring3 execution of this example, QEMU boot of it or
+measured usability claim is made.
 
 ## M2-UX5 continuation — canonical `fmt`/`explain` in the editor protocol, and `--native` in the unified CLI (PRs #186 and #191 merged; Issues #104 / #118)
 

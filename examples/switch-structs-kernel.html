@@ -1,0 +1,55 @@
+<kernel arch="x86_64">
+  <struct name="Point">
+    <field name="x" type="i64"/>
+    <field name="y" type="i64"/>
+  </struct>
+  <function name="area" params="p:Point, scale:i64" returns="i64">
+    <set name="p.x" value="p.x * scale"/>
+    <return value="p.x * p.y"/>
+  </function>
+  <function name="label" params="code:u64" returns="u64">
+    <switch expr="code">
+      <case value="0">
+        <return value="10"/>
+      </case>
+      <case value="1">
+        <return value="11"/>
+      </case>
+      <default>
+        <return value="19"/>
+      </default>
+    </switch>
+    <return value="0"/>
+  </function>
+  <onboot>
+    <print>Switch and struct members!</print>
+    <array name="pts" type="Point" length="3"/>
+    <set name="pts[0].x" value="3"/>
+    <set name="pts[0].y" value="4"/>
+    <let name="i" type="u64" value="1"/>
+    <set name="pts[i].x" value="i64(5)"/>
+    <print value="pts[0].x"/>
+    <print value="pts[0].y"/>
+    <let name="p" type="Point"/>
+    <set name="p.x" value="pts[0].x"/>
+    <set name="p.y" value="pts[0].y"/>
+    <print value="area(p, 2)"/>
+    <print value="pts[0].x"/>
+    <print value="p.x"/>
+    <print value="label(1)"/>
+    <print value="label(9)"/>
+    <switch expr="pts[i].x + i64(1)">
+      <case value="3">
+        <print>small</print>
+      </case>
+      <case value="6">
+        <print>six</print>
+      </case>
+      <default>
+        <print>other</print>
+      </default>
+    </switch>
+    <print>switch and struct PASS</print>
+    <halt/>
+  </onboot>
+</kernel>
