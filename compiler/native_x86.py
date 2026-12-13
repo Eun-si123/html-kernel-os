@@ -1767,6 +1767,19 @@ class _CodeGen:
         self._load_element(dst, location)
         self._note_forward(key)
 
+    def _homed_array_index(self, access: ArrayLoadIR | StoreIR,
+                           frame: _Frame) -> int | None:
+        """Use a stable scalar register directly, retaining the unsigned guard."""
+        if not (self._optimize_operands and isinstance(access.index, VarIR)
+                and access.bounds is BoundsRule.RUNTIME_CHECKED):
+            return None
+        reg = self._homed_operand(access.index, frame)
+        if reg not in CALLEE_SAVED_HOMES:
+            return None
+        # Scalar homes are private to this frame and preserved by calls.
+        self._guard_index(access.array.type.length, reg=reg)
+        return reg
+
     def _indexed_address(self, access: ArrayLoadIR | StoreIR | ArrayFieldIR | ArraySetFieldIR,
                          frame: _Frame) -> int:
         """Leave the word index in RAX and return the frame displacement."""
@@ -1804,7 +1817,20 @@ class _CodeGen:
                 asm.mov_store(value, RAX)
             self._note_forward(("element", node.array.id, node.index.value))
             return
+        index = self._homed_array_index(node, frame) if isinstance(node, StoreIR) else None
+        if index is not None:
+            self._emit_expr(node.value, frame)
+            asm.mov_store_indexed(index, frame.slot(node.array.id), RAX)
+            return
         disp = self._indexed_address(node, frame)
+        if self._optimize_operands:
+            value = self._homed_operand(node.value, frame)
+            if value is not None:
+                asm.mov_store_indexed(RAX, disp, value)
+                return
+            if self._emit_leaf(node.value, frame, RCX):
+                asm.mov_store_indexed(RAX, disp, RCX)
+                return
         asm.push(RAX)
         self._emit_expr(node.value, frame)
         asm.pop(RCX)
@@ -1908,11 +1934,11 @@ class _CodeGen:
             else:
                 self.asm.mov_rr(RAX, RAX, bits=32)   # MOV EAX, EAX zero-extends
 
-    def _guard_index(self, length: int) -> None:
-        """Trap when RAX (an unsigned index) is not below ``length``."""
+    def _guard_index(self, length: int, *, reg: int = RAX) -> None:
+        """Trap when the unsigned index register is not below ``length``."""
         asm = self.asm
         ok = asm.label()
-        asm.cmp_ri32(RAX, length)
+        asm.cmp_ri32(reg, length)
         asm.jcc(CONDITIONS["b"], ok)
         asm.call(self._helper("fault_array_bounds"))
         asm.ud2()
@@ -1954,8 +1980,12 @@ class _CodeGen:
                 self._emit_element_load(
                     ("element", expr.array.id, expr.index.value), RAX, location)
                 return
-            disp = self._indexed_address(expr, frame)
-            asm.mov_load_indexed(RAX, RAX, disp)
+            index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
+            if index is not None:
+                asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
+            else:
+                disp = self._indexed_address(expr, frame)
+                asm.mov_load_indexed(RAX, RAX, disp)
         elif isinstance(expr, ConvertIR):
             self._emit_expr(expr.argument, frame)
             self._normalize(expr.type)
