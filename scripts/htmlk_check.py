@@ -16,7 +16,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from compiler.diagnostics import check, describe  # noqa: E402
+from compiler.diagnostics import brief, check, describe, render_brief  # noqa: E402
 from compiler import modules  # noqa: E402
 from compiler.language import MAX_SOURCE_BYTES  # noqa: E402
 
@@ -54,8 +54,18 @@ def main() -> int:
     parser.add_argument("--json", action="store_true", help="Alias for --format json")
     parser.add_argument("--describe", action="store_true",
                         help="Print supported tags/attributes/limits for humans or agents")
+    parser.add_argument("--brief", action="store_true",
+                        help="Print the short pre-flight sheet: limits, the boolean/number "
+                             "boundary and three patterns inside them")
     args = parser.parse_args()
     fmt = "json" if args.json else args.format
+    if args.brief:
+        sheet = brief()
+        if fmt == "json":
+            print(json.dumps(sheet, ensure_ascii=False, sort_keys=True))
+        else:
+            print(render_brief(sheet))
+        return 0
     if args.describe:
         schema = describe()
         if fmt == "json":

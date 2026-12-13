@@ -18,7 +18,7 @@ from .language import (
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
     MAX_SWITCH_CASES,
     MAX_ARRAY_DECLS, MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
-    MAX_OUTPUT_BYTES, source_size_error,
+    MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, source_size_error,
 )
 
 LOCATION = re.compile(r"^line (?P<line>[0-9]+), column (?P<column>[0-9]+): (?P<message>.*)$", re.S)
@@ -41,6 +41,31 @@ SWITCH_ERRORS = (
     "must be an integer literal",
     "supports at most",
 )
+# A near-limit refusal names the request it refused, so an agent can plan the
+# split instead of guessing at the rule. See docs/AGENT_LANGUAGE_COMPARISON.md.
+ARRAY_LIMIT = re.compile(
+    r"array values require 1\.\.64 decimal integer literals \(this list has (?P<count>[0-9]+)\)")
+ARRAY_LENGTH_LIMIT = re.compile(
+    r"array length must be a decimal integer between 1 and 64 \(got '(?P<size>[0-9]+)'\)")
+FOR_LIMIT = re.compile(
+    r"at most 64 iterations \(from=(?P<first>[0-9]+) to=(?P<last>[0-9]+) "
+    r"spans (?P<span>[0-9]+), (?P<over>[0-9]+) over the limit\)")
+REPEAT_LIMIT = re.compile(r"(?P<tag>while|repeat) (?P<attr>max|times) must be between 0 and 64 "
+                          r"\(got (?P<count>[0-9]+)\)")
+INDEX_LIMIT = re.compile(r"array index (?P<index>[0-9]+) out of bounds for length "
+                         r"(?P<length>[0-9]+)")
+WORK_LIMIT = re.compile(r"estimated work exceeds 20000 steps \(worst case (?P<steps>[0-9]+): "
+                        r"(?P<over>[0-9]+) over\)")
+BOOLEAN_AS_NUMBER = "expected number expression, got boolean"
+NUMBER_AS_CONDITION = "expected boolean expression, got number"
+def _array_limit_hint(over: str) -> str:
+    """The array limit, the headroom, and the two shapes that stay inside it."""
+    return (f'One <array> holds at most 64 elements and a program declares at most 16 '
+            f'arrays{over}. For 65-128 flags keep two u64 words and read bit b as '
+            '"(flags[b / 64] >> (b % 64)) & 1"; for longer data split it into two arrays '
+            'read by two bounded <for> loops. Run `htmlk describe --brief` before the '
+            'first attempt: it prints this limit and the three patterns that stay '
+            'inside it.')
 
 
 @dataclass(frozen=True)
@@ -71,6 +96,66 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'The direct machine-code backend has no struct parameters or struct '
             'arrays. Build the generated-C target (kernel, linux or user) '
             'without --native, or pass scalars and one <let> per struct value.')
+    near = ARRAY_LIMIT.search(message) or ARRAY_LENGTH_LIMIT.search(message)
+    if near:
+        count = near.groupdict().get("count") or near.groupdict().get("size")
+        over = (f" ({count} requested, {int(count) - MAX_ARRAY_LENGTH} over the "
+                f"{MAX_ARRAY_LENGTH} limit)") if count and int(count) > MAX_ARRAY_LENGTH else ""
+        return "HK301_BOUNDS", _array_limit_hint(over)
+    near = FOR_LIMIT.search(message)
+    if near:
+        return "HK301_BOUNDS", (
+            'A <for> runs at most 64 times and its bounds are literal, ascending u64 '
+            f'values: from={near.group("first")} to={near.group("last")} spans '
+            f'{near.group("span")} steps. Split it into two loops that add into the '
+            'same accumulator, e.g. from="0" to="63" then from="64" to="99", or '
+            'keep at most 64 items in one array and read it in two passes.')
+    near = REPEAT_LIMIT.search(message)
+    if near:
+        return "HK301_BOUNDS", (
+            f'A <{near.group("tag")}> stops after 64 iterations ({near.group("attr")}=), and '
+            f'{near.group("count")} was refused. Use nested loops of at most 64 each, move '
+            'work that does not depend on the loop variable before the loop, or keep a '
+            'running value in an accumulator instead of repeating the whole body.')
+    near = INDEX_LIMIT.search(message)
+    if near:
+        length = int(near.group("length"))
+        return "HK301_BOUNDS", (
+            f'Indexes are 0..{length - 1} for length={length}: read the first element as '
+            f'a[0] and the last as a[{length - 1}]. A literal index is checked before the '
+            'program is generated, so write the offset the data really needs or declare a '
+            'longer array (up to 64).')
+    near = WORK_LIMIT.search(message)
+    if near:
+        return "HK301_BOUNDS", (
+            f'The compiler adds the worst-case work of every statement and needs '
+            f'{near.group("steps")} of the 20000-step budget '
+            f'({near.group("over")} over). Reduce iterations, move work out of a loop '
+            'body, or compute a value once before the loop instead of inside it.')
+    if BOOLEAN_AS_NUMBER in message:
+        return "HK202_TYPE", (
+            'A comparison is a condition, not a number: it belongs in test=..., a <case> '
+            'subject or a boolean operator, never in value=, a <let> initializer, <set>, '
+            '<return> or <print>. To keep a flag, start it at 0 and set 1 inside a branch: '
+            '<let name="flag" value="0"/><if test="x &gt; 3"><set name="flag" '
+            'value="1"/></if>, then print flag. To print a comparison, print each branch.')
+    if NUMBER_AS_CONDITION in message:
+        return "HK202_TYPE", (
+            'test=... needs a comparison, not a bare value: write test="n != 0" (or '
+            'test="1 == 1" for an always-true loop). Comparisons produce a condition, not '
+            'a number, so there is nothing to print directly.')
+    if "operands must be integers, not boolean" in message:
+        return "HK202_TYPE", (
+            'Arithmetic and bitwise operators take numbers. Keep the comparison in its own '
+            'test=... and move the arithmetic outside it.')
+    if "use explicit" in message and "conversion" in message:
+        return "HK202_TYPE", (
+            'One value has one type: wrap it once, as u64(x), i32(x), u32(x) or i64(x). A '
+            'comparison is not a value and cannot be converted; use it in test=... instead.')
+    if "store a value with <store>" in message:
+        return "HK102_ATTRS", (
+            'Write an array element with <store name="a" index="i" value="..."/>; <set> '
+            'assigns a whole variable or one struct field (p.x), never an indexed element.')
     tag = BAD_TAG.search(message)
     if tag:
         name = tag.group(1)
@@ -142,13 +227,31 @@ def hint_for(message: str) -> tuple[str, str | None]:
         return "HK202_TYPE", (
             "Use a literal that fits the declared type, or an explicit "
             "u32(...)/u64(...)/i32(...)/i64(...) conversion.")
+    if "cannot contain text" in message:
+        return "HK105_TEXT", (
+            'A <print> with value= takes no child text: write <print value="x"/> to print '
+            'one number, or <print>literal text</print> to print that text. Use one <print> '
+            'per value.')
     if "invalid expression" in message:
+        # A list of values inside one attribute is a different repair from a
+        # broken operator: the expression grammar takes one value per <print>.
+        quoted = re.search(r"invalid expression '([^']*)'", message)
+        tokens = quoted.group(1).split() if quoted else []
+        if len(tokens) > 1 and all(re.fullmatch(r"-?[0-9]+", token) for token in tokens):
+            return "HK201_EXPR", (
+                'One <print> prints one number. Split the values into separate elements, '
+                'e.g. <print value="1"/><print value="2"/>, or build the number you want '
+                'with an operator such as 1 + 2 in a single value=.')
         return "HK201_EXPR", ('Use a typed expression in quotes; raw < or HTML &lt; are supported '
                               'inside an attribute.')
     if "name" in message or "type" in message:
         return "HK202_TYPE", "Use declared ASCII names with explicit u32/u64/i32/i64 types."
     if "text is only allowed" in message:
         return "HK105_TEXT", 'Place printable text inside <print>...</print>.'
+    if "at least one <print> is required" in message:
+        return "HK105_TEXT", (
+            'Every program prints at least one number: add <print value="x"/> (one '
+            '<print> per number) before <halt/>.')
     return "HK100_COMPILE", None
 
 
@@ -292,3 +395,136 @@ def describe() -> dict[str, Any]:
         ],
         "example": "examples/human-agent-hello.html",
     }
+
+
+BRIEF_PATTERNS: tuple[dict[str, str], ...] = (
+    {
+        "name": "array-and-bounded-for",
+        "why": "An array holds at most 64 numbers; for from/to is an inclusive literal range of at most 64 steps.",
+        "source": ('<program>\n'
+                   '  <main>\n'
+                   '    <array name="items" values="3, 7, 2"/>\n'
+                   '    <let name="total" value="0"/>\n'
+                   '    <for name="i" from="0" to="2">\n'
+                   '      <set name="total" value="total + items[i]"/>\n'
+                   '    </for>\n'
+                   '    <print value="total"/>\n'
+                   '    <halt/>\n'
+                   '  </main>\n'
+                   '</program>\n'),
+        "expected_stdout": "12\n",
+    },
+    {
+        "name": "flag-from-a-comparison",
+        "why": "A comparison is a condition, not a number: keep it in test=... and store 1/0 in the branches.",
+        "source": ('<program>\n'
+                   '  <main>\n'
+                   '    <let name="n" value="7"/>\n'
+                   '    <let name="big" value="0"/>\n'
+                   '    <if test="n &gt; 3">\n'
+                   '      <set name="big" value="1"/>\n'
+                   '    </if>\n'
+                   '    <print value="big"/>\n'
+                   '    <halt/>\n'
+                   '  </main>\n'
+                   '</program>\n'),
+        "expected_stdout": "1\n",
+    },
+    {
+        "name": "two-word-bitset-for-128-flags",
+        "why": "One two-element u64 array covers 128 flags without breaking the 64-element limit.",
+        "source": ('<program>\n'
+                   '  <main>\n'
+                   '    <array name="flags" type="u64" length="2"/>\n'
+                   '    <store name="flags" index="1" value="1 &lt;&lt; (100 % 64)"/>\n'
+                   '    <print value="(flags[100 / 64] &gt;&gt; (100 % 64)) &amp; 1"/>\n'
+                   '    <halt/>\n'
+                   '  </main>\n'
+                   '</program>\n'),
+        "expected_stdout": "1\n",
+    },
+)
+
+
+def brief() -> dict[str, Any]:
+    """A compact, compiler-true sheet to read *before* the first attempt.
+
+    Issue #104 / docs/AGENT_MEMORY.md records the failure this answers: an
+    agent that has not been told the array, loop, step and boolean boundaries
+    spends its first attempt on `HK301_BOUNDS` or `HK202_TYPE` and repairs
+    without knowing the remaining headroom. The sheet states the limits, the
+    number/condition boundary and three patterns inside them; every pattern is
+    compiled and run by tests/test_agent_diagnostics.py, so it cannot drift
+    from the compiler. It adds no grammar and relaxes no check.
+    """
+    return {
+        "schema_version": 1,
+        "dialect": "HTML Kernel Language",
+        "read_before": "before the first attempt: these bounds are checked before code is generated",
+        "limits": {
+            "array_elements": MAX_ARRAY_LENGTH,
+            "arrays_per_program": MAX_ARRAY_DECLS,
+            "loop_iterations": MAX_LOOP_TIMES,
+            "estimated_steps": MAX_RUNTIME_STEPS,
+            "output_bytes": MAX_OUTPUT_BYTES,
+            "ast_nodes": MAX_NODES,
+            "source_bytes": MAX_SOURCE_BYTES,
+            "functions": MAX_FUNCTIONS,
+            "function_parameters": MAX_FUNCTION_ARGS,
+            "function_depth": MAX_FUNCTION_DEPTH,
+            "structs": MAX_STRUCTS,
+            "struct_fields": MAX_STRUCT_FIELDS,
+            "switch_cases": MAX_SWITCH_CASES,
+        },
+        "numbers": [
+            "Only u32, u64, i32 and i64 values exist: no float, string, bool, pointer or array value.",
+            "A comparison is a condition, not a number: it is accepted in test=... only.",
+            "Keep a flag by starting it at 0 and setting 1 inside an <if> (pattern 2).",
+            "<print value=\"...\"> prints one number; use one <print> per number.",
+            "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64 or non-negative literals.",
+        ],
+        "entry": {
+            "linux-native": '<program><main>...</main></program>, ending with <print> then <halt/>',
+            "kernel": '<kernel arch="x86_64"><onboot>...</onboot></kernel>',
+            "user": 'target user, a final <print> then <halt code="N"/>',
+        },
+        "patterns": [dict(pattern) for pattern in BRIEF_PATTERNS],
+        "commands": [
+            "python3 scripts/htmlk.py describe --json",
+            "python3 scripts/htmlk.py check FILE --target linux",
+            "python3 scripts/htmlk.py explain CODE",
+        ],
+    }
+
+
+def render_brief(document: dict[str, Any]) -> str:
+    """Human-readable form of brief(): one screen, no prose padding."""
+    limits = document["limits"]
+    lines = [
+        "HTMLK brief - " + document["read_before"],
+        "",
+        "limits (every one is a compile-time check, not advice)",
+        (f"  arrays {limits['array_elements']} elements, "
+         f"{limits['arrays_per_program']} arrays; literal index 0..length-1"),
+        (f"  loops {limits['loop_iterations']} iterations (<for> from/to, <while> max, "
+         f"<repeat> times)"),
+        (f"  program {limits['estimated_steps']} estimated steps, "
+         f"{limits['output_bytes']} output bytes, {limits['ast_nodes']} nodes, "
+         f"{limits['source_bytes']} source bytes"),
+        (f"  functions {limits['functions']} ({limits['function_parameters']} parameters, "
+         f"depth {limits['function_depth']}), structs {limits['structs']} "
+         f"({limits['struct_fields']} fields), switch {limits['switch_cases']} cases"),
+        "",
+        "numbers and conditions",
+    ]
+    lines += [f"  {note}" for note in document["numbers"]]
+    lines += ["", "entry"]
+    lines += [f"  {name}: {text}" for name, text in document["entry"].items()]
+    lines += ["", "patterns that stay inside the limits (each is compiled and run by the tests)"]
+    for index, pattern in enumerate(document["patterns"], 1):
+        lines.append(f"  {index}. {pattern['name']}: {pattern['why']}")
+        lines += [f"     {line}" for line in pattern["source"].rstrip("\n").split("\n")]
+        lines.append(f"     -> prints {pattern['expected_stdout'].strip()}")
+    lines += ["", "commands"]
+    lines += [f"  {note}" for note in document["commands"]]
+    return "\n".join(lines)

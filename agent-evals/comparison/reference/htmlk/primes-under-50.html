@@ -1,0 +1,23 @@
+<program>
+  <main>
+    <let name="count" value="0"/>
+    <let name="largest" value="0"/>
+    <for name="n" from="2" to="49">
+      <let name="flag" value="1"/>
+      <for name="d" from="2" to="7">
+        <if test="d &lt; n">
+          <if test="n % d == 0">
+            <set name="flag" value="0"/>
+          </if>
+        </if>
+      </for>
+      <if test="flag == 1">
+        <set name="count" value="count + 1"/>
+        <set name="largest" value="n"/>
+      </if>
+    </for>
+    <print value="count"/>
+    <print value="largest"/>
+    <halt/>
+  </main>
+</program>

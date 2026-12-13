@@ -1,0 +1,247 @@
+{
+ "schema_version": 1,
+ "note": "HTMLK re-run after the two hint additions; same model, seed and cells.",
+ "model": "Qwen2.5-Coder-0.5B-Instruct Q4_K_M (llama.cpp b13171, greedy, seed 20261213)",
+ "per_language": {
+  "htmlk": {
+   "cells": 6,
+   "first_attempt_compiled": 1,
+   "first_attempt_compile_rate": 0.167,
+   "first_attempt_functional": 1,
+   "first_attempt_functional_rate": 0.167,
+   "solved": 1,
+   "solved_rate": 0.167,
+   "repair_rounds": 5,
+   "prompt_tokens": 7983,
+   "completion_tokens": 2370,
+   "tokens_per_solved_cell": 10353.0,
+   "seconds": 112.0
+  }
+ },
+ "cells": [
+  {
+   "language": "htmlk",
+   "task": "print-1-2-3",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n    </main>\n</program>\n",
+     "compiled": true,
+     "build_output": "Built /tmp/htmlk-comparison-lro2r2w_/cell/program.bin (linux, 480 bytes, direct x86-64 machine code, no C compiler)",
+     "stdout": "1\n2\n3\n",
+     "stderr": "",
+     "exit_code": 0,
+     "run_error": null,
+     "functional": true,
+     "prompt_tokens": 590,
+     "completion_tokens": 47,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.33,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": true,
+   "repairs": 0
+  },
+  {
+   "language": "htmlk",
+   "task": "sum-1-to-10",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-v3db24bn/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 584,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.06,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-fh995vxf/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 860,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.3,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "sum-1-to-42",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-7jb_jt27/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 584,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.76,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-ecz0zq6n/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"1c82864b7e4fd19999fb9e5be1a7bc6d89598121d57c5d661c455c87f8cab7f7\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 861,
+     "completion_tokens": 58,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.25,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        let x = 1;\n        for i in 0..7 {\n            print(x);\n            x = x + 1;\n        }\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "fib-16",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK201_EXPR\", \"column\": 9, \"hint\": \"One <print> prints one number. Split the values into separate elements, e.g. <print value=\\\"1\\\"/><print value=\\\"2\\\"/>, or build the number you want with an operator such as 1 + 2 in a single value=.\", \"line\": 3, \"message\": \"invalid expression '1 1 2 3 5': invalid syntax\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-wuaplsz5/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"88014717f93aae0c21912ca6a8d49edd6f7fca5035c3fb06edb4e2b59f845ff5\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 603,
+     "completion_tokens": 39,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 9.88,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK201_EXPR\", \"column\": 9, \"hint\": \"One <print> prints one number. Split the values into separate elements, e.g. <print value=\\\"1\\\"/><print value=\\\"2\\\"/>, or build the number you want with an operator such as 1 + 2 in a single value=.\", \"line\": 3, \"message\": \"invalid expression '1 1 2 3 5': invalid syntax\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-rc_nc23s/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"88014717f93aae0c21912ca6a8d49edd6f7fca5035c3fb06edb4e2b59f845ff5\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 905,
+     "completion_tokens": 937,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.32,
+     "raw_reply_tail": "\"linux\"}\n\nFix it and reply with the complete corrected program in one fenced code block.\nassistant\n\nassistant\n```html\n<program>\n    <main>\n        <print value=\"1 1 2 3 5\"/>\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "primes-under-50",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 9, \"hint\": \"A <print> with value= takes no child text: write <print value=\\\"x\\\"/> to print one number, or <print>literal text</print> to print that text. Use one <print> per value.\", \"line\": 3, \"message\": \"<print value=\\\"...\\\"/> cannot contain text\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-evb3qnl5/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"e2877a2c7b24b70c40621c2baacbfc4590828eaa1884c08214a969daef7c078c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 597,
+     "completion_tokens": 49,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.02,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 9, \"hint\": \"A <print> with value= takes no child text: write <print value=\\\"x\\\"/> to print one number, or <print>literal text</print> to print that text. Use one <print> per value.\", \"line\": 3, \"message\": \"<print value=\\\"...\\\"/> cannot contain text\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-q1afa6cq/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"e2877a2c7b24b70c40621c2baacbfc4590828eaa1884c08214a969daef7c078c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 898,
+     "completion_tokens": 940,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.51,
+     "raw_reply_tail": "omplete corrected program in one fenced code block.\nassistant\n\nassistant\n```html\n<program>\n    <main>\n        <print value=\"0\">0</print>\n        <print value=\"50\">50</print>\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  },
+  {
+   "language": "htmlk",
+   "task": "sort-8",
+   "attempts": [
+    {
+     "attempt": 1,
+     "source": "<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-jgmshfyk/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"014010f2287acf11e121e037a342c0a5719bb10f8012196c852afe3a50f5911c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 610,
+     "completion_tokens": 63,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.07,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n```"
+    },
+    {
+     "attempt": 2,
+     "source": "<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n",
+     "compiled": false,
+     "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 11, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 2, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-qp205fjy/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"014010f2287acf11e121e037a342c0a5719bb10f8012196c852afe3a50f5911c\", \"target\": \"linux\"}",
+     "stdout": "",
+     "stderr": "",
+     "exit_code": null,
+     "run_error": null,
+     "functional": false,
+     "prompt_tokens": 891,
+     "completion_tokens": 63,
+     "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+     "seconds": 10.5,
+     "raw_reply_tail": "```html\n<program>\n    <main>\n        7\n        3\n        9\n        1\n        4\n        8\n        2\n        6\n    </main>\n</program>\n```"
+    }
+   ],
+   "solved": false,
+   "repairs": 1
+  }
+ ]
+}

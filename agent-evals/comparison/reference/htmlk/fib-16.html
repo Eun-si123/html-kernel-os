@@ -1,0 +1,15 @@
+<program>
+  <main>
+    <let name="a" value="1"/>
+    <let name="b" value="0"/>
+    <let name="i" value="0"/>
+    <while test="i &lt; 16" max="16">
+      <print value="a"/>
+      <let name="next" value="a + b"/>
+      <set name="b" value="a"/>
+      <set name="a" value="next"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>

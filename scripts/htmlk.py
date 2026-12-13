@@ -254,6 +254,9 @@ def main() -> int:
     bundler.add_argument("--json", action="store_true")
     desc = sub.add_parser("describe", help="Discover actual accepted grammar and limits")
     desc.add_argument("--json", action="store_true")
+    desc.add_argument("--brief", action="store_true",
+                      help="Short pre-flight sheet: limits, the boolean/number boundary and "
+                           "three patterns inside them")
     lister = sub.add_parser(
         "starters", help="List compiler-verified starter templates for a first program")
     lister.add_argument("--json", action="store_true")
@@ -351,6 +354,8 @@ def main() -> int:
         command = [sys.executable, str(ROOT / "scripts/htmlk_check.py")]
         if args.command == "describe":
             command.append("--describe")
+            if args.brief:
+                command.append("--brief")
         else:
             command.extend((args.source, "--target", args.target))
         if args.json:

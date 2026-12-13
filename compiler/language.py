@@ -485,7 +485,11 @@ class KernelParser(HTMLParser):
                 if not 1 <= len(values) <= MAX_ARRAY_LENGTH or any(
                     not re.fullmatch(r"-?[0-9]{1,20}", v) for v in values
                 ):
-                    fail(node, "array values require 1..64 decimal integer literals")
+                    # The count is part of the message: an agent that wrote 101
+                    # values needs the headroom (101 - 64) to plan a split, not
+                    # only the rule it broke.
+                    fail(node, "array values require 1..64 decimal integer "
+                               f"literals (this list has {len(values)})")
                 pairs["type"] = pairs.get("type", "i64" if any(v.startswith("-") for v in values) else "u64")
                 pairs["length"] = str(len(values))
                 # Store canonical decimal spelling; Python AST rejects leading zeros.
@@ -507,10 +511,12 @@ class KernelParser(HTMLParser):
                                "struct value")
             size = pairs["length"]
             if not size.isascii() or not size.isdecimal() or len(size) > 3 or not 1 <= int(size) <= MAX_ARRAY_LENGTH:
-                fail(node, f"array length must be a decimal integer between 1 and {MAX_ARRAY_LENGTH}")
+                fail(node, "array length must be a decimal integer between 1 and "
+                           f"{MAX_ARRAY_LENGTH} (got {size!r})")
             self.array_declarations += 1
             if self.array_declarations > MAX_ARRAY_DECLS:
-                fail(node, f"at most {MAX_ARRAY_DECLS} bounded arrays are supported")
+                fail(node, f"at most {MAX_ARRAY_DECLS} bounded arrays are supported "
+                           f"(this program declares {self.array_declarations})")
         elif tag == "case":
             # Placement is checked by CHILDREN; the value must be a literal that
             # the switch compares against, not a second expression.
@@ -537,8 +543,14 @@ class KernelParser(HTMLParser):
             if any(not re.fullmatch(r"[0-9]{1,20}", v) for v in (start, end)):
                 fail(node, "for from/to must be unsigned decimal integer literals")
             first, last = int(start), int(end)
-            if not 0 <= first <= last <= UINT64_MAX or last - first + 1 > MAX_LOOP_TIMES:
-                fail(node, "for requires ascending inclusive u64 bounds and at most 64 iterations")
+            if not 0 <= first <= last <= UINT64_MAX:
+                fail(node, "for requires ascending inclusive u64 bounds and at most "
+                           f"{MAX_LOOP_TIMES} iterations (got from={first} to={last})")
+            if last - first + 1 > MAX_LOOP_TIMES:
+                fail(node, "for requires ascending inclusive u64 bounds and at most "
+                           f"{MAX_LOOP_TIMES} iterations (from={first} to={last} "
+                           f"spans {last - first + 1}, "
+                           f"{last - first + 1 - MAX_LOOP_TIMES} over the limit)")
             # Reuse every existing repeat analysis; internal fields are not
             # accepted in source repeat attributes.
             pairs["from"] = str(first)
@@ -549,7 +561,8 @@ class KernelParser(HTMLParser):
             if not count.isascii() or not count.isdecimal() or len(count) > 3:
                 fail(node, f"{tag} {limit_attr} must be a decimal integer between 0 and 64")
             if int(count) > MAX_LOOP_TIMES:
-                fail(node, f"{tag} {limit_attr} must be between 0 and 64")
+                fail(node, f"{tag} {limit_attr} must be between 0 and {MAX_LOOP_TIMES} "
+                           f"(got {count})")
         self.nodes += 1
         if self.nodes > MAX_NODES or len(self.stack) + int(self.implicit_main) >= 16:
             fail(node, "source contains too many nodes or deeply nested elements")
@@ -820,9 +833,11 @@ class KernelParser(HTMLParser):
         # the largest possible path, not the sum of mutually exclusive paths.
         def enforce(node: Node, output: int, steps: int) -> None:
             if output > MAX_OUTPUT_BYTES:
-                fail(node, f"estimated output exceeds {MAX_OUTPUT_BYTES} bytes")
+                fail(node, f"estimated output exceeds {MAX_OUTPUT_BYTES} bytes "
+                           f"(worst case {output}: {output - MAX_OUTPUT_BYTES} over)")
             if steps > MAX_RUNTIME_STEPS:
-                fail(node, f"estimated work exceeds {MAX_RUNTIME_STEPS} steps")
+                fail(node, f"estimated work exceeds {MAX_RUNTIME_STEPS} steps "
+                           f"(worst case {steps}: {steps - MAX_RUNTIME_STEPS} over)")
         estimate_bounds(self.program, enforce=enforce)
         structs: dict[str, StructDef] = {}
         for declaration in self.structs:
@@ -1329,7 +1344,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         emitted = emit(item, preferred_index)
         constant = constant_integer(item, preferred_index)
         if constant is not None and not 0 <= constant < length:
-            fail(node, f"array index {constant} out of bounds for length {length}")
+            fail(node, f"array index {constant} out of bounds for length {length} "
+                       f"(valid indexes are 0..{length - 1})")
         return emitted
 
     def emit(item: ast.AST, preferred: str | None = None) -> str:
