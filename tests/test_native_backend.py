@@ -888,7 +888,7 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
             materialised = compile_source(source)
         self.assertEqual(len(materialised.text) - len(fused.text), 9)
 
-    def test_boolean_operators_and_not_still_materialise_their_comparisons(self):
+    def test_boolean_operators_and_not_branch_without_materialising_comparisons(self):
         for test in ("a &lt; b and b &lt; c", "a &lt; b or a &gt; c", "not (a &lt; b)"):
             with self.subTest(test=test):
                 source = program(
@@ -898,8 +898,10 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
                 fused = compile_source(source)
                 with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
                     materialised = compile_source(source)
-                # Neither form may change: a boolean operand is a value there.
-                self.assertEqual(fused.text, materialised.text)
+                # No comparison result is needed as a value in a condition.
+                self.assertLess(len(fused.text), len(materialised.text))
+                self.assertNotIn(bytes.fromhex("0fb6c0"), fused.text)
+                self.assertIn(bytes.fromhex("0fb6c0"), materialised.text)
 
     def test_ring3_and_kernel_emission_never_runs_these_passes(self):
         user_source = (EXAMPLES / "user-programs" / "html-hello.html").read_text(encoding="utf-8")
@@ -1008,6 +1010,57 @@ class NativeOperandLoweringExecutionTests(unittest.TestCase):
                 '<if test="i &gt; 3"><break/></if>'
                 '<print value="i"/></while><print value="i"/>')
         self.assertEqual(self.execute(program(body)), (0, b"1\n2\n4\n", b""))
+
+    def test_compound_branch_truth_tables_and_join_values(self):
+        shapes = (
+            ("(a == 1 and b == 1) or c == 1", lambda a,b,c: (a and b) or c),
+            ("(a == 1 or b == 1) and c == 1", lambda a,b,c: (a or b) and c),
+            ("not (a == 1 and (b == 1 or not (c == 1)))",
+             lambda a,b,c: not (a and (b or not c))),
+            ("not (a == 1) or not (b == 1) or c == 1",
+             lambda a,b,c: not a or not b or c),
+        )
+        for a in range(2):
+            for b in range(2):
+                for c in range(2):
+                    body = "".join(f'<let name="{name}" type="u64" value="{v}"/>'
+                                   for name,v in zip("abc",(a,b,c)))
+                    body += '<let name="out" value="9"/>'
+                    expected = []
+                    for condition, oracle in shapes:
+                        body += (f'<if test="{condition}"><set name="out" value="1"/>'
+                                 '<else><set name="out" value="0"/></else></if>'
+                                 '<print value="out"/>')
+                        expected.append(int(oracle(a,b,c)))
+                    self.assertEqual(self.execute(program(body)),
+                                     (0, ("\n".join(map(str,expected))+"\n").encode(), b""))
+
+    def test_compound_conditions_preserve_short_circuit_fault_order(self):
+        base = ('<array name="t" type="u64" length="2"/>'
+                '<let name="i" value="2"/><let name="z" value="0"/>')
+        cases = (
+            ("not (z != 0 and t[i] == 0)", 0, b"1\n", b""),
+            ("z == 0 or (10 / z == 1 and t[i] == 0)", 0, b"1\n", b""),
+            ("z != 0 and (t[i] == 0 or 10 / z == 1)", 0, b"0\n", b""),
+            ("not (z == 0 or 10 / z == 1)", 0, b"0\n", b""),
+            ("z == 0 and (t[i] == 0 or 10 / z == 1)", 66, b"", b"HTMLK_ARRAY_BOUNDS\n"),
+            ("z != 0 or (10 / z == 1 and t[i] == 0)", 65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"),
+        )
+        for condition, code, stdout, stderr in cases:
+            with self.subTest(condition=condition):
+                body = (base + f'<if test="{condition}"><print value="1"/>'
+                        '<else><print value="0"/></else></if>')
+                self.assertEqual(self.execute(program(body)), (code, stdout, stderr))
+
+    def test_compound_while_with_continue_break_and_bound(self):
+        body = ('<let name="i" value="0"/><let name="v" value="0"/>'
+                '<while test="i &lt; 8 and not (v &gt; 9)" max="8">'
+                '<set name="i" value="i + 1"/>'
+                '<if test="i == 2 or i == 4"><continue/></if>'
+                '<set name="v" value="v + i"/>'
+                '<if test="v == 9 or i == 7"><break/></if></while>'
+                '<print value="i"/><print value="v"/>')
+        self.assertEqual(self.execute(program(body)), (0, b"5\n9\n", b""))
 
     def test_a_faulting_comparison_operand_still_faults_before_the_branch(self):
         body = ('<let name="z" type="u64" value="0"/><let name="v" type="u64" value="1"/>'

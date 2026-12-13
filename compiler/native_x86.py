@@ -2309,20 +2309,40 @@ class _CodeGen:
         return True
 
     def _branch_if_false(self, expr: ExprIR, frame: _Frame, target: int) -> bool:
-        """Branch to ``target`` when ``expr`` is false, fused when possible.
-
-        A comparison lowers straight into the branch: its operands are still
-        evaluated in source order with the same fault behaviour, but the
-        boolean only ever reached this branch, so SETcc/MOVZX (and the TEST
-        the caller would otherwise add) were pure overhead -- three
-        instructions and a dependency hop in the branch's own chain.
-        Anything else returns False and the caller keeps the general path.
-        """
-        if not (self._optimize_operands and isinstance(expr, CompareIR)):
+        """Linux conditions branch directly, without materializing booleans."""
+        if not (self._optimize_operands and isinstance(expr, (CompareIR, BoolOpIR, NotIR))):
             return False
-        condition = self._emit_compare_operands(expr, frame)
-        self.asm.jcc(CONDITIONS[_INVERSE_CONDITION[condition]], target)
+        self._emit_condition_branch(expr, frame, target, when_true=False)
         return True
+
+    def _emit_condition_branch(self, expr: ExprIR, frame: _Frame,
+                               target: int, *, when_true: bool) -> None:
+        # Preserve left-to-right short circuiting, including array/division
+        # faults. Labels invalidate store-to-load forwarding at joins.
+        asm = self.asm
+        if isinstance(expr, CompareIR):
+            condition = self._emit_compare_operands(expr, frame)
+            asm.jcc(CONDITIONS[condition if when_true else _INVERSE_CONDITION[condition]], target)
+        elif isinstance(expr, NotIR):
+            self._emit_condition_branch(expr.operand, frame, target, when_true=not when_true)
+        elif isinstance(expr, BoolOpIR):
+            is_and = expr.op.value == "and"
+            if when_true != is_and:
+                # OR true / AND false: any matching operand takes the branch.
+                for operand in expr.operands:
+                    self._emit_condition_branch(operand, frame, target, when_true=when_true)
+            else:
+                # AND true / OR false: skip the remaining operands as soon
+                # as one fails the requested condition.
+                short = asm.label()
+                for operand in expr.operands[:-1]:
+                    self._emit_condition_branch(operand, frame, short, when_true=not when_true)
+                self._emit_condition_branch(expr.operands[-1], frame, target, when_true=when_true)
+                asm.bind(short)
+        else:
+            self._emit_expr(expr, frame)
+            asm.alu_rr(_ALU["test"], RAX, RAX)
+            asm.jcc(CONDITIONS["ne" if when_true else "e"], target)
 
     def _emit_bool_op(self, expr: BoolOpIR, frame: _Frame) -> None:
         asm = self.asm

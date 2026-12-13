@@ -190,3 +190,37 @@ real binaries built from the repository's own fixtures with the recorded flags,
 but they are not the host distribution's toolchain build. Frequency, sibling
 contention and code placement are not controlled; the numbers are descriptive
 same-host, same-driver comparisons.
+
+## Compound-condition workload (2026-12-14)
+
+[compound.html](compound.html) uses the same 64-round mixing structure,
+but branches on three bit tests joined by AND/OR. The Linux direct backend
+now emits comparison-controlled branches recursively through AND, OR and
+NOT, without materializing intermediate boolean integers. The original
+evaluation order and short-circuit fault behavior remain mandatory.
+Ring3 and kernel emission do not use this pass.
+
+Reproduce with the existing runner (new report path for each invocation):
+
+```sh
+taskset -c 2 python3 scripts/benchmark_compute.py --workload compound --htmlk-only --calls 50000 --trials 21 --out /tmp/compound-report.json
+```
+
+The baseline is main at `d25aeb5bc0cfdf4369aea44d032ff21702be243b`
+with only the new benchmark fixture and oracle copied in. On the same
+Ryzen 5 5625U, CPU 2, the run order was before A, after A, after B,
+before B. Each run checked the independent Python oracle for every
+timed invocation, including the shared checksum 17008950545282478796.
+The [raw report](compound-20261214.json) records all samples and hashes.
+
+| Run | Direct median CPU ms | GCC median CPU ms | Direct function bytes |
+| --- | ---: | ---: | ---: |
+| Before A | 20.112 | 10.514 | 229 |
+| After A | 15.062 | 10.078 | 154 |
+| After B | 15.161 | 10.186 | 154 |
+| Before B | 19.278 | 10.075 | 229 |
+
+The two matched reductions in CPU time are 25.1% and 21.4%;
+function size decreases 32.8%. GCC remains faster. This is one
+input-dependent compound-branch workload on a shared host, not a
+whole-program, kernel, or general language performance claim.
