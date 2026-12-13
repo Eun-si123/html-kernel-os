@@ -71,3 +71,122 @@ done
 | calls | 4.050 / 4.183 | 3.728 / 3.738 | 204 -> 155 |
 
 The compact backend reduced code bytes in every workload. Arithmetic and calls ratios improved in both pairs; branch is mixed, and array has a large baseline spread, so neither is a reproducible speed improvement. In particular the earlier near-GCC arithmetic result does not generalize to array-heavy or call-heavy workloads. Inspect literal array addressing and register traffic next; do not weaken runtime guards. Dynamic-index compute timing needs a separately validated harness that handles fault-helper references safely. No QEMU/physical hardware or general performance claim.
+
+## N2.9 register-direct operands, register loop counters and a wide-literal pool (N2.0 → N2.9 on one host)
+
+Refs [#118](https://github.com/Eun-si123/html-kernel-os/issues/118). This slice
+changes instruction selection only, on the direct **Linux** emitter. It is the
+first one measured on a host with a real C/C++/Rust toolchain, so the same table
+carries `gcc -O2`, `g++ -O2` and `rustc opt-level=2` under identical conditions
+(the earlier rows in this file could not: their host had no C compiler).
+
+Three decisions in `compiler/native_x86.py`, all behind the existing Linux-only
+gate, all with the same fallback when they do not apply:
+
+* **Register-direct operand.** When the second operand of `+ - * & | ^` or of a
+  comparison already lives in a register — a register scalar home (N2.5), a
+  statically indexed element in a register (N2.7), or a pooled literal — the
+  instruction names that register instead of copying it into `RCX`
+  (`MOV RCX,R12; XOR RAX,RCX` → `XOR RAX,R12`). Division, remainder and shifts
+  keep `RCX` because the encoding requires it.
+* **Loop counters in registers.** A bounded `<repeat>`/`<while>` counter takes a
+  callee-saved register nobody else holds and emits `CMP reg, count` /
+  `INC reg` instead of `CMP [rbp-x], count` / `ADD [rbp-x], 1`. `ADD [mem], 1`
+  is a load, an add and a store whose latency sits on a per-iteration dependency
+  chain; a loop with no register left keeps its slot and its frame layout.
+* **Wide-literal pool.** A literal that no sign-extended imm32 encodes and that
+  the expanded program uses at least twice is loaded once in the prologue
+  (`MOVABS`) and named as the operand, replacing a ten-byte `MOVABS RCX, imm64`
+  plus a copy at every use.
+
+Plus two peepholes: `(x & mask) == 0` / `!= 0` becomes one `TEST r64, imm32`
+(the `AND` already set the flags), and `CMP r64, 0` becomes `TEST r64, r64`.
+
+### Method
+
+`benchmarks/compute/measure.py` wraps the unchanged repository runner. This host
+quantises `CLOCK_PROCESS_CPUTIME_ID` (the runner's own 17-call edge check reads
+exactly 0 ns), so the wrapper keeps every fixture, extraction check, oracle,
+shuffle and per-trial output validation and relaxes only that clock rule;
+`CLOCK_MONOTONIC_RAW` around the call loop is the recorded metric, and the
+process-CPU sample is stored as observed. It adds median/Q1/Q3/IQR per backend
+and the compiled size of the timed function.
+
+```sh
+# same CPU for every run; a new output path each time
+taskset -c 3 python3 benchmarks/compute/measure.py \
+  --calls 50000 --trials 21 --workload mix --out /tmp/n29-mix.json
+for workload in branch array calls; do
+  taskset -c 3 python3 benchmarks/compute/measure.py --calls 50000 --trials 21 \
+    --workload "$workload" --htmlk-only --out "/tmp/n29-$workload.json"
+done
+```
+
+Each of the four compiler revisions was built from its own git worktree and run
+twice per workload in a pyramid order (N2.0 A, N2.4 A, N2.8 A, N2.9 A, N2.9 B,
+N2.8 B, N2.4 B, N2.0 B), 21 trials per backend per run, 50,000 calls, 64
+rounds/call, seed 20261212, CPU affinity 3. Host: AMD EPYC 9R14 (4 vCPU guest),
+Linux 6.12.118-guest-1.2, Python 3.12.16, GCC/G++ 14.2.0, rustc 1.93.1; the
+guest image ships no C toolchain, so the compilers are the Debian packages
+extracted into a local root and driven through wrappers — the binaries, flags and
+versions are recorded, and nothing else differs between the columns. Every trial
+matched the independent Python oracle with empty stderr, and the 0, `u64::MAX`
+and selected-seed edge checks passed for every backend. The image has no
+frequency or exclusive-core control; a dependent-add chain measured 3.66 GHz on
+the same CPU during the session, and the per-iteration cycle counts below use
+that figure. Raw samples, per-round medians/IQR, compiler hashes, flags and host
+state: [n29-20261213.json](n29-20261213.json).
+
+### Results — median wall clock per 50,000-call run (ms)
+
+| Workload | N2.0 | N2.4 | N2.8 | N2.9 | gcc -O2 | N2.8→N2.9 | N2.0→N2.9 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 11.465 / 11.462 | 11.370 / 11.431 | 11.457 / 11.614 | 11.380 / 11.495 | 11.37–11.54 | −0.9% | −0.2% |
+| branch | 12.215 / 12.250 | 10.850 / 10.557 | 8.640 / 8.604 | 7.721 / 7.723 | 6.61–6.62 | **−10.4%** | **−36.9%** |
+| array | 12.472 / 12.483 | 6.765 / 6.699 | 4.753 / 4.768 | 4.425 / 4.429 | 4.41–4.45 | **−7.0%** | **−64.5%** |
+| calls | 9.657 / 9.682 | 5.237 / 5.273 | 3.610 / 3.609 | 3.608 / 3.597 | 3.50–3.53 | −0.2% | **−62.8%** |
+
+`mix` uses the dedicated 31-trial re-run (N2.0 11.465 / 11.462, N2.8 11.457 /
+11.614, N2.9 11.380 / 11.495) because the pyramid's `mix` rounds drifted with the
+host load; the two-point ratio is quoted from those pairs. Per-run IQR: 0.03–0.21
+ms (0.3–1.8%) for the four workloads in all but the two `mix` rounds taken while
+the host load rose, where it reached 0.41 ms. Every quoted difference is larger
+than the IQR of both runs it compares, except `mix` and `calls` — there the
+change is inside the noise and is quoted as no measurable difference.
+
+Compiled size of the timed function (bytes), same four revisions:
+
+| Workload | N2.0 | N2.4 | N2.8 | N2.9 | gcc | g++ | rustc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 349 | 184 | 156 | 155 | 112 | 111 | 136 |
+| branch | 264 | 144 | 132 | 128 | 61 | — | — |
+| array | 484 | 191 | 170 | 158 | 67 | — | — |
+| calls | 253 | 178 | 177 | 170 | 56 | — | — |
+
+### Interpretation, and what this does not say
+
+At 3.66 GHz the four N2.9 measurements are 13.0, 8.8, 5.1 and 4.1 cycles per
+64-round iteration. `mix` is **exactly its own arithmetic chain**: `(v ^ (v>>30))`
+costs `SHR`+`XOR`+`IMUL` = 5 cycles, twice, plus `SHR`+`XOR`+`ADD` = 3, and all
+four backends sit on that 13-cycle floor within noise (gcc, g++ and rustc
+included). That is why the historical 22.02 ms → 11.74 ms pair from the Ryzen
+5 5625U host is **not** reproduced here: on this microarchitecture a spilled
+loop-carried value is forwarded without extending the chain, so the same code
+that was 1.87× GCC on the mobile part is at parity on this server part, and
+`mix` cannot show a compiler-side improvement at all. The other three workloads
+are the ones with headroom, and they are where N2.6–N2.9 moved.
+
+`array` and `calls` are now at GCC/G++/Rust parity (1.00× and 1.03×) and `mix` is
+at the chain floor for every backend. `branch` is still 1.17× GCC: its loop is
+11 instructions against GCC's 5 because GCC keeps `v` in one register and
+updates it in place (`shr %rax` / `lea 0x1(%rax,%rax,2),%rax`), while this emitter
+still copies through `RAX` and back for each `<set>`. Closing that needs a
+destination-directed lowering (this module has no register allocator over the
+expression tree), and it is left out of N2.9 deliberately.
+
+Not claimed: any language ranking, whole-program speed, kernel/Ring3 timing, or
+that these numbers transfer to another CPU. The `gcc`/`g++`/`rustc` columns are
+real binaries built from the repository's own fixtures with the recorded flags,
+but they are not the host distribution's toolchain build. Frequency, sibling
+contention and code placement are not controlled; the numbers are descriptive
+same-host, same-driver comparisons.
