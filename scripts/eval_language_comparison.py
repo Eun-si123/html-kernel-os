@@ -63,12 +63,13 @@ import subprocess
 import sys
 import time
 from typing import Any, Callable
-from urllib.parse import urlparse
 
 if __package__:
     from .comparison_sandbox import isolated, probe, SandboxError
+    from .run_function_trials import endpoint as validate_endpoint, request as request_completion
 else:
     from comparison_sandbox import isolated, probe, SandboxError
+    from run_function_trials import endpoint as validate_endpoint, request as request_completion
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPARISON = ROOT / "agent-evals" / "comparison"
@@ -345,6 +346,7 @@ def signature() -> dict[str, Any]:
         "harness_sha256": digest(Path(__file__).resolve()),
         "tasks_sha256": digest(TASKS_FILE),
         "sandbox_sha256": digest(ROOT / "scripts/comparison_sandbox.py"),
+        "transport_sha256": digest(ROOT / "scripts/run_function_trials.py"),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
     }
@@ -404,28 +406,18 @@ class GatewayAdapter:
     """OpenAI-compatible loopback chat completions, one request per attempt."""
 
     def __init__(self, endpoint: str, model: str, key: str | None):
-        parsed = urlparse(endpoint)
-        if parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
-            raise ValueError("only a loopback endpoint is accepted; see M2_MODEL_TRIALS.md")
+        validate_endpoint(endpoint)
         self.endpoint = endpoint
         self.model = model
         self.key = key
 
     def generate(self, messages: list[dict[str, str]], max_new_tokens: int) -> dict[str, Any]:
-        import urllib.request
-
-        payload = json.dumps({"model": self.model, "messages": messages, "temperature": 0,
-                              "max_tokens": max_new_tokens, "stream": False}).encode()
-        request = urllib.request.Request(self.endpoint, payload, {
-            "Content-Type": "application/json",
-            **({"Authorization": f"Bearer {self.key}"} if self.key else {})})
-        with urllib.request.urlopen(request, timeout=600) as response:
-            body = json.loads(response.read().decode("utf-8"))
-        usage = body.get("usage") or {}
-        return {"text": body["choices"][0]["message"]["content"],
-                "prompt_tokens": usage.get("prompt_tokens"),
-                "completion_tokens": usage.get("completion_tokens"),
-                "model": body.get("model", self.model)}
+        reply = request_completion(self.endpoint, self.model, messages,
+                                   key=self.key, max_tokens=max_new_tokens, timeout=600)
+        return {"text": reply["source"], "prompt_tokens": reply["input_tokens"],
+                "completion_tokens": reply["output_tokens"],
+                "model": reply["returned_model"] or self.model,
+                "finish_reason": reply["finish_reason"]}
 
 
 def load_adapter(path: str):
