@@ -483,3 +483,49 @@ is small and the 3B controls are absent.
 
 Evidence:
 `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-3b-htmlk/`.
+
+### 8.6 Value-preserving syntax guidance (follow-up, not a correctness gain)
+
+The optional `--preserve-values-repair` condition changes only the
+compile-repair feedback for the same three diagnostic categories in
+section 8.4. It explicitly asks the model to retain initial values,
+expressions, bounds and output statements rather than presenting
+unrelated numeric examples. The undefined-helper hint specifies the
+function's position as a sibling of main, rather than inside main.
+This is a separate, mutually exclusive opt-in condition; the default
+and the original example-based treatment remain unchanged.
+
+A fresh 1.5B run on the same host/runtime/model, same three tasks and
+two-attempt/300-token budget produced byte-identical first-attempt
+source and compiler output to the previous control and treatment for
+all three cells. The evaluation settings and non-harness signature
+fields match; the harness hash differs because this option was added.
+This is a sequential follow-up against recorded runs, not a randomized
+or held-out experiment.
+
+| Task | Original second compile | Example-based second compile | Value-preserving second compile | Correct in any condition |
+| --- | --- | --- | --- | --- |
+| Fibonacci | No | Yes | Yes | No |
+| Primes under 50 | No | No | No | No |
+| Sort eight | No | No | Yes | No |
+
+The Fibonacci repair retained the original 1, 1 initial values rather
+than copying 4, 5, but sequential assignments still computed powers of
+two. The prime repair placed its helper at the correct nesting level,
+but selected an unsupported boolean return type and retained other
+invalid constructs. The sorting repair retained its original three
+values, but that original candidate was already incomplete and its
+eight-iteration loop exceeded the array length. It did not sort.
+
+Thus second compilation improved from 0/3 (control) and 1/3
+(example-based) to 2/3, but functional correctness stayed 0/3.
+Preserving erroneous initial data is not a substitute for understanding
+the task. All six new responses were within the token budget and there
+were no provider or sandbox failures. This experiment is not evidence
+of a general repair success-rate improvement. Do not enable the
+experimental condition by default or infer an algorithmic capability
+gain; use independent multi-input tasks for subsequent functional
+evaluation.
+
+Evidence:
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-value-preserving/`.
