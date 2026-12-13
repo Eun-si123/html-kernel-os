@@ -127,8 +127,6 @@ def sha(data):
 def run(calls, trials, seed, include_refs=True, workload="mix"):
     if workload not in WORKLOADS:
         raise ValueError("unknown workload")
-    if workload != "mix" and include_refs:
-        raise ValueError("additional workloads currently support direct/GCC only")
     if sys.platform != 'linux' or platform.machine() != 'x86_64':
         raise RuntimeError('requires x86-64 Linux')
     if not 1 <= calls <= 200000 or not 3 <= trials <= 31 or not 0 <= seed <= MASK:
@@ -167,8 +165,8 @@ def run(calls, trials, seed, include_refs=True, workload="mix"):
             raise RuntimeError('object packaging changed function bytes')
         command([tools['gcc'], '-std=c11', *FLAGS, '-Dmain=htmlk_fixture_main', '-c', c, '-o', objects['gcc']])
         if include_refs:
-            command([tools['g++'], '-std=c++20', *FLAGS, '-c', FIX/'mix.cpp', '-o', objects['g++']])
-            command([tools['rustc'], *RUST_FLAGS, FIX/'mix.rs', '-o', objects['rustc']])
+            command([tools['g++'], '-std=c++20', *FLAGS, '-c', FIX/f'{workload}.cpp', '-o', objects['g++']])
+            command([tools['rustc'], *RUST_FLAGS, FIX/f'{workload}.rs', '-o', objects['rustc']])
         driver = work/'driver.o'
         command([tools['gcc'], '-std=c11', *FLAGS, '-c', FIX/'driver.c', '-o', driver])
         binaries = {kind:work/kind for kind in kinds}
@@ -186,7 +184,7 @@ def run(calls, trials, seed, include_refs=True, workload="mix"):
         except OSError: return None
     cpuinfo = Path('/proc/cpuinfo').read_text().splitlines()
     cpu_base = f'/sys/devices/system/cpu/cpu{affinity[0]}/cpufreq/'
-    files = [Path(__file__), FIX/f'{workload}.html', *([FIX/'mix.cpp', FIX/'mix.rs'] if include_refs else []), FIX/'driver.c', *sorted((ROOT/'compiler').glob('*.py'))]
+    files = [Path(__file__), FIX/f'{workload}.html', *([FIX/f'{workload}.cpp', FIX/f'{workload}.rs'] if include_refs else []), FIX/'driver.c', *sorted((ROOT/'compiler').glob('*.py'))]
     return {'schema':1,'scope':'same native driver, timed function calls only; no process startup or printing',
             'base':command(['git','-C',ROOT,'rev-parse','HEAD']).stdout.decode().strip(),
             'host':{'cpu':next((l.split(':',1)[1].strip() for l in cpuinfo if l.startswith('model name')),None),

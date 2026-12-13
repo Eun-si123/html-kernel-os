@@ -224,3 +224,62 @@ The two matched reductions in CPU time are 25.1% and 21.4%;
 function size decreases 32.8%. GCC remains faster. This is one
 input-dependent compound-branch workload on a shared host, not a
 whole-program, kernel, or general language performance claim.
+
+## Cumulative native comparison across all four backends (2026-12-14)
+
+The four additional workloads now have independent C++ and Rust fixtures.
+The same driver and Python oracle validate every invocation; the references
+use unsigned wrapping arithmetic, and the compiler may inline the helper
+in the calls fixture. This measures the full workload, not isolated call
+overhead. No public ABI or arbitrary source runner was added.
+
+Baseline `d25aeb5bc0cfdf4369aea44d032ff21702be243b` (#231);
+candidate `686aa603ed4463c3b4cac4e2c7eb570439c06653` (#236 head, not yet
+merged at measurement time) includes compound conditions, countdown
+repeat loops and indexed addressing. The array fixture here uses static
+indices, so it does not isolate the indexed-addressing optimization.
+The same updated harness and fixtures were copied into the baseline
+worktree; compiler sources remained unchanged. All five workloads
+passed on both revisions. Each run used 50,000 calls, 21 trials/backend,
+64 rounds/call and seed 20261212, pinned to CPU 2 on Ryzen 5 5625U.
+Order: before A, after A, after B, before B. GCC/G++ 15.2.0,
+rustc 1.93.1; existing -O2/opt-level=2 flags. Shared host with
+variable load, not frequency-controlled.
+
+| Workload | Before direct | After direct | GCC | G++ | Rust | Direct bytes before/after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 12.609 | 12.357 | 12.362 | 12.343 | 12.358 | 155/143 |
+| branch | 12.438 | 11.964 | 8.469 | 8.512 | 8.961 | 128/116 |
+| array | 5.255 | 5.248 | 4.710 | 4.706 | 4.725 | 158/145 |
+| calls | 5.440 | 4.612 | 4.125 | 4.135 | 4.118 | 170/158 |
+| compound | 20.109 | 14.166 | 10.527 | 10.172 | 9.367 | 229/142 |
+
+Times are milliseconds, arithmetic means of the two per-condition
+median CPU times; reference columns are from the candidate runs.
+The initial session used four backends for mix only and direct/GCC
+for the other fixtures. Both sessions show ~29.6% lower CPU time
+for compound, and lower times for calls (8.2% and 15.2%) and branch
+(11.8% and 3.8%). Mix/array changes are inconsistent or small:
+no reliable improvement claimed. All raw samples and hashes are in
+[cumulative-20261214.json](cumulative-20261214.json). Do not compare
+these directly with the historical EPYC guest results or generalize
+them to other programs.
+
+Disassembly of the exact candidate function bytes versus generated
+C compiled by GCC -O2 identifies concrete remaining opportunities:
+- Branch/compound: the native loop copies the scalar home R12 to RAX
+  and back on both arms, and emits LEA plus ADD for 3*v+1. GCC updates
+  its value register directly and combines multiplication and addition
+  into one LEA with displacement.
+- Calls: the helper is already inlined, but the native loop still
+  pushes two arguments and pops them into R8/R9, and materializes a
+  wide constant each iteration. GCC hoists the constant and has no
+  argument spills in this loop.
+- Array: the native static-element homes consume all five available
+  callee-saved registers; the counter spills to the stack. GCC keeps
+  the loop state and counter in registers.
+
+These are observed instruction sequences, not hardware-counter proof
+of causation. Prioritize narrowly verified destination-directed scalar
+updates and inline-argument placement; neither optimization is part
+of this comparison-only change.

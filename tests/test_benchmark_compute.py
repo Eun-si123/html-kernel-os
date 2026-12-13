@@ -36,7 +36,6 @@ class ComputeBenchmarkTests(unittest.TestCase):
         bad=text.replace('(a ^ b) * 3 + 11400714819323198485','a / b')
         with self.assertRaisesRegex(RuntimeError,'outside code or data'):
             bench.function_bytes(bad,helpers=('step',))
-        with self.assertRaises(ValueError): bench.run(17,3,42,True,'branch')
         with self.assertRaises(ValueError): bench.run(17,3,42,False,'missing')
 
     @unittest.skipUnless(HOST and all(shutil.which(x) for x in ('gcc','objcopy')), 'native toolchain unavailable')
@@ -58,6 +57,8 @@ class ComputeBenchmarkTests(unittest.TestCase):
 
     @unittest.skipUnless(HOST and all(shutil.which(x) for x in ('gcc','objcopy','g++','rustc')), 'optional reference tools unavailable')
     def test_actual_four_backend_execution(self):
-        result=bench.run(17,3,bench.MASK,True)
-        self.assertEqual(result['checksum'],bench.oracle(bench.MASK,17))
-        self.assertEqual(set(result['backends']),{'direct','gcc','g++','rustc'})
+        for name in bench.WORKLOADS:
+            with self.subTest(name=name):
+                result=bench.run(17,3,bench.MASK,True,name)
+                self.assertEqual(result['checksum'],bench.oracle(bench.MASK,17,name))
+                self.assertEqual(set(result['backends']),{'direct','gcc','g++','rustc'})
