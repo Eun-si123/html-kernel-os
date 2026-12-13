@@ -631,7 +631,8 @@ physical-hardware performance claim is made here.
 ## 12. N2.8 — constant folding and strength reduction of constant operands
 
 Linux only, delivered on top of N2.5–N2.7 (#189, #192, #197; merges `4501e0b`,
-`9dff873`, `c93432d`). No IR, ABI, budget, workflow, site or LSP change. The
+`9dff873`, `c93432d`), as [#201](https://github.com/Eun-si123/html-kernel-os/pull/201),
+merge `26df711`. No IR, ABI, budget, workflow, site or LSP change. The
 Ring3 and kernel emitters are not touched: their artifacts identify as
 N3.0/N4.0 and stay byte-identical (§12.3).
 
