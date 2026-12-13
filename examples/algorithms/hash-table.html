@@ -1,0 +1,60 @@
+<program>
+  <main>
+    <!-- Linear probing with separate occupancy: all u64 keys are legal. -->
+    <array name="ops" values="1, 1, 1, 2, 1, 2, 2"/>
+    <array name="keys" values="0, 8, 16, 8, 8, 8, 24"/>
+    <array name="values" values="10, 20, 30, 0, 99, 0, 0"/>
+    <let name="length" value="7"/>
+    <array name="used" type="u64" length="8"/>
+    <array name="table_keys" type="u64" length="8"/>
+    <array name="table_values" type="u64" length="8"/>
+    <let name="size" value="0"/>
+    <let name="p" value="0"/>
+    <while test="p &lt; length" max="32">
+      <let name="op" value="ops[p]"/>
+      <let name="key" value="keys[p]"/>
+      <let name="slot" value="key &amp; 7"/>
+      <let name="status" value="2"/>
+      <let name="result" value="0"/>
+      <if test="op == 1 or op == 2">
+        <repeat times="8">
+          <if test="used[slot] == 0">
+            <if test="op == 1">
+              <store name="used" index="slot" value="1"/>
+              <store name="table_keys" index="slot" value="key"/>
+              <store name="table_values" index="slot" value="values[p]"/>
+              <set name="size" value="size + 1"/>
+              <set name="status" value="0"/>
+              <else>
+                <set name="status" value="1"/>
+              </else>
+            </if>
+            <break/>
+          </if>
+          <if test="table_keys[slot] == key">
+            <if test="op == 1">
+              <store name="table_values" index="slot" value="values[p]"/>
+              <else>
+                <set name="result" value="table_values[slot]"/>
+              </else>
+            </if>
+            <set name="status" value="0"/>
+            <break/>
+          </if>
+          <set name="slot" value="(slot + 1) &amp; 7"/>
+        </repeat>
+        <if test="op == 2 and status == 2">
+          <set name="status" value="1"/>
+        </if>
+        <else>
+          <set name="status" value="3"/>
+        </else>
+      </if>
+      <print value="status"/>
+      <print value="result"/>
+      <set name="p" value="p + 1"/>
+    </while>
+    <print value="size"/>
+    <halt/>
+  </main>
+</program>
