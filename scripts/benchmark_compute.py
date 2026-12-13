@@ -29,7 +29,7 @@ FLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-fno-lto']
 RUST_FLAGS = ['--edition=2021', '--crate-type=lib', '--emit=obj', '-C', 'opt-level=2', '-C', 'panic=abort', '-D', 'warnings']
 
 
-WORKLOADS = ("mix", "branch", "array", "calls", "compound", "phases", "dead-stores", "loop-constants")
+WORKLOADS = ("mix", "branch", "array", "calls", "compound", "phases", "dead-stores", "loop-constants", "invariant-prefix")
 
 
 def oracle(seed, calls, workload="mix"):
@@ -58,6 +58,10 @@ def oracle(seed, calls, workload="mix"):
         elif workload in ("phases", "dead-stores", "loop-constants"):
             for _ in range(64):
                 v = (3 * (v ^ (v >> 7)) + 1) & MASK
+        elif workload == "invariant-prefix":
+            bias = ((v ^ (v >> 17))*5 + 7) & MASK
+            for _ in range(64):
+                v = ((v ^ (v >> 7)) + bias) & MASK
         elif workload == "calls":
             for _ in range(64):
                 v = (3 * (v ^ (v >> 17)) + 0x9e3779b97f4a7c15) & MASK
