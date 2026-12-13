@@ -1,0 +1,32 @@
+<program>
+  <main>
+    <!-- Inclusive range 0..127; two u64 words hold the composite flags. -->
+    <let name="limit" value="127"/>
+    <array name="composite" type="u64" length="2"/>
+    <store name="composite" index="0" value="3"/>
+    <for name="p" from="2" to="11">
+      <if test="p * p &lt;= limit and ((composite[p / 64] &gt;&gt; (p % 64)) &amp; 1) == 0">
+        <let name="m" value="p * p"/>
+        <while test="m &lt;= limit" max="64">
+          <store name="composite" index="m / 64" value="composite[m / 64] | (1 &lt;&lt; (m % 64))"/>
+          <set name="m" value="m + p"/>
+        </while>
+      </if>
+    </for>
+    <let name="count" value="0"/>
+    <let name="sum" value="0"/>
+    <for name="word" from="0" to="1">
+      <for name="bit" from="0" to="63">
+        <let name="n" value="word * 64 + bit"/>
+        <if test="n &lt;= limit and ((composite[word] &gt;&gt; bit) &amp; 1) == 0">
+          <print value="n"/>
+          <set name="count" value="count + 1"/>
+          <set name="sum" value="sum + n"/>
+        </if>
+      </for>
+    </for>
+    <print value="count"/>
+    <print value="sum"/>
+    <halt/>
+  </main>
+</program>
