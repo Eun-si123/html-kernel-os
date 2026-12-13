@@ -25,6 +25,11 @@ def boot(iso: Path, *, timeout: int = 12, trace_file: Path | None = None) -> tup
     ]
     if trace_file is not None:
         args += ["-d", "int,guest_errors", "-D", str(trace_file)]
+    datadir = os.environ.get("HTMLK_QEMU_DATADIR")
+    if datadir:
+        # A qemu binary installed outside its compiled prefix cannot find its
+        # BIOS/option ROMs; CI's system qemu needs nothing here.
+        args[1:1] = ["-L", datadir]
     try:
         result = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:

@@ -127,10 +127,12 @@ HHDM over real frames).
 
 ## What this does not imply
 
-- No virtual-to-physical mapping, no page-table changes and no user (ring3) reachability: the
-  only way to touch a block is a kernel pointer. The frames remain `DATA`-tagged in the existing
-  registry, so the arena stays bounded to 16 x 4KiB and a block can never be handed to user
-  code.
+- No virtual-to-physical mapping, no page-table changes and no user (ring3) reachability in this
+  image: every payload is the caller's base plus the physical address, and the only way to touch a
+  block is a kernel pointer. (The separate opt-in window described in
+  [M3_KERNEL_HEAP_VM.md](M3_KERNEL_HEAP_VM.md) maps the same frames, but remains supervisor-only.)
+  The frames stay `DATA`-tagged in the existing registry, so the arena stays bounded to 16 x 4KiB
+  and a block can never be handed to user code.
 - No concurrency, locks, SMP or interrupt-time allocation; the heap is single-CPU, boot-time
   only, like every other opt-in M3 slice.
 - Blocks never span frames, so a single allocation is limited to 4016 payload bytes and a
@@ -146,5 +148,10 @@ HHDM over real frames).
 
 See [M3 memory bootstrap](M3_MEMORY_BOOTSTRAP.md) for the physical pool, [M3 ownership and
 recovery](M3_FAULT_RECOVERY.md) for the frame registry this heap claims from, and
-[M3 multi-page](M3_MULTIPAGE.md) for the bounded mapping evidence that is deliberately *not*
-used here.
+[M3 multi-page](M3_MULTIPAGE.md) for the bounded mapping evidence this heap itself does not use.
+
+A separate opt-in layer, [M3 kernel heap over a bounded kernel virtual window](M3_KERNEL_HEAP_VM.md),
+attaches this same allocator to a 16-slot kernel VA window so payloads are reached through a real
+page table (`--heap-vm-probe`). That variant maps and unmaps each owned frame and flushes the TLB;
+the allocator and its block format are unchanged, and the default `--heap-probe` image still runs
+entirely through the HHDM alias with no page-table change.

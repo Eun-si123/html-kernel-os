@@ -21,6 +21,7 @@ class FeatureContractTests(unittest.TestCase):
                           "m3-exception-idt", "m3-private-paging",
                           "m3-owned-fault-recovery", "m3-tss-ist",
                           "m3-bounded-multipage", "m3-kernel-heap",
+                          "m3-kernel-heap-vm",
                           "m4-cooperative-kernel-tasks",
                           "m4-pit-irq-pacing", "m4-x2apic-preemption",
                           "m4-ring3-user-syscall",
@@ -41,6 +42,17 @@ class FeatureContractTests(unittest.TestCase):
                           "m2-canonical-formatter", "m2-error-catalog-explain",
                           "m2-static-modules", "native-x86-kernel-object",
                           "m2-flat-branch-chains"})
+
+    def test_kernel_window_maps_heap_paging_and_its_qemu_oracles(self):
+        report = summarize(validate(self.real), ["boot/kernel_vm.c"])
+        self.assertEqual([item["feature"] for item in report["affectedFeatures"]],
+                         ["m3-kernel-heap-vm"])
+        entry = report["affectedFeatures"][0]
+        self.assertIn("tests/test_kernel_heap_vm.py",
+                      entry["existingRegressionTests"])
+        self.assertIn("scripts/test_m3_heap.py", entry["fieldEvidence"])
+        self.assertIn("docs/M3_KERNEL_HEAP_VM.md", entry["fieldEvidence"])
+        self.assertEqual(entry["automatedEvidence"], "not-run")
 
     def test_native_emitter_maps_every_packager_and_its_oracles(self):
         report = summarize(validate(self.real), ["compiler/native_x86.py"])
@@ -149,6 +161,7 @@ class FeatureContractTests(unittest.TestCase):
         self.assertEqual(
             [item["feature"] for item in report["affectedFeatures"]],
             ["m3-owned-fault-recovery", "m3-bounded-multipage",
+             "m3-kernel-heap-vm",
              "m4-ring3-fault-containment",
              "m4-ring3-preemptive-survival"])
         self.assertIn("tests/test_frame_owner.py",

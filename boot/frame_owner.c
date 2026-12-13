@@ -50,3 +50,14 @@ bool htmlk_frame_release(struct htmlk_frame_registry *state,
     --state->live;
     return true;
 }
+
+bool htmlk_frame_owned_by(const struct htmlk_frame_registry *state,
+                          enum htmlk_frame_owner owner, uint64_t address) {
+    if (state == 0 || !supported(owner) ||
+        state->base < HTMLK_PAGE_SIZE ||
+        address < state->base ||
+        address - state->base >= HTMLK_POOL_PAGES * HTMLK_PAGE_SIZE ||
+        ((address - state->base) & (HTMLK_PAGE_SIZE - 1)) != 0) return false;
+    const uint64_t idx = (address - state->base) / HTMLK_PAGE_SIZE;
+    return state->owners[idx] == (uint8_t)owner;
+}

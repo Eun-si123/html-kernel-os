@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
     "boot/page_pool.c",
     "boot/frame_owner.c",
+    "boot/kernel_vm.c",
     "boot/kernel_heap.c",
     "boot/kernel_heap_selftest.c",
     "tests/native/test_kernel_heap.c",

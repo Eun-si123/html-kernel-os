@@ -24,4 +24,11 @@ bool htmlk_frame_claim(struct htmlk_frame_registry *state,
                        enum htmlk_frame_owner owner, uint64_t *address);
 bool htmlk_frame_release(struct htmlk_frame_registry *state,
                          enum htmlk_frame_owner owner, uint64_t address);
+
+/* Read-only ownership query: true only when `address` is a page-aligned address
+ * inside this registry that is currently owned by exactly `owner`. Used by the
+ * kernel virtual window to refuse mapping or unmapping a frame whose ownership
+ * already changed. Never mutates the registry and never dereferences address. */
+bool htmlk_frame_owned_by(const struct htmlk_frame_registry *state,
+                          enum htmlk_frame_owner owner, uint64_t address);
 #endif

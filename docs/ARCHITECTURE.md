@@ -87,6 +87,22 @@ The kernel can optionally build a private long-mode GDT containing ring0 code/da
 
 The prior private CR3 holds a caller-owned PT, and `htmlk_paging_leaf_map/unmap` in `boot/paging_tables.c` operate only on that validated 512-entry leaf page. Map rejects duplicate/occupied/unaligned/out-of-range frames; unmap requires the expected physical frame. Caller must invalidate the TLB with `invlpg` before freeing the frame to the owner registry. In real QEMU the kernel maps three additional supervisor-only virtual 4KiB offsets, reads/writes via CPU and HHDM, then unmaps/reuses the same frames for three complete cycles. A revoked second alias must produce actual CPU #PF with matching CR2, while preapproved first-alias #PF recovery and IST stack switches continue working. This is not unrestricted VM ownership, ring3 isolation or a heap (a separate bounded, kernel-only heap over owned frames is [M3_KERNEL_HEAP.md](M3_KERNEL_HEAP.md)). [M3_MULTIPAGE.md](M3_MULTIPAGE.md).
 
+## M3 kernel heap over a bounded kernel virtual window (opt-in)
+
+The bounded heap can instead be attached to a kernel virtual window: one owned 512-entry leaf page
+table publishes at most 16 owned DATA frames at fixed supervisor read/write non-executable
+addresses inside PML4 slot 384, so every payload access is translated by the CPU instead of using
+the Limine HHDM alias. `boot/kernel_vm.c` refuses to map a frame the registry does not own as DATA,
+refuses to map the same frame twice, clears the leaf and runs `invlpg` before `htmlk_kfree` returns
+the frame to the registry, and keeps every out-of-window leaf zero. The guest probe copies the
+active PML4 into an owned TABLE frame, wires the window there, switches CR3, compares the window
+against the HHDM alias of the same frame, proves a reused slot follows its new frame, restores CR3
+and returns all four table frames. Fault-injection images prove the hardware consequences: a read
+of a revoked window address is a genuine `#PF` with error 0, and an instruction fetch from a live
+writable heap page is a genuine `#PF` with error 0x11 after the same byte executes with NX cleared
+as a control. Not a general VM allocator: one bounded window, no SMP/PCID shootdown, no huge pages,
+no ring3 mapping, boot-time only. [M3_KERNEL_HEAP_VM.md](M3_KERNEL_HEAP_VM.md).
+
 ## M4-D opt-in actual preemptive CPL3 scheduler and IST2 fault survival
 
 M4-D1 and D2 combine earlier independent CPU-bound proofs into one running single-vCPU x2APIC experiment. Two permanently running ring3 user images (no yield/syscall) use different physical PML4/page-table roots and user code/stack backing, but identical virtual code and stack addresses. Each has an independent supervisor kernel IRQ stack. Real periodic timer IRQ vector 0x40 enters through the per-task TSS.RSP0, saves all 15 GPRs plus full CPL3 IRET context, checks active CR3/RSP0, saved selectors, RIP/RSP/IF and stack canary, switches physical root and per-task TSS.RSP0, performs APIC EOI and returns to the selected saved CPU context with IRETQ. Pure frame guard is shared with host UBSan tests. Normal completion stops the timer before switching back to the original trusted kernel CR3 and main stack.

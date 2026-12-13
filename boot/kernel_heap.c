@@ -8,6 +8,10 @@
  * registry. Free blocks are coalesced on release and wholly free trailing
  * frames are handed straight back to the registry, which is what makes a
  * leak-free drain observable.
+ *
+ * With a kernel virtual window attached, each frame is published through the
+ * window's page table and addressed there; the leaf is cleared and its TLB
+ * entry invalidated before the frame goes back to the registry.
  */
 #include "kernel_heap.h"
 
@@ -141,7 +145,7 @@ static void zero_bytes(uint64_t address, uint64_t size) {
 }
 
 static uint64_t frame_address(const struct htmlk_heap *heap, uint32_t index) {
-    return heap->hhdm + heap->phys[index];
+    return heap->vm != 0 ? heap->va[index] : heap->hhdm + heap->phys[index];
 }
 
 static bool frame_address_valid(const struct htmlk_heap *heap,
@@ -154,25 +158,54 @@ static bool frame_address_valid(const struct htmlk_heap *heap,
 bool htmlk_heap_init(struct htmlk_heap *heap,
                      struct htmlk_frame_registry *frames,
                      uint64_t hhdm_offset) {
+    return htmlk_heap_init_vm(heap, frames, hhdm_offset, 0);
+}
+
+bool htmlk_heap_init_vm(struct htmlk_heap *heap,
+                        struct htmlk_frame_registry *frames,
+                        uint64_t hhdm_offset, struct htmlk_vm *vm) {
     if (heap == 0) return false;
     heap->frames = 0;
     heap->hhdm = 0;
+    heap->vm = 0;
     heap->frame_count = 0;
     heap->live_blocks = 0;
     heap->live_payload = 0;
-    for (uint32_t i = 0; i < HTMLK_HEAP_MAX_FRAMES; ++i) heap->phys[i] = 0;
+    heap->frame_baseline = 0;
+    for (uint32_t i = 0; i < HTMLK_HEAP_MAX_FRAMES; ++i) {
+        heap->phys[i] = 0;
+        heap->va[i] = 0;
+    }
     if (frames == 0) return false;
     if ((hhdm_offset & (HTMLK_PAGE_SIZE - 1)) != 0) return false;
     if (frames->base < HTMLK_PAGE_SIZE ||
         (frames->base & (HTMLK_PAGE_SIZE - 1)) != 0) return false;
-    if (frames->live != 0) return false;
+    /* A fresh heap owns no DATA frame. Without a window the registry must be
+     * completely empty; with a window the page-table frames it was built from
+     * may stay claimed, but no data frame may already be handed out. */
+    if (vm == 0) {
+        if (frames->live != 0) return false;
+    } else {
+        for (unsigned i = 0; i < HTMLK_POOL_PAGES; ++i) {
+            if (frames->owners[i] == (uint8_t)HTMLK_FRAME_DATA) return false;
+        }
+    }
+    if (vm != 0) {
+        /* A window initialized for another registry, or one that already holds
+         * a mapping, cannot back this heap. */
+        if (vm->frames != frames || vm->pt == 0) return false;
+        if (!htmlk_vm_validate(vm) || !htmlk_vm_idle(vm)) return false;
+    }
     heap->frames = frames;
     heap->hhdm = hhdm_offset;
+    heap->vm = vm;
+    heap->frame_baseline = frames->live;
     return true;
 }
 
-/* Claims one owned DATA frame, zeroes it through the HHDM and installs a single
- * free block covering the page. A rejection releases the claim. */
+/* Claims one owned DATA frame, publishes it in the kernel virtual window when
+ * one is attached, zeroes it and installs a single free block covering the
+ * page. A rejection releases the claim (and unmaps, if it got that far). */
 static bool heap_attach_frame(struct htmlk_heap *heap) {
     if (heap->frame_count >= HTMLK_HEAP_MAX_FRAMES) return false;
     uint64_t physical = 0;
@@ -183,12 +216,20 @@ static bool heap_attach_frame(struct htmlk_heap *heap) {
         (void)htmlk_frame_release(heap->frames, HTMLK_FRAME_DATA, physical);
         return false;
     }
-    const uint64_t base = heap->hhdm + physical;
+    uint64_t virtual_address = heap->hhdm + physical;
+    if (heap->vm != 0) {
+        if (!htmlk_vm_map(heap->vm, physical, &virtual_address)) {
+            (void)htmlk_frame_release(heap->frames, HTMLK_FRAME_DATA, physical);
+            return false;
+        }
+    }
+    const uint64_t base = virtual_address;
     zero_bytes(base, HTMLK_PAGE_SIZE);
     struct htmlk_heap_block free_block;
     init_free_block(&free_block, HTMLK_PAGE_SIZE);
     store_block(base, &free_block);
     heap->phys[heap->frame_count] = physical;
+    heap->va[heap->frame_count] = virtual_address;
     heap->frame_count++;
     return true;
 }
@@ -279,7 +320,10 @@ static bool heap_try_alloc(struct htmlk_heap *heap, uint64_t size,
 }
 
 /* Returns wholly free trailing frames to registry. Called after a release so a
- * fully drained heap owns zero frames. */
+ * fully drained heap owns zero frames. A window slot is unmapped (and its TLB
+ * entry invalidated) before the frame goes back to the registry; if either step
+ * fails the frame stays owned and mapped, so a leak is visible rather than a
+ * stale translation over memory the kernel no longer owns. */
 static void heap_reclaim_frames(struct htmlk_heap *heap) {
     while (heap->frame_count > 0) {
         const uint32_t last = heap->frame_count - 1;
@@ -290,9 +334,12 @@ static void heap_reclaim_frames(struct htmlk_heap *heap) {
         if (block.flags != HTMLK_HEAP_FLAG_FREE ||
             block.block_size != HTMLK_PAGE_SIZE) return;
         zero_bytes(base, HTMLK_PAGE_SIZE);
+        if (heap->vm != 0 &&
+            !htmlk_vm_unmap(heap->vm, heap->va[last])) return;
         if (!htmlk_frame_release(heap->frames, HTMLK_FRAME_DATA,
                                  heap->phys[last])) return;
         heap->phys[last] = 0;
+        heap->va[last] = 0;
         heap->frame_count--;
     }
 }
@@ -392,10 +439,19 @@ bool htmlk_heap_validate(const struct htmlk_heap *heap) {
     if ((heap->hhdm & (HTMLK_PAGE_SIZE - 1)) != 0) return false;
     if (heap->frame_count > HTMLK_HEAP_MAX_FRAMES) return false;
     if (heap->frames->live < heap->frame_count) return false;
+    if (heap->vm != 0) {
+        if (heap->vm->frames != heap->frames) return false;
+        if (!htmlk_vm_validate(heap->vm)) return false;
+        if (heap->vm->mapped != heap->frame_count) return false;
+    }
     uint32_t used = 0;
     uint64_t payload = 0;
     for (uint32_t frame = 0; frame < heap->frame_count; ++frame) {
         if (!frame_address_valid(heap, heap->phys[frame])) return false;
+        if (heap->vm != 0 &&
+            htmlk_vm_translate(heap->vm, heap->va[frame]) != heap->phys[frame]) {
+            return false;
+        }
         const uint64_t base = frame_address(heap, frame);
         uint64_t offset = 0;
         bool previous_free = false;
@@ -434,6 +490,8 @@ uint64_t htmlk_heap_live_payload(const struct htmlk_heap *heap) {
 
 bool htmlk_heap_idle(const struct htmlk_heap *heap) {
     if (heap == 0 || heap->frames == 0) return false;
+    if (heap->vm != 0 && !htmlk_vm_idle(heap->vm)) return false;
     return heap->frame_count == 0 && heap->live_blocks == 0 &&
-           heap->live_payload == 0 && heap->frames->live == 0;
+           heap->live_payload == 0 &&
+           heap->frames->live == heap->frame_baseline;
 }

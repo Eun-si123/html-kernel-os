@@ -1,9 +1,27 @@
 #!/usr/bin/env python3
-"""M3 bounded kernel heap: host sanitizer oracle + real QEMU BIOS probe."""
+"""M3 bounded kernel heap: host sanitizer oracle + real QEMU BIOS probe.
+
+Two images are proven here, both over owned 4KiB frames:
+
+* the plain heap (`--heap-probe`) whose payload addresses are Limine HHDM
+  aliases, and
+* the heap over a bounded kernel virtual window (`--heap-vm-probe`) where every
+  payload address comes from a page table this kernel wrote: a private PML4
+  copy, one leaf window, CR3 switched to it, `invlpg` on every map/unmap and the
+  frame returned to the registry only after its mapping is gone.
+
+The window image also proves the hardware half in real BIOS QEMU: writes through
+the window are visible through the HHDM alias of the same frame, a reused window
+slot follows its new frame, and two fault-injection images provoke exactly one
+genuine CPU #PF - a read of a revoked window address (error 0) and an instruction
+fetch from a live writable NX heap page (error 0x11) whose same byte executes
+successfully once the test-only control clears NX.
+"""
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,10 +37,38 @@ MARKERS = ("M3_HEAP_READY\n"
            "M3_HEAP_NEGATIVE_OK\n"
            "M3_HEAP_OOM_HANDLED\n"
            "M3_HEAP_NO_LEAK\n")
+# Same scenario, now every payload address is a kernel window address.
+MARKERS_VM = ("M3_VM_ACTIVE\n"
+              "M3_HEAP_ALLOC_OK\n"
+              "M3_HEAP_ALIGN_OK\n"
+              "M3_HEAP_REUSE_OK\n"
+              "M3_HEAP_COALESCE_OK\n"
+              "M3_HEAP_CORRUPTION_OK\n"
+              "M3_HEAP_NEGATIVE_OK\n"
+              "M3_HEAP_OOM_HANDLED\n"
+              "M3_VM_WINDOW_OK\n"
+              "M3_HEAP_NO_LEAK\n"
+              "M3_VM_HHDM_ALIAS_OK\n"
+              "M3_VM_REMAP_OK\n"
+              "M3_VM_TABLE_FRAMES_RECLAIMED\n"
+              "M3_VM_NO_FRAME_LEAK\n")
+# The window is still active (and the fault must therefore come from the window's
+# own entries) before these two markers; both fault images stop there.
+MARKERS_VM_FAULT = MARKERS_VM[:MARKERS_VM.index("M3_VM_TABLE_FRAMES_RECLAIMED")]
 KERNEL = "Hello from HTML Kernel!\nNative code, not a browser.\n"
-FAULT_EXIT = 59  # QEMU isa-debug-exit with value 0x1d
-SOURCES = ("boot/page_pool.c", "boot/frame_owner.c", "boot/kernel_heap.c",
+FAULT_EXIT = 45  # QEMU isa-debug-exit with value 0x16 (M3 exception panic)
+HEAP_FAIL_EXIT = 59  # QEMU isa-debug-exit with value 0x1d
+VM_FAIL_EXIT = 67  # QEMU isa-debug-exit with value 0x21
+WINDOW_BASE = 0xFFFFC00000000000
+WINDOW_BYTES = 16 * 4096
+PANIC = re.compile(r"M3_EXCEPTION V=0E\nM3_RIP=0x([0-9A-F]{16})\n"
+                   r"M3_ERROR=0x([0-9A-F]{16})\nM3_CR2=0x([0-9A-F]{16})\n")
+SOURCES = ("boot/page_pool.c", "boot/frame_owner.c", "boot/kernel_vm.c",
+           "boot/kernel_heap.c",
            "boot/kernel_heap_selftest.c", "tests/native/test_kernel_heap.c")
+VM_SOURCES = ("boot/page_pool.c", "boot/frame_owner.c", "boot/kernel_vm.c",
+              "boot/kernel_heap.c", "boot/kernel_heap_selftest.c",
+              "tests/native/test_kernel_heap_vm.c")
 
 
 def command(args: list[str], *, timeout: int = 100) -> subprocess.CompletedProcess:
@@ -30,44 +76,59 @@ def command(args: list[str], *, timeout: int = 100) -> subprocess.CompletedProce
                           check=False, timeout=timeout)
 
 
-def host_oracle(work: Path) -> None:
+def host_oracle(work: Path, sources: tuple[str, ...], pass_marker: str,
+                label: str, sanitizers: str) -> None:
     """The same allocator and the same scenario the guest runs, over a real
-    page-aligned 16-page host arena, with UBSan *and* ASan."""
+    page-aligned 16-page host arena (and, for the window variant, a real mapped
+    16-page window plus a real 512-entry page table)."""
     for opt in ("-O0", "-O3"):
-        binary = work / f"heap-{opt[1:]}"
+        binary = work / f"{label}-{opt[1:]}"
         args = [
             "gcc", "-std=c11", opt, "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=undefined,address", "-fno-sanitize-recover=all",
+            f"-fsanitize={sanitizers}", "-fno-sanitize-recover=all",
             "-I", str(ROOT / "boot"),
-            *[str(ROOT / source) for source in SOURCES],
+            *[str(ROOT / source) for source in sources],
             "-o", str(binary),
         ]
         built = command(args, timeout=90)
         if built.returncode:
-            raise AssertionError(f"M3 heap {opt} host C error: {built.stderr}")
+            raise AssertionError(f"{label} {opt} host C error: {built.stderr}")
         actual = command([str(binary)], timeout=180)
-        if (actual.returncode != 0 or
-                actual.stdout != "M3 KERNEL HEAP HOST CONTRACT PASS\n" or
+        if (actual.returncode != 0 or actual.stdout != pass_marker or
                 actual.stderr):
-            raise AssertionError(f"M3 heap host oracle {opt}: "
+            raise AssertionError(f"{label} host oracle {opt}: "
                                  f"{actual.returncode}, {actual.stdout!r}, "
                                  f"{actual.stderr!r}")
-        print(f"M3 HOST KERNEL HEAP {opt} UBSAN+ASAN PASS")
+        print(f"{label} {opt} SANITIZER({sanitizers}) PASS")
 
 
-def build_heap(source: Path, iso: Path, cache: Path, work: Path) -> None:
+def build(source: Path, iso: Path, cache: Path, work: Path,
+          flag: str) -> None:
     result = command([
         sys.executable, str(ROOT / "scripts/build_boot.py"),
         "--source", str(source), "--out", str(iso),
         "--cache-dir", str(cache), "--work-dir", str(work),
-        "--test-exit", "--heap-probe",
+        "--test-exit", flag,
     ], timeout=240)
     if result.returncode:
-        raise AssertionError(f"M3 heap QEMU build failed: {result.stdout}\n"
+        raise AssertionError(f"{flag} QEMU build failed: {result.stdout}\n"
                              f"{result.stderr}")
 
 
-def expect_rejected(iso: Path, extra: list[str], cache: Path,
+def build_vm(source: Path, iso: Path, cache: Path, work: Path,
+             extra: tuple[str, ...] = ()) -> None:
+    result = command([
+        sys.executable, str(ROOT / "scripts/build_boot.py"),
+        "--source", str(source), "--out", str(iso),
+        "--cache-dir", str(cache), "--work-dir", str(work),
+        "--test-exit", "--heap-vm-probe", *extra,
+    ], timeout=240)
+    if result.returncode:
+        raise AssertionError(f"kernel-window build failed: {result.stdout}\n"
+                             f"{result.stderr}")
+
+
+def expect_rejected(iso: Path, base: list[str], extra: list[str], cache: Path,
                     work: Path) -> None:
     """Conflicting proof images must be refused before any ISO is produced."""
     if iso.exists():
@@ -75,19 +136,45 @@ def expect_rejected(iso: Path, extra: list[str], cache: Path,
     result = command([
         sys.executable, str(ROOT / "scripts/build_boot.py"),
         "--out", str(iso), "--cache-dir", str(cache), "--work-dir", str(work),
-        "--test-exit", "--heap-probe", *extra,
+        "--test-exit", *base, *extra,
     ], timeout=60)
     if result.returncode == 0:
-        raise AssertionError(f"M3 heap probe accepted conflicting flags {extra}")
+        raise AssertionError(f"probe accepted conflicting flags {extra}")
     if iso.exists():
-        raise AssertionError(f"M3 heap probe wrote an ISO for {extra}")
-    print(f"M3 HEAP PROBE CLI REJECTION PASS: {' '.join(extra)}")
+        raise AssertionError(f"probe wrote an ISO for {extra}")
+    print(f"PROBE CLI REJECTION PASS: {' '.join(base + extra)}")
+
+
+def window_address(value: int) -> bool:
+    return WINDOW_BASE <= value < WINDOW_BASE + WINDOW_BYTES
+
+
+def expect_panic(output: str, *, error: int, cr2: int | None,
+                 rip_matches_cr2: bool, prefix: str) -> None:
+    """The image must print exactly the expected markers and then one genuine
+    CPU #PF with the documented error code and faulting address."""
+    if not output.startswith(prefix):
+        raise AssertionError(f"unexpected pre-fault output: {output!r}")
+    match = PANIC.fullmatch(output[len(prefix):])
+    if match is None:
+        raise AssertionError(f"no single genuine CPU #PF: {output!r}")
+    rip, code, address = (int(group, 16) for group in match.groups())
+    if code != error:
+        raise AssertionError(f"page-fault error {code:#x} != {error:#x}")
+    if cr2 is not None and address != cr2:
+        raise AssertionError(f"CR2 {address:#x} != expected {cr2:#x}")
+    if rip_matches_cr2 and rip != address:
+        raise AssertionError(f"RIP {rip:#x} != CR2 {address:#x}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", type=Path, default=ROOT / "build/.cache")
     parser.add_argument("--work-dir", type=Path, default=ROOT / "build")
+    parser.add_argument("--sanitizers", default="undefined,address",
+                        help="GCC -fsanitize list for the host oracle "
+                             "(CI uses the default; a sandbox that cannot map "
+                             "the ASan shadow may pass 'undefined')")
     opts = parser.parse_args()
     opts.work_dir.mkdir(parents=True, exist_ok=True)
     source = ROOT / "examples/kernel.html"
@@ -97,10 +184,13 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="htmlk-heap-e2e-",
                                      dir=opts.work_dir) as td:
         work = Path(td)
-        host_oracle(work)
+        host_oracle(work, SOURCES, "M3 KERNEL HEAP HOST CONTRACT PASS\n",
+                    "M3 HOST KERNEL HEAP", opts.sanitizers)
+        host_oracle(work, VM_SOURCES, "M3 KERNEL HEAP VM HOST CONTRACT PASS\n",
+                    "M3 HOST KERNEL HEAP VM", opts.sanitizers)
 
         iso = work / "heap.iso"
-        build_heap(source, iso, opts.cache_dir, opts.work_dir)
+        build(source, iso, opts.cache_dir, opts.work_dir, "--heap-probe")
         code, output = boot(iso)
         if code != SUCCESS_EXIT or output != MARKERS + KERNEL:
             raise AssertionError(
@@ -108,30 +198,80 @@ def main() -> None:
         print("M3 QEMU OWNED-FRAME HEAP ALLOC/WRITE/READ/FREE/REUSE/"
               "COALESCE/CORRUPTION/OOM PASS")
 
+        vm_iso = work / "heap-vm.iso"
+        build_vm(source, vm_iso, opts.cache_dir, opts.work_dir)
+        code, output = boot(vm_iso, timeout=30)
+        if code != SUCCESS_EXIT or output != MARKERS_VM + KERNEL:
+            raise AssertionError(
+                f"M3 kernel-window heap probe failed: {code}, {output!r}")
+        print("M3 QEMU KERNEL-WINDOW HEAP MAP/WRITE/READ/UNMAP/HHDM-ALIAS/"
+              "REMAP/TABLE-RECLAIM/NO-LEAK PASS")
+
         changed = work / "changed.html"
-        changed.write_text(original.replace(
-            "Hello from HTML Kernel!",
-            "Altered HTML runs after the M3 heap probe!"
-        ), encoding="utf-8")
-        second = work / "heap-changed.iso"
-        build_heap(changed, second, opts.cache_dir, opts.work_dir)
-        code, output = boot(second)
-        expected = MARKERS + KERNEL.replace(
-            "Hello from HTML Kernel!",
-            "Altered HTML runs after the M3 heap probe!")
+        altered = "Altered HTML runs after the M3 kernel-window heap probe!"
+        changed.write_text(original.replace("Hello from HTML Kernel!", altered),
+                           encoding="utf-8")
+        vm_changed = work / "heap-vm-changed.iso"
+        build_vm(changed, vm_changed, opts.cache_dir, opts.work_dir)
+        code, output = boot(vm_changed, timeout=30)
+        expected = MARKERS_VM + KERNEL.replace("Hello from HTML Kernel!", altered)
         if code != SUCCESS_EXIT or output != expected:
             raise AssertionError(
-                f"M3 modified HTML not executed after heap probe: {code}, "
+                f"M3 modified HTML not executed after the window probe: {code}, "
                 f"{output!r}")
-        if iso.read_bytes() == second.read_bytes():
-            raise AssertionError("M3 heap source mutation failed to change ISO")
-        print("M3 HEAP CHANGED-SOURCE PROVENANCE PASS")
+        if vm_iso.read_bytes() == vm_changed.read_bytes():
+            raise AssertionError("M3 kernel-window source mutation kept the ISO")
+        print("M3 KERNEL-WINDOW CHANGED-SOURCE PROVENANCE PASS")
 
-        expect_rejected(work / "conflict1.iso", ["--memory-probe"],
-                        opts.cache_dir, opts.work_dir)
-        expect_rejected(work / "conflict2.iso", ["--exception-idt"],
+        # A revoked window address must fault for the CPU, not for software.
+        revoke_iso = work / "heap-vm-revoke.iso"
+        build_vm(source, revoke_iso, opts.cache_dir, opts.work_dir,
+                 ("--exception-idt", "--heap-vm-revoke-fault"))
+        code, output = boot(revoke_iso, timeout=30)
+        if code != FAULT_EXIT:
+            raise AssertionError(
+                f"revoked window page did not fault: {code}, {output!r}")
+        expect_panic(output, error=0, cr2=WINDOW_BASE + 3 * 4096,
+                     rip_matches_cr2=False,
+                     prefix="M3_IDT_READY\n" + MARKERS_VM_FAULT)
+        print("M3 QEMU REVOKED WINDOW PAGE GENUINE #PF (error 0) PASS")
+
+        # An instruction fetch from a live, writable, NX heap page must fault,
+        # while the same byte executes once the test-only control clears NX.
+        nx_iso = work / "heap-vm-nx.iso"
+        build_vm(source, nx_iso, opts.cache_dir, opts.work_dir,
+                 ("--exception-idt", "--heap-vm-nx-fault"))
+        code, output = boot(nx_iso, timeout=30)
+        if code != FAULT_EXIT:
+            raise AssertionError(
+                f"NX heap page was executable: {code}, {output!r}")
+        prefix = ("M3_IDT_READY\n" + MARKERS_VM_FAULT +
+                  "M3_VM_NX_CONTROL_EXECUTED\n")
+        expect_panic(output, error=0x11, cr2=None, rip_matches_cr2=True,
+                     prefix=prefix)
+        panics = PANIC.search(output)
+        if panics is None or not window_address(int(panics.group(3), 16)):
+            raise AssertionError(f"NX fault address is not a window page: {output!r}")
+        if int(panics.group(3), 16) & 0xFFF != 0x40:
+            raise AssertionError(f"NX fault is not at a heap payload: {output!r}")
+        print("M3 QEMU NX HEAP PAGE FETCH DENIAL (error 0x11) + RWX CONTROL PASS")
+
+        expect_rejected(work / "conflict1.iso", ["--heap-probe"],
+                        ["--heap-vm-probe"], opts.cache_dir, opts.work_dir)
+        expect_rejected(work / "conflict2.iso", ["--heap-vm-probe"],
+                        ["--memory-probe"], opts.cache_dir, opts.work_dir)
+        expect_rejected(work / "conflict3.iso", ["--heap-vm-probe"],
+                        ["--paging-probe"], opts.cache_dir, opts.work_dir)
+        expect_rejected(work / "conflict4.iso", ["--heap-vm-probe"],
+                        ["--heap-vm-revoke-fault"], opts.cache_dir,
+                        opts.work_dir)
+        expect_rejected(work / "conflict5.iso",
+                        ["--heap-vm-probe", "--exception-idt"],
+                        ["--heap-vm-revoke-fault", "--heap-vm-nx-fault"],
                         opts.cache_dir, opts.work_dir)
     print("M3 BOUNDED KERNEL HEAP E2E PASS")
+    print(f"M3 KERNEL-WINDOW FAIL/FAULT EXIT CODES: {HEAP_FAIL_EXIT} "
+          f"(heap fail), {VM_FAIL_EXIT} (window fail), {FAULT_EXIT} (CPU #PF)")
 
 
 if __name__ == "__main__":
