@@ -1,0 +1,16 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <let name="base" value="1"/>
+    <let name="scale" value="base + 2"/>
+    <let name="bias" value="scale - 2"/>
+    <let name="v" value="x"/>
+    <repeat times="64">
+      <set name="v" value="(v ^ (v &gt;&gt; 7)) * scale + bias"/>
+    </repeat>
+    <return value="v"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>
