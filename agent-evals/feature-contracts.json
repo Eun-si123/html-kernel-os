@@ -1015,6 +1015,31 @@
         "docs/STATUS.md",
         "examples/modules/app.html"
       ]
+    },
+    {
+      "id": "m2-switch-and-struct-members",
+      "source": [
+        "compiler/language.py",
+        "compiler/htmlk.py",
+        "compiler/function_codegen.py",
+        "compiler/diagnostics.py",
+        "compiler/ir.py"
+      ],
+      "regressions": [
+        "tests/test_switch_structs.py",
+        "tests/test_structs.py",
+        "tests/test_compiler_semantics.py",
+        "tests/test_typed_ir.py",
+        "tests/test_htmlk_explain.py",
+        "tests/test_elseif.py"
+      ],
+      "fieldEvidence": [
+        "docs/M2_SWITCH_STRUCTS.md",
+        "examples/switch-structs-kernel.html",
+        "scripts/htmlk.py",
+        "scripts/htmlk_fmt.py",
+        "scripts/htmlk_explain.py"
+      ]
     }
   ]
 }

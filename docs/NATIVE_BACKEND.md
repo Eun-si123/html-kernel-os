@@ -61,11 +61,32 @@ aspirations.
 * Bitwise and shift operators are unsigned-only; a shift count `>= width`
   yields `0` instead of x86's masked shift count.
 * Bounded arrays: 1..64 elements, ≤16 declarations, literal out-of-range index
-  rejected at compile time, dynamic index guarded at runtime.
+  rejected at compile time, dynamic index guarded at runtime. An element is a
+  scalar, or — M2-UX21 — a declared struct value whose fields are read/written
+  one at a time (`pts[i].x`).
 * Pure functions: ≤32 functions, ≤4 parameters, call depth ≤8, no recursion, no
-  global state, no I/O inside a function.
+  global state, no I/O inside a function. A parameter is a scalar, or — M2-UX21
+  — a **by-value struct** (`params="p:Point"`), which the callee receives as a
+  copy.
 * Bounded control flow: `repeat times`, `while max`, `for from/to`, each ≤64
-  iterations; `break`/`continue`; `if`/single final `else`.
+  iterations; `break`/`continue`; `if`/single final `else`; and — M2-UX21 — a
+  `<switch expr>` with up to 64 `<case value>` branches and one final
+  `<default>`, lowered while parsing into the same `if`/`else` tree (no new IR
+  node, so no new instruction).
+
+### 2.1.1 What this backend does **not** encode yet
+
+Every IR construct without an encoding raises `NativeBackendError` instead of
+guessing, and the CLI refuses it before encoding:
+
+* A **struct parameter** (`params="p:Point"`) and a **struct array**
+  (`<array type="Point">`). This backend gives every frame binding one 8-byte
+  slot, so either would silently overlap its neighbour; `htmlk check/build/run
+  --native` reports `HK212_NATIVE_SCOPE` and points at the generated-C targets,
+  which compile the same source. The struct-array statement and expression nodes
+  are also unknown to this backend, so a direct call fails closed.
+* Struct returns, struct pointers/references and whole-struct assignment (the
+  front end refuses these for every target).
 * Budgets: 128 KiB source, 1024 nodes, 16 KiB estimated output, 20 000
   estimated steps, 4 KiB per literal print.
 

@@ -10,15 +10,17 @@ from collections import Counter
 if __package__:
     from .language import (
         FunctionDef, INT_TYPES, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS, StructDef,
-        expression, fail, validate_name, array_code, array_details,
-        estimate_bounds, struct_code, struct_details, struct_member, struct_store, set_target,
+        expression, fail, validate_name, array_code, array_details, array_element,
+        c_declaration, element_code, estimate_bounds, struct_code, struct_details, struct_member,
+        struct_store, set_target,
     )
     from .numeric_types import c_type
 else:
     from language import (
         FunctionDef, INT_TYPES, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS, StructDef,
-        expression, fail, validate_name, array_code, array_details,
-        estimate_bounds, struct_code, struct_details, struct_member, struct_store, set_target,
+        expression, fail, validate_name, array_code, array_details, array_element,
+        c_declaration, element_code, estimate_bounds, struct_code, struct_details, struct_member,
+        struct_store, set_target,
     )
     from numeric_types import c_type
 
@@ -33,7 +35,7 @@ def compile_functions(functions: dict[str, FunctionDef],
 
     for fn in functions.values():
         params = ", ".join(
-            f"{c_type(fn.param_types.get(arg, 'u64'))} htmlk_v_{arg}"
+            c_declaration(fn.param_types.get(arg, "u64"), f"htmlk_v_{arg}")
             for arg in fn.params
         ) or "void"
         result_type = c_type(fn.return_type)
@@ -41,7 +43,7 @@ def compile_functions(functions: dict[str, FunctionDef],
 
     for fn in functions.values():
         params = ", ".join(
-            f"{c_type(fn.param_types.get(arg, 'u64'))} htmlk_v_{arg}"
+            c_declaration(fn.param_types.get(arg, "u64"), f"htmlk_v_{arg}")
             for arg in fn.params
         ) or "void"
         result_type = c_type(fn.return_type)
@@ -94,6 +96,16 @@ def compile_functions(functions: dict[str, FunctionDef],
                     referenced.update(called)
                     return value
 
+                def checked_index(source: str, length: int) -> str:
+                    """One array index under the same rule a scalar load uses."""
+                    called: list[str] = []
+                    text = expression(source, node, resolve(), functions=functions,
+                                      calls=called, variable_types=resolve_types(),
+                                      structs=structs, index_only=length)
+                    calls_by_node.setdefault(id(node), Counter()).update(called)
+                    referenced.update(called)
+                    return text
+
                 if node.tag == "let":
                     name = validate_name(node)
                     if name in scopes[-1]:
@@ -129,29 +141,73 @@ def compile_functions(functions: dict[str, FunctionDef],
                     if name in scopes[-1]:
                         fail(node, f"variable {name!r} already declared in this scope")
                     typ = node.attrs["type"]
+                    element = element_code(typ)
                     size = int(node.attrs["length"])
                     symbol = f"htmlk_local_{fn.name}_{bindings}"
                     bindings += 1
                     scopes[-1][name] = symbol
-                    type_scopes[-1][name] = array_code(typ, size)
-                    code.extend((f"{pad}{c_type(typ)} {symbol}[{size}] = {{0}};",
-                                 f"{pad}(void){symbol};"))
+                    type_scopes[-1][name] = array_code(element, size)
+                    if struct_details(element) is not None:
+                        fields = structs[typ].fields
+                        zero = f"htmlk_array_init_{fn.name}_{bindings}"
+                        code.append(f"{pad}struct htmlk_struct_{typ} {symbol}[{size}];")
+                        code.append(f"{pad}for (uint64_t {zero} = 0; "
+                                    f"{zero} < UINT64_C({size}); ++{zero}) {{")
+                        for field, _field_type in fields:
+                            code.append(f"{pad}  {symbol}[{zero}].{struct_member(field)} = 0;")
+                        code.append(f"{pad}}}")
+                        code.extend((f"{pad}(void){zero};", f"{pad}(void){symbol};"))
+                    else:
+                        code.extend((f"{pad}{c_type(typ)} {symbol}[{size}] = {{0}};",
+                                     f"{pad}(void){symbol};"))
                 elif node.tag == "store":
                     name = validate_name(node)
                     detail = array_details(resolve_types().get(name, ""))
                     if detail is None:
                         fail(node, f"undefined array {name!r}; declare <array> first")
                     element, _ = detail
+                    if struct_details(element) is not None:
+                        fail(node, f"array {name!r} holds struct "
+                                   f"{struct_details(element)} elements; write one "
+                                   f"field with <set name=\"{name}[index].field\">")
                     location = checked(f"{name}[{node.attrs['index']}]", expected_type=element)
                     value = checked(node.attrs["value"], expected_type=element)
                     code.append(f"{pad}{location} = {value};")
                 elif node.tag == "set":
-                    base, field = set_target(node)
+                    base, index, field = set_target(node)
                     variables = resolve()
                     if base not in variables:
                         fail(node, f"undefined variable {base!r}")
-                    if field is None:
+                    if index is not None:
+                        detail = array_details(resolve_types()[base])
+                        if detail is None:
+                            fail(node, f"variable {base!r} is not an array; only an "
+                                       f"array element takes an index")
+                        element, length = detail
+                        struct_name = struct_details(element)
+                        if struct_name is None:
+                            fail(node, f"array {base!r} holds {element} elements and "
+                                       f"no struct fields; store a value with <store>")
+                        if field is None:
+                            fail(node, f"array {base!r} holds struct {struct_name} "
+                                       f"elements; write one field with "
+                                       f'<set name="{base}[index].field">')
+                        fields = structs[struct_name].field_types
+                        if field not in fields:
+                            fail(node, f"struct {struct_name} has no field {field!r}")
+                        field_type = fields[field]
+                        index_c = checked_index(index, length)
+                        value = checked(node.attrs["value"], expected_type=field_type)
+                        location = array_element(variables[base], index_c, length)
+                        code.append(f"{pad}{location}.{struct_member(field)} = "
+                                    f"{struct_store(field_type, value)};")
+                    elif field is None:
                         if array_details(resolve_types()[base]) is not None:
+                            if struct_details(array_details(resolve_types()[base])[0]) is not None:
+                                fail(node, f"array {base!r} holds struct "
+                                           f"{struct_details(array_details(resolve_types()[base])[0])} "
+                                           f"elements; write one field with "
+                                           f'<set name="{base}[index].field">')
                             fail(node, f"array {base!r} requires an indexed element; use <store>")
                         struct_name = struct_details(resolve_types()[base])
                         if struct_name is not None:

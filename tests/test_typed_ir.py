@@ -32,14 +32,15 @@ from pathlib import Path
 
 from compiler.htmlk import compile_html
 from compiler.ir import (
-    ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR, BoundsRule,
-    BreakIR, CallIR, CompareIR, ContinueIR, ConvertIR, ConversionRule, ExprIR,
-    FaultRule, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, OverflowRule,
-    PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR, SetIR,
-    ShiftRule, StoreIR, StructDeclIR, StructType, Target, Type, UnaryIR, VarIR,
-    WhileIR, lower,
+    ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
+    BinaryOp, BoolOpIR, BoundsRule, BreakIR, CallIR, CompareIR, ContinueIR,
+    ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR, LetIR,
+    LiteralIR, NotIR, OverflowRule, PrintTextIR, PrintValueIR, ProgramIR,
+    RepeatIR, ReturnIR, SetFieldIR, SetIR, ShiftRule, StoreIR, StructDeclIR,
+    StructType, Target, Type, UnaryIR, VarIR, WhileIR, lower,
 )
-from compiler.language import CompileError, array_code, expression, parse, struct_code
+from compiler.language import (CompileError, array_code, element_code,
+                               expression, parse, set_target, struct_code)
 from scripts.htmlk_bundle import bundle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -113,8 +114,10 @@ def _expr_bindings(expr: ExprIR) -> list:
         current = stack.pop()
         if isinstance(current, VarIR):
             found.append(current.binding)
-        elif isinstance(current, (ArrayLoadIR, FieldIR)):
-            found.append(current.array if isinstance(current, ArrayLoadIR) else current.binding)
+        elif isinstance(current, (ArrayLoadIR, ArrayFieldIR)):
+            found.append(current.array)
+        elif isinstance(current, FieldIR):
+            found.append(current.binding)
         stack.extend(current.children())
     return found
 
@@ -122,6 +125,9 @@ def _expr_bindings(expr: ExprIR) -> list:
 def _statement_references(stmt) -> list:
     if isinstance(stmt, SetFieldIR):
         return [stmt.binding] + _expr_bindings(stmt.value)
+    if isinstance(stmt, ArraySetFieldIR):
+        return ([stmt.array] + _expr_bindings(stmt.index)
+                + _expr_bindings(stmt.value))
     if isinstance(stmt, (LetIR, SetIR, ReturnIR, PrintValueIR)):
         expr = stmt.value
     elif isinstance(stmt, StoreIR):
@@ -204,7 +210,7 @@ class _Checker:
             elif tag == "array":
                 self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
                 self.scopes[-1][1][node.attrs["name"]] = array_code(
-                    node.attrs["type"], int(node.attrs["length"]))
+                    element_code(node.attrs["type"]), int(node.attrs["length"]))
             elif tag == "store":
                 if not isinstance(stmt, StoreIR):
                     self.problems.append(f"{self.where}: store not StoreIR")
@@ -218,6 +224,16 @@ class _Checker:
                 self._expect("store value", stmt.value.type,
                              self._type_of(node.attrs["value"], node,
                                            expected=element))
+            elif tag == "set" and isinstance(stmt, ArraySetFieldIR):
+                base, index, field = set_target(node)
+                _, types = self._env()
+                struct_name = types[base].split(":")[2]
+                field_type = dict(self.structs[struct_name].fields)[field]
+                self._expect(f"set {node.attrs['name']!r}", stmt.value.type,
+                             self._type_of(node.attrs["value"], node,
+                                           expected=field_type))
+                self._expect(f"index {index!r}", stmt.index.type,
+                             self._type_of(index, node))
             elif tag == "set" and isinstance(stmt, SetFieldIR):
                 base, field = node.attrs["name"].split(".", 1)
                 _, types = self._env()
@@ -293,9 +309,13 @@ class ExampleTypedIRTests(unittest.TestCase):
                 self.assertEqual(program.budget.max_runtime_steps, 20000)
                 expressions = list(program.expressions())
                 for expr in expressions:
+                    if isinstance(expr.type, StructType):
+                        # A value struct is a typed value, not an integer.
+                        self.assertIsInstance(expr, (ArrayFieldIR, VarIR))
+                        continue
                     self.assertIn(expr.type, ALL_TYPES)
                     if not isinstance(expr, (LiteralIR, VarIR, ArrayLoadIR,
-                                             CallIR, ConvertIR)):
+                                             ArrayFieldIR, CallIR, ConvertIR)):
                         self.assertIn(expr.type, (Type.BOOL, Type.U32, Type.U64,
                                                   Type.I32, Type.I64))
                     for child in expr.children():
@@ -307,7 +327,11 @@ class ExampleTypedIRTests(unittest.TestCase):
                 for binding in bindings:
                     self.assertIn(binding.kind, {"param", "local", "array", "index"})
                     if isinstance(binding.type, ArrayType):
-                        self.assertIn(binding.type.element, ALL_TYPES - {Type.BOOL})
+                        element = binding.type.element
+                        if isinstance(element, StructType):
+                            self.assertTrue(1 <= len(element.fields) <= 8)
+                        else:
+                            self.assertIn(element, ALL_TYPES - {Type.BOOL})
                         self.assertTrue(1 <= binding.type.length <= 64)
 
     def test_canonical_c_types_match_every_checked_expression(self):
@@ -696,13 +720,26 @@ class _Interpreter:
         elif isinstance(statement, LetIR):
             self.values[statement.binding.id] = self._eval(statement.value)
         elif isinstance(statement, ArrayDeclIR):
-            self.arrays[statement.binding.id] = [0] * statement.binding.type.length
+            length = statement.binding.type.length
+            element = statement.binding.type.element
+            if isinstance(element, StructType):
+                # One slot block per element, every field zero.
+                self.arrays[statement.binding.id] = [
+                    [0] * len(element.fields) for _ in range(length)]
+            else:
+                self.arrays[statement.binding.id] = [0] * length
         elif isinstance(statement, StructDeclIR):
             fields = len(statement.binding.type.fields)
             self.structs[statement.binding.id] = [0] * fields
         elif isinstance(statement, SetFieldIR):
             value = self._eval(statement.value)
             self.structs[statement.binding.id][statement.index] = value
+        elif isinstance(statement, ArraySetFieldIR):
+            index = self._eval(statement.index)
+            target = self.arrays[statement.array.id]
+            if index >= len(target):
+                raise _Fault("HTMLK_ARRAY_BOUNDS")
+            target[index][statement.field_index] = self._eval(statement.value)
         elif isinstance(statement, StoreIR):
             index = self._eval(statement.index)
             target = self.arrays[statement.array.id]
@@ -749,7 +786,16 @@ class _Interpreter:
         if isinstance(expr, LiteralIR):
             return expr.value
         if isinstance(expr, VarIR):
+            if isinstance(expr.binding.type, StructType):
+                # A struct value is copied when it is passed, like C does.
+                return list(self.structs[expr.binding.id])
             return self.values[expr.binding.id]
+        if isinstance(expr, ArrayFieldIR):
+            index = self._eval(expr.index)
+            target = self.arrays[expr.array.id]
+            if index >= len(target):
+                raise _Fault("HTMLK_ARRAY_BOUNDS")
+            return target[index][expr.field_index]
         if isinstance(expr, FieldIR):
             return self.structs[expr.binding.id][expr.index]
         if isinstance(expr, ArrayLoadIR):
@@ -762,7 +808,10 @@ class _Interpreter:
             arguments = [self._eval(arg) for arg in expr.args]
             function = self.program.function(expr.name)
             for binding, value in zip(function.params, arguments):
-                self.values[binding.id] = value
+                if isinstance(binding.type, StructType):
+                    self.structs[binding.id] = list(value)
+                else:
+                    self.values[binding.id] = value
             try:
                 self._block(function.body)
             except _Return as returned:

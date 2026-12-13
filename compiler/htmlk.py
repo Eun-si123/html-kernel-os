@@ -6,11 +6,11 @@ import argparse
 from pathlib import Path
 
 if __package__:
-    from .language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, expression, fail, parse, validate_name, array_code, array_details, struct_code, struct_details, struct_member, struct_store, set_target)
+    from .language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, array_code, array_details, array_element, c_declaration, element_code, expression, fail, parse, set_target, struct_code, struct_details, struct_member, struct_store, validate_name)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
-    from language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, expression, fail, parse, validate_name, array_code, array_details, struct_code, struct_details, struct_member, struct_store, set_target)
+    from language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, array_code, array_details, array_element, c_declaration, element_code, expression, fail, parse, set_target, struct_code, struct_details, struct_member, struct_store, validate_name)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -285,6 +285,19 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return result
+
+            def checked_index(source: str, length: int) -> str:
+                """Type-check one array index with the same rule as a load."""
+                nonlocal work_done
+                called: list[str] = []
+                text = expression(source, node, resolve(scopes), functions=functions,
+                                  calls=called,
+                                  variable_types=resolve(type_scopes), structs=structs,
+                                  index_only=length)
+                work_done += multiplier * sum(costs[name] for name in called)
+                if work_done > MAX_RUNTIME_STEPS:
+                    fail(node, "expanded function work budget exceeded")
+                return text
             if tag == "print":
                 if "value" in node.attrs:
                     detected: list[str] = []
@@ -351,29 +364,76 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if name in scopes[-1]:
                     fail(node, f"variable {name!r} is already declared in this scope")
                 typ = node.attrs["type"]
+                element = element_code(typ)
                 size = int(node.attrs["length"])
-                symbol = bind(name, array_code(typ, size))
-                lines.extend([
-                    f"{pad}{c_type(typ)} {symbol}[{size}] = {{0}};",
-                    f"{pad}(void){symbol};",
-                ])
+                symbol = bind(name, array_code(element, size))
+                if struct_details(element) is not None:
+                    # A struct array is a value array: every element owns its
+                    # field slots and starts zero, exactly like a <let> struct.
+                    fields = structs[typ].fields
+                    zero = f"htmlk_array_init_{binding_id}"
+                    lines.append(f"{pad}struct htmlk_struct_{typ} {symbol}[{size}];")
+                    lines.append(f"{pad}for (uint64_t {zero} = 0; "
+                                 f"{zero} < UINT64_C({size}); ++{zero}) {{")
+                    for field, _field_type in fields:
+                        lines.append(f"{pad}  {symbol}[{zero}].{struct_member(field)} = 0;")
+                    lines.append(f"{pad}}}")
+                    lines.append(f"{pad}(void){zero};")
+                    lines.append(f"{pad}(void){symbol};")
+                else:
+                    lines.extend([
+                        f"{pad}{c_type(typ)} {symbol}[{size}] = {{0}};",
+                        f"{pad}(void){symbol};",
+                    ])
             elif tag == "store":
                 name = validate_name(node)
                 detail = array_details(resolve(type_scopes).get(name, ""))
                 if detail is None:
                     fail(node, f"undefined array {name!r}; declare <array> first")
                 element, _ = detail
+                if struct_details(element) is not None:
+                    fail(node, f"array {name!r} holds struct "
+                               f"{struct_details(element)} elements; write one "
+                               f"field with <set name=\"{name}[index].field\">")
                 location = checked(f"{name}[{node.attrs['index']}]", expected_type=element)
                 value = checked(node.attrs["value"], expected_type=element)
                 lines.append(f"{pad}{location} = {value};")
             elif tag == "set":
-                base, field = set_target(node)
+                base, index, field = set_target(node)
                 symbols = resolve(scopes)
                 types = resolve(type_scopes)
                 if base not in symbols:
                     fail(node, f"undefined variable {base!r}")
-                if field is None:
+                if index is not None:
+                    detail = array_details(types[base])
+                    if detail is None:
+                        fail(node, f"variable {base!r} is not an array; only an "
+                                   f"array element takes an index")
+                    element, length = detail
+                    struct_name = struct_details(element)
+                    if struct_name is None:
+                        fail(node, f"array {base!r} holds {element} elements and "
+                                   f"no struct fields; store a value with <store>")
+                    if field is None:
+                        fail(node, f"array {base!r} holds struct {struct_name} "
+                                   f"elements; write one field with "
+                                   f'<set name="{base}[index].field">')
+                    fields = structs[struct_name].field_types
+                    if field not in fields:
+                        fail(node, f"struct {struct_name} has no field {field!r}")
+                    field_type = fields[field]
+                    index_c = checked_index(index, length)
+                    value = checked(node.attrs["value"], expected_type=field_type)
+                    location = array_element(symbols[base], index_c, length)
+                    lines.append(f"{pad}{location}.{struct_member(field)} = "
+                                 f"{struct_store(field_type, value)};")
+                elif field is None:
                     if array_details(types[base]) is not None:
+                        element = array_details(types[base])[0]
+                        if struct_details(element) is not None:
+                            fail(node, f"array {base!r} holds struct "
+                                       f"{struct_details(element)} elements; write one "
+                                       f"field with <set name=\"{base}[index].field\">")
                         fail(node, f"array {base!r} requires an indexed element; use <store>")
                     struct_name = struct_details(types[base])
                     if struct_name is not None:

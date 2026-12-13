@@ -70,7 +70,11 @@ ET_EXEC, EM_X86_64 = 2, 62
 # and ``html-u64-report.html`` is a Ring3 program whose ``halt code`` the Linux
 # target rejects; both are excluded from the Linux corpus on purpose, and the
 # latter is asserted to fail closed instead.
-NOT_LINUX_EXAMPLES = {"libraries-app.html", "html-u64-report.html"}
+# switch-structs-kernel.html holds a struct array, which the direct backend
+# refuses on purpose (HK212_NATIVE_SCOPE); the generated-C corpus and the typed
+# IR cover it instead, and the example is asserted to fail closed below.
+NOT_LINUX_EXAMPLES = {"libraries-app.html", "html-u64-report.html",
+                      "switch-structs-kernel.html"}
 
 
 def example_paths() -> list[Path]:

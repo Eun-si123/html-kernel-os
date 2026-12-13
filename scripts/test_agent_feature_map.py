@@ -41,7 +41,7 @@ class FeatureContractTests(unittest.TestCase):
                           "m2-browser-x86-hkex", "native-x86-ring3-hkex",
                           "m2-canonical-formatter", "m2-error-catalog-explain",
                           "m2-static-modules", "native-x86-kernel-object",
-                          "m2-flat-branch-chains"})
+                          "m2-flat-branch-chains", "m2-switch-and-struct-members"})
 
     def test_kernel_window_maps_heap_paging_and_its_qemu_oracles(self):
         report = summarize(validate(self.real), ["boot/kernel_vm.c"])

@@ -30,6 +30,9 @@ MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
 MAX_STRUCTS = 16
 MAX_STRUCT_FIELDS = 8
+# One <switch> lowers to one <if> per <case>, so the case count also bounds the
+# depth of the statement tree the parser builds (and every backend walks).
+MAX_SWITCH_CASES = 64
 MAX_FUNCTIONS = 32
 MAX_FUNCTION_ARGS = 4
 MAX_FUNCTION_DEPTH = 8
@@ -62,6 +65,11 @@ for parents in CHILDREN.values():
 # existing <if>/<else> statement tree, so every backend sees one shape.
 CHILDREN["elseif"] = set(CHILDREN["if"])
 CHILDREN["else"] = set(CHILDREN["if"])
+# A <switch> is a statement where an <if> may appear, and only <case>/<default>
+# may appear inside it. It is lowered as it is read, so no backend knows it.
+CHILDREN["switch"] = set(CHILDREN["if"])
+CHILDREN["case"] = {"switch"}
+CHILDREN["default"] = {"switch"}
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "program": {"arch"}, "main": set(), "print": {"value"},
            "let": {"name", "type", "value"}, "set": {"name", "value"},
@@ -70,12 +78,14 @@ ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
            "function": {"name", "params", "returns"}, "return": {"value"},
            "elseif": {"test"},
+           "switch": {"expr"}, "case": {"value"}, "default": set(),
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "struct": {"name"}, "field": {"name", "type"},
             "array": {"name"}, "store": {"name", "index", "value"},
             "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"},
             "elseif": {"test"},
+            "switch": {"expr"}, "case": {"value"},
             "function": {"name", "params", "returns"}, "return": {"value"}}
 # Surface spelling -> canonical tag. <elif> is an accepted alias of <elseif>;
 # the original spelling is kept in Node.source_tag for diagnostics and fmt.
@@ -84,6 +94,28 @@ TAG_ALIASES = {"program": "kernel", "main": "onboot", "for": "repeat",
 # Placement message for a chain element with no branch directly before it.
 CHAIN_NEEDS_HEAD = ("an <{tag}> must directly follow an </if>, </elseif> or "
                     "</elif> in the same block")
+# One <case> value is an integer literal, never an expression: a case has to be
+# settled before the program runs, exactly like C's constant-expression or
+# Zig's comptime-known prong.
+CASE_VALUE_ERROR = ("<case> value {text!r} must be an integer literal "
+                    "(decimal or 0x hexadecimal)")
+SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]{1,20})\Z")
+FIELD_ACCESS_ERROR = ("only a struct variable field (name.field) or a struct "
+                      "array element field (name[index].field) can be accessed")
+
+
+def case_literal(text: str) -> int | None:
+    """The integer value of one <case value="..."> literal, or None."""
+    body = text.strip()
+    sign = 1
+    if body[:1] in {"+", "-"}:
+        sign = -1 if body[0] == "-" else 1
+        body = body[1:].strip()
+    if re.fullmatch(r"[0-9]{1,20}", body):
+        return sign * int(body, 10)
+    if re.fullmatch(r"0[xX][0-9a-fA-F]{1,16}", body):
+        return sign * int(body, 16)
+    return None
 
 
 class CompileError(ValueError):
@@ -100,6 +132,7 @@ class Node:
     text: list[str] = field(default_factory=list)
     source_tag: str = ""  # preserve original closing-tag spelling for aliases
     desugared: bool = False  # synthetic <else> created for a flat branch chain
+    lowered: bool = False  # synthetic tree a <switch> was lowered into
 
 
 def fail(node: Node, message: str) -> None:
@@ -166,10 +199,22 @@ def array_code(kind: str, length: int) -> str:
     return f"array:{kind}:{length}"
 
 
+def element_code(declared: str) -> str:
+    """The internal element type name of one array declaration.
+
+    A scalar keeps its own name; a declared struct becomes the same symbolic
+    struct type a <let> of that struct uses, so an array element is typed by
+    exactly the table that types a struct variable.
+    """
+    return declared if declared in INTEGER_TYPE_SET else struct_code(declared)
+
+
 def array_details(kind: str) -> tuple[str, int] | None:
     if not kind.startswith("array:"):
         return None
-    _, element, length = kind.split(":")
+    # The element may itself be a symbolic type ("struct:Point"), so the length
+    # is split from the right: "array:struct:Point:4" -> ("struct:Point", 4).
+    element, _, length = kind[len("array:"):].rpartition(":")
     return element, int(length)
 
 
@@ -218,13 +263,78 @@ def struct_load(typ: str, raw: str) -> str:
     return f"({raw})"
 
 
-def set_target(node: Node) -> tuple[str, str | None]:
-    """Split a <set> target into a variable and an optional struct field."""
-    name = node.attrs["name"]
-    if "." not in name:
-        return name, None
-    base, field = name.split(".", 1)
-    return base, field
+def c_declaration(kind: str, name: str) -> str:
+    """The C declaration of one local or parameter of an internal type name.
+
+    A scalar keeps its fixed-width type; a struct value keeps the canonical
+    ``struct htmlk_struct_Name`` type, so the generated C copies exactly the
+    slots a value struct owns, by value, at every call.
+    """
+    struct_name = struct_details(kind)
+    if struct_name is not None:
+        return f"struct htmlk_struct_{struct_name} {name}"
+    return f"{c_type(kind)} {name}"
+
+
+def array_element(symbol: str, index_c: str, length: int) -> str:
+    """One bounds-checked array element, shared by loads and stores."""
+    return (f"{symbol}[htmlk_checked_index((uint64_t)({index_c}), "
+            f"UINT64_C({length}))]")
+
+
+def set_target(node: Node) -> tuple[str, str | None, str | None]:
+    """Split a <set> target into a base name, an optional index and a field.
+
+    Accepted spellings are ``name``, ``name.field``, ``name[index]`` and
+    ``name[index].field``. The index keeps its source text and is type-checked
+    by the same expression checker as every other index, so an arbitrary index
+    costs no new grammar. ``parse_set_target`` is the only parser of this
+    spelling; the parser uses it to reject a malformed name before code
+    generation.
+    """
+    parsed = parse_set_target(node.attrs["name"])
+    if parsed is None:  # pragma: no cover - the parser rejects this earlier
+        fail(node, SET_NAME_ERROR.format(name=node.attrs["name"]))
+    return parsed
+
+
+SET_NAME_ERROR = ("invalid variable name {name!r}; use a name, a struct field "
+                  "name.field, or an array element name[index].field")
+
+
+def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
+    """Return (base, index source, field) or None when the target is malformed."""
+    depth = 0
+    field_at = -1
+    for position, character in enumerate(text):
+        if character == "[":
+            depth += 1
+        elif character == "]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif character == "." and depth == 0:
+            field_at = position
+    if depth != 0:
+        return None
+    head = text if field_at < 0 else text[:field_at]
+    field = None if field_at < 0 else text[field_at + 1:]
+    index: str | None = None
+    if head.endswith("]"):
+        opened = head.find("[")
+        if opened <= 0:
+            return None
+        index = head[opened + 1:-1]
+        head = head[:opened]
+    if "[" in head or "]" in head or not head:
+        return None
+    if not NAME.fullmatch(head) or keyword.iskeyword(head):
+        return None
+    if field is not None and (not NAME.fullmatch(field) or keyword.iskeyword(field)):
+        return None
+    if index is not None and not index.strip():
+        return None
+    return head, index, field
 
 
 class KernelParser(HTMLParser):
@@ -246,6 +356,8 @@ class KernelParser(HTMLParser):
         self.implicit_main = False
         # Node id -> innermost <if> a chain element belongs to.
         self.chain_target: dict[int, Node] = {}
+        # <switch> expression temporaries get a deterministic unique name.
+        self.switch_counter = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         line, col = self.getpos()
@@ -261,8 +373,10 @@ class KernelParser(HTMLParser):
         parent = self.stack[-1].tag if self.stack else None
         source_parent = self.stack[-1].source_tag if self.stack else None
         # An <elseif> body holds the same statements as an <if> body; only the
-        # element itself is new, so children are checked against "if".
-        parent = {"elseif": "if"}.get(parent, parent)
+        # element itself is new, so children are checked against "if". A
+        # <case>/<default> body is an ordinary statement block too, so a branch
+        # written inside one follows the same placement rules.
+        parent = {"elseif": "if", "case": "if", "default": "if"}.get(parent, parent)
         # Direct program statements are an implicit entrypoint, never a kernel
         # entrypoint. Do not permit mixing direct statements with explicit main
         # or functions (keep the short form deliberately unambiguous).
@@ -379,24 +493,37 @@ class KernelParser(HTMLParser):
             elif not {"type", "length"} <= pairs.keys():
                 fail(node, "array requires type and length, or values with optional type")
             if pairs["type"] not in INT_TYPES:
-                fail(node, "array type must be u32/u64/i32/i64")
+                # A struct element type is a declared <struct> name. The name is
+                # resolved after the whole document is read, because a <struct>
+                # may be declared after the code that uses it.
+                declared = pairs["type"]
+                if re.fullmatch(r"[ui][0-9]{1,3}", declared) or not NAME.fullmatch(declared) \
+                        or keyword.iskeyword(declared):
+                    fail(node, "array type must be u32/u64/i32/i64 or a declared "
+                               "<struct> name")
+                if "values" in pairs:
+                    fail(node, f"a struct array ({declared}) needs length= and no "
+                               "values=; every element is a zero-initialised "
+                               "struct value")
             size = pairs["length"]
             if not size.isascii() or not size.isdecimal() or len(size) > 3 or not 1 <= int(size) <= MAX_ARRAY_LENGTH:
                 fail(node, f"array length must be a decimal integer between 1 and {MAX_ARRAY_LENGTH}")
             self.array_declarations += 1
             if self.array_declarations > MAX_ARRAY_DECLS:
                 fail(node, f"at most {MAX_ARRAY_DECLS} bounded arrays are supported")
+        elif tag == "case":
+            # Placement is checked by CHILDREN; the value must be a literal that
+            # the switch compares against, not a second expression.
+            if case_literal(node.attrs["value"]) is None:
+                fail(node, CASE_VALUE_ERROR.format(text=node.attrs["value"]))
         elif tag in {"set", "store"}:
             if tag == "store":
                 validate_name(node)
             else:
-                # <set> names either one variable or one struct field (name.field).
-                parts = node.attrs["name"].split(".")
-                if len(parts) > 2 or not all(NAME.fullmatch(part) and
-                                             not keyword.iskeyword(part)
-                                             for part in parts):
-                    fail(node, f"invalid variable name {node.attrs['name']!r}; "
-                               "use a name, or a struct field name.field")
+                # <set> names one variable, one struct field (name.field) or one
+                # field of one struct array element (name[index].field).
+                if parse_set_target(node.attrs["name"]) is None:
+                    fail(node, SET_NAME_ERROR.format(name=node.attrs["name"]))
         elif tag == "halt" and "code" in pairs:
             # M5-F4: bounded numeric user exit status. The backend rejects
             # the attribute on kernel/Linux targets, never silently ignores.
@@ -431,6 +558,85 @@ class KernelParser(HTMLParser):
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
         self.handle_endtag(tag)
+
+    def _free_switch_name(self) -> str:
+        """A temporary binding name no sibling declaration in this block uses."""
+        used: set[str | None] = set()
+        if self.stack:
+            parent = self.stack[-1]
+            used = {child.attrs.get("name") for child in parent.children}
+            for part in parent.attrs.get("params", "").split(","):
+                if part.strip():
+                    used.add(part.split(":")[0].strip())
+        while True:
+            name = f"htmlk_switch_{self.switch_counter}"
+            self.switch_counter += 1
+            if name not in used:
+                return name
+
+    def _lower_switch(self, node: Node) -> Node:
+        """Lower one <switch> into the <if>/<else> tree every backend already has.
+
+        The subject expression is bound to one temporary <let> before the chain
+        unless it is already a bare variable or literal, so a call or arithmetic
+        subject is evaluated exactly once, as in C and Zig. Each <case> becomes
+        one <if> comparing that subject with a literal and <default> becomes the
+        final <else>, so no backend learns a second conditional form.
+        """
+        expr = node.attrs["expr"]
+        cases: list[Node] = []
+        values: dict[int, int] = {}
+        default: Node | None = None
+        seen: dict[int, Node] = {}
+        for child in node.children:
+            if child.tag == "case":
+                if default is not None:
+                    fail(child, "<case> cannot follow the final <default>; put "
+                               "every <case> before the <default> that ends "
+                               "the switch")
+                value = case_literal(child.attrs["value"])
+                assert value is not None  # rejected when the element was opened
+                if value in seen:
+                    fail(child, f"duplicate <case> value "
+                               f"{child.attrs['value'].strip()} in one <switch>; "
+                               "every case value must be different, as in C and Zig")
+                seen[value] = child
+                cases.append(child)
+                values[id(child)] = value
+            elif child.tag == "default":
+                if default is not None:
+                    fail(child, "a <switch> may contain at most one <default>")
+                default = child
+        if not cases:
+            fail(node, "a <switch> needs at least one <case>; write "
+                       '<case value="..."> or use <if>/<elseif>')
+        if len(cases) > MAX_SWITCH_CASES:
+            fail(node, f"a <switch> supports at most {MAX_SWITCH_CASES} <case> "
+                       "elements, which also bounds the lowered branch depth")
+        if SIMPLE_SWITCH_EXPR.match(expr.strip()):
+            subject = expr.strip()
+        else:
+            subject = self._free_switch_name()
+            self.stack[-1].children.append(
+                Node("let", {"name": subject, "value": expr}, node.line,
+                     node.col, source_tag="let"))
+            self.nodes += 1
+        branch: list[Node] | None = (default.children if default is not None else None)
+        head: Node | None = None
+        for case in reversed(cases):
+            children = list(case.children)
+            if branch is not None:
+                children.append(Node("else", {}, case.line, case.col, branch,
+                                     source_tag="else"))
+                self.nodes += 1
+            head = Node("if", {"test": f"({subject}) == ({str(values[id(case)])})"},
+                        case.line, case.col, children, source_tag="if",
+                        lowered=True)
+            branch = [head]
+        assert head is not None
+        if self.nodes > MAX_NODES:
+            fail(node, "source contains too many nodes after lowering a <switch>")
+        return head
 
     def _chain_tail(self, node: Node) -> Node:
         """Innermost <if> of the chain that starts at this <if> element.
@@ -480,6 +686,9 @@ class KernelParser(HTMLParser):
                 fail(node, "a top-level <else> must directly follow an </if>, "
                            "</elseif> or </elif> in the same block")
             fail(node, CHAIN_NEEDS_HEAD.format(tag=node.source_tag))
+        if previous.lowered:
+            fail(node, f"an <{node.source_tag}> cannot continue a <switch>; "
+                       "put at most one final <default> inside that switch")
         tail = self._chain_tail(previous)
         if tail.children and tail.children[-1].tag == "else":
             if node.tag == "else":
@@ -536,6 +745,8 @@ class KernelParser(HTMLParser):
                 fail(node, f"at most {MAX_FUNCTIONS} functions are supported")
         elif tag == "halt":
             self.halted = True
+        if tag == "switch":
+            node = self._lower_switch(node)
         target = self.chain_target.pop(id(node), None)
         if target is not None:
             # <elseif> becomes the <if> of a synthetic <else> branch, and a
@@ -638,12 +849,28 @@ class KernelParser(HTMLParser):
             types: dict[str, str] = {}
             for part in parts:
                 bits = [bit.strip() for bit in part.split(":")]
-                if len(bits) != 2 or bits[1] not in INT_TYPES or not NAME.fullmatch(bits[0]) or keyword.iskeyword(bits[0]):
-                    fail(fn, f"bad typed parameter {part!r}; expected name:u32/u64/i32/i64")
+                entered = (f"bad typed parameter {part!r}; expected "
+                           "name:u32/u64/i32/i64 or name:StructName")
+                if len(bits) != 2 or not NAME.fullmatch(bits[0]) or keyword.iskeyword(bits[0]):
+                    fail(fn, entered)
+                declared = bits[1]
+                if declared in INT_TYPES:
+                    param_type = declared
+                elif declared in structs:
+                    # A value struct parameter is passed by value: the callee
+                    # owns a copy of every slot, exactly as C copies a struct.
+                    param_type = struct_code(declared)
+                elif re.fullmatch(r"[ui][0-9]{1,3}", declared):
+                    fail(fn, entered)
+                elif NAME.fullmatch(declared) and not keyword.iskeyword(declared):
+                    fail(fn, f"unknown struct type {declared!r} in parameter "
+                             f"{part!r}; declare <struct name=\"{declared}\"> first")
+                else:
+                    fail(fn, entered)
                 if bits[0] in params:
                     fail(fn, f"duplicate parameter {bits[0]!r}")
                 params.append(bits[0])
-                types[bits[0]] = bits[1]
+                types[bits[0]] = param_type
             # A top-level final return guarantees a value even when earlier
             # conditional branches or zero-iteration repeats do not execute.
             def check_return_order(nodes: list[Node]) -> None:
@@ -688,6 +915,15 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
                     fail(node, f"<let> of struct type {declared!r} cannot have "
                                "value=; declare it, then assign fields with "
                                '<set name="name.field">')
+        if node.tag == "array":
+            declared = node.attrs.get("type")
+            if declared is not None and declared not in INT_TYPES:
+                if declared not in structs:
+                    fail(node, f"unknown array element type {declared!r}; use "
+                               "u32/u64/i32/i64 or a declared <struct> name")
+                if "values" in node.attrs:  # pragma: no cover - rejected by open
+                    fail(node, f"a struct array ({declared}) needs length= and no "
+                               "values=; every element is zero-initialised")
         check_struct_uses(node.children, structs)
 
 
@@ -732,6 +968,51 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
     return output, steps
 
 
+def native_scope_problem(program: Program) -> str | None:
+    """The first construct the direct x86-64 backend does not encode, if any.
+
+    The direct backend (``compiler/native_x86.py``) gives every binding one
+    8-byte frame slot and every array one 8-byte slot per element, so a struct
+    parameter or a struct array would silently overlap the next slot. Instead of
+    emitting wrong code, a caller that hands source to that backend reports this
+    positioned message (``HK212_NATIVE_SCOPE``) and the documented generated-C
+    targets keep compiling the same source.
+    """
+    for name, function in program.functions.items():
+        for param in function.params:
+            struct_name = struct_details(function.param_types.get(param, ""))
+            if struct_name is not None:
+                node = function.source_node
+                return (f"line {node.line}, column {node.col + 1}: <function "
+                        f'name="{name}"> parameter {param!r} is a struct '
+                        f"{struct_name} value; the direct x86-64 backend "
+                        f"encodes scalar parameters only. Build without "
+                        f"--native, or pass the fields as scalars.")
+
+    def find_array(nodes: list[Node]) -> Node | None:
+        for item in nodes:
+            if item.tag == "array" and item.attrs.get("type") not in INT_TYPES:
+                return item
+            nested = find_array(item.children)
+            if nested is not None:
+                return nested
+        return None
+
+    holder = find_array(program.statements)
+    if holder is None:
+        for function in program.functions.values():
+            holder = find_array(function.body)
+            if holder is not None:
+                break
+    if holder is not None:
+        return (f"line {holder.line}, column {holder.col + 1}: <array "
+                f'name="{holder.attrs.get("name")}"> holds struct '
+                f"{holder.attrs.get('type')} elements; the direct x86-64 backend "
+                f"encodes scalar arrays only. Build without --native, or use "
+                f"one <let> per struct value.")
+    return None
+
+
 def parse(source: str) -> Program:
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise source_size_error()
@@ -749,7 +1030,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                variable_types: dict[str, str] | None = None,
                expected_type: str | None = None,
                type_out: list[str] | None = None,
-               structs: dict[str, StructDef] | None = None) -> str:
+               structs: dict[str, StructDef] | None = None,
+               index_only: int | None = None) -> str:
     """Typecheck/emit arithmetic as C11 without overflowing signed C integers.
 
     Unsigned values use modulo-2**width; signed i32/i64 arithmetic uses the
@@ -773,14 +1055,35 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
     signed = {"i32", "i64"}
     unsigned = {"u32", "u64"}
 
-    def field_info(item: ast.Attribute) -> tuple[str, str, str]:
-        """Resolve one ``name.field`` expression to (base, struct name, type)."""
-        if not isinstance(item.value, ast.Name):
-            fail(node, "only a struct variable field (name.field) can be accessed")
-        base = item.value.id
+    def field_info(item: ast.Attribute) -> tuple[str, str, str, ast.AST | None]:
+        """Resolve ``name.field`` or ``name[index].field``.
+
+        Returns (base, struct name, field type, index expression or None). A
+        struct array element field is one checked access: the index is checked
+        by the same rules and guard as a scalar array element.
+        """
+        if isinstance(item.value, ast.Name):
+            base, index = item.value.id, None
+        elif isinstance(item.value, ast.Subscript):
+            subscript = item.value
+            if not isinstance(subscript.value, ast.Name):
+                fail(node, "only a declared array can be indexed")
+            base, index = subscript.value.id, subscript.slice
+        else:
+            fail(node, FIELD_ACCESS_ERROR)
         if base not in variables:
             fail(node, f"undefined variable {base!r}")
-        struct_name = struct_details(types.get(base, ""))
+        declared = types.get(base, "")
+        struct_name = struct_details(declared)
+        if index is not None:
+            detail = array_details(declared)
+            if struct_name is not None or detail is None:
+                fail(node, f"variable {base!r} is not an array; only an array "
+                           f"element takes an index")
+            struct_name = struct_details(detail[0])
+            if struct_name is None:
+                fail(node, f"array {base!r} holds {detail[0]} elements and no "
+                           f"struct fields; read {base}[index]")
         if struct_name is None:
             fail(node, f"variable {base!r} is not a struct; field access needs "
                        f'<let name="{base}" type="StructName"/>')
@@ -790,7 +1093,28 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         fields = definition.field_types
         if item.attr not in fields:
             fail(node, f"struct {struct_name} has no field {item.attr!r}")
-        return base, struct_name, fields[item.attr]
+        return base, struct_name, fields[item.attr], index
+
+    def struct_argument(arg: ast.AST, name: str, param: str,
+                        required: str) -> str:
+        """Check one by-value struct argument and return its variable name.
+
+        A value struct is copied into the parameter exactly as C copies a
+        struct argument: the callee may read and write its own fields and the
+        caller's value never changes. Only a whole declared variable is
+        accepted, so a copy is never implied from a field or an element.
+        """
+        if not isinstance(arg, ast.Name):
+            fail(node, f"function {name!r} parameter {param!r} takes a struct "
+                       f"{required} value; pass a {required} variable")
+        base = arg.id
+        if base not in variables:
+            fail(node, f"undefined variable {base!r}")
+        actual = struct_details(types.get(base, ""))
+        if actual != required:
+            fail(node, f"function {name!r} parameter {param!r} requires struct "
+                       f"{required}; pass a {required} variable")
+        return base
 
     def require_pair(a: str, b: str, operation: str) -> str:
         if a == "boolean" or b == "boolean":
@@ -827,6 +1151,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             index_type = kind(item.slice)
             if index_type not in unsigned | {"literal"}:
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
+            if struct_details(element) is not None:
+                fail(node, f"array {name!r} holds struct {struct_details(element)} "
+                           f"elements; read {name}[index].field")
             return element
         if isinstance(item, ast.Constant) and type(item.value) is int:
             if not 0 <= item.value <= UINT64_MAX:
@@ -858,8 +1185,12 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             if len(item.args) != len(func.params):
                 fail(node, f"function {name!r} expects {len(func.params)} arguments; got {len(item.args)}")
             for arg, param in zip(item.args, func.params):
-                actual = kind(arg)
                 required = func.param_types.get(param, "u64")
+                required_struct = struct_details(required)
+                if required_struct is not None:
+                    struct_argument(arg, name, param, required_struct)
+                    continue
+                actual = kind(arg)
                 if actual == "boolean":
                     fail(node, f"function arguments must be {required}")
                 if actual not in literals and actual != required:
@@ -910,16 +1241,19 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             return "boolean"
         fail(node, f"unsupported expression syntax: {type(item).__name__}")
 
-    root_kind = kind(tree.body)
-    actual_type = (root_kind if root_kind not in literals
-                   else expected_type or ("i64" if root_kind == "negative_literal" else "u64"))
-    if boolean:
-        if root_kind != "boolean":
-            fail(node, "expected boolean expression, got number")
-    elif root_kind == "boolean":
-        fail(node, "expected number expression, got boolean")
-    elif expected_type is not None and root_kind not in literals and root_kind != expected_type:
-        fail(node, f"expected {expected_type} expression but got {root_kind}; use explicit {expected_type}(...) conversion")
+    root_kind = None
+    actual_type = None
+    if index_only is None:
+        root_kind = kind(tree.body)
+        actual_type = (root_kind if root_kind not in literals
+                       else expected_type or ("i64" if root_kind == "negative_literal" else "u64"))
+        if boolean:
+            if root_kind != "boolean":
+                fail(node, "expected boolean expression, got number")
+        elif root_kind == "boolean":
+            fail(node, "expected number expression, got boolean")
+        elif expected_type is not None and root_kind not in literals and root_kind != expected_type:
+            fail(node, f"expected {expected_type} expression but got {root_kind}; use explicit {expected_type}(...) conversion")
 
     def constant_integer(item: ast.AST, preferred: str | None = None) -> int | None:
         """Evaluate validated, literal-only integer expressions for index checks.
@@ -981,14 +1315,36 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 return wrap(operations[op]())
         return None
 
+    def checked_index(item: ast.AST, length: int) -> str:
+        """Emit one array index under the one documented index rule.
+
+        A struct array element field goes through exactly the same rule and the
+        same runtime guard as a scalar element, so `p[i].x` can never be less
+        checked than `a[i]`.
+        """
+        index_type = kind(item)
+        if index_type not in unsigned | {"literal"}:
+            fail(node, "array index must be u32/u64 or a non-negative integer literal")
+        preferred_index = "u64" if index_type == "literal" else None
+        emitted = emit(item, preferred_index)
+        constant = constant_integer(item, preferred_index)
+        if constant is not None and not 0 <= constant < length:
+            fail(node, f"array index {constant} out of bounds for length {length}")
+        return emitted
+
     def emit(item: ast.AST, preferred: str | None = None) -> str:
         inferred = kind(item)
         if inferred not in literals | {"boolean"} and preferred not in (None, inferred):
             fail(node, f"expected {preferred} expression but got {inferred}; use explicit {preferred}(...) conversion")
         if isinstance(item, ast.Attribute):
-            base, _struct_name, field_type = field_info(item)
+            base, _struct_name, field_type, index_item = field_info(item)
             symbol = variables[base] if isinstance(variables, dict) else "htmlk_" + base
-            return struct_load(field_type, f"{symbol}.{struct_member(item.attr)}")
+            member = struct_member(item.attr)
+            if index_item is None:
+                return struct_load(field_type, f"{symbol}.{member}")
+            _, length = array_details(types[base])
+            element = array_element(symbol, checked_index(index_item, length), length)
+            return struct_load(field_type, f"{element}.{member}")
         if isinstance(item, ast.Constant) and type(item.value) is int:
             resolved = preferred or "u64"
             limit = (1 << (width(resolved) - (1 if resolved in signed else 0))) - 1
@@ -999,13 +1355,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             name = item.value.id  # kind() already restricted this to a declared array.
             _, length = array_details(types[name])
             symbol = variables[name] if isinstance(variables, dict) else "htmlk_" + name
-            index_type = kind(item.slice)
-            preferred_index = "u64" if index_type == "literal" else None
-            index = emit(item.slice, preferred_index)
-            constant = constant_integer(item.slice, preferred_index)
-            if constant is not None and not 0 <= constant < length:
-                fail(node, f"array index {constant} out of bounds for length {length}")
-            return f"{symbol}[htmlk_checked_index((uint64_t)({index}), UINT64_C({length}))]"
+            return array_element(symbol, checked_index(item.slice, length), length)
         if isinstance(item, ast.Name):
             return variables[item.id] if isinstance(variables, dict) else "htmlk_" + item.id
         if isinstance(item, ast.UnaryOp):
@@ -1043,11 +1393,19 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 # Keep legacy u32/u64 codegen shape stable.
                 return f"(({c_type(name)})({argument}))"
             func = funcs[name]
-            args = [emit(arg, func.param_types.get(param, "u64"))
-                    for arg, param in zip(item.args, func.params)]
+            arguments: list[str] = []
+            for arg, param in zip(item.args, func.params):
+                required = func.param_types.get(param, "u64")
+                required_struct = struct_details(required)
+                if required_struct is not None:
+                    base = struct_argument(arg, name, param, required_struct)
+                    arguments.append(variables[base] if isinstance(variables, dict)
+                                     else "htmlk_" + base)
+                    continue
+                arguments.append(emit(arg, required))
             if calls is not None:
                 calls.append(name)
-            return f"htmlk_fn_{name}(" + ", ".join(args) + ")"
+            return f"htmlk_fn_{name}(" + ", ".join(arguments) + ")"
         if isinstance(item, ast.BinOp):
             resolved = inferred if inferred not in literals else (
                 preferred or ("i64" if inferred == "negative_literal" else "u64")
@@ -1089,6 +1447,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             return f"(!{emit(item.operand)})"
         fail(node, f"unsupported expression syntax: {type(item).__name__}")
 
+    if index_only is not None:
+        # <set name="p[i].x">: the index obeys the same rule and guard a load uses.
+        return checked_index(tree.body, index_only)
     output = emit(tree.body, expected_type)
     if type_out is not None:
         type_out.append(actual_type)

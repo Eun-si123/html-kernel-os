@@ -622,6 +622,55 @@ CATALOG: tuple[Entry, ...] = (
         related=("HK101_TAG", "HK103_NESTING", "HK201_EXPR"),
         docs=(SYNTAX_DOC, EXPLAIN_DOC)),
     Entry(
+        code="HK110_SWITCH",
+        title="A <switch> is malformed or placed wrongly",
+        category="language",
+        meaning=(
+            "A <switch expr=\"...\"> reads one subject and runs the first <case "
+            "whose literal value equals it, or the final <default>. The parser "
+            "lowers the switch into the same <if>/<else> tree the language "
+            "already had, and checks its shape before lowering: one value per "
+            "case, at most one <default> and it last. A case value is an integer "
+            "literal, never an expression, exactly as C requires a constant "
+            "expression and Zig a comptime-known prong."),
+        causes=("two <case> elements with the same value, such as 1 and 0x1",
+                "a <case> written after the <default> that ends the switch",
+                "a second <default> in the same <switch>",
+                "a <switch> with no <case>, or a case value that is a name or "
+                "another expression"),
+        fix=("Write <case value=\"1\">...</case> for every branch with a unique "
+             "integer literal, then at most one final <default>...</default>. "
+             "<switch> replaces a hand-written <if>/<elseif> chain on one value; "
+             "`htmlk fmt` keeps the layout canonical."),
+        failing=Example(
+            kind="source",
+            description="The second case repeats the first value in hex.",
+            target="linux",
+            source='<program>\n  <main>\n    <let name="x" value="2"/>\n'
+                   '    <switch expr="x">\n      <case value="1">\n'
+                   '        <print value="1"/>\n      </case>\n'
+                   '      <case value="0x1">\n        <print value="2"/>\n'
+                   '      </case>\n    </switch>\n    <halt/>\n'
+                   '  </main>\n</program>\n',
+            produces=Observed("HK110_SWITCH", 8, 7,
+                              'Write <switch expr="..."> as one or more <case '
+                              'value="N"> and at most one final <default>; every '
+                              'case value is a unique integer literal and is '
+                              'compared with the subject once.')),
+        fixed=Example(
+            kind="source",
+            description="Unique case values and one final default.",
+            target="linux",
+            source='<program>\n  <main>\n    <let name="x" value="2"/>\n'
+                   '    <switch expr="x">\n      <case value="1">\n'
+                   '        <print value="1"/>\n      </case>\n'
+                   '      <case value="2">\n        <print value="2"/>\n'
+                   '      </case>\n      <default>\n        <print value="0"/>\n'
+                   '      </default>\n    </switch>\n    <halt/>\n'
+                   '  </main>\n</program>\n'),
+        related=("HK108_CHAIN", "HK201_EXPR", "HK101_TAG"),
+        docs=(SYNTAX_DOC, EXPLAIN_DOC)),
+    Entry(
         code="HK201_EXPR",
         title="An attribute holds an invalid expression",
         category="language",
@@ -748,6 +797,36 @@ CATALOG: tuple[Entry, ...] = (
                    '  </main>\n</program>\n'),
         related=("HK210_USER_TARGET", "HK104_ARCH"),
         docs=(EXPLAIN_DOC, "docs/M5_HTML_EXIT_STATUS.md")),
+    Entry(
+        code="HK212_NATIVE_SCOPE",
+        title="The direct backend cannot encode this program yet",
+        category="target",
+        meaning=(
+            "`--native` runs the in-repository direct x86-64 backend, which gives "
+            "every frame binding one 8-byte slot and every array one 8-byte slot "
+            "per element. A struct parameter or a struct array needs more than "
+            "that, so the CLI refuses the program with this code instead of "
+            "emitting machine code that would write over its neighbour. The "
+            "generated-C targets compile the same source unchanged."),
+        causes=("a <function params=\"p:Point\"> parameter of a struct type",
+                "an <array type=\"Point\"> whose elements are struct values",
+                "asking for `--native` on a program that uses either one"),
+        fix=("Build the generated-C target instead: `htmlk build app.html` (or "
+             "--target user / --target kernel with a C toolchain), or pass the "
+             "struct's scalar fields as separate parameters and use one <let> "
+             "per struct value."),
+        failing=Example(
+            kind="command",
+            description="A struct parameter through the direct backend.",
+            command=HTMLK_COMMAND + " check --native struct-param.html",
+            produces=Observed("HK212_NATIVE_SCOPE")),
+        fixed=Example(
+            kind="command",
+            description="The same source through the generated-C target.",
+            command=HTMLK_COMMAND + " check struct-param.html",
+            accepts="the generated-C check reports ok and a C digest"),
+        related=("HK202_TYPE", "HK301_BOUNDS", "HK310_TOOLCHAIN"),
+        docs=("docs/NATIVE_BACKEND.md", SYNTAX_DOC)),
     Entry(
         code="HK230_IMPORT",
         title="An <import> declaration is malformed or out of place",
@@ -1387,6 +1466,22 @@ def _json(argv: list[str], root: Path, env: dict[str, str] | None = None
     return _json_diagnostic(_htmlk(argv, root, env))
 
 
+# One struct parameter through the direct backend: the CLI refuses it because
+# the backend has one 8-byte slot per binding, and the generated-C target
+# compiles the same source.
+_STRUCT_PARAM_PROGRAM = ('<program>\n'
+                         '  <struct name="Point"><field name="x" type="i64"/></struct>\n'
+                         '  <function name="area" params="p:Point" returns="i64">\n'
+                         '    <return value="p.x"/>\n'
+                         '  </function>\n'
+                         '  <main>\n'
+                         '    <let name="q" type="Point"/>\n'
+                         '    <print value="area(q)"/>\n'
+                         '    <halt/>\n'
+                         '  </main>\n'
+                         '</program>\n')
+
+
 def _command_code(entry: Entry, root: Path) -> dict[str, Any]:
     """Drive the exact misuse in the entry and return the diagnostic it reports."""
     (root / "existing.html").write_text("KEEP_MY_EDIT\n", encoding="utf-8")
@@ -1412,11 +1507,21 @@ def _command_code(entry: Entry, root: Path) -> dict[str, Any]:
         empty.mkdir(exist_ok=True)
         environment = {"PATH": str(empty), "HOME": str(root), "LC_ALL": "C"}
         return _json(["run", "hello.html", "--json"], root, environment)
+    if entry.code == "HK212_NATIVE_SCOPE":
+        (root / "struct-param.html").write_text(_STRUCT_PARAM_PROGRAM,
+                                                encoding="utf-8")
+        return _json(["check", "struct-param.html", "--native", "--json"], root)
     raise AssertionError(f"{entry.code}: no failing command is implemented")
 
 
 def _command_accepts(entry: Entry, root: Path) -> bool:
     """Prove the fixed command really is accepted."""
+    if entry.code == "HK212_NATIVE_SCOPE":
+        (root / "struct-param.html").write_text(_STRUCT_PARAM_PROGRAM,
+                                                encoding="utf-8")
+        done = _htmlk(["check", "struct-param.html", "--json"], root)
+        return (done.returncode == 0
+                and json.loads(done.stdout)["ok"] is True)
     if entry.code == "HK003_FILE":
         _starter(root)
         return _check_report(root / "hello.html")["ok"] is True

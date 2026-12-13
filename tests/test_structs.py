@@ -349,7 +349,7 @@ INVALID: list[tuple[str, str, str]] = [
      r"struct value 'p' requires a field; use <set name=\"p.field\">"),
     ("nested field access",
      kernel('<let name="p" type="Point"/><print value="p.x.y"/>'),
-     r"only a struct variable field \(name.field\) can be accessed"),
+     r"only a struct variable field \(name\.field\) or a struct array element field"),
     ("field type mismatch",
      kernel('<let name="p" type="Point"/><set name="p.x" value="u64(3)"/>'
             '<print value="p.x"/>'),
@@ -359,14 +359,51 @@ INVALID: list[tuple[str, str, str]] = [
             '<let name="p" type="Point"/><set name="p.x" value="n"/>'
             '<print value="p.x"/>'),
      r"expected i64 expression but got u32"),
-    ("array of structs", kernel('<array name="a" type="Point" length="2"/>'
-                                '<print>x</print>'),
-     r"array type must be u32/u64/i32/i64"),
-    ("struct parameter",
-     '<kernel>' + POINT + '<function name="f" params="p:Point" returns="u64">'
+    ("array of an undeclared type",
+     kernel('<array name="a" type="Missing" length="2"/><print>x</print>'),
+     r"unknown array element type 'Missing'; use u32/u64/i32/i64 or a "
+     r"declared <struct> name"),
+    ("struct array with initialiser values",
+     kernel('<array name="a" type="Point" values="1,2"/><print>x</print>'),
+     r"a struct array \(Point\) needs length= and no values="),
+    ("undeclared struct parameter type",
+     '<kernel><function name="f" params="p:Missing" returns="u64">'
      '<return value="1"/></function><onboot><print value="f(1)"/>'
      '</onboot></kernel>',
-     r"bad typed parameter 'p:Point'; expected name:u32/u64/i32/i64"),
+     r"unknown struct type 'Missing' in parameter 'p:Missing'"),
+    ("struct parameter called with a number",
+     '<kernel>' + POINT + '<function name="f" params="p:Point" returns="i64">'
+     '<return value="p.x"/></function><onboot><print value="f(1)"/>'
+     '</onboot></kernel>',
+     r"function 'f' parameter 'p' takes a struct Point value; pass a Point "
+     r"variable"),
+    ("struct parameter called with another struct",
+     '<kernel>' + POINT + '<struct name="Vec"><field name="x" type="i64"/>'
+     '</struct><function name="f" params="p:Point" returns="i64">'
+     '<return value="p.x"/></function><onboot><let name="v" type="Vec"/>'
+     '<print value="f(v)"/></onboot></kernel>',
+     r"function 'f' parameter 'p' requires struct Point; pass a Point variable"),
+    ("struct parameter called with one field",
+     '<kernel>' + POINT + '<function name="f" params="p:Point" returns="i64">'
+     '<return value="p.x"/></function><onboot><let name="q" type="Point"/>'
+     '<print value="f(q.x)"/></onboot></kernel>',
+     r"function 'f' parameter 'p' takes a struct Point value; pass a Point "
+     r"variable"),
+    ("whole struct array element read",
+     kernel('<array name="pts" type="Point" length="2"/><print value="pts[0]"/>'),
+     r"array 'pts' holds struct Point elements; read pts\[index\]\.field"),
+    ("whole struct array element store",
+     kernel('<array name="pts" type="Point" length="2"/>'
+            '<store name="pts" index="0" value="1"/><print>x</print>'),
+     r"array 'pts' holds struct Point elements; write one field with "
+     r"<set name=\"pts\[index\]\.field\">"),
+    ("struct array element write without a field",
+     kernel('<array name="pts" type="Point" length="2"/>'
+            '<set name="pts[0]" value="1"/><print>x</print>'),
+     r"array 'pts' holds struct Point elements; write one field with"),
+    ("struct array element behind a scalar array",
+     kernel('<array name="a" type="u64" length="2"/><print value="a[0].x"/>'),
+     r"array 'a' holds u64 elements and no struct fields; read a\[index\]"),
     ("struct return type",
      '<kernel>' + POINT + '<function name="f" params="" returns="Point">'
      '<return value="1"/></function><onboot><print value="f()"/>'
