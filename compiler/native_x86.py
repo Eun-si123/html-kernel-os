@@ -965,63 +965,71 @@ class _Frame:
 
 
 def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
-    """Home the qualifying top-level scalar bindings in callee-saved registers.
+    """Allocate conservative top-level live intervals to scalar homes.
 
-    A binding qualifies when it is a scalar (never an array or a struct)
-    declared at the outermost block of the entry program or of a function --
-    a parameter or a top-level ``<let>`` -- and is read at least twice in the
-    statically expanded program (each reference weighted by the statement's loop
-    multiplier, the same weight the work budget uses). One read does not repay
-    the save/restore pair. A nested declaration is never selected: two nested
-    bindings could share a home only under a live-range analysis this emitter
-    deliberately does not perform, so those keep their stack slots.
-
-    Allocation is by source order, up to ``LOCAL_REGISTERS``; every other
-    binding keeps its slot, so frames and behaviour outside the selection are
-    unchanged. This is a fixed home per binding, not a register allocator over
-    the expression tree.
+    A parameter starts at the prologue; a local starts at its declaration.
+    Reads AND writes extend the interval through their enclosing top-level
+    statement, including every branch and loop body. Inclusive endpoints
+    prevent an initializer from overwriting its input's home. No nested
+    declaration, array, struct, or counter shares a scalar home.
     """
-    candidates: list[int] = [binding.id for binding in params
-                             if isinstance(binding.type, Type)]
-    for node in statements:
+    starts = {binding.id: -1 for binding in params if isinstance(binding.type, Type)}
+    for position, node in enumerate(statements):
         if isinstance(node, LetIR) and isinstance(node.binding.type, Type):
-            candidates.append(node.binding.id)
-    if not candidates:
-        return {}
-    wanted = set(candidates)
+            starts[node.binding.id] = position
+    ends = starts.copy()
     reads: dict[int, int] = {}
 
-    def note_expr(expr: ExprIR, weight: int) -> None:
-        if isinstance(expr, VarIR) and expr.binding.id in wanted:
-            reads[expr.binding.id] = reads.get(expr.binding.id, 0) + weight
+    def note_expr(expr: ExprIR, weight: int, position: int) -> None:
+        if isinstance(expr, VarIR) and expr.binding.id in starts:
+            key = expr.binding.id
+            reads[key] = reads.get(key, 0) + weight
+            ends[key] = max(ends[key], position)
         for child in expr.children():
-            note_expr(child, weight)
+            note_expr(child, weight, position)
 
-    def note_statements(nodes) -> None:
+    def note_statements(nodes, position: int) -> None:
         for node in nodes:
+            if not isinstance(node, StmtIR):
+                for key in ends:
+                    ends[key] = len(statements)
+                continue
             weight = max(1, node.weight)
-            if isinstance(node, PrintValueIR):
-                note_expr(node.value, weight)
-            elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
-                note_expr(node.value, weight)
+            if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
+                note_expr(node.value, weight, position)
+                if isinstance(node, SetIR) and node.binding.id in starts:
+                    key = node.binding.id
+                    ends[key] = max(ends[key], position)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
-                note_expr(node.index, weight)
-                note_expr(node.value, weight)
+                note_expr(node.index, weight, position)
+                note_expr(node.value, weight, position)
             elif isinstance(node, IfIR):
-                note_expr(node.test, weight)
-                note_statements(node.body)
-                note_statements(node.alternative)
+                note_expr(node.test, weight, position)
+                note_statements(node.body, position)
+                note_statements(node.alternative, position)
             elif isinstance(node, (RepeatIR, WhileIR)):
                 if isinstance(node, WhileIR):
-                    note_expr(node.test, weight)
-                note_statements(node.body)
-            elif isinstance(node, ReturnIR):
-                note_expr(node.value, weight)
+                    note_expr(node.test, weight, position)
+                note_statements(node.body, position)
+            elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
+                                       BreakIR, ContinueIR, HaltIR)):
+                # Future node kinds cannot silently shorten an interval.
+                for key in ends:
+                    ends[key] = len(statements)
 
-    note_statements(statements)
-    selected = [binding_id for binding_id in candidates if reads.get(binding_id, 0) >= 2]
-    return {binding_id: LOCAL_REGISTERS[index]
-            for index, binding_id in enumerate(selected[:len(LOCAL_REGISTERS)])}
+    for position, node in enumerate(statements):
+        note_statements((node,), position)
+    homes: dict[int, int] = {}
+    busy_until = {reg: -2 for reg in LOCAL_REGISTERS}
+    for key, start in starts.items():
+        if reads.get(key, 0) < 2:
+            continue
+        for reg in LOCAL_REGISTERS:
+            if busy_until[reg] < start:
+                homes[key] = reg
+                busy_until[reg] = ends[key]
+                break
+    return homes
 
 
 def _array_element_homes(
@@ -1122,36 +1130,27 @@ def _array_element_homes(
 
 
 def _loop_counter_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
-    """Home bounded loop counters in the callee-saved registers nobody took.
+    """Reuse counter homes at the same lexical loop depth.
 
-    Every ``<repeat>``/``<while>`` keeps its iteration counter in a frame slot:
-    the loop head compares that slot and the tail adds one to it. ``ADD [mem], 1``
-    is a load, an add and a store whose latency (about five cycles in Agner
-    Fog's tables) sits on a dependency chain that runs once per iteration, and
-    the same chain feeds the head's ``CMP [mem]``. A register home turns both
-    ends into one-cycle register operations and drops the load/store pair.
-
-    Only registers already reserved for a scalar local (N2.5) or a literal
-    array element (N2.7), or the ones still free, are considered: allocation is
-    by loop source order over what is left, so no earlier selection moves and a
-    loop with no register left keeps its slot, its frame displacement and its
-    behaviour. Nothing here is a live-range decision -- a counter's register is
-    its own for the whole function, exactly like a homed local's.
+    Each loop initializes its counter before entry. Sequential loops and
+    mutually exclusive branches cannot have simultaneously active counters;
+    nested loops can. Keep all scalar/array/constant homes disjoint.
     """
-    loops: list[int] = []
+    free = [reg for reg in CALLEE_SAVED_HOMES if reg not in taken]
+    homes: dict[int, int] = {}
 
-    def walk(nodes) -> None:
+    def walk(nodes, depth: int) -> None:
         for node in nodes:
             if isinstance(node, IfIR):
-                walk(node.body)
-                walk(node.alternative)
+                walk(node.body, depth)
+                walk(node.alternative, depth)
             elif isinstance(node, (RepeatIR, WhileIR)):
-                loops.append(id(node))
-                walk(node.body)
+                if depth < len(free):
+                    homes[id(node)] = free[depth]
+                walk(node.body, depth + 1)
 
-    walk(statements)
-    free = [reg for reg in CALLEE_SAVED_HOMES if reg not in taken]
-    return {key: free[index] for index, key in enumerate(loops[:len(free)])}
+    walk(statements, 0)
+    return homes
 
 
 def _wide_literal(value: int) -> bool:
@@ -1288,7 +1287,9 @@ def _make_frame(statements: tuple, params: tuple = (),
                         return True
                 return False
             for param in params:
-                if param.id in registers and not mentions(statements[first_loop:], param.id):
+                if (param.id in registers
+                        and list(registers.values()).count(registers[param.id]) == 1
+                        and not mentions(statements[first_loop:], param.id)):
                     taken.remove(registers.pop(param.id))
                     counters = _loop_counter_homes(statements, taken)
                     break
