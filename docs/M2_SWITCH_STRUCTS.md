@@ -194,6 +194,13 @@ python3 scripts/htmlk.py check --native examples/switch-structs-kernel.html
 - `--native` refuses a struct parameter and a struct array with
   `HK212_NATIVE_SCOPE` while the generated-C check accepts the same file.
 
+Merged as PR #216 (squash `f9b2c5b`): PR head `a445909` passed
+`Validate prototype` `49090654634` (10m31s, including the QEMU steps), `CodeQL`,
+`Agent standards integrity`, `Gitleaks` and dependency review; the merge commit's
+own `Validate prototype` run was cancelled as superseded when `main` advanced,
+and `Validate prototype` `49092545755` succeeded on `b3c4fd7`, a `main` commit
+that contains the merge. The branch was rebased onto `main` `f14a7f4`.
+
 `examples/switch-structs-kernel.html` is a kernel-target program, so the object
 corpus that compiles every example with the direct backend
 (`tests/test_native_backend.py`, `scripts/test_native_linux.py`) lists it as
