@@ -46,6 +46,9 @@ extern void htmlk_m5_serial_console_run(const struct limine_memmap_response *map
 #ifdef HTMLK_M3_MEMORY_PROBE
 #include "memory_probe.h"
 #endif
+#ifdef HTMLK_M3_HEAP_PROBE
+#include "kernel_heap_probe.h"
+#endif
 #ifdef HTMLK_M3_PAGING_PROBE
 #include "paging_probe.h"
 #endif
@@ -60,6 +63,7 @@ __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t end_marker[] = LIMINE_REQUESTS_END_MARKER;
 
 #if defined(HTMLK_M3_MEMORY_PROBE) || defined(HTMLK_M3_PAGING_PROBE) || \
+    defined(HTMLK_M3_HEAP_PROBE) || \
     defined(HTMLK_M4_USER_PROBE) || defined(HTMLK_M4_USER_ISOLATION) || \
     defined(HTMLK_M5_USER_LOADER) || \
     defined(HTMLK_M4_USER_PREEMPT)
@@ -133,6 +137,9 @@ void kmain(void) {
 #endif
 #ifdef HTMLK_M3_MEMORY_PROBE
     htmlk_memory_probe(m3_memmap_request.response, m3_hhdm_request.response);
+#endif
+#ifdef HTMLK_M3_HEAP_PROBE
+    htmlk_kernel_heap_probe(m3_memmap_request.response, m3_hhdm_request.response);
 #endif
 #ifdef HTMLK_M3_PAGING_PROBE
     htmlk_paging_probe(m3_memmap_request.response, m3_hhdm_request.response);
