@@ -47,9 +47,11 @@ if str(ROOT) not in sys.path:
 from compiler.diagnostics import check  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_explain (tests, libraries)
-    from scripts.htmlk_report import UsageError, failure_report, render_human
+    from scripts.htmlk_report import (UsageError, failure_report, render_human,
+                                      toolchain_error)
 else:  # executed as scripts/htmlk_explain.py or dispatched from scripts/htmlk.py
-    from htmlk_report import UsageError, failure_report, render_human
+    from htmlk_report import (UsageError, failure_report, render_human,
+                              toolchain_error)
 
 SCHEMA_VERSION = 1
 EXPLAIN_ERROR = "HK005_EXPLAIN"
@@ -736,28 +738,43 @@ CATALOG: tuple[Entry, ...] = (
         docs=(SYNTAX_DOC, EXPLAIN_DOC)),
     Entry(
         code="HK310_TOOLCHAIN",
-        title="A required host tool is not installed",
+        title="A host tool the generated-C path needs is missing",
         category="tooling",
         meaning=(
-            "Building or running a native artifact needs the x86-64 C toolchain "
-            "(gcc, ld, readelf). A missing tool is reported as a host problem, "
-            "not as a source problem; checking and describing source never need "
-            "it."),
+            "Without `--native`, `run` and `build` go through generated C: a "
+            "Linux executable is compiled by `gcc`, and a Ring3 HKEX image also "
+            "runs `ld`, `readelf` and `objcopy` to link and pack its code page. "
+            "The named tool is not on PATH, which is a host problem and not a "
+            "source problem. `--native` encodes the same checked source as "
+            "machine code inside this repository, so linux and user artifacts "
+            "build and run with no host toolchain at all, and `check`, "
+            "`describe`, `fmt` and `explain` never need one. A "
+            "`--native --target kernel` object is written without a toolchain "
+            "too, but the bootable ISO around it is still a "
+            "`scripts/build_boot.py` build, which compiles `boot/` with gcc "
+            "(driving ld), inspects it with readelf and packs the image with "
+            "xorriso."),
         causes=("gcc is not installed or not on PATH",
+                "ld, readelf or objcopy missing while linking a Ring3 HKEX image",
                 "a restricted PATH in a container or CI step"),
-        fix=("Install the x86-64 C toolchain and put it on PATH, or keep working "
-             "with `htmlk check`, `htmlk describe`, `htmlk fmt` and `htmlk "
-             "explain`, which need no compiler toolchain."),
+        fix=("Install the x86-64 C toolchain with binutils and put it on PATH, or "
+             "add `--native` to build and run linux and user artifacts without "
+             "one. A kernel ISO still needs the toolchain in "
+             "`scripts/build_boot.py`; keep working meanwhile with `htmlk "
+             "check`, `htmlk describe`, `htmlk fmt` and `htmlk explain`."),
         failing=Example(
             kind="command",
             description="The same valid source, with no gcc on PATH.",
             command="PATH=/nonexistent " + HTMLK_COMMAND + " run hello.html",
-            produces=Observed("HK310_TOOLCHAIN")),
+            produces=Observed("HK310_TOOLCHAIN",
+                              hint=toolchain_error("gcc").hint)),
         fixed=Example(
             kind="command",
-            description="Checking the source needs no host toolchain at all.",
-            command=CHECK_COMMAND + " hello.html",
-            accepts="the source checks cleanly without gcc, ld or readelf"),
+            description="Same empty PATH: `--native` runs it as machine code.",
+            command=("PATH=/nonexistent " + HTMLK_COMMAND +
+                     " run hello.html --native"),
+            accepts="the program runs and prints 42 with no host toolchain at "
+                    "all"),
         related=("HK003_FILE", "HK006_DEST"),
         docs=(EXPLAIN_DOC,)),
     Entry(
@@ -908,9 +925,9 @@ def render_entry(entry: Entry) -> str:
         lines.extend(["", "Related codes: " + ", ".join(entry.related)])
     if entry.docs:
         lines.extend(["", "Docs: " + ", ".join(entry.docs)])
-    lines.extend(["", "Both examples are verified against the real compiler by "
-                      "tests/test_htmlk_explain.py; an accepted example is a "
-                      "compile-check, not a native boot."])
+    lines.extend(["", "Both examples are verified against the real tool by "
+                      "tests/test_htmlk_explain.py; an accepted example proves "
+                      "acceptance, not a native boot."])
     return "\n".join(lines)
 
 
@@ -939,6 +956,8 @@ def _render_example(label: str, example: Example, entry: Entry) -> list[str]:
         lines.append(f"  command: {example.command}")
     if example.produces is not None:
         lines.append(f"  produces {example.produces.code}")
+        if example.produces.hint:
+            lines.extend(_wrap_block(example.produces.hint, "  hint: "))
     if example.accepts:
         lines.append(f"  accepted when: {example.accepts}")
     return lines
@@ -1005,7 +1024,12 @@ def _verify_failing(entry: Entry, root: Path) -> str:
     if example.kind == "protocol":
         return _protocol_refusal()
     if example.kind == "command":
-        return _command_code(entry, root)
+        diagnostic = _command_code(entry, root)
+        expected = example.produces
+        if expected is not None and expected.hint is not None:
+            assert diagnostic["hint"] == expected.hint, (
+                f"{entry.code}: hint changed to {diagnostic['hint']!r}")
+        return diagnostic["code"]
     raise AssertionError(f"{entry.code}: unknown example kind {example.kind!r}")
 
 
@@ -1058,16 +1082,16 @@ def _starter(root: Path) -> Path:
 
 
 def _json(argv: list[str], root: Path, env: dict[str, str] | None = None
-          ) -> str:
+          ) -> dict[str, Any]:
     """Run one htmlk command that reports through the version-1 document."""
-    return _json_code(_htmlk(argv, root, env))
+    return _json_diagnostic(_htmlk(argv, root, env))
 
 
-def _command_code(entry: Entry, root: Path) -> str:
-    """Drive the exact misuse in the entry and return the code it reports."""
+def _command_code(entry: Entry, root: Path) -> dict[str, Any]:
+    """Drive the exact misuse in the entry and return the diagnostic it reports."""
     (root / "existing.html").write_text("KEEP_MY_EDIT\n", encoding="utf-8")
     if entry.code == "HK003_FILE":
-        return _check_report(root / "helloo.html")["diagnostics"][0]["code"]
+        return _check_report(root / "helloo.html")["diagnostics"][0]
     if entry.code == "HK004_TEMPLATE":
         return _json(["new", "prnit", "--out", "first.html", "--json"], root)
     if entry.code == "HK005_EXPLAIN":
@@ -1085,7 +1109,7 @@ def _command_code(entry: Entry, root: Path) -> str:
     if entry.code == "HK310_TOOLCHAIN":
         _starter(root)
         empty = root / "no-tools"
-        empty.mkdir()
+        empty.mkdir(exist_ok=True)
         environment = {"PATH": str(empty), "HOME": str(root), "LC_ALL": "C"}
         return _json(["run", "hello.html", "--json"], root, environment)
     raise AssertionError(f"{entry.code}: no failing command is implemented")
@@ -1122,19 +1146,26 @@ def _command_accepts(entry: Entry, root: Path) -> bool:
                 '<program>\n  <main>\n    <print value="42"/>\n    <halt/>\n'
                 '  </main>\n</program>\n')
     if entry.code == "HK310_TOOLCHAIN":
+        # The fixed example is the escape the hint names: the same empty PATH
+        # that broke the generated-C route must run the direct backend.
         _starter(root)
-        return _check_report(root / "hello.html")["ok"] is True
+        empty = root / "no-tools"
+        empty.mkdir(exist_ok=True)
+        environment = {"PATH": str(empty), "HOME": str(root), "LC_ALL": "C"}
+        done = _htmlk(["run", "hello.html", "--native"], root, environment)
+        return done.returncode == 0 and done.stdout == b"42\n"
     raise AssertionError(f"{entry.code}: no fixed command is implemented")
 
 
-def _json_code(done: "subprocess.CompletedProcess[bytes]") -> str:
+def _json_diagnostic(done: "subprocess.CompletedProcess[bytes]") -> dict[str, Any]:
+    """The first failing diagnostic of a version-1 failure document."""
     document = json.loads(done.stdout)
     assert document["ok"] is False, done.stdout
-    if "diagnostics" in document:  # check/new/explain failure document
-        return document["diagnostics"][0]["code"]
+    if "diagnostics" in document:  # check/new/explain/run/build failure document
+        return document["diagnostics"][0]
     for record in document.get("files", []):  # fmt per-file failure document
         if not record.get("ok"):
-            return record["diagnostics"][0]["code"]
+            return record["diagnostics"][0]
     raise AssertionError(done.stdout)
 
 

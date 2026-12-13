@@ -391,8 +391,11 @@ Three misuse codes are distinguishable and actionable:
   template is never repaired by loosening compiler validation.
 - `HK006_DEST` — the destination already exists (file or symlink) or its
   parent directory is missing. Nothing is replaced and no directory is made.
-- `HK310_TOOLCHAIN` — `gcc`/`ld`/`readelf` is not installed. Checking or
-  describing source never needs them, which the hint says explicitly.
+- `HK310_TOOLCHAIN` — a host tool the generated-C path needs is not
+  installed: `gcc` for a Linux executable, plus `ld`, `readelf` and `objcopy`
+  for a Ring3 HKEX image. Checking or describing source never needs them, and
+  `--native` builds and runs Linux and Ring3 artifacts with no C toolchain at
+  all, which the hint says explicitly.
 
 ```sh
 python3 -m unittest tests.test_htmlk_starters -v
@@ -596,6 +599,25 @@ rejection and was therefore unreachable; the parser now names the unsupported
 `arch` at the root element, so the diagnostic, its hint and this explanation
 agree.
 
+### The `HK310_TOOLCHAIN` explanation now matches `--native` (Issue #104)
+
+PR #194 corrected the hint every failing `run`/`build` prints, but could not
+touch the catalog entry, which is in `scripts/htmlk_explain.py`. That entry has
+now caught up with the backend it describes: it says the **generated-C** path is
+the one that needs `gcc` (and `ld`/`readelf`/`objcopy` for a Ring3 HKEX image),
+that `--native` builds and runs `linux` and `user` artifacts with no host
+toolchain at all, and that a `--native --target kernel` object still becomes an
+ISO only through `scripts/build_boot.py`, whose `gcc`/`ld`/`readelf`/`xorriso`
+step does need the toolchain.
+
+Two gates keep that true. A command example can now record the hint it really
+produces (`produces.hint`), and the verifier compares it with the live
+diagnostic, so the explanation quotes the tool instead of paraphrasing it. The
+fixed example is the escape the hint names: the same `PATH=/nonexistent` that
+produces `HK310_TOOLCHAIN` must run `run hello.html --native` and print `42`,
+which makes "no C toolchain needed" a checked claim rather than a sentence.
+`explain` itself still compiles, builds and writes nothing.
+
 ```sh
 python3 -m unittest tests.test_htmlk_explain -v
 python3 scripts/htmlk.py explain --list --json | python3 -m json.tool
@@ -637,6 +659,15 @@ old refusal — `htmlk` never creates an ISO and never boots a privileged kernel
 `--native --target user` is the exact byte image
 `scripts/build_boot.py --user-app-native-proof` regenerates before it grants
 the HTML user syscall ABI.
+
+That link step is the boundary of the no-toolchain claim, and the CLI says so
+in its `--native` help: `linux` and `user` artifacts are built and run with no
+host toolchain, but a bootable ISO around a kernel object is still a
+`scripts/build_boot.py` build, which compiles `boot/` with `gcc` (driving `ld`),
+inspects the result with `readelf` and packs the image with `xorriso`. A
+machine with no C toolchain therefore hits `HK310_TOOLCHAIN` when it asks
+`build_boot.py` for an ISO, even though the kernel object itself was written
+byte by byte here.
 
 ### One result shape, whichever code generator ran
 

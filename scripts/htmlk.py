@@ -35,7 +35,9 @@ from htmlk_explain import (  # noqa: E402
     add_arguments as add_explain_arguments, run as run_explain,
 )
 from htmlk_fmt import add_arguments as add_fmt_arguments, run as run_fmt  # noqa: E402
-from htmlk_report import failure_report, render_human, toolchain_error  # noqa: E402
+from htmlk_report import (  # noqa: E402
+    UsageError, failure_report, render_human, toolchain_error,
+)
 from htmlk_starters import (  # noqa: E402
     DEFAULT_TEMPLATE, catalog as starter_catalog, destination_error,
     find as find_starter, next_commands, read as read_starter, render_catalog,
@@ -213,7 +215,9 @@ def main() -> int:
         p.add_argument(
             "--native", action="store_true",
             help="Use the direct x86-64 backend instead of generated C: a static "
-                 "Linux ELF, a Ring3 HKEX image, or a relocatable kernel object")
+                 "Linux ELF, a Ring3 HKEX image, or a relocatable kernel object. "
+                 "It needs no C toolchain; a kernel object is regenerated and "
+                 "linked into a bootable ISO by scripts/build_boot.py")
         if cmd in ("check", "build"):
             p.add_argument("--target", choices=("kernel", "linux", "user"),
                            default="linux" if cmd == "check" else "linux")
@@ -362,9 +366,17 @@ def main() -> int:
     target = "linux" if args.command == "run" else args.target
     source = None
     if target == "kernel" and not args.native:
-        return result_error(ValueError(
-            "kernel artifacts must be built as ISO using scripts/build_boot.py; "
-            "never execute privileged kernels on the host"),
+        return result_error(UsageError(
+            "HK100_COMPILE",
+            "a kernel artifact is not produced through generated C: `--native "
+            "--target kernel` writes the relocatable object that "
+            "scripts/build_boot.py links into a bootable ISO, and htmlk never "
+            "boots a privileged kernel on the host",
+            "Build the object with `htmlk build app.html --native --target "
+            "kernel --out app.o`, and the bootable ISO with "
+            "`scripts/build_boot.py --kernel-native`, which regenerates the "
+            "same object and links it. Without `--native`, a kernel source is "
+            "only ever built as that ISO."),
             target=target, json_mode=args.json, file=args.source)
     try:
         source = read_source(args.source)

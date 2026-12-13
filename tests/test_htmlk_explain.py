@@ -106,6 +106,50 @@ class CatalogCoverageTests(unittest.TestCase):
                 self.assertTrue((example.source or "").startswith("<"))
 
 
+class ToolchainExplanationTests(unittest.TestCase):
+    """`HK310_TOOLCHAIN` must describe the generated-C path, not `--native`.
+
+    The entry used to say that building or running "a native artifact" needs the
+    C toolchain, which stopped being true when PR #191 added `--native`. These
+    tests keep the prose, the recorded hint and the demonstrated fix together:
+    the entry quotes the hint the CLI really emits, and its fixed example is the
+    `--native` escape run on the very PATH that broke the default route.
+    """
+
+    def test_prose_names_the_generated_c_path_and_the_native_escape(self):
+        from scripts.htmlk_report import toolchain_error
+
+        entry = explain.resolve("HK310_TOOLCHAIN")
+        prose = " ".join((entry.title, entry.meaning, entry.fix,
+                          *entry.causes))
+        self.assertIn("generated C", entry.meaning)
+        self.assertIn("--native", prose)
+        self.assertIn("no host toolchain", entry.meaning)
+        # The kernel object is written without a toolchain; the ISO is not.
+        self.assertIn("scripts/build_boot.py", prose)
+        self.assertIn("xorriso", entry.meaning)
+        self.assertNotIn("a native artifact needs", prose)
+        self.assertEqual(entry.failing.produces.hint,
+                         toolchain_error("gcc").hint)
+        self.assertTrue((entry.fixed.command or "").endswith("--native"))
+
+    def test_fixed_example_runs_on_the_empty_path_that_failed(self):
+        evidence = explain.verify(explain.resolve("HK310_TOOLCHAIN"))
+        self.assertEqual(evidence, {"code": "HK310_TOOLCHAIN",
+                                    "failing": "HK310_TOOLCHAIN",
+                                    "fixed": True})
+
+    def test_json_carries_the_real_hint_and_the_native_command(self):
+        document = explain.explain_document(explain.resolve("HK310"))
+        failing = document["fix_example"]["failing"]
+        self.assertEqual(failing["produces"]["code"], "HK310_TOOLCHAIN")
+        self.assertIn("--native", failing["produces"]["hint"])
+        self.assertIsNone(failing["produces"]["line"])
+        fixed = document["fix_example"]["fixed"]
+        self.assertIn("--native", fixed["command"])
+        self.assertIsNone(fixed["produces"])
+
+
 class RealToolVerificationTests(unittest.TestCase):
     def test_every_documented_example_reproduces_its_code_and_is_fixed(self):
         for entry in explain.CATALOG:
