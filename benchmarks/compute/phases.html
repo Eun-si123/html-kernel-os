@@ -1,0 +1,41 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <let name="v0" value="x"/>
+    <repeat times="8">
+      <set name="v0" value="(v0 ^ (v0 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <let name="v1" value="v0"/>
+    <repeat times="8">
+      <set name="v1" value="(v1 ^ (v1 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <let name="v2" value="v1"/>
+    <repeat times="8">
+      <set name="v2" value="(v2 ^ (v2 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <let name="v3" value="v2"/>
+    <repeat times="8">
+      <set name="v3" value="(v3 ^ (v3 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <let name="v4" value="v3"/>
+    <repeat times="8">
+      <set name="v4" value="(v4 ^ (v4 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <let name="v5" value="v4"/>
+    <repeat times="8">
+      <set name="v5" value="(v5 ^ (v5 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <let name="v6" value="v5"/>
+    <repeat times="8">
+      <set name="v6" value="(v6 ^ (v6 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <let name="v7" value="v6"/>
+    <repeat times="8">
+      <set name="v7" value="(v7 ^ (v7 &gt;&gt; 7)) * 3 + 1"/>
+    </repeat>
+    <return value="v7"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>
