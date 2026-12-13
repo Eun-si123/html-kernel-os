@@ -597,12 +597,12 @@ N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
   standards integrity` `49075416983`.
 
 Honest shared limits: the measuring host had **no C toolchain**, so the GCC
-columns for N2.5 and N2.6 and `scripts/benchmark_compute.py` were **NOT RUN**
-there (the GCC differential runs in CI); code placement, host load and frequency
-were not fully controlled; there is no QEMU, kernel, Ring3, whole-program or
+columns for N2.5–N2.8 and `scripts/benchmark_compute.py` were **NOT RUN** there
+(the GCC differential runs in CI); code placement, host load and frequency were
+not fully controlled; there is no QEMU, kernel, Ring3, whole-program or
 physical-hardware timing claim, these slices are not a register allocator, and
 the measured gap to GCC is **not** closed. Raw reports and reproduction commands:
-[N2 backend §9–10](N2_NATIVE_BACKEND.md),
+[N2 backend §9–12](N2_NATIVE_BACKEND.md),
 [N2.4 report](../benchmarks/optimization/small-inline.md),
 [differential suite](../benchmarks/optimization/README.md).
 
