@@ -799,34 +799,30 @@ CATALOG: tuple[Entry, ...] = (
         docs=(EXPLAIN_DOC, "docs/M5_HTML_EXIT_STATUS.md")),
     Entry(
         code="HK212_NATIVE_SCOPE",
-        title="The direct backend cannot encode this program yet",
+        title="The native Ring3 program exceeds its page budget",
         category="target",
         meaning=(
-            "`--native` runs the in-repository direct x86-64 backend, which gives "
-            "every frame binding one 8-byte slot and every array one 8-byte slot "
-            "per element. A struct parameter or a struct array needs more than "
-            "that, so the CLI refuses the program with this code instead of "
-            "emitting machine code that would write over its neighbour. The "
-            "generated-C targets compile the same source unchanged."),
-        causes=("a <function params=\"p:Point\"> parameter of a struct type",
-                "an <array type=\"Point\"> whose elements are struct values",
-                "asking for `--native` on a program that uses either one"),
-        fix=("Build the generated-C target instead: `htmlk build app.html` (or "
-             "--target user / --target kernel with a C toolchain), or pass the "
-             "struct's scalar fields as separate parameters and use one <let> "
-             "per struct value."),
+            "Ring3 has one 4096-byte stack page and a separate 4096-byte HKEX "
+            "image page. The native backend reserves 768 stack bytes for calls "
+            "and expressions. Frames include every field of each struct copy "
+            "and array element. The image header uses 32 bytes."),
+        causes=("large local arrays or several by-value struct parameters",
+                "more than 4064 bytes of machine code and text"),
+        fix=("Reduce array lengths for a stack error. For an image error, "
+             "shorten text or use a bounded loop for repeated instructions. "
+             "Check the resized program on the same target."),
         failing=Example(
             kind="command",
-            description="A struct parameter through the direct backend.",
-            command=HTMLK_COMMAND + " check --native struct-param.html",
+            description="An eight-field struct array of length 64 uses all 4096 stack bytes.",
+            command=HTMLK_COMMAND + " check --native --target user wide.html",
             produces=Observed("HK212_NATIVE_SCOPE")),
         fixed=Example(
             kind="command",
-            description="The same source through the generated-C target.",
-            command=HTMLK_COMMAND + " check struct-param.html",
-            accepts="the generated-C check reports ok and a C digest"),
-        related=("HK202_TYPE", "HK301_BOUNDS", "HK310_TOOLCHAIN"),
-        docs=("docs/NATIVE_BACKEND.md", SYNTAX_DOC)),
+            description="Reduce the array to 52 rows, leaving 768 bytes free.",
+            command=HTMLK_COMMAND + " check --native --target user smaller.html",
+            accepts="the Ring3 image fits both pages"),
+        related=("HK210_USER_TARGET", "HK301_BOUNDS"),
+        docs=("docs/N3_NATIVE_BACKEND.md", SYNTAX_DOC)),
     Entry(
         code="HK230_IMPORT",
         title="An <import> declaration is malformed or out of place",
@@ -1466,20 +1462,11 @@ def _json(argv: list[str], root: Path, env: dict[str, str] | None = None
     return _json_diagnostic(_htmlk(argv, root, env))
 
 
-# One struct parameter through the direct backend: the CLI refuses it because
-# the backend has one 8-byte slot per binding, and the generated-C target
-# compiles the same source.
-_STRUCT_PARAM_PROGRAM = ('<program>\n'
-                         '  <struct name="Point"><field name="x" type="i64"/></struct>\n'
-                         '  <function name="area" params="p:Point" returns="i64">\n'
-                         '    <return value="p.x"/>\n'
-                         '  </function>\n'
-                         '  <main>\n'
-                         '    <let name="q" type="Point"/>\n'
-                         '    <print value="area(q)"/>\n'
-                         '    <halt/>\n'
-                         '  </main>\n'
-                         '</program>\n')
+def _rows_program(length: int) -> str:
+    fields = "".join(f'<field name="v{i}" type="u64"/>' for i in range(8))
+    return (f'<program><struct name="Row">{fields}</struct><main>'
+            f'<array name="rows" type="Row" length="{length}"/>'
+            '<print value="rows[0].v7"/><halt/></main></program>')
 
 
 def _command_code(entry: Entry, root: Path) -> dict[str, Any]:
@@ -1508,18 +1495,16 @@ def _command_code(entry: Entry, root: Path) -> dict[str, Any]:
         environment = {"PATH": str(empty), "HOME": str(root), "LC_ALL": "C"}
         return _json(["run", "hello.html", "--json"], root, environment)
     if entry.code == "HK212_NATIVE_SCOPE":
-        (root / "struct-param.html").write_text(_STRUCT_PARAM_PROGRAM,
-                                                encoding="utf-8")
-        return _json(["check", "struct-param.html", "--native", "--json"], root)
+        (root / "wide.html").write_text(_rows_program(64), encoding="utf-8")
+        return _json(["check", "--native", "--target", "user", "wide.html", "--json"], root)
     raise AssertionError(f"{entry.code}: no failing command is implemented")
 
 
 def _command_accepts(entry: Entry, root: Path) -> bool:
     """Prove the fixed command really is accepted."""
     if entry.code == "HK212_NATIVE_SCOPE":
-        (root / "struct-param.html").write_text(_STRUCT_PARAM_PROGRAM,
-                                                encoding="utf-8")
-        done = _htmlk(["check", "struct-param.html", "--json"], root)
+        (root / "smaller.html").write_text(_rows_program(52), encoding="utf-8")
+        done = _htmlk(["check", "--native", "--target", "user", "smaller.html", "--json"], root)
         return (done.returncode == 0
                 and json.loads(done.stdout)["ok"] is True)
     if entry.code == "HK003_FILE":

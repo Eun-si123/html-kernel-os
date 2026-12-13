@@ -29,8 +29,8 @@ byte here, and only the unrelated ``boot/`` runtime is still compiled by GCC
 before the system linker joins the two. Nothing here is an interpreter: the
 bytes returned are what the CPU executes.
 
-What is lowered (both targets)
-------------------------------
+What is lowered (all targets)
+-----------------------------
 Every statement and expression node of the typed IR, with the semantics the IR
 records: unsigned/signed two's-complement wrapping, truncating signed
 division, ``INT_MIN / -1 -> INT_MIN``, ``INT_MIN % -1 -> 0``, zero-divisor
@@ -72,7 +72,8 @@ from pathlib import Path
 
 if __package__:
     from .ir import (
-        ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR,
+        ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
+        BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR,
         PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
@@ -83,7 +84,8 @@ if __package__:
     from .language import CompileError
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
-        ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, BoolOpIR,
+        ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
+        BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR,
         PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
@@ -191,9 +193,9 @@ ARRAY_REGISTERS = (R12, R13, R14, R15, RBX)
 # clobbered by a call.
 CALLEE_SAVED_HOMES = (RBX, R12, R13, R14, R15)
 
-# System V AMD64 integer argument registers, in order. The language allows at
-# most four parameters, so the vector-register and stack-argument cases of the
-# full ABI cannot occur on this path.
+# Private HTMLK calls use the first four System V integer argument registers.
+# A struct uses one register pointing to the caller's slots. The callee copies
+# them before its first statement. This is not the C aggregate calling ABI.
 ARGUMENT_REGISTERS = (RDI, RSI, RDX, RCX)
 
 DIVIDE_BY_ZERO_MESSAGE = b"HTMLK_DIVIDE_BY_ZERO\n"
@@ -262,6 +264,10 @@ class _Assembler:
     def size(self) -> int:
         return len(self.code)
 
+    def position(self) -> tuple[int, int]:
+        """A bound label starts a new basic block even at the same byte offset."""
+        return len(self.code), len(self._labels)
+
     # -- encoding primitives --------------------------------------------
     @staticmethod
     def _rex(w: int = 0, r: int = 0, x: int = 0, b: int = 0) -> bytes:
@@ -323,6 +329,13 @@ class _Assembler:
         """MOV r64, [rbp + disp32]."""
         self.code += (self._rex(1, dst, 0, RBP) + b"\x8B"
                       + self._frame_operand(dst, disp))
+
+    def load_argument_field(self, base: int, index: int) -> None:
+        """MOV RAX, [argument register + field*8]. No SIB or large offset."""
+        if base not in ARGUMENT_REGISTERS or not 0 <= index < 8:
+            raise NativeBackendError("native backend: invalid struct argument field")
+        self.code += (self._rex(1, RAX, 0, base) + b"\x8B"
+                      + self._modrm(1, RAX, base) + bytes([8 * index]))
 
     def mov_store(self, disp: int, src: int) -> None:
         """MOV [rbp + disp32], r64."""
@@ -819,13 +832,22 @@ def _reduced_binary(expr: BinaryIR) -> tuple[str, int] | None:
 # Frames
 # --------------------------------------------------------------------------
 
+def _slot_count(kind: Type | ArrayType | StructType) -> int:
+    """Number of 8-byte words allocated and zeroed for one binding."""
+    if isinstance(kind, ArrayType):
+        return kind.length * _slot_count(kind.element)
+    if isinstance(kind, StructType):
+        return len(kind.fields)
+    return 1
+
+
 @dataclass(frozen=True)
 class _Frame:
     """One activation record: a stack slot per declared binding and per loop.
 
     ``slot`` is the rbp-relative displacement of the binding's element 0. A
-    scalar occupies one 8-byte slot; an array of N elements occupies N 8-byte
-    slots laid out upward from that displacement. Every value is kept in its
+    scalar occupies one 8-byte slot. Arrays and structs lay out their elements
+    and fields consecutively upward from that displacement. Every value is kept in its
     canonical 64-bit form (unsigned 32-bit zero-extended, signed 32-bit
     sign-extended), so 32-bit semantics are enforced by truncation at every
     producing operation rather than by 32-bit storage.
@@ -971,7 +993,7 @@ def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
                 note_expr(node.value, weight)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
                 note_expr(node.value, weight)
-            elif isinstance(node, StoreIR):
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index, weight)
                 note_expr(node.value, weight)
             elif isinstance(node, IfIR):
@@ -1049,8 +1071,10 @@ def _array_element_homes(
                 note_expr(node.value, weight)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
                 note_expr(node.value, weight)
-            elif isinstance(node, StoreIR):
-                note_access(node.array, node.index, node.bounds, weight)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                if isinstance(node, StoreIR):
+                    note_access(node.array, node.index, node.bounds, weight)
+                note_expr(node.index, weight)
                 note_expr(node.value, weight)
             elif isinstance(node, IfIR):
                 note_expr(node.test, weight)
@@ -1187,7 +1211,7 @@ def _constant_pool_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
                 note_expr(node.value, weight)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
                 note_expr(node.value, weight)
-            elif isinstance(node, StoreIR):
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index, weight)
                 note_expr(node.value, weight)
             elif isinstance(node, IfIR):
@@ -1227,7 +1251,7 @@ def _make_frame(statements: tuple, params: tuple = (),
     for binding in params:
         if registers is not None and binding.id in registers:
             continue
-        top += 8
+        top += 8 * _slot_count(binding.type)
         slots[binding.id] = -top
 
     def walk(nodes) -> None:
@@ -1236,13 +1260,7 @@ def _make_frame(statements: tuple, params: tuple = (),
             if isinstance(node, (LetIR, ArrayDeclIR, StructDeclIR)):
                 homed = registers is not None and node.binding.id in registers
                 if not homed:
-                    if isinstance(node.binding.type, ArrayType):
-                        size = node.binding.type.length * 8
-                    elif isinstance(node.binding.type, StructType):
-                        size = len(node.binding.type.fields) * 8
-                    else:
-                        size = 8
-                    top += size
+                    top += 8 * _slot_count(node.binding.type)
                     slots[node.binding.id] = -top
             elif isinstance(node, RepeatIR) and node.index is not None:
                 top += 8
@@ -1273,6 +1291,8 @@ def _small_inline_expression(function) -> ExprIR | None:
     permitted expression lowering. The normal function remains emitted.
     """
     if len(function.body) != 1 or not isinstance(function.body[0], ReturnIR):
+        return None
+    if any(isinstance(p.type, StructType) for p in function.params):
         return None
     value = function.body[0].value
     params = {p.id for p in function.params}
@@ -1323,6 +1343,7 @@ class _CodeGen:
         self.asm = _Assembler(compact_frame=self._optimize_operands)
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
+        self._parameters = {fn.name: fn.params for fn in program.functions}
         self._inline_functions = {}
         if self._optimize_operands:
             for function in program.functions:
@@ -1356,26 +1377,23 @@ class _CodeGen:
         self._loops: list[tuple[int, int]] = []
         self._return_label: int | None = None
         # Last location whose value RAX was just shown to hold, together with
-        # the code length at that moment (see ``_forwarded_load``).
-        self._forward: tuple[tuple, int] | None = None
+        # the assembler position at that moment (see ``_forwarded_load``).
+        self._forward: tuple[tuple, tuple[int, int]] | None = None
         self.frame_bytes = 0
         self.entry_size = 0
 
     # -- adjacent store-to-load forwarding (N2.7) -------------------------
     def _note_forward(self, key: tuple) -> None:
         """Record that RAX now holds the value of ``key`` and nothing else ran."""
-        self._forward = (key, self.asm.size())
+        self._forward = (key, self.asm.position())
 
     def _forwarded_load(self, key: tuple) -> bool:
         """True when loading ``key`` into RAX would reload the value already there.
 
-        The fact is only trusted while the emitted code has not grown since it
-        was recorded. Code length never shrinks, so an intervening instruction
-        -- any instruction, including a branch, a call or a push -- invalidates
-        it by construction; no write to RAX has to be tracked individually.
+        Any instruction or newly bound label invalidates the fact. A branch
+        can reach a label without executing the preceding store.
         """
-        return (self._optimize_operands and self._forward is not None
-                and self._forward[0] == key and self._forward[1] == self.asm.size())
+        return self._optimize_operands and self._forward == (key, self.asm.position())
 
     # -- bookkeeping -----------------------------------------------------
     def _helper(self, name: str) -> int:
@@ -1544,7 +1562,13 @@ class _CodeGen:
         self._emit_constant_homes(frame)
         for index, param in enumerate(function.params):
             reg = frame.registers.get(param.id) if frame.registers is not None else None
-            if reg is None:
+            if isinstance(param.type, StructType):
+                # Use only RAX as scratch so later arguments are still intact,
+                # even when the same variable was passed more than once.
+                for field in range(len(param.type.fields)):
+                    asm.load_argument_field(ARGUMENT_REGISTERS[index], field)
+                    asm.mov_store(frame.field_slot(param.id, field), RAX)
+            elif reg is None:
                 asm.mov_store(frame.slot(param.id), ARGUMENT_REGISTERS[index])
             else:
                 asm.mov_rr(reg, ARGUMENT_REGISTERS[index])
@@ -1611,7 +1635,7 @@ class _CodeGen:
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, ArrayDeclIR):
-            length = node.binding.type.length
+            length = _slot_count(node.binding.type)
             homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
                           if home is not None)
             # A partially homed array still zeroes its slot block, exactly as
@@ -1638,7 +1662,7 @@ class _CodeGen:
             self._emit_expr(node.value, frame)
             asm.mov_store(frame.field_slot(node.binding.id, node.index), RAX)
             self._note_forward(("field", node.binding.id, node.index))
-        elif isinstance(node, StoreIR):
+        elif isinstance(node, (StoreIR, ArraySetFieldIR)):
             self._emit_store(node, frame)
         elif isinstance(node, IfIR):
             alternate = asm.label()
@@ -1743,9 +1767,31 @@ class _CodeGen:
         self._load_element(dst, location)
         self._note_forward(key)
 
-    def _emit_store(self, node: StoreIR, frame: _Frame) -> None:
+    def _indexed_address(self, access: ArrayLoadIR | StoreIR | ArrayFieldIR | ArraySetFieldIR,
+                         frame: _Frame) -> int:
+        """Leave the word index in RAX and return the frame displacement."""
+        self._emit_expr(access.index, frame)
+        if access.bounds is BoundsRule.RUNTIME_CHECKED:
+            self._guard_index(access.array.type.length)
+        elif access.bounds is not BoundsRule.STATIC_IN_RANGE:
+            raise NativeBackendError("native backend: unknown array bounds rule")
+        disp = frame.slot(access.array.id)
+        if isinstance(access, (ArrayFieldIR, ArraySetFieldIR)):
+            element = access.array.type.element
+            if (not isinstance(element, StructType)
+                    or not 0 <= access.field_index < len(element.fields)):
+                raise NativeBackendError("native backend: invalid struct array field")
+            # Check the unsigned row before scaling it. A checked row is
+            # below 64 and there are at most 8 fields, so this cannot wrap.
+            if len(element.fields) > 1:
+                self.asm.imul_imm(RAX, RAX, len(element.fields))
+            disp += 8 * access.field_index
+        return disp
+
+    def _emit_store(self, node: StoreIR | ArraySetFieldIR, frame: _Frame) -> None:
         asm = self.asm
-        location = self._static_element(node.array, node.index, node.bounds, frame)
+        location = (self._static_element(node.array, node.index, node.bounds, frame)
+                    if isinstance(node, StoreIR) else None)
         if location is not None:
             # The discarded literal index cannot fault. The value still must
             # be evaluated (and may fault) before any store takes place.
@@ -1758,15 +1804,11 @@ class _CodeGen:
                 asm.mov_store(value, RAX)
             self._note_forward(("element", node.array.id, node.index.value))
             return
-        self._emit_expr(node.index, frame)
-        if node.bounds is BoundsRule.RUNTIME_CHECKED:
-            self._guard_index(node.array.type.length)
-        elif node.bounds is not BoundsRule.STATIC_IN_RANGE:  # pragma: no cover
-            raise NativeBackendError("native backend: unknown array bounds rule")
+        disp = self._indexed_address(node, frame)
         asm.push(RAX)
         self._emit_expr(node.value, frame)
         asm.pop(RCX)
-        asm.mov_store_indexed(RCX, frame.slot(node.array.id), RAX)
+        asm.mov_store_indexed(RCX, disp, RAX)
 
     def _emit_repeat(self, node: RepeatIR, frame: _Frame) -> None:
         asm = self.asm
@@ -1884,18 +1926,15 @@ class _CodeGen:
             if not self._forwarded_load(key):
                 asm.mov_load(RAX, frame.field_slot(expr.binding.id, expr.index))
                 self._note_forward(key)
-        elif isinstance(expr, ArrayLoadIR):
-            location = self._static_element(expr.array, expr.index, expr.bounds, frame)
+        elif isinstance(expr, (ArrayLoadIR, ArrayFieldIR)):
+            location = (self._static_element(expr.array, expr.index, expr.bounds, frame)
+                        if isinstance(expr, ArrayLoadIR) else None)
             if location is not None:
                 self._emit_element_load(
                     ("element", expr.array.id, expr.index.value), RAX, location)
                 return
-            self._emit_expr(expr.index, frame)
-            if expr.bounds is BoundsRule.RUNTIME_CHECKED:
-                self._guard_index(expr.array.type.length)
-            elif expr.bounds is not BoundsRule.STATIC_IN_RANGE:  # pragma: no cover
-                raise NativeBackendError("native backend: unknown array bounds rule")
-            asm.mov_load_indexed(RAX, RAX, frame.slot(expr.array.id))
+            disp = self._indexed_address(expr, frame)
+            asm.mov_load_indexed(RAX, RAX, disp)
         elif isinstance(expr, ConvertIR):
             self._emit_expr(expr.argument, frame)
             self._normalize(expr.type)
@@ -2306,8 +2345,18 @@ class _CodeGen:
         if len(expr.args) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
                 f"function {expr.name!r} has more parameters than this backend supports")
-        for argument in expr.args:
-            self._emit_expr(argument, frame)
+        parameters = self._parameters[expr.name]
+        if len(parameters) != len(expr.args):
+            raise NativeBackendError("native backend: inconsistent call arity")
+        for argument, param in zip(expr.args, parameters):
+            if isinstance(param.type, StructType):
+                if not isinstance(argument, VarIR) or argument.binding.type != param.type:
+                    raise NativeBackendError("native backend: inconsistent struct argument")
+                # The caller's frame outlives the call. No argument expression
+                # can mutate its locals, and the address never escapes.
+                asm.lea(RAX, frame.slot(argument.binding.id))
+            else:
+                self._emit_expr(argument, frame)
             asm.push(RAX)
         inline = self._inline_functions.get(expr.name)
         if inline is not None:
@@ -2719,6 +2768,7 @@ def build_hkex(program: ProgramIR) -> HkexImage:
     if generator.frame_bytes + RING3_STACK_RESERVE > RING3_STACK_BYTES:
         raise NativeBackendError(
             f"native backend: Ring3 stack frames need {generator.frame_bytes} bytes, "
+            f"plus {RING3_STACK_RESERVE} bytes reserved for calls and expressions, "
             f"but the loader maps one {RING3_STACK_BYTES}-byte user stack page")
     addresses: list[int] = []
     cursor = 0

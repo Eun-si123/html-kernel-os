@@ -30,11 +30,8 @@ from compiler.native_x86 import compile_source  # noqa: E402
 
 EXAMPLES = ROOT / "examples"
 # libraries-app.html only compiles after bundling; html-u64-report.html is a
-# Ring3 program whose halt code the Linux target rejects on purpose;
-# switch-structs-kernel.html holds a struct array, which the direct backend
-# refuses on purpose (HK212_NATIVE_SCOPE) and the generated-C path covers.
-SKIPPED = {"libraries-app.html", "html-u64-report.html",
-           "switch-structs-kernel.html"}
+# Ring3 program whose halt code the Linux target rejects on purpose.
+SKIPPED = {"libraries-app.html", "html-u64-report.html"}
 TIMEOUT = 20
 
 
@@ -82,6 +79,8 @@ def main() -> int:
             if (got.stdout, got.returncode) != (want.stdout, want.returncode):
                 problems.append(f"native rc={got.returncode} stdout={got.stdout!r} != "
                                 f"oracle rc={want.returncode} stdout={want.stdout!r}")
+            if got.stderr != want.stderr:
+                problems.append(f"native stderr={got.stderr!r} != oracle stderr={want.stderr!r}")
             twice = compile_source(source).elf
             if twice != image.elf:
                 problems.append("rebuild is not byte-identical")
@@ -115,13 +114,16 @@ def main() -> int:
         ):
             program_source = f"<program><main>{body}</main></program>"
             result = run(native_build(program_source, work, name))
-            if (result.returncode, result.stderr) != (status_code, marker):
+            oracle = run(c_build(program_source, work, f"{name}-c"))
+            observed = (result.returncode, result.stdout, result.stderr)
+            reference = (oracle.returncode, oracle.stdout, oracle.stderr)
+            if observed != reference or observed != (status_code, b"", marker):
                 failures += 1
-                print(f"FAIL {name}: rc={result.returncode} stderr={result.stderr!r}")
+                print(f"FAIL {name}: native={observed!r} oracle={reference!r}")
             else:
                 print(f"PASS {name}: exit {status_code} with {marker!r} on stderr")
 
-        # Ring3 packaging is not implemented, and must say so rather than guess.
+        # Linux packaging must still reject a Ring3-only halt code.
         ring3 = (EXAMPLES / "user-programs/html-u64-report.html").read_text(encoding="utf-8")
         try:
             compile_source(ring3)

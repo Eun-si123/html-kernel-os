@@ -119,6 +119,11 @@ jobs:
         run: python scripts/test_video_screen.py
       - name: Boot and verify HTML-derived kernel in QEMU
         run: python scripts/test_boot.py
+      - name: Compare direct x86-64 with GCC on Linux and in BIOS QEMU
+        run: |
+          python scripts/test_native_linux.py
+          python scripts/test_native_kernel.py
+          python scripts/test_native_ring3.py
       - name: Verify M2 variables and control flow boot
         run: python scripts/test_language_boot.py
       - name: Verify M2 user-defined functions in Linux and native QEMU

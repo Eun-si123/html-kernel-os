@@ -1023,10 +1023,15 @@
         "compiler/htmlk.py",
         "compiler/function_codegen.py",
         "compiler/diagnostics.py",
-        "compiler/ir.py"
+        "compiler/ir.py",
+        "compiler/native_x86.py"
       ],
       "regressions": [
         "tests/test_switch_structs.py",
+        "tests/test_native_backend.py",
+        "tests/test_native_kernel.py",
+        "tests/test_native_ring3.py",
+        "tests/test_htmlk_developer_cli.py",
         "tests/test_structs.py",
         "tests/test_compiler_semantics.py",
         "tests/test_typed_ir.py",
@@ -1035,6 +1040,9 @@
       ],
       "fieldEvidence": [
         "docs/M2_SWITCH_STRUCTS.md",
+        "scripts/test_native_linux.py",
+        "scripts/test_native_kernel.py",
+        "scripts/test_native_ring3.py",
         "examples/switch-structs-kernel.html",
         "scripts/htmlk.py",
         "scripts/htmlk_fmt.py",

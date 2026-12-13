@@ -31,8 +31,8 @@ Design boundaries
   fault is reported first.
 
 Known limits of this prototype (see ``docs/NATIVE_BACKEND.md``):
-* Budgets are recorded as conservative metadata via the canonical
-  ``language.estimate_bounds``; enforcement still lives in the C backend.
+* Budgets use conservative source-level costs, including expanded calls.
+  They do not predict elapsed time or machine instruction counts.
 * Target-level report budgets/ASCII limits are re-checked here for parity, but
   the C path stays authoritative until a later change routes its checking
   through this IR (deliberately out of scope for a conflict-free N0 PR).
@@ -40,14 +40,15 @@ Known limits of this prototype (see ``docs/NATIVE_BACKEND.md``):
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
 from typing import Iterator
 
 if __package__:
     from .language import (
-        CompileError, FIELD_ACCESS_ERROR, FunctionDef, MAX_FUNCTION_DEPTH,
+        CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
         UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
         validate_name,
@@ -55,7 +56,7 @@ if __package__:
     from .numeric_types import INTEGER_TYPE_SET
 else:
     from language import (
-        CompileError, FIELD_ACCESS_ERROR, FunctionDef, MAX_FUNCTION_DEPTH,
+        CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
         UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
         validate_name,
@@ -175,9 +176,8 @@ class Privilege:
 class Budget:
     """Conservative work/output metadata plus the canonical hard limits.
 
-    Values come from the canonical ``language.estimate_bounds``; call costs and
-    loop-expanded function work are not included, so this is lower-bound
-    metadata, not an enforcement result (the C backend still enforces).
+    Includes expanded function calls, the larger of exclusive branches,
+    and every bounded evaluation of a loop guard.
     """
 
     estimated_output_bytes: int
@@ -663,6 +663,7 @@ class _Lowerer:
                                          for field, typ in definition.fields))
             for name, definition in program.structs.items()
         }
+        self._calls: dict[int, Counter[str]] = {}
         self._next_binding = 0
         self._next_scope = 0
         self._scopes: list[tuple[int, dict[str, Binding]]] = []
@@ -728,26 +729,39 @@ class _Lowerer:
             entry = self._stmts(self.parsed.statements, weight=1)
         finally:
             self._pop_scope()
+        entry_calls = self._calls
         functions: list[FunctionIR] = []
+        calls_by_function = {}
         for name, definition in self.functions.items():
+            self._calls = {}
             functions.append(self._function_ir(name, definition))
-        self._check_call_graph(functions)
-        output, steps = estimate_bounds(self.parsed.statements)
-        function_steps = max(
-            (estimate_bounds(definition.body)[1]
-             for definition in self.functions.values()), default=0)
+            calls_by_function[name] = self._calls
+        costs = function_costs(self.functions, calls_by_function)
+
+        def call_cost(node: Node) -> int:
+            return sum(count * costs[name] for name, count in
+                       entry_calls.get(id(node), {}).items())
+
+        output = steps = 0
+        for node in self.parsed.statements:
+            size, work = estimate_bounds([node], call_cost=call_cost)
+            output += size
+            steps += work
+            if steps > MAX_RUNTIME_STEPS:
+                fail(node, "expanded function work budget exceeded")
         return ProgramIR(
             target=self.target,
             root_form=self.parsed.root_form,
             entry=entry,
-            functions=tuple(functions),
+            functions=tuple(replace(fn, estimated_steps=costs[fn.name])
+                            for fn in functions),
             privilege=PRIVILEGES[self.target],
             budget=Budget(
                 estimated_output_bytes=output,
                 estimated_steps=steps,
                 max_output_bytes=MAX_OUTPUT_BYTES,
                 max_runtime_steps=MAX_RUNTIME_STEPS,
-                max_function_steps=function_steps,
+                max_function_steps=max(costs.values(), default=0),
             ),
             source_sha256=hashlib.sha256(
                 self.source.encode("utf-8")).hexdigest(),
@@ -778,47 +792,8 @@ class _Lowerer:
             return_type=Type(definition.return_type),
             body=body,
             pos=_pos(definition.source_node),
-            estimated_steps=estimate_bounds(definition.body)[1],
+            estimated_steps=0,  # resolved once all function bodies are typed
         )
-
-    def _check_call_graph(self, functions: list[FunctionIR]) -> None:
-        """Mirror the canonical recursion/depth rejection on the IR call graph."""
-        edges: dict[str, set[str]] = {function.name: set() for function in functions}
-        for function in functions:
-            for node in _walk_stmts(function.body):
-                if isinstance(node, (LetIR, SetIR, ReturnIR)):
-                    exprs = (node.value,)
-                elif isinstance(node, PrintValueIR):
-                    exprs = (node.value,)
-                elif isinstance(node, StoreIR):
-                    exprs = (node.index, node.value)
-                elif isinstance(node, IfIR):
-                    exprs = (node.test,)
-                elif isinstance(node, WhileIR):
-                    exprs = (node.test,)
-                else:
-                    exprs = ()
-                for expr in exprs:
-                    for nested in _walk_expr(expr):
-                        if isinstance(nested, CallIR):
-                            edges[function.name].add(nested.name)
-        heights: dict[str, int] = {}
-
-        def height(name: str, chain: tuple[str, ...] = ()) -> int:
-            if name in chain:
-                fail(self.functions[name].source_node,
-                     "recursive function calls: " + " -> ".join((*chain, name)))
-            if name not in heights:
-                heights[name] = 1 + max(
-                    (height(child, (*chain, name)) for child in sorted(edges[name])),
-                    default=0)
-            if len(chain) + heights[name] > MAX_FUNCTION_DEPTH:
-                fail(self.functions[name].source_node,
-                     f"function call depth exceeds {MAX_FUNCTION_DEPTH}")
-            return heights[name]
-
-        for name in edges:
-            height(name)
 
     # -- statements -----------------------------------------------------
     def _stmts(self, nodes: list[Node], *, weight: int) -> tuple[StmtIR, ...]:
@@ -1002,6 +977,11 @@ class _Lowerer:
             fail(node, f"expected {expected_type.value} expression but got "
                        f"{root_kind}; use explicit {expected_type.value}(...) conversion")
         expr = self._build(tree.body, node, preferred=expected_type)
+        # Count only completed expressions. Type inference may inspect a
+        # subscript repeatedly. A store's index and value share one node.
+        for nested in _walk_expr(expr):
+            if isinstance(nested, CallIR):
+                self._calls.setdefault(id(node), Counter())[nested.name] += 1
         if boolean and expr.type is not Type.BOOL:
             fail(node, "expected boolean expression, got number")
         return expr

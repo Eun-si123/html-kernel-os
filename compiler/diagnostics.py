@@ -91,11 +91,15 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'Write <switch expr="..."> as one or more <case value="N"> and at '
             'most one final <default>; every case value is a unique integer '
             'literal and is compared with the subject once.')
-    if "direct x86-64 backend" in message:
+    if message.startswith("native backend: Ring3 stack frames need "):
         return "HK212_NATIVE_SCOPE", (
-            'The direct machine-code backend has no struct parameters or struct '
-            'arrays. Build the generated-C target (kernel, linux or user) '
-            'without --native, or pass scalars and one <let> per struct value.')
+            'Reduce local array lengths or the number of struct fields. Each field '
+            'uses 8 bytes per element or parameter copy. Recheck with '
+            'htmlk check --native --target user.')
+    if message.startswith("native backend: Ring3 program needs "):
+        return "HK212_NATIVE_SCOPE", (
+            'Reduce generated instructions or printed text to fit the HKEX code '
+            'page. Recheck with htmlk check --native --target user.')
     near = ARRAY_LIMIT.search(message) or ARRAY_LENGTH_LIMIT.search(message)
     if near:
         count = near.groupdict().get("count") or near.groupdict().get("size")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 import keyword
@@ -983,49 +984,41 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
     return output, steps
 
 
-def native_scope_problem(program: Program) -> str | None:
-    """The first construct the direct x86-64 backend does not encode, if any.
+def function_costs(functions: dict[str, FunctionDef],
+                   calls_by_function: dict[str, dict[int, Counter[str]]]) -> dict[str, int]:
+    """Validate the call graph and expand calls at their source statements.
 
-    The direct backend (``compiler/native_x86.py``) gives every binding one
-    8-byte frame slot and every array one 8-byte slot per element, so a struct
-    parameter or a struct array would silently overlap the next slot. Instead of
-    emitting wrong code, a caller that hands source to that backend reports this
-    positioned message (``HK212_NATIVE_SCOPE``) and the documented generated-C
-    targets keep compiling the same source.
+    Each checker records calls independently, keyed by the source node's
+    identity. Multiplicity matters for work, but only distinct callees matter
+    for depth. Branches and loops use the same estimate as the entry block.
     """
-    for name, function in program.functions.items():
-        for param in function.params:
-            struct_name = struct_details(function.param_types.get(param, ""))
-            if struct_name is not None:
-                node = function.source_node
-                return (f"line {node.line}, column {node.col + 1}: <function "
-                        f'name="{name}"> parameter {param!r} is a struct '
-                        f"{struct_name} value; the direct x86-64 backend "
-                        f"encodes scalar parameters only. Build without "
-                        f"--native, or pass the fields as scalars.")
+    costs: dict[str, tuple[int, int]] = {}
 
-    def find_array(nodes: list[Node]) -> Node | None:
-        for item in nodes:
-            if item.tag == "array" and item.attrs.get("type") not in INT_TYPES:
-                return item
-            nested = find_array(item.children)
-            if nested is not None:
-                return nested
-        return None
+    def visit(name: str, chain: tuple[str, ...] = ()) -> tuple[int, int]:
+        if name in chain:
+            fail(functions[name].source_node,
+                 "recursive function calls: " + " -> ".join((*chain, name)))
+        if name not in costs:
+            # Recursion and depth checks include zero-trip and unreachable calls.
+            callees = {callee for calls in calls_by_function[name].values()
+                       for callee in calls}
+            children = {child: visit(child, (*chain, name)) for child in sorted(callees)}
+            depth = 1 + max((height for _, height in children.values()), default=0)
+            def call_cost(node):
+                return sum(count * children[callee][0] for callee, count in
+                           calls_by_function[name].get(id(node), {}).items())
+            _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
+            if steps > MAX_RUNTIME_STEPS:
+                fail(functions[name].source_node, "function invocation work limit exceeded")
+            costs[name] = (steps, depth)
+        if len(chain) + costs[name][1] > MAX_FUNCTION_DEPTH:
+            fail(functions[name].source_node,
+                 f"function call depth exceeds {MAX_FUNCTION_DEPTH}")
+        return costs[name]
 
-    holder = find_array(program.statements)
-    if holder is None:
-        for function in program.functions.values():
-            holder = find_array(function.body)
-            if holder is not None:
-                break
-    if holder is not None:
-        return (f"line {holder.line}, column {holder.col + 1}: <array "
-                f'name="{holder.attrs.get("name")}"> holds struct '
-                f"{holder.attrs.get('type')} elements; the direct x86-64 backend "
-                f"encodes scalar arrays only. Build without --native, or use "
-                f"one <let> per struct value.")
-    return None
+    for name in functions:
+        visit(name)
+    return {name: steps for name, (steps, _) in costs.items()}
 
 
 def parse(source: str) -> Program:

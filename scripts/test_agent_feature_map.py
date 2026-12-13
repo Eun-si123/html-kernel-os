@@ -58,7 +58,12 @@ class FeatureContractTests(unittest.TestCase):
         report = summarize(validate(self.real), ["compiler/native_x86.py"])
         self.assertEqual([item["feature"] for item in report["affectedFeatures"]],
                          ["native-x86-direct-backend", "native-x86-ring3-hkex",
-                          "native-x86-kernel-object"])
+                          "native-x86-kernel-object", "m2-switch-and-struct-members"])
+        aggregates = report["affectedFeatures"][3]
+        self.assertIn("tests/test_switch_structs.py", aggregates["existingRegressionTests"])
+        for target in ("linux", "kernel", "ring3"):
+            self.assertIn(f"scripts/test_native_{target}.py", aggregates["fieldEvidence"])
+        self.assertEqual(aggregates["automatedEvidence"], "not-run")
         ring3 = report["affectedFeatures"][1]
         self.assertIn("tests/test_native_ring3.py", ring3["existingRegressionTests"])
         self.assertIn("scripts/test_native_ring3.py", ring3["fieldEvidence"])

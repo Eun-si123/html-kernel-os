@@ -9,17 +9,17 @@ from collections import Counter
 
 if __package__:
     from .language import (
-        FunctionDef, INT_TYPES, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS, StructDef,
+        FunctionDef, INT_TYPES, MAX_RUNTIME_STEPS, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        c_declaration, element_code, estimate_bounds, struct_code, struct_details, struct_member,
+        c_declaration, element_code, function_costs, struct_code, struct_details, struct_member,
         struct_store, set_target,
     )
     from .numeric_types import c_type
 else:
     from language import (
-        FunctionDef, INT_TYPES, MAX_FUNCTION_DEPTH, MAX_RUNTIME_STEPS, StructDef,
+        FunctionDef, INT_TYPES, MAX_RUNTIME_STEPS, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        c_declaration, element_code, estimate_bounds, struct_code, struct_details, struct_member,
+        c_declaration, element_code, function_costs, struct_code, struct_details, struct_member,
         struct_store, set_target,
     )
     from numeric_types import c_type
@@ -31,7 +31,6 @@ def compile_functions(functions: dict[str, FunctionDef],
     structs = structs or {}
     lines: list[str] = []
     calls_by_function: dict[str, dict[int, Counter[str]]] = {}
-    edges: dict[str, set[str]] = {}
 
     for fn in functions.values():
         params = ", ".join(
@@ -58,7 +57,6 @@ def compile_functions(functions: dict[str, FunctionDef],
             {arg: fn.param_types.get(arg, "u64") for arg in fn.params}
         ]
         calls_by_node: dict[int, Counter[str]] = {}
-        referenced: set[str] = set()
         bindings = 0
         loops = 0
         body_steps = 0
@@ -93,7 +91,6 @@ def compile_functions(functions: dict[str, FunctionDef],
                                        expected_type=expected_type, type_out=type_out,
                                        structs=structs)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
-                    referenced.update(called)
                     return value
 
                 def checked_index(source: str, length: int) -> str:
@@ -103,7 +100,6 @@ def compile_functions(functions: dict[str, FunctionDef],
                                       calls=called, variable_types=resolve_types(),
                                       structs=structs, index_only=length)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
-                    referenced.update(called)
                     return text
 
                 if node.tag == "let":
@@ -304,30 +300,5 @@ def compile_functions(functions: dict[str, FunctionDef],
         code.append("}")
         lines.extend(code)
         calls_by_function[fn.name] = calls_by_node
-        # Include even unreachable/zero-trip references for cycle/depth checks.
-        edges[fn.name] = referenced
 
-    costs: dict[str, tuple[int, int]] = {}
-
-    def visit(name: str, chain: tuple[str, ...] = ()) -> tuple[int, int]:
-        if name in chain:
-            fail(functions[name].source_node,
-                 "recursive function calls: " + " -> ".join((*chain, name)))
-        if name not in costs:
-            children = {child: visit(child, (*chain, name)) for child in sorted(edges[name])}
-            depth = 1 + max((height for _, height in children.values()), default=0)
-            def call_cost(node):
-                return sum(count * children[callee][0] for callee, count in
-                           calls_by_function[name].get(id(node), {}).items())
-            _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
-            if steps > MAX_RUNTIME_STEPS:
-                fail(functions[name].source_node, "function invocation work limit exceeded")
-            costs[name] = (steps, depth)
-        if len(chain) + costs[name][1] > MAX_FUNCTION_DEPTH:
-            fail(functions[name].source_node,
-                 f"function call depth exceeds {MAX_FUNCTION_DEPTH}")
-        return costs[name]
-
-    for name in functions:
-        visit(name)
-    return lines, {name: steps for name, (steps, _) in costs.items()}
+    return lines, function_costs(functions, calls_by_function)
