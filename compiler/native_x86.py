@@ -67,7 +67,7 @@ from __future__ import annotations
 
 import argparse
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _replace_ir
 from pathlib import Path
 
 if __package__:
@@ -76,7 +76,8 @@ if __package__:
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, PrintTextIR,
         PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StmtIR, StoreIR,
-        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, lower,
+        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
+        _wrap as _ir_wrap, lower,
     )
     from .language import CompileError
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
@@ -85,7 +86,8 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR, PrintTextIR,
         PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetIR, StmtIR, StoreIR,
-        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, lower,
+        Target, Type, UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
+        _wrap as _ir_wrap, lower,
     )
     from language import CompileError
 
@@ -415,6 +417,31 @@ class _Assembler:
         self.code += (self._rex(1, 0, 0, reg) + b"\xC1"
                       + self._modrm(3, 4 if left else 5, reg) + bytes([count]))
 
+    def sar_imm(self, reg: int, count: int) -> None:
+        """SAR r/m64, imm8 — arithmetic (sign-propagating) right shift."""
+        if not 1 <= count < 64:
+            raise NativeBackendError("native backend: invalid immediate shift count")
+        self.code += (self._rex(1, 0, 0, reg) + b"\xC1"
+                      + self._modrm(3, 7, reg) + bytes([count]))
+
+    def lea_scaled(self, dst: int, base: int, index: int, scale: int) -> None:
+        """LEA r64, [base + index*scale] for a scale of 1, 2, 4 or 8.
+
+        Used by the N2.8 strength reduction: ``LEA RAX, [RAX+RAX*2]`` computes
+        ``3*RAX`` in one 1-cycle instruction instead of a 3-cycle ``IMUL``.
+        Rejects the encodings whose mod=00 form means something else (an index
+        of RSP is "no index", a base of RBP/R13 means disp32).
+        """
+        if scale not in (1, 2, 4, 8):
+            raise NativeBackendError(f"native backend: invalid LEA scale {scale}")
+        if (index & 7) == (RSP & 7):
+            raise NativeBackendError("native backend: RSP cannot be a LEA index")
+        if (base & 7) == (RBP & 7):
+            raise NativeBackendError("native backend: RBP-based LEA needs a displacement")
+        self.code += (self._rex(1, dst, index, base) + b"\x8D"
+                      + self._modrm(0, dst, 4)
+                      + self._sib({1: 0, 2: 1, 4: 2, 8: 3}[scale], index, base))
+
     def cmp_ri32(self, reg: int, value: int) -> None:
         """CMP r/m64, imm32."""
         self.code += (self._rex(1, 0, 0, reg) + b"\x81"
@@ -623,6 +650,156 @@ _INVERSE_CONDITION = {"e": "ne", "ne": "e", "b": "ae", "ae": "b",
                       "le": "g", "g": "le"}
 
 _MOV_RAX_RDX = b"\x48\x89\xD0"   # MOV RAX, RDX
+
+# Small multipliers whose product one LEA computes in a single 1-cycle
+# instruction: LEA RAX, [RAX+RAX*scale] gives 3, 5 or 9 times RAX. It replaces
+# an IMUL of the same four bytes whose latency is three cycles (N2.8).
+_LEA_MULTIPLIERS = {3: 2, 5: 4, 9: 8}
+
+# The N2.8 constant forms a binary operation over a literal operand can take.
+# Each is a description, not an encoding: ``_CodeGen._emit_constant_binary``
+# owns the instruction choice, and every form below is valid only because the
+# literal side cannot fault or call (see ``_reduced_binary``).
+_FORM_LEFT = "left"        # the operation is the identity: keep the other operand
+_FORM_ZERO = "zero"        # the result is 0 whatever the other operand is
+_FORM_NEG = "neg"          # NEG (signed division by -1)
+_FORM_SHL = "shl"          # shift left by the argument (multiply by 2**k)
+_FORM_SHR = "shr"          # logical shift right by the argument (unsigned /2**k)
+_FORM_AND = "and"          # mask with the argument (unsigned % 2**k)
+_FORM_SDIV = "sdiv"        # signed /2**k: bias then SAR
+_FORM_SMOD = "smod"        # signed %2**k: bias, mask, subtract the bias
+_FORM_LEA = "lea"          # LEA with the argument as its scale
+
+
+def _constant_value(expr: ExprIR) -> int | None:
+    """The exact canonical value of a compile-time-constant subtree, else None.
+
+    Uses the IR's own value rules -- the wrap of ``compiler.ir._wrap`` and the
+    truncating division of ``compiler.ir._truncating_divmod`` -- so a folded
+    value cannot differ from the one the general lowering would compute. Only
+    pure arithmetic/logic/conversion nodes are folded: a call, an array read or
+    any other effectful node returns None and keeps its own lowering. A
+    division or remainder by a zero divisor also returns None, because the
+    program's defined fault (stderr marker, exit 65) is observable and must
+    still happen at run time.
+    """
+    if isinstance(expr, LiteralIR):
+        return expr.value
+    if isinstance(expr, ConvertIR):
+        value = _constant_value(expr.argument)
+        return None if value is None else _ir_wrap(expr.type, value)
+    if isinstance(expr, UnaryIR):
+        value = _constant_value(expr.operand)
+        if value is None:
+            return None
+        if expr.op is UnaryOp.NEG:
+            return _ir_wrap(expr.type, -value)
+        if expr.op is UnaryOp.POS:
+            return _ir_wrap(expr.type, value)
+        if expr.op is UnaryOp.INVERT:
+            return _ir_wrap(expr.type, ~value)
+        return None
+    if isinstance(expr, BinaryIR):
+        left = _constant_value(expr.left)
+        right = _constant_value(expr.right)
+        if left is None or right is None:
+            return None
+        if expr.op in (BinaryOp.DIV, BinaryOp.MOD):
+            if right == 0:
+                return None
+            quotient, remainder = _truncating_divmod(left, right)
+            return _ir_wrap(expr.type, quotient if expr.op is BinaryOp.DIV else remainder)
+        if expr.op in (BinaryOp.SHL, BinaryOp.SHR):
+            if not 0 <= right < expr.type.width:
+                return 0
+            return _ir_wrap(expr.type, left << right if expr.op is BinaryOp.SHL
+                            else left >> right)
+        if expr.op in (BinaryOp.ADD, BinaryOp.SUB, BinaryOp.MUL,
+                       BinaryOp.AND, BinaryOp.OR, BinaryOp.XOR):
+            value = {BinaryOp.ADD: left + right, BinaryOp.SUB: left - right,
+                     BinaryOp.MUL: left * right, BinaryOp.AND: left & right,
+                     BinaryOp.OR: left | right, BinaryOp.XOR: left ^ right}[expr.op]
+            return _ir_wrap(expr.type, value)
+    return None
+
+
+def _constant_operand(expr: ExprIR) -> LiteralIR | None:
+    """A literal node holding ``expr``'s compile-time value, else None.
+
+    Replacing a constant subtree by this literal is unobservable: the subtree
+    it stands for contains no call, no array read and no faulting division (see
+    ``_constant_value``), so evaluating it had no effect beyond its value.
+    """
+    if isinstance(expr, LiteralIR):
+        return expr
+    value = _constant_value(expr)
+    return None if value is None else LiteralIR(expr.type, expr.pos, value)
+
+
+def _reduced_binary(expr: BinaryIR) -> tuple[str, int] | None:
+    """The constant-strength form of one binary operation, or None.
+
+    The decision is taken from the IR shape alone: the right operand must be a
+    literal (``_constant_operand`` has already folded a constant one) and the
+    left is whatever the caller lowers into ``RAX``. Every form returned here
+    is arithmetically identical to the general lowering on the language's own
+    value rules:
+
+    * an identity keeps the left value, which is already canonical for the
+      expression's type;
+    * a multiply by ``2**k`` is a shift (wrapping multiplication is exactly a
+      left shift on two's complement), and by 3, 5 or 9 is one LEA;
+    * an unsigned divide/remainder by ``2**k`` is a shift/mask, and the signed
+      forms add the ``(2**k - 1) * sign`` bias the truncating definition needs
+      before shifting/masking, then subtract it again for the remainder;
+    * signed division by ``-1`` is the wrapping NEG the runtime path already
+      special-cases, and ``x % -1`` is 0.
+
+    A literal zero divisor is deliberately *not* reduced: the zero-divisor
+    fault is part of the program's meaning. Everything not listed here
+    (negative or otherwise unhelpful multipliers, non-power-of-two divisors)
+    keeps the existing immediate or general path.
+    """
+    if not isinstance(expr.right, LiteralIR):
+        return None
+    if expr.left.type is not expr.type:  # pragma: no cover - IR invariant
+        return None
+    type_ = expr.type
+    width, signed = type_.width, type_.signed
+    value = expr.right.value
+    op = expr.op
+    if op in (BinaryOp.ADD, BinaryOp.SUB, BinaryOp.OR, BinaryOp.XOR):
+        return (_FORM_LEFT, 0) if value == 0 else None
+    if op is BinaryOp.AND:
+        mask = (1 << width) - 1
+        # Only the full width mask is an identity: a value of this type is
+        # always kept in exactly that canonical form.
+        return (_FORM_LEFT, 0) if (value & mask) == mask else None
+    if op is BinaryOp.MUL:
+        if value == 0:
+            return (_FORM_ZERO, 0)
+        if value == 1:
+            return (_FORM_LEFT, 0)
+        if value > 1 and value & (value - 1) == 0:
+            return (_FORM_SHL, value.bit_length() - 1)
+        if value in _LEA_MULTIPLIERS:
+            return (_FORM_LEA, _LEA_MULTIPLIERS[value])
+        return None
+    if op in (BinaryOp.DIV, BinaryOp.MOD):
+        if value == 1:
+            return (_FORM_LEFT, 0) if op is BinaryOp.DIV else (_FORM_ZERO, 0)
+        if signed and value == -1:
+            return (_FORM_NEG, 0) if op is BinaryOp.DIV else (_FORM_ZERO, 0)
+        if value >= 2 and value & (value - 1) == 0:
+            shift = value.bit_length() - 1
+            if not signed:
+                return ((_FORM_SHR, shift) if op is BinaryOp.DIV
+                        else (_FORM_AND, value - 1))
+            if shift < width:
+                return ((_FORM_SDIV, shift) if op is BinaryOp.DIV
+                        else (_FORM_SMOD, shift))
+        return None
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -966,6 +1143,10 @@ class _CodeGen:
         self.test_exit = test_exit
         # First optimize Linux only; retain byte-exact Ring3/kernel provenance.
         self._optimize_operands = program.target is Target.LINUX and not (ring3 or kernel)
+        # N2.8 constant folding and strength reduction: the same Linux-only
+        # gate, named separately so a test can reason about (and disable) this
+        # pass on its own.
+        self._optimize_constants = self._optimize_operands
         self.asm = _Assembler(compact_frame=self._optimize_operands)
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
@@ -1452,6 +1633,12 @@ class _CodeGen:
 
     def _emit_expr(self, expr: ExprIR, frame: _Frame) -> None:
         asm = self.asm
+        if self._optimize_constants and isinstance(expr, (BinaryIR, UnaryIR, ConvertIR)):
+            value = _constant_value(expr)
+            if value is not None:
+                # The whole subtree is constant: emit its value, not its work.
+                asm.mov_ri(RAX, value)
+                return
         if isinstance(expr, LiteralIR):
             asm.mov_ri(RAX, expr.value)
         elif isinstance(expr, VarIR):
@@ -1558,6 +1745,21 @@ class _CodeGen:
 
     def _emit_binary(self, expr: BinaryIR, frame: _Frame) -> None:
         asm = self.asm
+        if self._optimize_constants:
+            # A constant operand becomes the instruction's immediate or its
+            # strength-reduced form. Folding a subtree into a literal is
+            # unobservable (``_constant_operand`` only stands for pure value),
+            # and a literal left of a *commutative* operation may trade places
+            # with the right: the literal cannot fault or call, so lowering the
+            # right first changes nothing observable and the literal is then
+            # applied as the immediate.
+            literal = _constant_operand(expr.right)
+            if literal is not None:
+                expr = _replace_ir(expr, right=literal)
+            if expr.op in _COMMUTATIVE_OPERATORS:
+                left_literal = _constant_operand(expr.left)
+                if left_literal is not None and not isinstance(expr.right, LiteralIR):
+                    expr = _replace_ir(expr, left=expr.right, right=left_literal)
         if (self._optimize_operands and expr.op in _COMMUTATIVE_OPERATORS
                 and self._is_leaf(expr.left, frame)
                 and not self._is_leaf(expr.right, frame)):
@@ -1580,12 +1782,11 @@ class _CodeGen:
         # because it can fault (array access, division, function call).
         if (self._optimize_operands and expr.op in (BinaryOp.SHL, BinaryOp.SHR)
                 and isinstance(expr.right, LiteralIR)):
-            count = expr.right.value
-            if count >= expr.type.width:
-                asm.mov_ri(RAX, 0, bits=32)
-            elif count:
-                asm.shift_imm(RAX, left=expr.op is BinaryOp.SHL, count=count)
+            self._emit_shift_immediate(expr.op is BinaryOp.SHL,
+                                       expr.right.value, expr.type.width)
             self._normalize(expr.type)
+            return
+        if self._optimize_constants and self._emit_constant_binary(expr):
             return
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
         if immediate is not None and expr.op in _BINARY_ALU:
@@ -1610,6 +1811,71 @@ class _CodeGen:
         else:  # pragma: no cover
             raise NativeBackendError(f"native backend: unknown binary op {expr.op}")
         self._normalize(expr.type)
+
+    def _emit_shift_immediate(self, left: bool, count: int, width: int) -> None:
+        """Shift RAX by a literal count with the language's overshift rule."""
+        if count >= width:
+            self.asm.mov_ri(RAX, 0, bits=32)
+        elif count:
+            self.asm.shift_imm(RAX, left=left, count=count)
+
+    def _emit_mask_low_bits(self, count: int) -> None:
+        """Zero every bit of RAX above bit ``count`` (1 <= count <= 63)."""
+        asm = self.asm
+        mask = (1 << count) - 1
+        if mask < 2 ** 31:
+            asm.alu_imm(4, RAX, mask)                 # AND RAX, imm32
+        else:
+            # No imm32 holds this mask: shift the wanted bits up and back.
+            asm.shift_imm(RAX, left=True, count=64 - count)
+            asm.shift_imm(RAX, left=False, count=64 - count)
+
+    def _emit_constant_binary(self, expr: BinaryIR) -> bool:
+        """Emit a constant-strength form of ``expr`` with its left already in RAX.
+
+        Returns False -- emitting nothing -- when ``_reduced_binary`` has no
+        form for this shape, so the caller keeps the existing immediate or
+        general path. Every form is arithmetically identical to that path; what
+        changes is the instruction, not the value.
+        """
+        reduction = _reduced_binary(expr)
+        if reduction is None:
+            return False
+        asm = self.asm
+        kind, argument = reduction
+        type_ = expr.type
+        if kind == _FORM_LEFT:
+            # The left value is already canonical for this expression's type.
+            return True
+        if kind == _FORM_ZERO:
+            asm.mov_ri(RAX, 0, bits=32)
+        elif kind == _FORM_NEG:
+            asm.unary_group3(3, RAX)                  # NEG wraps INT_MIN back
+        elif kind == _FORM_SHL:
+            self._emit_shift_immediate(left=True, count=argument, width=type_.width)
+        elif kind == _FORM_SHR:
+            self._emit_shift_immediate(left=False, count=argument, width=type_.width)
+        elif kind == _FORM_AND:
+            self._emit_mask_low_bits(argument.bit_length())
+        elif kind == _FORM_SDIV or kind == _FORM_SMOD:
+            # Truncating signed division needs the (2**k - 1) * sign bias the C
+            # compiler also adds: RDX becomes 0 for a non-negative value and
+            # 2**k - 1 for a negative one.
+            asm.mov_rr(RDX, RAX)
+            asm.sar_imm(RDX, 63)
+            asm.shift_imm(RDX, left=False, count=64 - argument)
+            asm.alu_rr(_ALU["add"], RAX, RDX)
+            if kind == _FORM_SDIV:
+                asm.sar_imm(RAX, argument)
+            else:
+                self._emit_mask_low_bits(argument)
+                asm.alu_rr(_ALU["sub"], RAX, RDX)
+        elif kind == _FORM_LEA:
+            asm.lea_scaled(RAX, RAX, RAX, argument)
+        else:  # pragma: no cover - internal invariant
+            raise AssertionError(f"unknown constant-strength form {kind!r}")
+        self._normalize(type_)
+        return True
 
     def _emit_divmod(self, expr: BinaryIR, frame: _Frame) -> None:
         """Division that never raises the CPU #DE the C path does not have.

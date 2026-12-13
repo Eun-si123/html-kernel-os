@@ -22,7 +22,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 | Path | Role |
 | --- | --- |
 | [../compiler/native_x86.py](../compiler/native_x86.py) | Encoder, IR→machine-code lowering, ELF64 packaging, CLI |
-| [../tests/test_native_backend.py](../tests/test_native_backend.py) | 64 unit/execution tests (artifact shape, semantics, faults, determinism, disassembly, fail-closed boundaries, and the §9–§11 optimization ledgers) |
+| [../tests/test_native_backend.py](../tests/test_native_backend.py) | 87 unit/execution tests (artifact shape, semantics, faults, determinism, disassembly, fail-closed boundaries, and the §9–§12 optimization ledgers) |
 | [../scripts/test_native_linux.py](../scripts/test_native_linux.py) | Human-runnable proof: native vs unchanged C backend on every Linux example |
 
 No existing compiler module was modified: the typed IR
@@ -52,12 +52,12 @@ carries rather than re-derived at emission time:
 
 | IR node | x86-64 lowering |
 | --- | --- |
-| `LiteralIR` | `MOV r64, imm32` (sign-extended) or `MOV r64, imm64` for wide unsigned literals |
+| `LiteralIR` | `MOV r64, imm32` (sign-extended) or `MOV r64, imm64` for wide unsigned literals; a constant subtree reaches here as one move (§12) |
 | `VarIR`, `LetIR`, `SetIR` | 8-byte stack slot per `Binding`, `MOV [rbp+disp32], r64`; a qualifying top-level scalar keeps its value in a callee-saved register instead (§9) |
 | `ConvertIR` | canonical form only: `MOVSXD rax, eax` (signed 32), `MOV eax, eax` (unsigned 32), no-op widening, `MOV RAX, RDX`-free truncation by width |
 | `UnaryIR` | `NEG`, `NOT`, identity, then 32-bit canonicalisation |
-| `BinaryIR` `+ - *` | `ADD`/`SUB`/`IMUL` then truncation to the IR width (wrap is the hardware result, never C UB); for the commutative operators a non-faulting single-load operand may be lowered after the nested one instead of being spilled (§10) |
-| `BinaryIR` `/ %` | explicit zero test → fault path; signed `INT_MIN / -1` → `NEG` (wraps to `INT_MIN`), `INT_MIN % -1` → `0`; otherwise `CQO; IDIV` / `XOR edx,edx; DIV` |
+| `BinaryIR` `+ - *` | `ADD`/`SUB`/`IMUL` then truncation to the IR width (wrap is the hardware result, never C UB); for the commutative operators a non-faulting single-load operand may be lowered after the nested one instead of being spilled (§10), and a constant operand is applied as the immediate or strength-reduced to a shift or one `LEA` (§12) |
+| `BinaryIR` `/ %` | explicit zero test → fault path; signed `INT_MIN / -1` → `NEG` (wraps to `INT_MIN`), `INT_MIN % -1` → `0`; a power-of-two divisor becomes a shift, a mask, or the signed bias sequence, so no `IDIV` and no divisor test is emitted for it (§12); otherwise `CQO; IDIV` / `XOR edx,edx; DIV` |
 | `BinaryIR` `<< >>` | `CMP count, width; JAE zero`, else `SHL`/`SHR` by `CL` |
 | `BinaryIR` bitwise | `AND`/`OR`/`XOR` then truncation |
 | `CompareIR` | `CMP` plus `SETcc`/`MOVZX`, signed vs unsigned condition chosen from `operand_type`; as an `if`/`while` test it becomes the exit branch directly, without materialising `0`/`1` (§10) |
@@ -163,13 +163,14 @@ benchmark and says nothing about generated-code speed, which remains unmeasured
   array can live in `R12`–`R15`/`RBX` (§11). Everything else — array elements
   with a computed index, nested declarations, loop indices, loop counters and
   expression temporaries — still round-trips through stack slots, so there is
-  no general register allocation, no live-range analysis, no spilling policy,
-  no constant folding and no scheduling. Operand placement is decided per
-  instruction (§10), which removes the spill pair around a commutative
-  operation and the boolean a comparison test used to materialise, and adjacent
-  store-to-load forwarding (§11) removes a reload that follows its own store,
-  but nothing is reordered or hoisted. Runtime speed is claimed only where
-  §9–§11 measure it, workload by workload.
+  no general register allocation, no live-range analysis, no spilling
+  policy and no scheduling. Operand placement is decided per instruction (§10),
+  which removes the spill pair around a commutative operation and the boolean a
+  comparison test used to materialise, adjacent store-to-load forwarding (§11)
+  removes a reload that follows its own store, and a constant operand is folded
+  or strength-reduced (§12) — but nothing is reordered or hoisted, and a value
+  that is merely *loop-invariant* is still recomputed every iteration. Runtime
+  speed is claimed only where §9–§12 measure it, workload by workload.
 * **I/O error reporting differs.** The C path's `main` returns non-zero when
   `fflush`/`ferror` reports a failed stdout write. The native path retries short
   writes but exits `0` even if a write ultimately failed (it only stops
@@ -459,8 +460,9 @@ elements with a computed index still round-trip memory.
 ### 10.5 What N2.6 does not claim
 
 This is still not a register allocator: there is no live-range analysis, no
-spilling policy, no constant folding, no copy propagation and no scheduling, and
-only the two instruction-level decisions above exist. Comparisons under boolean
+spilling policy, no copy propagation and no scheduling (constant folding and
+strength reduction arrive later, §12), and only the two instruction-level
+decisions above exist. Comparisons under boolean
 operators and `not` still materialise a boolean, non-commutative operands still
 spill through the expression stack, and `calls` shows no gain. The measured gap
 to GCC is not closed by this slice, and no whole-program, kernel, Ring3, QEMU or
@@ -621,7 +623,190 @@ fifth, and the array's slot block is still reserved even when no element uses
 it, so frames do not shrink. The forwarding rule sees only the instruction
 immediately after its own store; a reload separated by any instruction is not
 forwarded, and nothing is forwarded across a label or a branch. There is still
-no live-range analysis, no spilling policy, no constant folding, no copy
-propagation and no scheduling. No timing improvement is claimed, and no
-whole-program, kernel, Ring3, QEMU or physical-hardware performance claim is
-made here.
+no live-range analysis, no spilling policy, no copy propagation and no
+scheduling (constant folding and strength reduction arrive in §12). No timing
+improvement is claimed, and no whole-program, kernel, Ring3, QEMU or
+physical-hardware performance claim is made here.
+
+## 12. N2.8 — constant folding and strength reduction of constant operands
+
+Linux only, delivered on top of N2.5–N2.7 (#189, #192, #197; merges `4501e0b`,
+`9dff873`, `c93432d`). No IR, ABI, budget, workflow, site or LSP change. The
+Ring3 and kernel emitters are not touched: their artifacts identify as
+N3.0/N4.0 and stay byte-identical (§12.3).
+
+This is the first slice that changes *what* is computed rather than where the
+operands live, and the first that moves the measured time on this host:
+`array` −25%, `calls` −33%, `branch` −2%, `mix` unchanged (it uses none of the
+forms).
+
+### 12.1 Rule
+
+Four decisions, all taken from the IR shape alone, all behind a Linux-only
+`_optimize_constants` gate, and all arithmetically identical to the general
+lowering on the language's own value rules.
+
+* **Constant folding.** A `BinaryIR`/`UnaryIR`/`ConvertIR` subtree whose whole
+  tree is constant is emitted as one `MOV` of its value instead of its work.
+  The value is computed with the IR's own primitives — `compiler.ir._wrap` and
+  `compiler.ir._truncating_divmod` — so a folded value cannot disagree with
+  what the general path would compute: unsigned wrap, signed two's-complement
+  wrap, truncating signed division, and the `shift >= width → 0` rule all match.
+  Folding stops at anything effectful (a call, an array read) and at a division
+  or remainder by a zero divisor, because that program's defined fault is
+  observable and must still happen at run time.
+* **Identities.** `x + 0`, `x - 0`, `x | 0`, `x ^ 0`, `x * 1`, `x / 1` and
+  `x & (2**width - 1)` keep the operand and emit no arithmetic at all; `x * 0`,
+  `x % 1` and signed `x % -1` emit a constant zero; signed `x / -1` emits the
+  wrapping `NEG` the runtime path already special-cases. The left operand is
+  still evaluated first, so a faulting operand still faults in source order. A
+  mask that is not the full width of its type is *not* an identity and keeps the
+  general path.
+* **Strength reduction.** With a literal right operand: `x * 2**k` becomes
+  `SHL x, k` (wrapping multiplication by a power of two *is* a left shift on
+  two's complement, at both widths); `x * 3`, `x * 5` and `x * 9` become one
+  `LEA RAX, [RAX+RAX*scale]`; unsigned `x / 2**k` becomes `SHR` and unsigned
+  `x % 2**k` becomes `AND (2**k - 1)`, so neither carries the divisor test, the
+  fault call or `DIV`; signed `x / 2**k` becomes the bias-then-`SAR` sequence
+  and signed `x % 2**k` the bias-then-mask-then-`SUB` sequence that a C compiler
+  also emits for a truncating definition. A mask above an `imm32` (a `u64`
+  remainder by `2**32` or more) is produced by shifting the wanted bits up and
+  back down again rather than by a second `MOV`-`AND` pair.
+* **A cast/evaluated side is charged at its value, not as a subtree.** A
+  constant operand on the *right* of any binary operation is replaced by its
+  literal, so it becomes the instruction's immediate instead of a loaded value.
+  A constant operand on the *left* of a **commutative** operation trades places
+  with the right: the literal cannot fault or call, so lowering the right side
+  first changes nothing observable, and the literal is then applied as the
+  immediate (or its strength-reduced form). Non-commutative operators keep
+  their source order unconditionally, exactly as §10 requires.
+
+### 12.2 Fail-closed behaviour
+
+All four decisions sit behind `_CodeGen._optimize_constants`, which is the same
+Linux-only condition as `_optimize_operands`, and reach Ring3 or kernel
+emission never: `test_ring3_and_kernel_artifacts_ignore_this_pass` makes
+`_constant_value`, `_constant_operand` and `_reduced_binary` raise and requires
+both artifacts to build unchanged. `_reduced_binary` returns no form at all for
+a shape it cannot prove — a non-power-of-two divisor, a negative multiplier, a
+partial mask, a divisor expression that folds to zero — so those keep the
+existing immediate or general path instead of being encoded by guess. A zero
+divisor still reaches the same helper, marker and exit status 65; the
+array-bounds path is untouched; evaluation and fault order are unchanged
+because the left operand is always lowered first and a folded or swapped
+operand is by construction non-faulting.
+
+### 12.3 Evidence
+
+**Instruction mix** of the extracted `mix` function of the
+[compute fixtures](../benchmarks/compute/README.md), Linux emitter, before →
+after. `IMUL` and `IDIV` count the operations a dependency chain can wait on;
+`LEA` counts the one-cycle replacements.
+
+| Workload | `.text` bytes | instructions | `IMUL` | `IDIV` | `LEA` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `mix` | 156 → 156 | 37 → 37 | 2 → 2 | 0 → 0 | 0 → 0 |
+| `branch` | 132 → 132 | 32 → 32 | 1 → 0 | 0 → 0 | 0 → 1 |
+| `array` | 170 → 170 | 51 → 51 | 1 → 0 | 0 → 0 | 0 → 1 |
+| `calls` | 177 → 177 | 47 → 47 | 2 → 0 | 0 → 0 | 0 → 2 |
+
+Byte counts do not move because `IMUL r64, r64, imm8` and `LEA r64, [r64+r64*2]`
+are both four bytes; what changes is the latency of the operation, and `mix`
+(no eligible form) is the control row.
+
+**Timing** (TSC ticks per call, 200,000 calls, invariant TSC, CPU 2 affinity,
+ABBA, 3 repeats per placement and 16 code placements 4 bytes apart, median over
+placements; host AMD EPYC 9R14, Linux 6.12.118, load average 0.8; the N2.7
+column is `main` at `0bf95b5`, whose compiler #199 does not change). The rows
+whose code is byte-identical (`mix`, and `branch`/`array`/`calls` in size) are
+not noise-free, so the range and the per-placement win count are reported with
+the median.
+
+| Workload | N2.7 | N2.8 | ratio | placements faster | range |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `mix` | 595.7 | 597.5 | 1.002 | 6/16 | 0.981–1.019 |
+| `branch` | 489.1 | 473.5 | 0.980 | 14/16 | 0.954–1.014 |
+| `array` | 338.5 | 253.3 | 0.746 | 16/16 | 0.739–0.768 |
+| `calls` | 282.0 | 190.7 | 0.671 | 16/16 | 0.644–0.687 |
+
+`array` and `calls` are the workloads the change is about: both carry a
+multiply by three in their loop-carried dependency chain, and a 3-cycle `IMUL`
+becomes a 1-cycle `LEA` there. Both results reproduced in a second, independent
+run at 100,000 calls (0.744 and 0.670). `mix` is unchanged, which is the honest
+control: it has no foldable, identity or strength-reducible operand, so its
+spread (0.981–1.019, 6/16) is this protocol's noise band on this host.
+`branch` moves only where the odd arm (the `* 3`) is taken, which is why its
+gain is small and its range still crosses 1.
+
+**Per-form bytes.** One-expression programs (`<let x=12345>` plus one printed
+expression), whole-image `.text`, N2.7 → N2.8. Division forms lose the divisor
+test, the fault call and `IDIV`; identities lose the immediate operation; a
+constant expression loses its whole computation.
+
+| Form | `.text` bytes | emitted as |
+| --- | ---: | --- |
+| `x * 3` / `* 5` / `* 9` | 133 → 133 | `LEA` (3-cycle `IMUL` → 1-cycle `LEA`) |
+| `x * 2**32` | 143 → 133 | `SHL` instead of `MOV`+`IMUL imm32` |
+| `x / 8` (`u64`) | 254 → 133 | `SHR` |
+| `x % 8` (`u64`) | 257 → 133 | `AND 7` |
+| `x / 16` (`u32`) | 256 → 135 | `SHR` |
+| `x % 16` (`u32`) | 259 → 135 | `AND 15` |
+| `x / 8` (`i64`) | 340 → 215 | `SAR RDX,63` + `SHR` + `ADD` + `SAR` |
+| `x % 8` (`i64`) | 345 → 218 | bias + `AND` + `SUB` |
+| `x / -1` (`i64`) | 340 → 200 | `NEG` |
+| `x % -1` (`i64`) | 345 → 202 | `MOV 0` |
+| `x + 0` / `x * 1` | 133 → 129 | nothing after the operand |
+| `x * 0` | 133 → 134 | `MOV EAX, 0` (one byte more than `IMUL imm8`) |
+| `(2 + 3) * 4` | 144 → 136 | one `MOV RAX, 20` |
+| `1000 / 7 * 3` | 265 → 136 | folded; no fault helper in the image |
+
+**Artifacts.** The 23 accepted Linux example images rebuild: `.text` 9,811 →
+9,403 bytes (−4.16%), ELF bytes −437 in total, 8 images smaller
+(`division-kernel.html` 1,018 → 788, `html-tcc-stress.html` 427 → 306,
+`signed-bits-kernel.html` 969 → 951, `math-kernel.html` 319 → 304,
+`m2-exercises-kernel.html` 789 → 775, `block-locals.html` 499 → 495,
+`framebuffer-kernel.html` 253 → 249, `while-kernel.html` 565 → 563), 15
+byte-identical and none larger. All 6 accepted Ring3 HKEX user images and all
+19 kernel objects are byte-identical (`test_ring3_and_kernel_artifacts_ignore_this_pass`).
+
+**Differential against the pass being off.** 300 generated programs — one to
+four nested operations over `u32`/`u64`/`i32`/`i64` with constants from 0 to
+`2**63`, plus 64-round loops over every strength-reduced constant, a static
+element multiply inside a loop, and an array program — were compiled twice, once
+normally and once with `_constant_value`, `_constant_operand` and
+`_reduced_binary` disabled, and executed. Exit status, stdout and stderr
+matched in all 300 and 157 of them were smaller with the pass on. Every
+reduced form was also checked against an independent Python model: 500+
+literal cases (constant folding and each strength-reduced operator at both
+widths and both signednesses) in the suite, and a wider 10,831-case sweep
+against the same model during development.
+
+**Regression tests** (`tests/test_native_backend.py`, section "N2.8"): which
+shapes are reduced and which are refused (power-of-two multiply/divide/remainder
+at every width and sign, 3/5/9, identities, partial masks, negative and
+non-power-of-two multipliers, a computed zero divisor), the exact bytes of every
+form (`LEA`, `SHL`, `SHR`, `AND`, the wide-mask shift pair, the signed bias
+sequence, `NEG`, the absent `IDIV` and fault helper, the `-4` bytes of an
+identity, the single `MOV` of a folded tree), determinism, the folding of wrap,
+truncation and overshift, the `INT_MIN` and `INT_MIN % -1` cases through the
+reduced forms, a zero divisor still exiting 65 with its stderr marker, the four
+compute fixtures against a reference build, Ring3/kernel immunity, and that the
+whole example corpus shrinks without any image growing.
+
+### 12.4 Not claimed
+
+Division by a *non*-power-of-two constant still uses `IDIV`; there is no
+reciprocal ("magic number") multiplication, no loop-invariant code motion (a
+constant operand inside a loop is still materialised on every iteration, which
+is why `mix` — two `MOV`-imm64 + `IMUL` per round — does not move), no copy
+propagation, no common-subexpression elimination, and no scheduling. The
+constant-operand swap of §12.1 applies only to the five commutative operators.
+`x * 0` is the one shape whose image grows, by one byte (`MOV EAX, 0` is five
+bytes where `IMUL r64, r64, imm8` was four), and no corpus program contains it.
+Division forms have **no timing row**: the repository harness
+(`scripts/benchmark_compute.py`) refuses a function whose fixups reach the
+fault helpers, which is the same reason the `array` fixture uses statically
+in-range indices — so the division evidence here is artifact size and
+instruction mix only. There is no GCC column on this host (no C toolchain), no
+QEMU, kernel, Ring3, whole-program or physical-hardware timing, and the
+measured gap to GCC is not claimed to be closed.

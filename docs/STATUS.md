@@ -500,11 +500,13 @@ carries the older "building or running a native artifact" wording (`meaning` and
 two-line follow-up, not a behaviour difference — `explain` only describes the
 code and never emits it.
 
-## N2 Linux backend optimisation slices — N2.4, N2.5, N2.6 (merged PRs #185, #189, #192)
+## N2 Linux backend optimisation slices — N2.4–N2.8 (merged PRs #185, #189, #192, #197, #201)
 
-Three bounded, separately measured slices of the direct x86-64 **Linux** emitter
-(`compiler/native_x86.py`) merged in that order. None touches the IR, the ABI,
-the static work budget, the workflows or the site, and the Ring3 and kernel
+Five bounded, separately measured slices of the direct x86-64 **Linux** emitter
+(`compiler/native_x86.py`) merged in that order; N2.7 and N2.8 keep their own
+evidence ledgers in [N2 backend §11–§12](N2_NATIVE_BACKEND.md), and N2.8 is the
+first slice that moves the measured time on this host. None touches the IR, the
+ABI, the static work budget, the workflows or the site, and the Ring3 and kernel
 emitters are not touched at all: every Ring3 `HKEX` and kernel object artifact
 stays byte-identical — pinned image digests in the Ring3 and kernel suites, and
 for N2.5/N2.6 a test that disables the selection and compares the artifacts
@@ -553,6 +555,30 @@ N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
   `branch` 549.8→481.5 TSC ticks per call (−12%, 16/16 placements) and the
   others stayed within the reported 0.96–1.03 band; Linux `.text` 10,163 → 9,886
   bytes (−2.73%).
+- **N2.7 — statically indexed array elements in registers, and adjacent
+  store-to-load forwarding (PR #197, squash `c93432d`).** Every access to a
+  qualifying array that is a proven literal index lets the hottest elements
+  (weighted access count ≥ 2) live in the callee-saved homes scalar locals left
+  free, and a reload that immediately follows its own store is dropped. `array`
+  dropped from 19 to 3 frame-memory operands and `.text` 9,886 → 9,811 bytes
+  (−0.76%), but **no workload moved** on this host (ratios 0.996–1.003, inside
+  the placement noise of the two byte-identical control rows). [N2 §11](N2_NATIVE_BACKEND.md).
+- **N2.8 — constant folding and strength reduction of constant operands
+  (PR #201).** A constant subtree becomes one `MOV`; `x + 0`,
+  `x * 1`, `x / 1`, `x & (2**w−1)` and relatives emit no arithmetic; `x * 2**k`
+  becomes `SHL`; `x * 3`/`5`/`9` become one `LEA`; a power-of-two divisor becomes
+  `SHR`/`AND` (unsigned) or the bias-`SAR`/bias-mask-`SUB` sequence (signed), so
+  no divisor test, fault call or `IDIV` is emitted for it; and a constant operand
+  is applied as the instruction's immediate (a literal left of a commutative
+  operator trades places first). Linux `.text` 9,811 → 9,403 bytes (−4.16%,
+  8 images smaller, 15 byte-identical, none larger; `division-kernel.html`
+  1,018 → 788) and all 25 Ring3/kernel artifacts stay byte-identical. Measured
+  TSC ticks per call (200,000 calls, 16 placements, ABBA): `array`
+  338.5 → 253.3 (0.746, 16/16) and `calls` 282.0 → 190.7 (0.671, 16/16),
+  `branch` 489.1 → 473.5 (0.980, 14/16), `mix` unchanged (1.002, 6/16) and
+  therefore the noise control. Division forms have no timing row — the
+  repository harness refuses a function whose fixups reach the fault helpers.
+  [N2 §12](N2_NATIVE_BACKEND.md).
 
 Honest shared limits: the measuring host had **no C toolchain**, so the GCC
 columns for N2.5 and N2.6 and `scripts/benchmark_compute.py` were **NOT RUN**

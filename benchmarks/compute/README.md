@@ -35,6 +35,22 @@ Host: AMD Ryzen 5 5625U with Radeon Graphics, Linux 7.0.0-48-generic, microcode 
 
 The direct emitter is slower on this arithmetic workload, despite its much smaller whole-program artifacts and faster in-process compilation in the separate launch benchmark. This supports investigating redundant stack spills/reloads, constant shift lowering and register allocation. It does not establish a general speed ratio, memory safety, optimizer correctness or comparative language quality. The unrecorded pilot gave the same qualitative result; a quiet-host repeat, multiple workload families (including guarded arrays and branches) and correctness-first before/after comparisons are needed before any general performance claim.
 
+## N2.8 constant folding and strength reduction (before → after)
+
+The direct emitter now folds constant subtrees, drops identity operations and
+strength-reduces a constant operand (`* 2**k` → shift, `* 3/5/9` → one `LEA`,
+`/ 2**k` and `% 2**k` → shift/mask or the signed bias sequence, so no `IDIV`).
+`array`, `branch` and `calls` multiply by three in their loop, which is the form
+that changes: code bytes are unchanged, a 3-cycle `IMUL` becomes a 1-cycle
+`LEA`. Measured on the hand-assembled TSC protocol used for N2.5–N2.8 (16 code
+placements, ABBA, 200,000 calls; this host has no C toolchain, so the harness
+below was not run). Ratio of ticks per call, after/before the change: `array`
+0.746, `calls` 0.671, `branch` 0.980, `mix` 1.002 (noise control — it has no
+eligible form). Division forms have no timing row because the harness refuses a
+function whose fixups reach the fault helpers. Artifacts: 23 accepted Linux
+images `.text` 9,811 → 9,403 bytes (−4.16%), no image larger. Details, code
+placement ranges and reproduction: [N2 backend §12](../../docs/N2_NATIVE_BACKEND.md).
+
 ## Additional workload families (N2.1 vs N2.2)
 
 The same driver and runner now accept `--workload mix|branch|array|calls`. The three new workloads compare direct and generated GCC only (`--htmlk-only` required); C++ and Rust independent references remain available for `mix` only. All four use runtime-dependent inputs, 64 rounds/call and a distinct independent Python oracle. The array workload uses statically in-range literal indices, **not** dynamically guarded accesses. The calls workload permits the exact contiguous `mix` and `step` code group; the extraction still refuses all external fixups, checks the actual ELF and object bytes, and does not introduce a general function export. GCC may inline the internal call or scalarize arrays; those are legitimate optimization advantages, not equivalent instruction counts.

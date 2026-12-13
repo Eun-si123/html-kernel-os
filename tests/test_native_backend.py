@@ -43,10 +43,12 @@ from compiler.htmlk import compile_html
 from compiler.ir import ArrayDeclIR, LetIR, lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
-    BACKEND_ID, ELF_BASE, LOCAL_REGISTERS, NativeBackendError, NativeImage, R12,
-    R13, R14, R15, RBX, _CodeGen, _array_element_homes, _make_frame,
-    _register_locals, build, build_hkex, compile_kernel_source, compile_source,
-    compile_user_source,
+    BACKEND_ID, DIVIDE_BY_ZERO_MESSAGE, ELF_BASE, LOCAL_REGISTERS,
+    NativeBackendError, NativeImage, R12, R13, R14, R15, RBX, _FORM_AND,
+    _FORM_LEFT, _FORM_LEA, _FORM_NEG, _FORM_SDIV, _FORM_SHL, _FORM_SHR,
+    _FORM_SMOD, _FORM_ZERO, _CodeGen, _array_element_homes, _constant_operand,
+    _constant_value, _make_frame, _reduced_binary, _register_locals, build,
+    build_hkex, compile_kernel_source, compile_source, compile_user_source,
 )
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -1284,3 +1286,374 @@ class NativeArrayElementExecutionTests(unittest.TestCase):
             base + '<store name="a" index="0" value="1 / z"/><print value="a[0]"/>')),
                          (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))
         self.assert_matches_reference(array_program(base + '<print value="a[0] + a[1]"/>'))
+
+
+# --------------------------------------------------------------------------
+# N2.8 — constant folding and strength reduction of constant operands
+
+def print_expression(source: str):
+    """The expression of a program's single ``<print value=...>``."""
+    from compiler.ir import PrintValueIR
+    statements = [node for node in lower(source, target="linux").entry
+                  if isinstance(node, PrintValueIR)]
+    assert len(statements) == 1, "helper wants exactly one printed value"
+    return statements[0].value
+
+
+def binary_of(body: str, kind: str = "u64", extra: str = ""):
+    """The expression ``print_expression`` returns for ``<let x=1/>`` plus body."""
+    source = program(f'<let name="x" type="{kind}" value="1"/>{extra}'
+                     f'<print value="{body}"/>')
+    return print_expression(source)
+
+
+def without_the_pass(source: str) -> NativeImage:
+    """The same source built with every N2.8 decision switched off."""
+    with mock.patch("compiler.native_x86._constant_value", return_value=None), \
+         mock.patch("compiler.native_x86._constant_operand", return_value=None), \
+         mock.patch("compiler.native_x86._reduced_binary", return_value=None):
+        return compile_source(source)
+
+
+class NativeConstantFormTests(unittest.TestCase):
+    """Which constant operand shapes the pass reduces, and which it leaves alone."""
+
+    def test_multiplies_by_a_power_of_two_become_a_shift(self):
+        for constant, shift in ((2, 1), (4, 2), (16, 4), (2 ** 31, 31),
+                                (2 ** 40, 40), (2 ** 63, 63)):
+            with self.subTest(constant=constant):
+                self.assertEqual(_reduced_binary(binary_of(f"x * {constant}")),
+                                 (_FORM_SHL, shift))
+
+    def test_multiplies_by_three_five_and_nine_become_one_lea(self):
+        for constant, scale in ((3, 2), (5, 4), (9, 8)):
+            with self.subTest(constant=constant):
+                self.assertEqual(_reduced_binary(binary_of(f"x * {constant}")),
+                                 (_FORM_LEA, scale))
+
+    def test_power_of_two_division_and_remainder_split_by_sign(self):
+        self.assertEqual(_reduced_binary(binary_of("x / 8")), (_FORM_SHR, 3))
+        self.assertEqual(_reduced_binary(binary_of("x % 8")), (_FORM_AND, 7))
+        self.assertEqual(_reduced_binary(binary_of("x / 8", "u32")), (_FORM_SHR, 3))
+        self.assertEqual(_reduced_binary(binary_of("x % 8", "u32")), (_FORM_AND, 7))
+        self.assertEqual(_reduced_binary(binary_of("x / 8", "i64")), (_FORM_SDIV, 3))
+        self.assertEqual(_reduced_binary(binary_of("x % 8", "i64")), (_FORM_SMOD, 3))
+        self.assertEqual(_reduced_binary(binary_of("x / 4", "i32")), (_FORM_SDIV, 2))
+        # A u64 remainder by 2**40 needs a mask no imm32 holds, but it is still
+        # the mask form: the encoder chooses how to zero the high bits.
+        self.assertEqual(_reduced_binary(binary_of(f"x % {2 ** 40}")),
+                         (_FORM_AND, 2 ** 40 - 1))
+
+    def test_identities_are_named_as_such(self):
+        for body in ("x + 0", "x - 0", "x | 0", "x ^ 0", "x * 1", "x / 1",
+                     "x & 18446744073709551615"):
+            with self.subTest(body=body):
+                self.assertEqual(_reduced_binary(binary_of(body)), (_FORM_LEFT, 0))
+        self.assertEqual(_reduced_binary(binary_of("x * 0")), (_FORM_ZERO, 0))
+        self.assertEqual(_reduced_binary(binary_of("x % 1")), (_FORM_ZERO, 0))
+        self.assertEqual(_reduced_binary(binary_of("x / -1", "i64")), (_FORM_NEG, 0))
+        self.assertEqual(_reduced_binary(binary_of("x % -1", "i64")), (_FORM_ZERO, 0))
+        # A mask that is not the full width of the type is not an identity.
+        self.assertIsNone(_reduced_binary(binary_of("x & 255")))
+        self.assertIsNone(_reduced_binary(binary_of("x & 4294967295", "u64")))
+        # ... but for u32 that very mask is the full width, so it is one.
+        self.assertEqual(_reduced_binary(binary_of("x & 4294967295", "u32")),
+                         (_FORM_LEFT, 0))
+
+    def test_shapes_the_pass_must_not_touch(self):
+        # A computed zero divisor is the program's defined fault, not a value:
+        # the divisor folds to 0, and the division with it keeps its fault path.
+        source = program('<let name="x" type="u64" value="8"/>'
+                         '<print value="x / (2 - 2)"/>')
+        expression = print_expression(source)
+        self.assertEqual(_constant_value(expression.right), 0)
+        self.assertIsNone(_reduced_binary(expression))
+        runtime = program('<let name="x" type="u64" value="8"/>'
+                          '<let name="z" type="u64" value="0"/>'
+                          '<print value="x / z"/>')
+        self.assertIsNone(_reduced_binary(print_expression(runtime)))
+        # Non-power-of-two and negative multipliers keep the immediate path.
+        for body, kind in (("x * 7", "u64"), ("x * -3", "i64"), ("x / 3", "u64"),
+                           ("x % 12", "u64"), ("x / 3", "i64")):
+            with self.subTest(body=body, kind=kind):
+                self.assertIsNone(_reduced_binary(binary_of(body, kind)))
+
+    def test_folding_evaluates_pure_constant_subtrees_only(self):
+        cases = ('(2 + 3) * 4', '1000 / 7 * 3', 'u32(70000)', '(1 &lt;&lt; 40) - 1',
+                 '-7 / 2', '-7 % 2', 'i32(-2147483647) - 1',
+                 'u32(4294967295) + u32(1)', 'i64(9223372036854775807) + 1',
+                 '-i64(2 + 3)', '~0')
+        wanted = (20, 426, 70000, 2 ** 40 - 1, -3, -1, -2 ** 31, 0, -2 ** 63,
+                  -5, 2 ** 64 - 1)
+        for expression, value in zip(cases, wanted):
+            with self.subTest(expression=expression):
+                self.assertEqual(_constant_value(print_expression(
+                    program(f'<print value="{expression}"/>'))), value)
+        # Anything effectful stays unfolded, and the zero divisor keeps its fault.
+        self.assertIsNone(_constant_value(print_expression(program(
+            '<let name="x" type="u64" value="2"/><print value="x * 3"/>'))))
+        self.assertIsNone(_constant_value(print_expression(program(
+            '<print value="1 / (2 - 2)"/>'))))
+        self.assertEqual(_constant_value(print_expression(program(
+            '<print value="1 / (2 - 1)"/>'))), 1)
+        self.assertIsNone(_constant_operand(print_expression(program(
+            '<let name="x" type="u64" value="2"/><print value="x * 3"/>'))))
+
+
+class NativeConstantEncodingTests(unittest.TestCase):
+    """The exact bytes each reduced form emits."""
+
+    def test_a_multiply_by_three_is_one_lea_and_not_an_imul(self):
+        image = compile_source(program('<let name="x" type="u64" value="9"/>'
+                                       '<print value="x * 3"/>'))
+        self.assertIn(bytes.fromhex("48 8d 04 40"), image.text)     # LEA RAX,[RAX+RAX*2]
+        self.assertNotIn(bytes.fromhex("48 6b c0 03"), image.text)  # IMUL RAX,RAX,3
+        for constant, encoding in ((5, "48 8d 04 80"), (9, "48 8d 04 c0")):
+            with self.subTest(constant=constant):
+                image = compile_source(program(
+                    f'<let name="x" type="u64" value="9"/><print value="x * {constant}"/>'))
+                self.assertIn(bytes.fromhex(encoding), image.text)
+
+    def test_a_power_of_two_multiply_is_a_shift(self):
+        image = compile_source(program('<let name="x" type="u64" value="9"/>'
+                                       '<print value="x * 4294967296"/>'))
+        self.assertIn(bytes.fromhex("48 c1 e0 20"), image.text)     # SHL RAX,32
+        self.assertNotIn(bytes.fromhex("48 69 c0"), image.text)     # IMUL imm32
+
+    def test_unsigned_division_and_remainder_carry_no_idiv_and_no_fault_path(self):
+        for body, encoding in (("x / 8", "48 c1 e8 03"), ("x % 8", "48 83 e0 07")):
+            with self.subTest(body=body):
+                image = compile_source(program(f'<let name="x" type="u64" value="9"/>'
+                                               f'<print value="{body}"/>'))
+                self.assertIn(bytes.fromhex(encoding), image.text)
+                self.assertNotIn(bytes.fromhex("48 f7 f9"), image.text)   # IDIV RCX
+                self.assertNotIn(DIVIDE_BY_ZERO_MESSAGE, image.data)
+
+    def test_a_wide_remainder_mask_moves_the_wanted_bits(self):
+        image = compile_source(program(f'<let name="x" type="u64" value="9"/>'
+                                       f'<print value="x % {2 ** 40}"/>'))
+        self.assertIn(bytes.fromhex("48 c1 e0 18"), image.text)     # SHL RAX,24
+        self.assertIn(bytes.fromhex("48 c1 e8 18"), image.text)     # SHR RAX,24
+
+    def test_signed_power_of_two_division_biases_then_shifts(self):
+        image = compile_source(program('<let name="x" type="i64" value="-9"/>'
+                                       '<print value="x / 8"/>'))
+        self.assertIn(bytes.fromhex("48 c1 fa 3f"), image.text)     # SAR RDX,63
+        self.assertIn(bytes.fromhex("48 c1 ea 3d"), image.text)     # SHR RDX,61
+        self.assertIn(bytes.fromhex("48 c1 f8 03"), image.text)     # SAR RAX,3
+        self.assertNotIn(bytes.fromhex("48 f7 f9"), image.text)     # no IDIV
+        remainder = compile_source(program('<let name="x" type="i64" value="-9"/>'
+                                           '<print value="x % 8"/>'))
+        self.assertIn(bytes.fromhex("48 83 e0 07"), remainder.text)  # AND RAX,7
+        self.assertIn(bytes.fromhex("48 29 d0"), remainder.text)     # SUB RAX,RDX
+
+    def test_identities_emit_no_arithmetic_at_all(self):
+        for body in ("x + 0", "x - 0", "x | 0", "x ^ 0", "x * 1"):
+            with self.subTest(body=body):
+                source = program(f'<let name="x" type="u64" value="9"/>'
+                                 f'<print value="{body}"/>')
+                reduced, reference = compile_source(source), without_the_pass(source)
+                self.assertEqual(len(reduced.text), len(reference.text) - 4)
+                self.assertNotIn(bytes.fromhex("83 c0 00"), reduced.text)   # ADD RAX,0
+        # `/ 1` also removes the whole division path, not just one instruction.
+        plain = compile_source(program('<let name="x" type="u64" value="9"/>'
+                                       '<print value="x"/>'))
+        divided = compile_source(program('<let name="x" type="u64" value="9"/>'
+                                         '<print value="x / 1"/>'))
+        self.assertEqual(len(divided.text), len(plain.text))
+
+    def test_a_constant_subtree_reaches_the_image_as_one_move(self):
+        image = compile_source(program('<print value="(2 + 3) * 4"/>'))
+        self.assertIn(bytes.fromhex("48 c7 c0 14 00 00 00"), image.text)  # MOV RAX,20
+        self.assertNotIn(bytes.fromhex("48 6b"), image.text)              # no IMUL imm8
+        folded = compile_source(program('<print value="1000 / 7 * 3"/>'))
+        self.assertNotIn(bytes.fromhex("48 f7 f9"), folded.text)          # no IDIV
+        self.assertNotIn(DIVIDE_BY_ZERO_MESSAGE, folded.data)
+
+    def test_the_pass_is_deterministic(self):
+        source = (EXAMPLES / "division-kernel.html").read_text(encoding="utf-8")
+        self.assertEqual(compile_source(source).elf, compile_source(source).elf)
+
+
+@unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "executes x86-64 Linux machine code")
+class NativeConstantExecutionTests(unittest.TestCase):
+    """Every reduced form against an independent oracle and a reference build."""
+
+    @staticmethod
+    def truncating(a: int, b: int) -> int:
+        quotient = abs(a) // abs(b)
+        return -quotient if (a < 0) != (b < 0) else quotient
+
+    @staticmethod
+    def wrap(kind: str, value: int) -> int:
+        bits = 32 if kind.endswith("32") else 64
+        value %= 1 << bits
+        if kind.startswith("i") and value >= 1 << (bits - 1):
+            value -= 1 << bits
+        return value
+
+    def execute(self, source: str) -> tuple[int, bytes, bytes]:
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_source(source, Path(directory))
+        return result.returncode, result.stdout, result.stderr
+
+    def assert_matches_reference(self, source: str, stderr: bytes = b"") -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            reduced = run_image(compile_source(source), work, "reduced")
+            reference = run_image(without_the_pass(source), work, "reference")
+        self.assertEqual((reduced.returncode, reduced.stdout, reduced.stderr),
+                         (reference.returncode, reference.stdout, reference.stderr))
+        self.assertEqual(reduced.stderr, stderr)
+
+    def test_every_form_matches_a_python_oracle_at_every_width_and_sign(self):
+        constants = {
+            "u32": (1, 2, 3, 4, 5, 8, 9, 16, 31, 2 ** 31, 2 ** 31 - 1, 2 ** 32 - 1, 7),
+            "u64": (1, 2, 3, 4, 5, 8, 9, 16, 2 ** 31, 2 ** 32, 2 ** 40, 2 ** 63,
+                    2 ** 63 - 1, 2 ** 64 - 1, 7, 1000003),
+            "i32": (1, 2, 3, 4, 5, 8, 9, 16, 2 ** 30, 2 ** 30 - 1, 2 ** 31 - 1,
+                    -1, -2, -4, -8, -3, -7),
+            "i64": (1, 2, 3, 4, 5, 8, 9, 16, 2 ** 30, 2 ** 31, 2 ** 40, 2 ** 62,
+                    -1, -2, -4, -8, -3, -7, -1000003),
+        }
+        values = {
+            "u32": (0, 1, 7, 8, 2 ** 31, 2 ** 31 + 1, 2 ** 32 - 1, 123456789),
+            "u64": (0, 1, 7, 8, 2 ** 31, 2 ** 32, 2 ** 63, 2 ** 64 - 1, 123456789012345),
+            "i32": (0, 1, -1, 7, -7, 8, -8, 2 ** 31 - 1, -2 ** 31, 123456),
+            "i64": (0, 1, -1, 7, -7, 8, -8, 2 ** 63 - 1, -2 ** 63, 123456789012345),
+        }
+        checked = 0
+        for kind, pool in constants.items():
+            for constant in pool:
+                for operator in ("*", "/", "%", "+", "-"):
+                    for value in values[kind]:
+                        body = (f'<let name="a" type="{kind}" value="{value}"/>'
+                                f'<print value="a {operator} {constant}"/>')
+                        source = program(body)
+                        with tempfile.TemporaryDirectory() as directory:
+                            result = run_source(source, Path(directory))
+                        if operator == "*":
+                            wanted = value * constant
+                        elif operator == "+":
+                            wanted = value + constant
+                        elif operator == "-":
+                            wanted = value - constant
+                        else:
+                            quotient = self.truncating(value, constant)
+                            wanted = (quotient if operator == "/"
+                                      else value - quotient * constant)
+                        checked += 1
+                        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                         (0, f"{self.wrap(kind, wanted)}\n".encode(), b""),
+                                         msg=f"{kind}: a {operator} {constant} with a={value}")
+        self.assertGreater(checked, 500)
+
+    def test_a_literal_left_operand_is_applied_as_the_immediate(self):
+        for body, expected in (("3 * 5", 15), ("5 * 3", 15), ("0 + 9", 9),
+                               ("1 * 7", 7), ("7 - 0", 7)):
+            with self.subTest(body=body):
+                source = program(f'<let name="y" type="u64" value="9"/>'
+                                 f'<print value="{body} + y * 0"/>')
+                self.assertEqual(self.execute(source), (0, f"{expected}\n".encode(), b""))
+        # A literal left of a commutative operation with a nested right side is
+        # lowered first as the immediate, not as a spilled left value.
+        source = program('<let name="y" type="u64" value="9"/>'
+                         '<print value="3 * (y + 1)"/>')
+        self.assertEqual(self.execute(source), (0, b"30\n", b""))
+        self.assert_matches_reference(source)
+        nested = program('<array name="a" type="u64" length="2"/>'
+                         '<store name="a" index="0" value="6"/>'
+                         '<store name="a" index="1" value="7"/>'
+                         '<print value="a[0] * (a[1] + 1)"/>')
+        self.assertEqual(self.execute(nested), (0, b"48\n", b""))
+        self.assert_matches_reference(nested)
+
+    def test_folding_keeps_wrap_truncation_and_overshift(self):
+        cases = (
+            ('u32(4294967295) + u32(1)', 0),
+            ('(70000 * 70000)', 4900000000),
+            ('i32(-2147483647) - 1', -2 ** 31),
+            ('i64(9223372036854775807) + 1', -2 ** 63),
+            ('(3 &lt;&lt; 63)', 2 ** 63),
+            ('(1 &lt;&lt; 64)', 0),
+            ('(18446744073709551615 &gt;&gt; 64)', 0),
+            ('-7 / 2', -3),
+            ('-7 % 2', -1),
+        )
+        for expression, wanted in cases:
+            with self.subTest(expression=expression):
+                source = program(f'<print value="{expression}"/>')
+                self.assertEqual(self.execute(source), (0, f"{wanted}\n".encode(), b""))
+                self.assert_matches_reference(source)
+
+    def test_an_identity_still_evaluates_a_faulting_operand_first(self):
+        # The operation is dropped, but its operand is not: an out-of-range
+        # dynamic index still traps, in source order.
+        for body in ("a[i] + 0", "a[i] * 1", "a[i] | 0", "a[i] / 1"):
+            with self.subTest(body=body):
+                source = program('<array name="a" type="u64" length="2"/>'
+                                 '<let name="i" type="u64" value="5"/>'
+                                 f'<print value="{body}"/>')
+                self.assertEqual(self.execute(source),
+                                 (66, b"", b"HTMLK_ARRAY_BOUNDS\n"))
+                self.assert_matches_reference(source, b"HTMLK_ARRAY_BOUNDS\n")
+
+    def test_a_zero_divisor_still_faults(self):
+        for operator in ("/", "%"):
+            with self.subTest(operator=operator):
+                source = program('<let name="x" type="u64" value="8"/>'
+                                 '<let name="z" type="u64" value="0"/>'
+                                 f'<print value="x {operator} z"/>')
+                self.assertEqual(self.execute(source),
+                                 (65, b"", b"HTMLK_DIVIDE_BY_ZERO\n"))
+                self.assert_matches_reference(source, b"HTMLK_DIVIDE_BY_ZERO\n")
+
+    def test_division_forms_keep_the_int_min_cases(self):
+        for constant in (2, 8, 2 ** 30, -1, -8):
+            for value in (-2 ** 63, 2 ** 63 - 1, -1, 0, 1):
+                body = f'<let name="a" type="i64" value="{value}"/>'
+                for operator in ("/", "%"):
+                    source = program(body + f'<print value="a {operator} {constant}"/>')
+                    quotient = self.truncating(value, constant)
+                    wanted = quotient if operator == "/" else value - quotient * constant
+                    self.assertEqual(self.execute(source),
+                                     (0, f"{self.wrap('i64', wanted)}\n".encode(), b""),
+                                     msg=f"{value} {operator} {constant}")
+
+    def test_the_compute_fixtures_keep_their_values(self):
+        for name in ("mix", "branch", "array", "calls"):
+            source = (ROOT / "benchmarks" / "compute" / f"{name}.html").read_text(encoding="utf-8")
+            with self.subTest(name=name):
+                self.assert_matches_reference(source)
+        # `branch`, `array` and `calls` multiply by three in their loop: the same
+        # bytes, a shorter instruction. The fixtures that use none of the forms
+        # stay byte-identical, which is what makes them a control.
+        for name in ("branch", "array", "calls"):
+            source = (ROOT / "benchmarks" / "compute" / f"{name}.html").read_text(encoding="utf-8")
+            reduced, reference = compile_source(source), without_the_pass(source)
+            self.assertEqual(len(reduced.text), len(reference.text))
+
+    def test_ring3_and_kernel_artifacts_ignore_this_pass(self):
+        user_source = (EXAMPLES / "user-programs" / "html-hello.html").read_text(encoding="utf-8")
+        kernel_source = (EXAMPLES / "math-kernel.html").read_text(encoding="utf-8")
+        exploding = mock.Mock(side_effect=AssertionError("pass used off the Linux path"))
+        with mock.patch("compiler.native_x86._constant_value", exploding), \
+             mock.patch("compiler.native_x86._constant_operand", exploding), \
+             mock.patch("compiler.native_x86._reduced_binary", exploding):
+            user = compile_user_source(user_source)
+            kernel = compile_kernel_source(kernel_source)
+        self.assertEqual(exploding.call_count, 0)
+        self.assertEqual(user.image, compile_user_source(user_source).image)
+        self.assertEqual(kernel.obj, compile_kernel_source(kernel_source).obj)
+
+    def test_the_corpus_shrinks_and_never_grows(self):
+        grown = []
+        for path in example_paths():
+            reduced = build_example(path)
+            reference = without_the_pass(path.read_text(encoding="utf-8"))
+            if len(reduced.text) > len(reference.text):
+                grown.append((path.name, len(reference.text), len(reduced.text)))
+        self.assertEqual(grown, [])
+        division = (EXAMPLES / "division-kernel.html").read_text(encoding="utf-8")
+        self.assertLess(len(compile_source(division).text),
+                        len(without_the_pass(division).text))
