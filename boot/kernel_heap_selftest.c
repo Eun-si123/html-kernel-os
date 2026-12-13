@@ -10,6 +10,7 @@
 #include "kernel_heap_selftest.h"
 
 #include "kernel_vm.h"
+#include "kernel_handle_pool.h"
 
 #define REQUIRE(condition, marker) do { \
     if (!(condition)) return marker; \
@@ -344,6 +345,112 @@ static const char *phase_vm_window(struct htmlk_heap *heap) {
     return 0;
 }
 
+/* Use the real allocator, not a shadow u64 array. Every live handle owns
+ * one eight-byte heap block, including when the heap maps a private window. */
+static const char *phase_handles(struct htmlk_heap *heap) {
+    struct htmlk_handle_pool pool = { .heap = heap };
+    const uint32_t baseline = heap->frames->live;
+    uint64_t handles[HTMLK_HANDLE_SLOTS];
+    uint64_t value = UINT64_MAX;
+    REQUIRE(!htmlk_handle_read(&pool, 0, &value) && value == UINT64_MAX,
+            "M3_HANDLE_ZERO_ACCEPTED\n");
+    REQUIRE(htmlk_handle_alloc(0, 1) == 0, "M3_HANDLE_NULL_ACCEPTED\n");
+    for (unsigned i = 0; i < HTMLK_HANDLE_SLOTS; ++i) {
+        handles[i] = htmlk_handle_alloc(&pool, i);
+        REQUIRE(handles[i] == 8U + i, "M3_HANDLE_ALLOC\n");
+        REQUIRE(inside_owned_frame(heap,
+                    (uint64_t)(uintptr_t)pool.slots[i].payload),
+                "M3_HANDLE_NOT_HEAP_BACKED\n");
+    }
+    REQUIRE(htmlk_heap_live_blocks(heap) == HTMLK_HANDLE_SLOTS &&
+            htmlk_heap_live_payload(heap) == 8U * HTMLK_HANDLE_SLOTS &&
+            htmlk_heap_validate(heap), "M3_HANDLE_ACCOUNTING\n");
+    REQUIRE(htmlk_handle_alloc(&pool, 99) == 0,
+            "M3_HANDLE_FULL_ACCEPTED\n");
+    for (unsigned i = 0; i < HTMLK_HANDLE_SLOTS; ++i) {
+        REQUIRE(htmlk_handle_read(&pool, handles[i], &value) && value == i,
+                "M3_HANDLE_READBACK\n");
+    }
+
+    const uintptr_t old_address = (uintptr_t)pool.slots[0].payload;
+    REQUIRE(htmlk_handle_free(&pool, handles[0]), "M3_HANDLE_FREE\n");
+    REQUIRE(!htmlk_handle_free(&pool, handles[0]), "M3_HANDLE_DOUBLE_FREE\n");
+    const uint64_t fresh = htmlk_handle_alloc(&pool, UINT64_MAX);
+    REQUIRE(fresh == 16 && (uintptr_t)pool.slots[0].payload == old_address,
+            "M3_HANDLE_REUSE\n");
+    value = 123;
+    REQUIRE(!htmlk_handle_read(&pool, handles[0], &value) && value == 123 &&
+            !htmlk_handle_write(&pool, handles[0], 7) &&
+            !htmlk_handle_free(&pool, handles[0]), "M3_HANDLE_STALE_ACCEPTED\n");
+    REQUIRE(htmlk_handle_read(&pool, fresh, &value) && value == UINT64_MAX &&
+            htmlk_handle_write(&pool, fresh, 42) &&
+            htmlk_handle_read(&pool, fresh, &value) && value == 42,
+            "M3_HANDLE_FRESH_READBACK\n");
+    REQUIRE(!htmlk_handle_read(&pool, fresh, 0), "M3_HANDLE_NULL_OUTPUT\n");
+
+    /* Corrupt then restore a real header; a refused free must not discard
+     * the only reference to the live allocation. */
+    volatile uint64_t *header = (volatile uint64_t *)
+        ((uintptr_t)pool.slots[0].payload - HTMLK_HEAP_HEADER_SIZE);
+    const uint64_t magic = header[0];
+    REQUIRE(htmlk_handle_free(&pool, handles[7]), "M3_HANDLE_FREE_ROOM\n");
+    const uint64_t gen7 = pool.slots[7].generation;
+    const uint32_t live_before = htmlk_heap_live_blocks(heap);
+    header[0] = 0;
+    REQUIRE(htmlk_handle_alloc(&pool, 9) == 0 &&
+            pool.slots[7].generation == gen7 && pool.slots[7].payload == 0 &&
+            htmlk_heap_live_blocks(heap) == live_before &&
+            !htmlk_handle_free(&pool, fresh) &&
+            !htmlk_handle_write(&pool, fresh, 1) &&
+            !htmlk_handle_read(&pool, fresh, &value) &&
+            pool.slots[0].payload != 0, "M3_HANDLE_CORRUPT_ACCEPTED\n");
+    header[0] = magic;
+    REQUIRE(htmlk_handle_read(&pool, fresh, &value) && value == 42,
+            "M3_HANDLE_RESTORE\n");
+    REQUIRE(htmlk_handle_free(&pool, fresh), "M3_HANDLE_DRAIN\n");
+    for (unsigned i = 1; i < HTMLK_HANDLE_SLOTS - 1; ++i)
+        REQUIRE(htmlk_handle_free(&pool, handles[i]), "M3_HANDLE_DRAIN\n");
+    REQUIRE(htmlk_heap_idle(heap) && heap->frames->live == baseline,
+            "M3_HANDLE_LEAK\n");
+
+    /* Test-only seed of a free slot just below saturation. Never wrap to
+     * generation zero or revive a prior handle. */
+    pool.slots[0].generation = HTMLK_HANDLE_MAX_GENERATION - 1;
+    const uint64_t final = htmlk_handle_alloc(&pool, 5);
+    REQUIRE(final == (UINT64_MAX & ~UINT64_C(7)) &&
+            htmlk_handle_free(&pool, final), "M3_HANDLE_GENERATION_LIMIT\n");
+    const uint64_t next = htmlk_handle_alloc(&pool, 6);
+    REQUIRE((next & 7U) == 1 && !htmlk_handle_free(&pool, final) &&
+            htmlk_handle_free(&pool, next), "M3_HANDLE_GENERATION_WRAP\n");
+
+    /* Exhaust the underlying registry with raw blocks, leaving no
+     * space even for an eight-byte payload. The failed handle allocation
+     * must leave all generations and heap accounting unchanged. */
+    uint64_t *blocks[HTMLK_HEAP_MAX_FRAMES];
+    const uint32_t capacity = heap_capacity(heap);
+    for (uint32_t i = 0; i < capacity; ++i) {
+        blocks[i] = htmlk_kalloc(heap, HTMLK_HEAP_MAX_PAYLOAD, 16);
+        REQUIRE(blocks[i] != 0, "M3_HANDLE_OOM_SETUP\n");
+    }
+    const uint64_t before = pool.slots[1].generation;
+    REQUIRE(htmlk_handle_alloc(&pool, 1) == 0 &&
+            pool.slots[1].generation == before &&
+            pool.slots[1].payload == 0 &&
+            htmlk_heap_live_blocks(heap) == capacity &&
+            htmlk_heap_validate(heap), "M3_HANDLE_OOM_STATE\n");
+    for (uint32_t i = capacity; i > 0; --i)
+        REQUIRE(htmlk_kfree(heap, blocks[i - 1]), "M3_HANDLE_OOM_DRAIN\n");
+    const uint64_t recovered = htmlk_handle_alloc(&pool, 7);
+    REQUIRE(recovered == ((before + 1) << 3 | 1U) &&
+            htmlk_handle_free(&pool, recovered), "M3_HANDLE_OOM_RECOVERY\n");
+    for (unsigned i = 0; i < HTMLK_HANDLE_SLOTS; ++i)
+        pool.slots[i].generation = HTMLK_HANDLE_MAX_GENERATION;
+    REQUIRE(htmlk_handle_alloc(&pool, 1) == 0, "M3_HANDLE_ALL_SATURATED\n");
+    REQUIRE(htmlk_heap_idle(heap) && htmlk_heap_validate(heap) &&
+            heap->frames->live == baseline, "M3_HANDLE_FINAL_LEAK\n");
+    return 0;
+}
+
 const char *htmlk_kernel_heap_selftest(struct htmlk_heap *heap,
                                        htmlk_heap_report_fn reporter) {
     const char *error;
@@ -379,6 +486,10 @@ const char *htmlk_kernel_heap_selftest(struct htmlk_heap *heap,
     error = phase_exhaustion(heap, blocks);
     REQUIRE(error == 0, error);
     REPORT("M3_HEAP_OOM_HANDLED\n");
+
+    error = phase_handles(heap);
+    REQUIRE(error == 0, error);
+    REPORT("M3_HEAP_HANDLES_OK\n");
 
     if (heap->vm != 0) {
         error = phase_vm_window(heap);

@@ -36,6 +36,7 @@ MARKERS = ("M3_HEAP_READY\n"
            "M3_HEAP_CORRUPTION_OK\n"
            "M3_HEAP_NEGATIVE_OK\n"
            "M3_HEAP_OOM_HANDLED\n"
+           "M3_HEAP_HANDLES_OK\n"
            "M3_HEAP_NO_LEAK\n")
 # Same scenario, now every payload address is a kernel window address.
 MARKERS_VM = ("M3_VM_ACTIVE\n"
@@ -46,6 +47,7 @@ MARKERS_VM = ("M3_VM_ACTIVE\n"
               "M3_HEAP_CORRUPTION_OK\n"
               "M3_HEAP_NEGATIVE_OK\n"
               "M3_HEAP_OOM_HANDLED\n"
+              "M3_HEAP_HANDLES_OK\n"
               "M3_VM_WINDOW_OK\n"
               "M3_HEAP_NO_LEAK\n"
               "M3_VM_HHDM_ALIAS_OK\n"
@@ -65,9 +67,9 @@ PANIC = re.compile(r"M3_EXCEPTION V=0E\nM3_RIP=0x([0-9A-F]{16})\n"
                    r"M3_ERROR=0x([0-9A-F]{16})\nM3_CR2=0x([0-9A-F]{16})\n")
 SOURCES = ("boot/page_pool.c", "boot/frame_owner.c", "boot/kernel_vm.c",
            "boot/kernel_heap.c",
-           "boot/kernel_heap_selftest.c", "tests/native/test_kernel_heap.c")
+           "boot/kernel_handle_pool.c", "boot/kernel_heap_selftest.c", "tests/native/test_kernel_heap.c")
 VM_SOURCES = ("boot/page_pool.c", "boot/frame_owner.c", "boot/kernel_vm.c",
-              "boot/kernel_heap.c", "boot/kernel_heap_selftest.c",
+              "boot/kernel_heap.c", "boot/kernel_handle_pool.c", "boot/kernel_heap_selftest.c",
               "tests/native/test_kernel_heap_vm.c")
 
 
@@ -206,6 +208,30 @@ def main() -> None:
                 f"M3 kernel-window heap probe failed: {code}, {output!r}")
         print("M3 QEMU KERNEL-WINDOW HEAP MAP/WRITE/READ/UNMAP/HHDM-ALIAS/"
               "REMAP/TABLE-RECLAIM/NO-LEAK PASS")
+
+        # Also run the shared C runtime probe before a directly emitted
+        # HTMLK kernel. Compare the complete output and verify its linked code.
+        from test_native_kernel import (compile_kernel_source, linked_text,
+                                        emitted_code_is_linked)
+        image = compile_kernel_source(original, test_exit=True)
+        for flag, markers in (("--heap-probe", MARKERS),
+                              ("--heap-vm-probe", MARKERS_VM)):
+            direct_iso = work / (flag[2:] + "-native.iso")
+            result = command([
+                sys.executable, str(ROOT / "scripts/build_boot.py"),
+                "--source", str(source), "--out", str(direct_iso),
+                "--cache-dir", str(opts.cache_dir), "--work-dir", str(opts.work_dir),
+                "--test-exit", flag, "--kernel-native",
+            ], timeout=240)
+            if result.returncode or "compiler/native_x86.py" not in result.stdout:
+                raise AssertionError(f"{flag} native kernel build failed: {result.stdout}\n{result.stderr}")
+            if not emitted_code_is_linked(linked_text(direct_iso.with_suffix(".elf")),
+                                          image.text, [r.offset for r in image.relocations]):
+                raise AssertionError("direct HTMLK kernel bytes not linked")
+            code, output = boot(direct_iso, timeout=30)
+            if code != SUCCESS_EXIT or output != markers + KERNEL:
+                raise AssertionError(f"{flag} direct native kernel boot: {code}, {output!r}")
+            print(f"M3 QEMU {flag} + DIRECT HTMLK KERNEL PASS")
 
         changed = work / "changed.html"
         altered = "Altered HTML runs after the M3 kernel-window heap probe!"

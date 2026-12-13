@@ -61,7 +61,10 @@ HTML-derived kernel runs, the guest:
 8. allocates 4000-byte blocks until the 16-frame registry is exhausted, requires exactly 16
    successes and a clean NULL on the 17th, then frees them in reverse order requiring
    `frame_count`, live blocks, live payload and registry claims to reach zero — and that the
-   same heap can own a frame again afterwards (`M3_HEAP_OOM_HANDLED`, `M3_HEAP_NO_LEAK`).
+   same heap can own a frame again afterwards (`M3_HEAP_OOM_HANDLED`);
+9. exercises the bounded generation-tagged handle pool over that same heap
+   (`M3_HEAP_HANDLES_OK`), then requires a leak-free heap
+   (`M3_HEAP_NO_LEAK`).
 
 Expected debugcon output of the opt-in image, followed by the normal source-derived kernel
 output and QEMU test-exit status 33:
@@ -75,6 +78,7 @@ M3_HEAP_COALESCE_OK
 M3_HEAP_CORRUPTION_OK
 M3_HEAP_NEGATIVE_OK
 M3_HEAP_OOM_HANDLED
+M3_HEAP_HANDLES_OK
 M3_HEAP_NO_LEAK
 Hello from HTML Kernel!
 Native code, not a browser.
@@ -155,3 +159,43 @@ attaches this same allocator to a 16-slot kernel VA window so payloads are reach
 page table (`--heap-vm-probe`). That variant maps and unmaps each owned frame and flushes the TLB;
 the allocator and its block format are unchanged, and the default `--heap-probe` image still runs
 entirely through the HHDM alias with no page-table change.
+
+
+## Generation-tagged kernel object pool
+
+`boot/kernel_handle_pool.c/.h` implements eight kernel-only u64
+objects backed by real allocations from the existing heap. The pool
+stores a pointer and a generation per slot, and returns a nonzero
+integer handle (generation times eight plus slot). It rejects absent
+or stale handles without dereferencing the payload. Every operation
+requires a structurally valid heap; allocation publishes the new
+generation only after successful allocation, and free clears the slot
+only after successful heap release. Freed data is cleared by the heap.
+A saturated generation retires its slot rather than wrapping.
+
+The shared host/guest selftest proves full capacity, zero/invalid
+handles, all payload readbacks, same-address reallocation with a
+different handle, stale read/write/free rejection, refused operations
+on a damaged header with an otherwise available slot, recovery after
+restoring the header, generation saturation (test-seeded metadata),
+underlying registry exhaustion without consuming a generation, and
+complete drain back to the initial registry frame count. It runs on
+both the HHDM heap and the supervisor-only kernel virtual window.
+The normal boot is unchanged; these are opt-in probe builds.
+
+This is a C runtime component inspired by the HTMLK fixed-slot
+example, not a new HTMLK memory primitive or an allocator written
+in HTMLK. Trusted sequential kernel callers own one initialized pool
+for its lifetime. Do not copy/reset it, directly free its blocks,
+or use handles across pools/lifetimes. There is no locking, ownership
+isolation between callers, authenticated handle, scheduler integration,
+user syscall, or physical hardware claim. Full heap validation favors
+correctness over throughput; no performance improvement is asserted.
+
+The local end-to-end gate also builds each heap probe with
+`--kernel-native`: the shared C runtime executes first, then the
+directly emitted HTMLK kernel. Both BIOS QEMU boots must match the
+entire expected marker/source output and exit 33. The test verifies
+the linked kernel contains the native program bytes (except resolved
+PC32 relocation fields). This establishes actual integration with the
+native boot path, not HTMLK-source access to the handle pool.
