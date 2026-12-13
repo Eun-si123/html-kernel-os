@@ -1,0 +1,34 @@
+<program>
+  <main>
+    <!-- Eight vertices; each row is an outgoing-edge bit mask. -->
+    <array name="edges" values="6, 8, 24, 32, 32, 64, 0, 0"/>
+    <let name="start" value="0"/>
+    <array name="dist" values="8, 8, 8, 8, 8, 8, 8, 8"/>
+    <array name="queue" type="u64" length="8"/>
+    <let name="head" value="0"/>
+    <let name="tail" value="1"/>
+    <store name="queue" index="0" value="start"/>
+    <store name="dist" index="start" value="0"/>
+    <while test="head &lt; tail" max="8">
+      <let name="u" value="queue[head]"/>
+      <set name="head" value="head + 1"/>
+      <for name="v" from="0" to="7">
+        <if test="((edges[u] &gt;&gt; v) &amp; 1) != 0 and dist[v] == 8">
+          <store name="dist" index="v" value="dist[u] + 1"/>
+          <store name="queue" index="tail" value="v"/>
+          <set name="tail" value="tail + 1"/>
+        </if>
+      </for>
+    </while>
+    <print value="tail"/>
+    <for name="i" from="0" to="7">
+      <print value="dist[i]"/>
+    </for>
+    <let name="i" value="0"/>
+    <while test="i &lt; tail" max="8">
+      <print value="queue[i]"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>

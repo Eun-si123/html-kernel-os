@@ -1,0 +1,51 @@
+<program>
+  <main>
+    <!-- Bounded priority queue: insert then extract all keys. -->
+    <array name="input" values="9, 0, 5, 3, 5, 18446744073709551615, 2, 1"/>
+    <let name="length" value="8"/>
+    <array name="heap" type="u64" length="16"/>
+    <let name="size" value="0"/>
+    <let name="p" value="0"/>
+    <while test="p &lt; length" max="16">
+      <let name="key" value="input[p]"/>
+      <let name="i" value="size"/>
+      <set name="size" value="size + 1"/>
+      <while test="i &gt; 0" max="4">
+        <let name="parent" value="(i - 1) / 2"/>
+        <if test="heap[parent] &lt;= key">
+          <break/>
+        </if>
+        <store name="heap" index="i" value="heap[parent]"/>
+        <set name="i" value="parent"/>
+      </while>
+      <store name="heap" index="i" value="key"/>
+      <set name="p" value="p + 1"/>
+    </while>
+    <print value="size"/>
+    <while test="size &gt; 0" max="16">
+      <print value="heap[0]"/>
+      <set name="size" value="size - 1"/>
+      <if test="size &gt; 0">
+        <let name="key" value="heap[size]"/>
+        <let name="i" value="0"/>
+        <repeat times="4">
+          <let name="child" value="2 * i + 1"/>
+          <if test="child &gt;= size">
+            <break/>
+          </if>
+          <if test="child + 1 &lt; size and heap[child + 1] &lt; heap[child]">
+            <set name="child" value="child + 1"/>
+          </if>
+          <if test="heap[child] &gt;= key">
+            <break/>
+          </if>
+          <store name="heap" index="i" value="heap[child]"/>
+          <set name="i" value="child"/>
+        </repeat>
+        <store name="heap" index="i" value="key"/>
+      </if>
+    </while>
+    <print value="size"/>
+    <halt/>
+  </main>
+</program>
