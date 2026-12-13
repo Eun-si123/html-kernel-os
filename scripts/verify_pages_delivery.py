@@ -199,14 +199,6 @@ def published_path(value: str) -> str | None:
     return "/".join(parts)
 
 
-def reference_path(value: str) -> str | None:
-    """Path a page reference resolves to, with the site root as index.html."""
-    resolved = published_path(value)
-    if resolved is None:
-        return None
-    return resolved or "index.html"
-
-
 def page_path(value: str) -> str:
     resolved = published_path(value)
     if resolved is None:
@@ -306,12 +298,10 @@ class Checker:
             self.assets[path] = result
         return result
 
-    def repo_file(self, published: str, *, examples: bool = True) -> Path | None:
+    def repo_file(self, published: str) -> Path | None:
         if self.repo is None:
             return None
         for directory, prefix in REPO_MAPPINGS:
-            if not examples and directory == "examples":
-                continue
             top = f"{prefix}/" if prefix else ""
             if top and not published.startswith(top):
                 continue
