@@ -1,0 +1,154 @@
+{
+  "schema_version": 2,
+  "model": "qwen2.5-coder-1.5b-q4km",
+  "cells": [
+    {
+      "language": "htmlk",
+      "task": "fib-16",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"a\" values=\"1, 1\"/>\n    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <set name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <set name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"6c928a13d59558f8da0be0f24d7d5b4399ef361018f5783b19b83449538ba9c9\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 576,
+          "completion_tokens": 105,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 4.02,
+          "raw_reply_tail": "\"/>\n    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <set name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <set name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n```",
+          "finish_reason": "stop",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"6c928a13d59558f8da0be0f24d7d5b4399ef361018f5783b19b83449538ba9c9\", \"target\": \"linux\"}\nSyntax repair hint: Declare a list with <array name=\"a\" values=\"4, 5\"/> (not <let>). Read a[i]; write <store name=\"a\" index=\"i\" value=\"expression\"/>. <let> declares a single scalar with value=; <set> changes a scalar.\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <array name=\"a\" values=\"4, 5\"/>\n    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <store name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <store name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": true,
+          "build_output": "Built /work/program.bin (linux, 528 bytes, direct x86-64 machine code, no C compiler)",
+          "stdout": "4\n9\n18\n36\n72\n144\n288\n576\n1152\n2304\n4608\n9216\n18432\n36864\n73728\n147456\n",
+          "stderr": "",
+          "exit_code": 0,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 962,
+          "completion_tokens": 105,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 8.63,
+          "raw_reply_tail": "    <for name=\"i\" from=\"0\" to=\"15\">\n      <print value=\"a[0]\"/>\n      <store name=\"a\" index=\"0\" value=\"a[0] + a[1]\"/>\n      <store name=\"a\" index=\"1\" value=\"a[0]\"/>\n    </for>\n  </main>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "htmlk",
+      "task": "primes-under-50",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"count\" value=\"0\"/>\n    <let name=\"largest\" value=\"0\"/>\n    <for name=\"i\" from=\"2\" to=\"49\">\n      <if test=\"is_prime(i)\">\n        <set name=\"count\" value=\"count + 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 7, \"hint\": null, \"line\": 6, \"message\": \"undefined function 'is_prime'\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"32615022f0596b62c64e0ab20bae71e2e44150fe0d56235529f6d9119d10ddf2\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 570,
+          "completion_tokens": 132,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 5.61,
+          "raw_reply_tail": " 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n```",
+          "finish_reason": "stop",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK100_COMPILE\", \"column\": 7, \"hint\": null, \"line\": 6, \"message\": \"undefined function 'is_prime'\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"32615022f0596b62c64e0ab20bae71e2e44150fe0d56235529f6d9119d10ddf2\", \"target\": \"linux\"}\nSyntax repair hint: There are no implicit algorithm helper functions. Define each called function explicitly before <main>, with typed parameters and a final <return value=\"expression\"/>, or implement the logic in <main>. Numeric results in test= require a comparison such as helper(n) != 0.\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <function name=\"is_prime\" params=\"n:u64\" returns=\"u64\">\n      <let name=\"i\" value=\"2\"/>\n      <while test=\"i &lt; n\" max=\"64\">\n        <if test=\"n % i == 0\">\n          <return value=\"0\"/>\n        </if>\n        <set name=\"i\" value=\"i + 1\"/>\n      </while>\n      <return value=\"1\"/>\n    </function>\n    <let name=\"count\" value=\"0\"/>\n    <let name=\"largest\" value=\"0\"/>\n    <for name=\"i\" from=\"2\" to=\"49\">\n      <if test=\"is_prime(i)\">\n        <set name=\"count\" value=\"count + 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK101_TAG\", \"column\": 5, \"hint\": \"Did you mean <function>?\", \"line\": 3, \"message\": \"<function> is not allowed under <main>\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"3652c09d9624a6a735afb547fd082257c7124018c644cd3506296200e9dfe24a\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 948,
+          "completion_tokens": 233,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 13.03,
+          "raw_reply_tail": " 1\"/>\n        <if test=\"i &gt; largest\">\n          <set name=\"largest\" value=\"i\"/>\n        </if>\n      </if>\n    </for>\n    <print value=\"count\"/>\n    <print value=\"largest\"/>\n  </main>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    },
+    {
+      "language": "htmlk",
+      "task": "sort-8",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n  <main>\n    <let name=\"a\" values=\"7, 3, 9\"/>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"a[i]\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"e89a1f1ffb592d2321e25044a4adec319e87729f157ba15b30a554885d27bd90\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 583,
+          "completion_tokens": 65,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 2.55,
+          "raw_reply_tail": "```htmlk\n<program>\n  <main>\n    <let name=\"a\" values=\"7, 3, 9\"/>\n    <for name=\"i\" from=\"0\" to=\"7\">\n      <print value=\"a[i]\"/>\n    </for>\n  </main>\n</program>\n```",
+          "finish_reason": "stop",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK102_ATTRS\", \"column\": 5, \"hint\": \"Allowed attributes: name, type, value. Use documented names and quoted values; value semantics are target-specific.\", \"line\": 3, \"message\": \"invalid attributes on <let>; unknown=['values'], missing=[]\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"e89a1f1ffb592d2321e25044a4adec319e87729f157ba15b30a554885d27bd90\", \"target\": \"linux\"}\nSyntax repair hint: Declare a list with <array name=\"a\" values=\"4, 5\"/> (not <let>). Read a[i]; write <store name=\"a\" index=\"i\" value=\"expression\"/>. <let> declares a single scalar with value=; <set> changes a scalar.\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "<program>\n  <main>\n    <array name=\"a\" values=\"4, 5\"/>\n    <for name=\"i\" from=\"0\" to=\"1\">\n      <store name=\"a\" index=\"i\" value=\"a[i] + 1\"/>\n    </for>\n  </main>\n</program>\n",
+          "compiled": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": null, \"hint\": \"Every program prints at least one number: add <print value=\\\"x\\\"/> (one <print> per number) before <halt/>.\", \"line\": null, \"message\": \"at least one <print> is required\", \"severity\": \"error\"}], \"file\": \"/work/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"30d7b9866ba503a668f400b19f5d2a3f24167654d53674bbe859f03110868cb8\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 927,
+          "completion_tokens": 73,
+          "model": "qwen2.5-coder-1.5b-q4km",
+          "seconds": 6.43,
+          "raw_reply_tail": "```htmlk\n<program>\n  <main>\n    <array name=\"a\" values=\"4, 5\"/>\n    <for name=\"i\" from=\"0\" to=\"1\">\n      <store name=\"a\" index=\"i\" value=\"a[i] + 1\"/>\n    </for>\n  </main>\n</program>\n```",
+          "finish_reason": "stop"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    }
+  ],
+  "per_language": {
+    "htmlk": {
+      "cells": 3,
+      "first_attempt_compiled": 0,
+      "first_attempt_observed_cells": 3,
+      "first_attempt_compile_rate": 0.0,
+      "first_attempt_functional": 0,
+      "first_attempt_functional_rate": 0.0,
+      "solved": 0,
+      "completed_cells": 3,
+      "solved_rate": 0.0,
+      "repair_rounds": 3,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 4566,
+      "completion_tokens": 713,
+      "tokens_per_solved_cell": null,
+      "seconds": 40.27
+    }
+  }
+}

@@ -409,3 +409,43 @@ comparative interpretation, not its preserved historical artifacts.
 
 Evidence:
 `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-0.5b-isolated-full/`.
+
+### 8.4 Optional syntax-repair treatment (negative functional result)
+
+The 1.5B model's three initially unsolved HTMLK tasks were replayed in a
+fresh loopback server with the same model/runtime/context/temperature,
+two attempts and 300 completion tokens per attempt. The control used
+unmodified compiler feedback. The optional `--targeted-repair` condition
+appends bounded syntax advice only for specific HTMLK compiler errors:
+array declarations, indexed assignments and undefined functions. It does
+not change first-attempt prompts, source programs, the compiler, or
+grading. Other languages and unrelated diagnostic codes are unaffected.
+The new run records the condition, finish reason and actual compile
+repair prompt. This is experimental and off by default.
+
+The two manifests match except condition and timestamp. All three
+first-attempt sources and compiler reports matched byte-for-byte between
+conditions, and all twelve responses stayed within the token budget.
+Results:
+
+| Task | Control second compile | Targeted second compile | Control correct | Targeted correct |
+| --- | --- | --- | --- | --- |
+| Fibonacci | No | Yes | No | No |
+| Primes under 50 | No | No | No | No |
+| Sort eight | No | No | No | No |
+
+The Fibonacci repair replaced the invalid array declaration and writes
+with valid `<array>` / `<store>` statements, but copied the hint's example
+values (4, 5) instead of preserving its initial values and used an
+incorrect update order. The sorting repair also copied the example
+values and omitted output. The prime repair added a helper but placed
+it inside `<main>`, an invalid parent, and retained an invalid numeric
+condition. Compilation improved from 0/3 to 1/3, but correctness stayed
+0/3. The extra advice therefore did not establish an improvement in
+functional correctness. The example copying is a reason not to enable
+this treatment by default; future variants should test value-preserving
+syntax guidance separately. This targeted replay uses the same three
+known failures that motivated the hints; it is not a held-out evaluation.
+
+Evidence:
+`agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-repair-ab/`.
