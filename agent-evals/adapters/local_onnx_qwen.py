@@ -2,9 +2,16 @@
 
 This file is not imported by the repository's tests or by CI. It exists so that
 `scripts/eval_language_comparison.py --adapter` can run a real model on a host
-with no API key and no GPU, and so that the run recorded in
-docs/AGENT_LANGUAGE_COMPARISON.md is reproducible by anyone who downloads the
-same weights.
+with no API key and no GPU.
+
+**It did not produce the recorded pilot.** On this host the int8 graph
+dequantises `lm_head` to 544 MB per forward pass; a one-sentence smoke prompt
+(43 tokens, 1.8 GB RSS) generated a correct C answer, and a real comparison
+prompt (300-900 tokens) failed with `std::bad_alloc` in `/lm_head/MatMul` before
+the first cell, under the host's 2 GB data limit. The recorded run in
+docs/AGENT_LANGUAGE_COMPARISON.md used agent-evals/adapters/local_llama_gguf.py
+instead, which needs no dequantisation buffer. Use this adapter only where
+several GB of RAM are available, and expect the first run to be slow.
 
 Requirements (not repository dependencies):
 

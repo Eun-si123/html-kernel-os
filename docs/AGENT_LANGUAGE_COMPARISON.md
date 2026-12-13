@@ -203,7 +203,11 @@ the weight files that fit are small: a 1.5B Q4_K_M GGUF is ~1 GB and a 3B/7B is
 larger still; no API key or local gateway was available (`models.github.ai` and the
 local ports answered nothing, `api.openai.com` returned 401). A 0.5B coder model was
 the largest that could run, and it is the binding constraint on this pilot's
-usefulness. The harness itself is model-agnostic: the same six tasks, references and
+usefulness. Two model paths were tried and both limits are recorded:
+`agent-evals/adapters/local_onnx_qwen.py` (int8 ONNX) dequantises `lm_head` to 544 MB
+per forward pass, answered a 43-token smoke prompt correctly at 1.8 GB RSS and then
+failed with `std::bad_alloc` on every real prompt; the GGUF adapter used for the
+recorded run needs no such buffer. The harness itself is model-agnostic: the same six tasks, references and
 graders run unchanged against any OpenAI-compatible loopback gateway.
 
 ## 6. Limitations and threats to validity
