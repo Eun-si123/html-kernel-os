@@ -865,18 +865,20 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
                 self.assertIn(bytes.fromhex("4c89e050"), text)
 
     def test_a_comparison_test_branches_without_materialising_a_boolean(self):
-        source = program(
-            '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
-            '<if test="a &lt; b"><print value="1"/><else><print value="0"/></else></if>')
-        fused = compile_source(source)
-        with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
-            materialised = compile_source(source)
-        # SETcc (3) + MOVZX EAX,AL (3) + TEST RAX,RAX (3) around the same CMP.
-        self.assertEqual(len(materialised.text) - len(fused.text), 9)
-        # The unsigned "not below" exit replaces SETB+MOVZX+TEST+JZ.
-        self.assertIn(bytes.fromhex("4839c80f83"), fused.text)
-        self.assertIn(bytes.fromhex("0f92"), materialised.text)
-        self.assertNotIn(bytes.fromhex("0f92"), fused.text)
+        # Keep the earlier branch-encoding pass observable in isolation.
+        with mock.patch("compiler.native_x86._prune_constant_branches", side_effect=lambda nodes: nodes):
+            source = program(
+                '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
+                '<if test="a &lt; b"><print value="1"/><else><print value="0"/></else></if>')
+            fused = compile_source(source)
+            with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
+                materialised = compile_source(source)
+            # SETcc (3) + MOVZX EAX,AL (3) + TEST RAX,RAX (3) around the same CMP.
+            self.assertEqual(len(materialised.text) - len(fused.text), 9)
+            # The unsigned "not below" exit replaces SETB+MOVZX+TEST+JZ.
+            self.assertIn(bytes.fromhex("4839c80f83"), fused.text)
+            self.assertIn(bytes.fromhex("0f92"), materialised.text)
+            self.assertNotIn(bytes.fromhex("0f92"), fused.text)
 
     def test_a_while_test_is_fused_into_its_exit_branch_too(self):
         source = program(
@@ -889,19 +891,21 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
         self.assertEqual(len(materialised.text) - len(fused.text), 9)
 
     def test_boolean_operators_and_not_branch_without_materialising_comparisons(self):
-        for test in ("a &lt; b and b &lt; c", "a &lt; b or a &gt; c", "not (a &lt; b)"):
-            with self.subTest(test=test):
-                source = program(
-                    '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
-                    '<let name="c" type="u64" value="3"/>'
-                    f'<if test="{test}"><print value="1"/><else><print value="0"/></else></if>')
-                fused = compile_source(source)
-                with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
-                    materialised = compile_source(source)
-                # No comparison result is needed as a value in a condition.
-                self.assertLess(len(fused.text), len(materialised.text))
-                self.assertNotIn(bytes.fromhex("0fb6c0"), fused.text)
-                self.assertIn(bytes.fromhex("0fb6c0"), materialised.text)
+        # Keep the earlier branch-encoding pass observable in isolation.
+        with mock.patch("compiler.native_x86._prune_constant_branches", side_effect=lambda nodes: nodes):
+            for test in ("a &lt; b and b &lt; c", "a &lt; b or a &gt; c", "not (a &lt; b)"):
+                with self.subTest(test=test):
+                    source = program(
+                        '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
+                        '<let name="c" type="u64" value="3"/>'
+                        f'<if test="{test}"><print value="1"/><else><print value="0"/></else></if>')
+                    fused = compile_source(source)
+                    with mock.patch.object(_CodeGen, "_branch_if_false", return_value=False):
+                        materialised = compile_source(source)
+                    # No comparison result is needed as a value in a condition.
+                    self.assertLess(len(fused.text), len(materialised.text))
+                    self.assertNotIn(bytes.fromhex("0fb6c0"), fused.text)
+                    self.assertIn(bytes.fromhex("0fb6c0"), materialised.text)
 
     def test_ring3_and_kernel_emission_never_runs_these_passes(self):
         user_source = (EXAMPLES / "user-programs" / "html-hello.html").read_text(encoding="utf-8")

@@ -1,0 +1,15 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <let name="v" value="x"/>
+    <repeat times="64">
+      <let name="a" value="(v ^ (v &gt;&gt; 7)) * 3"/>
+      <let name="b" value="(v ^ (v &gt;&gt; 7)) * 3"/>
+      <set name="v" value="a + b + 1"/>
+    </repeat>
+    <return value="v"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>
