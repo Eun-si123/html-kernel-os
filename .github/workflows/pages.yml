@@ -165,6 +165,8 @@ jobs:
           test -s public/examples/u32-kernel.html
           test -s public/examples/signed-bits-kernel.html
           test -s public/vendor/v86.wasm
+      - name: Verify assembled Pages delivery artifact
+        run: python scripts/verify_pages_delivery.py --artifact-dir public
       - name: Block private credentials in generated public Pages artifact
         run: |
           python3 -m unittest discover -s scripts -p 'test_verify_published_secrets.py' -v
