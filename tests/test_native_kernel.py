@@ -60,6 +60,7 @@ ASSEMBLER = shutil.which("as")
 # proof boots, so host and field evidence cover one corpus.
 KERNEL_EXAMPLES = (
     "array-kernel.html", "division-kernel.html", "else-kernel.html",
+    "elseif-kernel.html",
     "framebuffer-kernel.html", "functions-kernel.html",
     "human-agent-hello.html", "kernel.html", "m2-exercises-kernel.html",
     "math-kernel.html", "scoped-functions-kernel.html",

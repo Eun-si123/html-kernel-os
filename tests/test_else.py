@@ -69,11 +69,13 @@ class ElseTests(unittest.TestCase):
         self.assertIn('htmlk_local_choose_0 = UINT64_C(2);', code)
 
     def test_orphan_else_rejected(self):
-        self.reject('<else><print>oops</print></else>', 'not allowed')
+        self.reject('<else><print>oops</print></else>',
+                    'a top-level <else> must directly follow an </if>')
         self.reject('<repeat times="1"><else><print>oops</print></else></repeat>',
-                    'not allowed')
+                    'a top-level <else> must directly follow an </if>')
         self.reject('<if test="1 == 1"><else><print>ok</print>'
-                    '</else></if><else><print>bad</print></else>', 'not allowed')
+                    '</else></if><else><print>bad</print></else>',
+                    'already ends with <else>')
 
     def test_else_must_be_last_and_unique(self):
         self.reject('<if test="1 == 1"><else><print>a</print>'

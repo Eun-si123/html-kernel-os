@@ -400,13 +400,62 @@ column and hint, and the fixed one must compile cleanly. Input, command,
 formatter, toolchain and editor-protocol codes are exercised through their own
 real path instead (a Latin-1 file, `htmlk new`/`fmt` commands, a symlink handed
 to the atomic write guard, a missing `gcc` on `PATH`, a seventeenth LSP
-document). `tests/test_htmlk_explain.py` (14 tests) verifies all 23 codes and
+document). `tests/test_htmlk_explain.py` (14 tests) verifies all 24 codes and
 scans `compiler/` and `scripts/` so an emitted `HK*` literal cannot ship
 unexplained. Two existing codes became reachable: the root `arch` rejection
 now has its own message (`HK104_ARCH`), and a symlink source is `HK003_FILE`.
 Merged as PR #173; PR #186 then exposed the same catalog through the editor
 protocol (see the section below), and any QEMU or measured usability evidence
 remains a separate gate.
+
+### M2-UX20 — flat branch chains `<elseif>`/`<elif>` (development branch)
+
+`<elseif test="...">` (alias `<elif>`) is a statement-level continuation of the
+`<if>` before it, and a statement-level `<else>` closes the branch directly
+before it (so a two-way branch may be flat or nested). The parser
+lowers the chain into the statement tree the language already had, so no second
+conditional form exists below the front end: generated C is byte-identical to
+the hand-nested `<else><if>` spelling for `kernel`, `linux` and `user`, the
+typed IR lowers to the same nested `IfIR`, and the direct x86-64 backend emits
+unchanged branches. The existing nested `<else>` inside `<if>` keeps its
+meaning, so older sources parse and generate identical code.
+
+Placement is checked as it is read: `<elseif>` must directly follow an `</if>`,
+`</elseif>` or `</elif>` in the same block, cannot follow the branch's final
+`<else>`, and a statement-level `<else>` closes the branch directly before it,
+so a two-way branch may be written flat or nested. All of those failures are one
+positioned code, `HK108_CHAIN`, cataloged in `htmlk explain` with a fix hint;
+`test`, attribute, text and duplicate-`<else>` rules are the shared ones.
+`describe()`, the public grammar JSON and the LSP expose `<elseif>` with
+`<if>`'s parents and `test` as its only attribute, and `<elif>` as an alias
+rather than a second tag.
+
+Bounds keep their shape: every branch is one `ast_nodes` element and one
+`open_elements` level (nesting cost two), the static work/output estimate still
+counts the largest branch rather than the sum, and the 64-iteration, 16 KiB
+output, array, function and Ring3 report limits are untouched.
+
+Local evidence: `tests/test_elseif.py` (22 tests) runs the generated C under
+GCC on a real host CPU and the direct backend's ELF in process with identical
+bytes, compares generated C against the nested form for all three targets and
+inside a function and a loop, evaluates the typed IR, and covers the
+placement/attribute refusals, an eleven-branch chain that compiles where the
+equivalent nesting exceeds the 16-open-element limit, the worst-branch output
+budget, grammar metadata, `htmlk fmt` spelling/idempotence and
+`htmlk_check --json` returning `HK108_CHAIN` with its line and column. The
+example `examples/elseif-kernel.html` is in the native kernel object corpus
+(`tests/test_native_kernel.py`) and the typed-IR/recorded-output corpus
+(`tests/test_typed_ir.py`), and `scripts/test_else.py` grew the same Linux plus
+real BIOS QEMU run for the chain and a source-mutated copy (the guest must print
+the chain's branch, and the mutation must print the other one and change the ISO
+bytes); that QEMU run belongs to the CI job, which has qemu-system-x86, xorriso
+and gcc while this sandbox does not. `python3 -m unittest discover -s tests`
+fails in this sandbox on exactly the same 34 environment-dependent tests as
+unmodified `main` (UBSan runtime and the QEMU/xorriso/tcc host tools are absent
+here), and on nothing else.
+[Implementation, lowering and limits](M2_BRANCH_CHAINS.md). No UEFI,
+physical-hardware, Ring3 execution of this example or measured usability claim
+is made.
 
 ## M2-UX5 continuation — canonical `fmt`/`explain` in the editor protocol, and `--native` in the unified CLI (PRs #186 and #191 merged; Issues #104 / #118)
 

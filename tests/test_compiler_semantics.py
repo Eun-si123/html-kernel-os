@@ -76,6 +76,10 @@ SURFACE: list[tuple[str, str, str]] = [
     ("array values", kernel('<array name="a" values="1, -2"/><print value="a[1]"/>'), "kernel"),
     ("if and else", kernel('<let name="x" value="1"/>'
                            '<if test="x == 1"><print>yes</print><else><print>no</print></else></if>'), "kernel"),
+    ("flat elseif chain", kernel('<let name="x" value="1"/>'
+                                 '<if test="x == 2"><print>two</print></if>'
+                                 '<elseif test="x == 1"><print>one</print>'
+                                 '<else><print>other</print></else></elseif>'), "kernel"),
     ("repeat", kernel('<repeat times="2"><print>x</print></repeat>'), "kernel"),
     ("for", kernel('<for name="i" from="0" to="2"><print value="i"/></for>'), "kernel"),
     ("while with break", kernel('<let name="n" value="0"/>'
@@ -128,7 +132,21 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
     ("statement after halt", kernel('<print>x</print><halt/><print>y</print>'),
      "kernel", r"no statements are allowed after <halt/>", True),
     ("else without if", kernel("<else><print>x</print></else>"),
-     "kernel", r"<else> is not allowed under <onboot>", True),
+     "kernel", r"a top-level <else> must directly follow an </if>, </elseif> or </elif>", True),
+    ("elseif without a preceding if", kernel('<print>a</print><elseif test="1 == 1"><print>b</print></elseif>'),
+     "kernel", r"an <elseif> must directly follow an </if>, </elseif> or </elif>", True),
+    ("elseif after the final else",
+     kernel('<if test="1 == 1"><print>a</print></if><elseif test="2 == 2"><print>b</print></elseif>'
+            '<else><print>c</print></else><elseif test="3 == 3"><print>d</print></elseif>'),
+     "kernel", r"already ends with <else>|cannot follow a final <else>", True),
+    ("two statement-level else in one chain",
+     kernel('<if test="1 == 2"><print>a</print></if><elseif test="1 == 3"><print>b</print></elseif>'
+            '<else><print>c</print></else><else><print>d</print></else>'),
+     "kernel", r"already ends with <else>", True),
+    ("elif without a preceding if", kernel('<elif test="1 == 1"><print>a</print></elif>'),
+     "kernel", r"an <elif> must directly follow an </if>, </elseif> or </elif>", True),
+    ("elseif without test", kernel('<if test="1 == 1"><print>a</print></if><elseif><print>b</print></elseif>'),
+     "kernel", r"invalid attributes on <elseif>", True),
     ("two else in one if",
      kernel('<if test="1 == 1"><else><print>a</print></else>'
             "<else><print>b</print></else></if>"),

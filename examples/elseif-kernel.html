@@ -1,0 +1,47 @@
+<kernel arch="x86_64">
+  <function name="grade" params="score:u64" returns="u64">
+    <if test="score &gt;= 90">
+      <return value="4"/>
+    </if>
+    <elseif test="score &gt;= 80">
+      <return value="3"/>
+    </elseif>
+    <elif test="score &gt;= 70">
+      <return value="2"/>
+    </elif>
+    <else>
+      <return value="1"/>
+    </else>
+    <return value="0"/>
+  </function>
+  <onboot>
+    <print>Flat branch chains!</print>
+    <let name="score" value="85"/>
+    <if test="score &gt;= 90">
+      <print>wrong branch</print>
+    </if>
+    <elseif test="score &gt;= 80">
+      <print>chain PASS</print>
+    </elseif>
+    <else>
+      <print>wrong fallback</print>
+    </else>
+    <print value="grade(95)"/>
+    <print value="grade(85)"/>
+    <print value="grade(75)"/>
+    <print value="grade(10)"/>
+    <let name="mode" value="2"/>
+    <if test="mode == 1">
+      <print value="11"/>
+    </if>
+    <elseif test="mode == 2">
+      <if test="score &gt; 50">
+        <print value="22"/>
+        <else>
+          <print value="23"/>
+        </else>
+      </if>
+    </elseif>
+    <halt/>
+  </onboot>
+</kernel>

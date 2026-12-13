@@ -951,6 +951,24 @@
       ]
     },
     {
+      "id": "m2-flat-branch-chains",
+      "source": [
+        "compiler/language.py",
+        "compiler/diagnostics.py"
+      ],
+      "regressions": [
+        "tests/test_elseif.py",
+        "tests/test_compiler_semantics.py",
+        "tests/test_else.py"
+      ],
+      "fieldEvidence": [
+        "docs/M2_BRANCH_CHAINS.md",
+        "examples/elseif-kernel.html",
+        "scripts/htmlk_fmt.py",
+        "scripts/htmlk_explain.py"
+      ]
+    },
+    {
       "id": "m2-static-modules",
       "source": [
         "compiler/modules.py",

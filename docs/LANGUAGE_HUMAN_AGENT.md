@@ -554,7 +554,7 @@ one mistake, so the message can only be about that mistake.
 | category | codes |
 | --- | --- |
 | input | `HK002_UTF8`, `HK003_FILE` |
-| language | `HK100_COMPILE`, `HK101_TAG`, `HK102_ATTRS`, `HK103_NESTING`, `HK104_ARCH`, `HK105_TEXT`, `HK106_DOCUMENT`, `HK107_COMMENT`, `HK201_EXPR`, `HK202_TYPE`, `HK301_BOUNDS` |
+| language | `HK100_COMPILE`, `HK101_TAG`, `HK102_ATTRS`, `HK103_NESTING`, `HK104_ARCH`, `HK105_TEXT`, `HK106_DOCUMENT`, `HK107_COMMENT`, `HK108_CHAIN`, `HK201_EXPR`, `HK202_TYPE`, `HK301_BOUNDS` |
 | target | `HK210_USER_TARGET`, `HK211_TARGET` |
 | tooling | `HK004_TEMPLATE`, `HK005_EXPLAIN`, `HK006_DEST`, `HK007_FMT`, `HK008_FMT_EQUIV`, `HK009_FMT_WRITE`, `HK310_TOOLCHAIN` |
 | editor | `HK900_PROTOCOL` |
@@ -786,6 +786,51 @@ Rules an agent can rely on without reading the resolver:
 repeated and diamond imports, generated C and native code identical to the
 single-file program, a diagnostic inside a module, and every refusal above.
 
+## M2-UX20 flat branch chains (development branch)
+
+A multi-way decision no longer needs one indentation level per branch. `<elseif
+test="...">` (alias `<elif>`) continues the `<if>` directly before it at the
+same level, and one statement-level `<else>` may close the chain:
+
+```html
+<if test="score &gt;= 90">
+  <print value="4"/>
+</if>
+<elseif test="score &gt;= 80">
+  <print value="3"/>
+</elseif>
+<else>
+  <print value="1"/>
+</else>
+```
+
+The parser lowers the chain into exactly the statement tree the language
+already had (`<if>` … `<else><if>` …), so generated C is **byte-identical** to
+the hand-nested spelling for kernel, Linux and Ring3, the typed IR lowers to
+the same nested `IfIR`, and every native backend emits what it already emitted.
+The nested `<else>` inside `<if>` keeps its old meaning, so existing sources do
+not change.
+
+`<elseif>` must directly follow an `</if>`, `</elseif>` or `</elif>` in the
+same block, and a statement-level `<else>` closes the branch directly before
+it (so `<if>…</if><else>…</else>` and the nested form are the same program).
+Every placement mistake is one positioned code, `HK108_CHAIN`, with a fix hint:
+`python3 scripts/htmlk.py explain HK108_CHAIN`. Each branch is one
+`ast_nodes` element and one `open_elements` level (the nested spelling costs
+two), the static work/output estimate still takes the largest branch, and the
+64-iteration, 16 KiB output, array, function and Ring3 report bounds are
+unchanged. `htmlk fmt` keeps both spellings and re-proves the tree, the typed
+IR and per-target C before writing.
+
+Local evidence: `tests/test_elseif.py` (22 tests) runs the generated C on a
+real host CPU and the direct backend's ELF with identical bytes, compares
+generated C against the nested form for all three targets, and covers the
+placement/attribute/duplicate-`<else>` refusals, the depth saving of an
+eleven-branch chain and the worst-branch output budget. `scripts/test_else.py`
+also boots the chain example and a source-mutated copy in its existing real
+BIOS QEMU guest, so the kernel target has the same guest evidence as the
+nested spelling it lowers to.
+[Implementation, lowering and limits](M2_BRANCH_CHAINS.md).
 ## Future M2 language usability work — proposed, NOT shipped
 
 **Packaged IDE extensions and richer diagnostics:** M2-UX5 already supplies

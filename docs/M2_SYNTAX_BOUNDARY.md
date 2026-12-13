@@ -48,7 +48,8 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<array>` | `length`, `name`, `type`, `values` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<break>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
 | `<continue>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
-| `<else>` | — | — | `if` |
+| `<else>` | — | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<elseif>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<field>` | `name`, `type` | `name`, `type` | `struct` |
 | `<for>` | `from`, `name`, `to` | `from`, `name`, `to` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<function>` | `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
@@ -102,6 +103,15 @@ parser after decoding.
   Whitespace-only text between elements is ignored; any other stray text is
   rejected.
 - `<if>` may contain at most one `<else>`, and `<else>` must be its final child.
+- `<elseif>` (alias `<elif>`, M2-UX19) is a flat branch chain: it may only
+  directly follow an `</if>`, `</elseif>` or `</elif>` at the same level, and
+  the parser lowers it into the existing `<if>`/`<else>` tree, so the C backend,
+  the typed IR and every native backend see one shape. A statement-level
+  `<else>` must directly follow an `</if>`, `</elseif>` or `</elif>` at the same
+  level and is the last element of that branch, so `<if>…</if><else>…</else>`
+  and the nested `<if>…<else>…</else></if>` are the same program. Every branch
+  of a chain is one `ast_nodes` element and one `open_elements` level, so a long
+  chain does not consume nesting depth.
 - `<break>`/`<continue>` require an enclosing `<repeat>`, `<for>` or `<while>`.
 - `<return>` requires an enclosing `<function>`; a function must end with a
   top-level `<return value="..."/>`.
@@ -167,7 +177,8 @@ whole. No invalid input is accepted silently — each case raises
 | Element inside `<print>` | `<print>x<if ...>` | positioned `<if> is not allowed under <print>` |
 | Loose text | `loose text` inside `<onboot>` | positioned `text is only allowed inside <print>` |
 | Statement after `<halt/>` | `<halt/><print>y</print>` | positioned `no statements are allowed after <halt/>` |
-| Misplaced `<else>` | `<else>` under `<onboot>`, two `<else>`, `<else>` before a sibling | positioned `<else> is not allowed under <onboot>` / `<if> may contain at most one <else>` / `<else> must be the final child of <if>` |
+| Misplaced `<else>` | `<else>` with no branch before it at the same level, two `<else>` for one branch, `<else>` before a sibling | positioned `a top-level <else> must directly follow an </if>, </elseif> or </elif> in the same block` / `the branch before this <else> already ends with <else>; remove the duplicate <else>` / `<if> may contain at most one <else>` / `<else> must be the final child of <if>` |
+| Misplaced `<elseif>` chain element | `<elseif>` with no preceding `<if>` or `</elseif>` at the same level, `<elseif>` after a final `<else>` | positioned `an <elseif> must directly follow an </if>, </elseif> or </elif> in the same block` / `an <elseif> cannot follow a final <else>; put every <elseif> before the <else> that closes the branch` / `<elseif> may contain at most one <else>` |
 | Loop control outside a loop | `<break/>` under `<onboot>` | positioned `<break> is not allowed under <onboot>` |
 | `<return>` outside a function | `<return value="1"/>` under `<onboot>` | positioned `<return> is not allowed under <onboot>` |
 | Function without final return | body not ending in `<return>` | positioned `<function> must end with a top-level <return value="..."/>` |
