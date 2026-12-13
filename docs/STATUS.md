@@ -500,7 +500,7 @@ carries the older "building or running a native artifact" wording (`meaning` and
 two-line follow-up, not a behaviour difference — `explain` only describes the
 code and never emits it.
 
-## N2 Linux backend optimisation slices — N2.4–N2.8 (merged PRs #185, #189, #192, #197, #NNN)
+## N2 Linux backend optimisation slices — N2.4–N2.8 (merged PRs #185, #189, #192, #197, #201)
 
 Five bounded, separately measured slices of the direct x86-64 **Linux** emitter
 (`compiler/native_x86.py`) merged in that order. N2.7 and N2.8 keep their own
@@ -564,7 +564,7 @@ N2.6 `48944696138` / `48944696151` / `48944696179` / `48944696147` /
   (−0.76%), but **no workload moved** on this host (ratios 0.996–1.003, inside
   the placement noise of the two byte-identical control rows). [N2 §11](N2_NATIVE_BACKEND.md).
 - **N2.8 — constant folding and strength reduction of constant operands
-  (PR #NNN, squash `SHA`).** A constant subtree becomes one `MOV`; `x + 0`,
+  (PR #201).** A constant subtree becomes one `MOV`; `x + 0`,
   `x * 1`, `x / 1`, `x & (2**w−1)` and relatives emit no arithmetic; `x * 2**k`
   becomes `SHL`; `x * 3`/`5`/`9` become one `LEA`; a power-of-two divisor becomes
   `SHR`/`AND` (unsigned) or the bias-`SAR`/bias-mask-`SUB` sequence (signed), so
