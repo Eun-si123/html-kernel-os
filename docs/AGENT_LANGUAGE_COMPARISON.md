@@ -187,13 +187,15 @@ Per task (`1` = solved, `*` = compiled on the first attempt, `-` = did not compi
   first**. Compile rate stayed 1/6. The diagnostics are visible in the transcript;
   whether a stronger model converts that into a repair is the open question this run
   cannot answer.
-* **Token counts are one tokenizer's.** Every count comes from the model's own
-  `llama-tokenize`, prompt and completion together, which is why the C cells inflate:
-  the model narrated its program and burned 6 332 completion tokens for three
-  solutions. toke's withdrawn claim is the cautionary example — a token comparison
-  across tokenizers is not a comparison.
+* **Historical token counts are not reliable.** A subsequent audit found 22 of the
+  54 recorded attempts reporting more than the configured 300 completion tokens
+  (up to 1,482). The old CLI adapter attempted to strip the echoed prompt by exact
+  string matching, then retokenized the remaining text. Some recorded replies
+  include prompt/role text. The numbers in section 5.2 are retained as historical
+  evidence, not valid generated-token measurements. Do not draw token-efficiency
+  or model-quality rankings from this run. A controlled rerun is required.
 * **The one solved HTMLK cell is the trivial one** (`print-1-2-3`), and it was solved
-  on the first attempt with 47 completion tokens. That is the only cell where the
+  on the first attempt. The historical token count is unverified. That is the only cell where the
   language reference was sufficient on its own.
 
 ### 5.4 Why a 0.5B model
@@ -250,10 +252,9 @@ python3 scripts/eval_language_comparison.py --plan
 python3 scripts/eval_language_comparison.py --endpoint http://127.0.0.1:PORT/v1/chat/completions \
   --model YOUR_MODEL --attempts 2 --max-tokens 300 --out build/language-comparison-001
 
-# 4. Or a local model through an adapter module (this is how the recorded run was made)
+# 4. Or a local ChatML model through the revised text-only adapter (no token usage)
 export HTMLK_EVAL_LLAMA_CLI=/path/to/llama-completion
 export HTMLK_EVAL_GGUF=/path/to/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf
-export HTMLK_EVAL_TOKENIZE=/path/to/llama-tokenize
 python3 scripts/eval_language_comparison.py --adapter agent-evals/adapters/local_llama_gguf.py \
   --attempts 2 --max-tokens 300 --out build/language-comparison-local
 ```
@@ -261,3 +262,42 @@ python3 scripts/eval_language_comparison.py --adapter agent-evals/adapters/local
 Recorded evidence: `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-0.5b/results.json`
 (every attempt's source, compiler output, stdout, token counts and seconds) and
 `…/htmlk-after-hints.json` (the re-run described in 5.3).
+
+## 8. Follow-up: safer, auditable comparison runs (schema 2)
+
+The original artifacts are preserved unchanged. Their scoring was also too
+permissive: a program printing the expected answer and exiting nonzero could
+pass. All six previously reported correct attempts actually exited zero with
+empty stderr, so this particular check does not itself change those recorded
+successes. However, the old prompt handling and token accounting mean the pilot
+must not be treated as a controlled language comparison.
+
+New runs require Linux bubblewrap isolation. A missing or unusable sandbox
+refuses execution; there is no direct-host fallback. Both compilation and
+execution are isolated with no inherited environment, host home or host network
+namespace. Only the system toolchain tree and dedicated disposable inputs are
+mounted; HTMLK compiler source is mounted read-only for its build. CPU, address
+space, file size, descriptor count, process count, wall time and captured output
+are bounded. This is defense in depth, not a VM or a proof of containment against
+kernel/toolchain vulnerabilities. System toolchains and local model adapters
+are trusted dependencies. Use the system Python, C/C++ compiler and Rust
+toolchain under /usr, not a home-directory toolchain.
+
+The revised ChatML CLI adapter requests no prompt display, no conversation
+wrapping and no escape expansion (see the upstream [llama-completion
+options](https://github.com/ggml-org/llama.cpp/tree/master/tools/completion)).
+Its text-only output deliberately reports unknown token counts. For measured
+usage use a compatible loopback chat-completions server that returns usage
+counts; invalid or over-budget counts are rejected. Unknown usage stays null,
+not zero. Infrastructure failures are recorded separately, and summaries
+include the observed/complete cell denominators. A passing candidate must exit
+zero, produce the expected stdout and have empty stderr.
+
+Validation on a Linux x86-64 development host: all 30 reference programs
+compiled and executed in the new isolation, and the comparison tests exercise
+sandbox refusal, network namespace separation, host-file/environment
+visibility, read-only inputs, nonzero exit handling, invalid usage and mocked
+CLI echo handling. Real sandbox tests skip explicitly on hosts where the
+required namespaces are unavailable. No new model inference was used for this
+validation. The six fixed-output tasks still measure output reproduction;
+they cannot establish algorithmic correctness or general language usability.
