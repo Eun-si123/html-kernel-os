@@ -44,3 +44,33 @@ The Fibonacci example comes from an owner-provided Pickle Agent example. The own
 - The model-supplied predicted numeric outputs were not accepted as oracles. The independent reference computes the expected values, and tests compare actual executed output. This records a pair of qualitative examples, not evidence that HTMLK outperforms other languages or that any particular model is generally better.
 
 Reference algorithms: [SplitMix64](https://prng.di.unimi.it/splitmix64.c) and [xoshiro256**](https://prng.di.unimi.it/xoshiro256starstar.c). The HTMLK source and Python tests independently implement their arithmetic and state transitions.
+
+## CRC-32 and bounded sort/search
+
+| Example | Inputs and result |
+| --- | --- |
+| [crc32.html](crc32.html) | Reflected CRC-32/ISO-HDLC (polynomial 0xEDB88320, initial and final XOR 0xFFFFFFFF), up to 64 byte values. ASCII 123456789 gives 3421780262 (0xCBF43926). |
+| [sort-search.html](sort-search.html) | Insertion sort on at most 32 u64 values, followed by up to eight lower-bound queries. Each query prints the first matching zero-based index or the logical array length if absent. |
+
+Both examples are self-contained, with compile-time input literals rather than
+file/console input. Logical empty inputs use an unused one-element backing
+array because HTMLK arrays cannot have length zero. The examples obey the
+existing loop, array and worst-case work limits; they do not add language
+features. CRC-32 detects accidental corruption, not malicious modification.
+
+The example tests change only the input declarations. Eight CRC cases
+(empty input, standard check string, extreme bytes, and seeded byte arrays
+through length 64) are checked against Python's zlib.crc32. Twelve
+sort/search cases cover empty and singleton input, descending and ordered
+32-element input, duplicates, u64 extremes, missing keys and seeded arrays.
+Python sorted and bisect_left independently compute the complete output.
+Both Linux execution paths must match these outputs exactly, with successful
+exit and empty stderr. These are not performance measurements.
+
+During development, main at 1a7a74b returned an incorrect missing-key
+sentinel on the native path in five of twelve sort/search cases; the
+standard input printed 9 instead of 8 for the absent key 6, while the
+generated-C path printed 8. The identical example/test changes passed
+against PR #226 at 69430c7 (native register-reuse/control-flow corrections).
+The regression remains in the test suite rather than being hidden by a
+source-level workaround. PR #226 was merged at 0b646c9.

@@ -1,0 +1,53 @@
+<program>
+  <main>
+    <!-- Stable insertion sort on at most 32 unsigned integers. -->
+    <array name="items" values="9, 0, 5, 3, 5, 18446744073709551615, 2, 1"/>
+    <let name="length" value="8"/>
+    <array name="queries" values="0, 5, 6, 18446744073709551615"/>
+    <let name="query_count" value="4"/>
+    <let name="i" value="1"/>
+    <while test="i &lt; length" max="31">
+      <let name="key" value="items[i]"/>
+      <let name="j" value="i"/>
+      <while test="j &gt; 0" max="31">
+        <if test="items[j - 1] &lt;= key">
+          <break/>
+        </if>
+        <store name="items" index="j" value="items[j - 1]"/>
+        <set name="j" value="j - 1"/>
+      </while>
+      <store name="items" index="j" value="key"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <let name="p" value="0"/>
+    <while test="p &lt; length" max="32">
+      <print value="items[p]"/>
+      <set name="p" value="p + 1"/>
+    </while>
+    <!-- Lower bound: first matching index, or length when absent. -->
+    <let name="q" value="0"/>
+    <while test="q &lt; query_count" max="8">
+      <let name="needle" value="queries[q]"/>
+      <let name="lo" value="0"/>
+      <let name="hi" value="length"/>
+      <while test="lo &lt; hi" max="6">
+        <let name="mid" value="lo + (hi - lo) / 2"/>
+        <if test="items[mid] &lt; needle">
+          <set name="lo" value="mid + 1"/>
+          <else>
+            <set name="hi" value="mid"/>
+          </else>
+        </if>
+      </while>
+      <let name="found" value="length"/>
+      <if test="lo &lt; length">
+        <if test="items[lo] == needle">
+          <set name="found" value="lo"/>
+        </if>
+      </if>
+      <print value="found"/>
+      <set name="q" value="q + 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>
