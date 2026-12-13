@@ -301,6 +301,22 @@ class BudgetAndFailClosedTests(unittest.TestCase):
             compile_user_source(
                 f'<program><main>{arrays}<print value="1"/><halt/></main></program>')
 
+    def test_stack_budget_counts_every_struct_element_and_parameter_copy(self) -> None:
+        fields = ''.join(f'<field name="x{i}" type="u64"/>' for i in range(8))
+        source = (
+            f'<program><struct name="Row">{fields}</struct>'
+            '<function name="last" params="row:Row" returns="u64">'
+            '<return value="row.x7"/></function>'
+            '<main><array name="rows" type="Row" length="50"/>{extra}'
+            '<let name="q" type="Row"/><set name="q.x7" value="rows[0].x7"/>'
+            '<print value="last(q)"/><halt/></main></program>')
+        # 50 rows + the local + the parameter copy at 64 bytes each fill
+        # exactly 4096 - 768 bytes. Even one extra scalar exceeds the budget.
+        self.assertLessEqual(len(compile_user_source(source.format(extra="")).image),
+                             HKE_MAX_IMAGE_BYTES)
+        with self.assertRaisesRegex(NativeBackendError, "stack"):
+            compile_user_source(source.format(extra='<let name="s" value="0"/>'))
+
     def test_ninth_report_exceeds_the_kernel_budget(self) -> None:
         prints = '<print value="1"/>' * (RING3_REPORT_LIMIT + 1)
         with self.assertRaisesRegex(CompileError, "8|budget"):

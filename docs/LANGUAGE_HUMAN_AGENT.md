@@ -877,20 +877,14 @@ runtime bound guard as a scalar array. A whole element, a field or a number is
 never copied into a struct parameter implicitly — each is refused with a message
 naming the parameter and the type.
 
-`python3 scripts/htmlk.py check/build/run --native` refuses a struct parameter or
-a struct array with `HK212_NATIVE_SCOPE` (the direct backend has one 8-byte slot
-per binding and would overlap a neighbour); the generated-C targets compile the
-same source unchanged, and the backend itself fails closed on the struct-array
-nodes. `htmlk fmt` keeps switch sources canonical and re-proves the tree, the
-typed IR and per-target C before writing.
+`python3 scripts/htmlk.py run examples/switch-structs-kernel.html --native`
+executes the example as a Linux ELF. The call prints 24 and the caller's
+`p.x` remains 3. For a Ring3 program, run `htmlk check --native --target user`
+before packaging. Each field of every array row and parameter copy takes eight
+bytes. `HK212_NATIVE_SCOPE` identifies a code or stack page overflow.
+The browser exporter still accepts only local structs.
 
-Local evidence: `tests/test_switch_structs.py` (30 tests) compares generated C
-against the hand-nested form for all three targets, checks the typed IR shapes,
-runs the generated C of the example and a differential corpus on a real host CPU
-under GCC `-fsanitize=undefined`, and covers every refusal above plus the Ring3
-report budget, the grammar metadata and the `--native` refusal. The generated-C
-runs are CI's (this sandbox has no `gcc`); no QEMU boot of the new example is
-claimed. [Implementation, lowering and limits](M2_SWITCH_STRUCTS.md).
+[Implementation, lowering and limits](M2_SWITCH_STRUCTS.md).
 
 ## M2-UX22 pre-flight brief and near-limit hints (Issue #104, #209, #210)
 

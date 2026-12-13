@@ -21,14 +21,13 @@ What this proves
   ``<set name="p[i].x" value="..."/>`` through the same index rule and runtime
   bound guard as a scalar array.
 * The generated-C path and the typed IR agree on every accepted and rejected
-  source; the direct machine-code backend explicitly refuses struct parameters
-  and struct arrays (``HK212_NATIVE_SCOPE``) instead of encoding a wrong program.
+  source. Linux execution compares direct x86-64 output and faults with GCC
+  and independent expected results, including struct parameters and arrays.
 
 What this does NOT prove
 ------------------------
 * No QEMU boot, no Ring3 execution and no physical hardware. Host GCC execution
-  runs only in the differential tests (skipped where no ``gcc`` exists), and the
-  direct backend has no struct-parameter or struct-array encoding at all.
+  runs only in the differential tests (skipped where no ``gcc`` exists).
 * Struct parameters are copies; there is no pointer, reference, struct return or
   whole-struct assignment in this subset.
 """
@@ -51,6 +50,7 @@ from compiler.ir import (
     StructType, Type, lower,
 )
 from compiler.language import parse
+from compiler.native_x86 import compile_source
 from scripts.htmlk_fmt import format_source
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,6 +84,7 @@ def program(body: str, structs: str = POINT) -> str:
 def as_linux(source: str) -> str:
     """The same program written as a Linux application, for host execution."""
     return (source.replace('<kernel arch="x86_64">', "<program>")
+            .replace("<kernel>", "<program>")
             .replace("</kernel>", "</program>")
             .replace("<onboot>", "<main>")
             .replace("</onboot>", "</main>"))
@@ -668,57 +669,45 @@ class StructArrayTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
-# The direct backend boundary is explicit, not silent
+# Both check paths and the direct Linux executable
 # --------------------------------------------------------------------------
 
-class NativeScopeBoundaryTests(unittest.TestCase):
-    def write(self, root: Path, name: str, source: str) -> Path:
-        path = root / name
-        path.write_text(source, encoding="utf-8")
-        return path
-
-    def test_cli_refuses_struct_parameters_and_struct_arrays_with_hk212(self) -> None:
-        param = ('<program>' + POINT +
-                 '<function name="f" params="p:Point" returns="i64">'
-                 '<return value="p.x"/></function>'
-                 '<main><let name="q" type="Point"/><print value="f(q)"/>'
-                 '<halt/></main></program>')
-        array = ('<program>' + POINT + '<main>'
-                 '<array name="pts" type="Point" length="2"/>'
-                 '<set name="pts[0].x" value="1"/><print value="pts[0].x"/>'
-                 '<halt/></main></program>')
+class NativeStructTests(unittest.TestCase):
+    def test_cli_accepts_struct_parameters_and_arrays_on_both_paths(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for label, source in (("struct parameter", param),
-                                  ("struct array", array)):
-                with self.subTest(label=label):
-                    path = self.write(root, label.replace(" ", "-") + ".html",
-                                      source)
-                    refused = cli("check", str(path), "--native", "--json")
-                    self.assertEqual(refused.returncode, 1, refused.stderr)
-                    diagnostic, = json.loads(refused.stdout)["diagnostics"]
-                    self.assertEqual(diagnostic["code"], "HK212_NATIVE_SCOPE")
-                    self.assertIn("the direct x86-64 backend", diagnostic["message"])
-                    self.assertIn("--native", diagnostic["hint"])
-                    # The generated-C target accepts the very same source.
-                    accepted = cli("check", str(path), "--json")
-                    self.assertEqual(accepted.returncode, 0, accepted.stderr)
-                    self.assertTrue(json.loads(accepted.stdout)["ok"])
+            path = Path(directory) / "app.html"
+            for source in (PARAM_PROGRAM, ARRAY_PROGRAM):
+                path.write_text(as_linux(source), encoding="utf-8")
+                for flags in ((), ("--native",)):
+                    with self.subTest(source=source, flags=flags):
+                        checked = cli("check", str(path), *flags, "--json")
+                        self.assertEqual(checked.returncode, 0, checked.stdout)
+                        report = json.loads(checked.stdout)
+                        self.assertTrue(report["ok"])
+                        if flags:
+                            self.assertEqual(report["codegen"], "native")
+                            self.assertGreater(report["native"]["text_bytes"], 0)
 
-    def test_the_backend_itself_fails_closed_on_every_struct_array_access(
-            self) -> None:
-        from compiler.native_x86 import NativeBackendError, compile_source
-        source = ('<program>' + POINT + '<main>'
-                  '<array name="pts" type="Point" length="2"/>'
-                  '<set name="pts[0].x" value="1"/>'
-                  '<print value="pts[0].x"/><halt/></main></program>')
-        with self.assertRaises(NativeBackendError):
-            compile_source(source)
-        read = ('<program>' + POINT + '<main>'
-                '<array name="pts" type="Point" length="2"/>'
-                '<print value="pts[0].x"/><halt/></main></program>')
-        with self.assertRaises(NativeBackendError):
-            compile_source(read)
+    @unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "needs x86-64 Linux")
+    def test_native_run_copies_parameters_and_addresses_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "app.html"
+            for source, expected in ((PARAM_PROGRAM, b"24\n3\n4\n15\n4\n"),
+                                     (ARRAY_PROGRAM, b"7\n-2\n3\n0\n")):
+                with self.subTest(source=source):
+                    path.write_text(as_linux(source), encoding="utf-8")
+                    result = cli("run", str(path), "--native")
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, expected, b""))
+
+    def test_rejects_static_out_of_range_reads_and_writes(self) -> None:
+        for statement in ('<print value="pts[2].x"/>',
+                          '<set name="pts[2].y" value="1"/>'):
+            source = program('<array name="pts" type="Point" length="2"/>'
+                             + statement + '<print>done</print><halt/>')
+            with self.subTest(statement=statement), self.assertRaisesRegex(
+                    CompileError, "array index 2 out of bounds for length 2"):
+                compile_source(source)
 
 
 # --------------------------------------------------------------------------
@@ -730,7 +719,73 @@ def app(functions: str, body: str, structs: str = POINT) -> str:
     return f"<program>{structs}{functions}<main>{body}</main></program>"
 
 
+WIDE = ('<struct name="Wide">' +
+        ''.join(f'<field name="f{i}" type="u64"/>' for i in range(8)) +
+        '</struct>')
+
 SWITCH_STRUCT_CORPUS: list[tuple[str, str]] = [
+    ("branch joins reload the selected path", app(
+        '<function name="choose" params="p:Point, i:u64" returns="i64">'
+        '<if test="i == 2"><set name="p.x" value="123"/></if>'
+        '<return value="p.x"/></function>',
+        '<let name="p" type="Point"/><set name="p.x" value="9"/>'
+        '<print value="choose(p, 1)"/><print value="choose(p, 2)"/>'
+        '<let name="x" value="7"/><let name="n" value="1"/>'
+        '<if test="n == 1"><set name="n" value="5"/>'
+        '<else><set name="x" value="12"/></else></if><print value="x"/>'
+        '<array name="a" type="u64" length="2"/>'
+        '<if test="n == 1"><store name="a" index="1" value="17"/></if>'
+        '<print value="a[1]"/><halt/>')),
+    ("four distinct struct parameters", app(
+        '<function name="digits" params="a:Point,b:Point,c:Point,d:Point" returns="i64">'
+        '<return value="a.x * 1000 + b.y * 100 + c.x * 10 + d.y"/></function>',
+        '<let name="p" type="Point"/><let name="q" type="Point"/>'
+        '<let name="r" type="Point"/><let name="s" type="Point"/>'
+        '<set name="p.x" value="1"/><set name="q.y" value="2"/>'
+        '<set name="r.x" value="3"/><set name="s.y" value="4"/>'
+        '<print value="digits(p,q,r,s)"/><halt/>')),
+    ("wide copies and last element", app(
+        '<function name="mix" params="k:u64, a:Wide, b:Wide, n:u64" returns="u64">'
+        '<set name="a.f7" value="a.f7 + k"/>'
+        '<set name="b.f0" value="b.f0 + n"/>'
+        '<return value="a.f0 + a.f7 + b.f0 + b.f7"/></function>'
+        '<function name="read" params="p:Wide" returns="u64">'
+        '<return value="p.f0 + p.f7"/></function>',
+        '<let name="w" type="Wide"/><set name="w.f0" value="3"/>'
+        '<set name="w.f7" value="20"/><array name="v" type="Wide" length="64"/>'
+        '<let name="i" type="u32" value="63"/>'
+        '<print value="v[i].f7"/>'
+        '<set name="v[i].f7" value="mix(1, w, w, read(w))"/>'
+        '<set name="v[62].f7" value="7"/><set name="v[63].f0" value="11"/>'
+        '<print value="v[63].f7"/><print value="v[i].f0"/>'
+        '<print value="v[i - 1].f7"/><print value="w.f0"/><print value="w.f7"/>'
+        '<halt/>', WIDE)),
+    ("computed scalar loads inside a struct array assignment", app(
+        '<function name="lookup" params="i:u64" returns="u64">'
+        '<array name="v" type="Triple" length="3"/>'
+        '<array name="keys" type="u64" length="2"/>'
+        '<array name="values" type="u64" length="2"/>'
+        '<store name="keys" index="0" value="2"/>'
+        '<store name="keys" index="0" value="1"/>'
+        '<store name="values" index="1" value="4"/>'
+        '<store name="values" index="1" value="42"/>'
+        '<set name="v[keys[i]].c" value="values[i + 1]"/>'
+        '<set name="v[2].a" value="9"/>'
+        '<return value="v[1].c + v[2].a"/></function>',
+        '<print value="lookup(0)"/><halt/>',
+        '<struct name="Triple"><field name="a" type="u64"/>'
+        '<field name="b" type="u64"/><field name="c" type="u64"/></struct>')),
+    ("struct array bounds before stride multiplication", app(
+        '',
+        '<array name="v" type="Wide" length="1"/>'
+        '<print>before</print><let name="i" type="u64" value="2305843009213693952"/>'
+        '<set name="v[i].f7" value="42"/><print>after</print><halt/>', WIDE)),
+    ("all fields reset when reentering a block", app(
+        '',
+        '<repeat times="2"><array name="v" type="Signed" length="3"/>'
+        '<print value="v[2].b"/><set name="v[2].b" value="-7"/>'
+        '<set name="v[2].a" value="2147483647"/>'
+        '<print value="v[2].a + 1"/></repeat><halt/>', SIGNED)),
     ("switch on a call with a default", app(
         '<function name="kind" params="n:u64" returns="u64">'
         '<switch expr="n">'
@@ -795,7 +850,13 @@ class GeneratedCExecutionTests(unittest.TestCase):
         self.assertEqual(result.stdout.decode(), EXAMPLE_OUTPUT)
 
     def test_corpus_runs_on_a_real_host_cpu(self) -> None:
+        from tests.test_typed_ir import _Fault, _Interpreter
         expected = {
+            "branch joins reload the selected path": "9\n123\n7\n0\n",
+            "four distinct struct parameters": "1234\n",
+            "wide copies and last element": "0\n70\n11\n7\n3\n20\n",
+            "computed scalar loads inside a struct array assignment": "51\n",
+            "all fields reset when reentering a block": "0\n-2147483648\n" * 2,
             "switch on a call with a default": "10\n11\n19\nsix\n",
             "struct parameter copy and struct array fields":
                 "24\n3\n3\n5\n6\n",
@@ -807,13 +868,23 @@ class GeneratedCExecutionTests(unittest.TestCase):
             for label, source in SWITCH_STRUCT_CORPUS:
                 with self.subTest(label=label):
                     result = run_c(source, work, re.sub(r"[^a-z]+", "-", label))
+                    native = compile_source(source).write(work / "native")
+                    actual = subprocess.run([str(native)], capture_output=True,
+                                            timeout=30, check=False)
+                    self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
+                                     (result.returncode, result.stdout, result.stderr))
+                    interpreter = _Interpreter(lower(source, target="linux"))
                     if label.startswith("struct array bounds"):
+                        with self.assertRaisesRegex(_Fault, "HTMLK_ARRAY_BOUNDS"):
+                            interpreter.run()
                         self.assertEqual(result.returncode, 66)
                         self.assertEqual(result.stdout, b"before\n")
                         self.assertEqual(result.stderr, b"HTMLK_ARRAY_BOUNDS\n")
                         continue
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, b"")
                     self.assertEqual(result.stdout.decode(), expected[label])
+                    self.assertEqual(interpreter.run(), expected[label])
 
 
 @unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "needs x86-64 Linux")

@@ -74,26 +74,23 @@ aspirations.
   `<default>`, lowered while parsing into the same `if`/`else` tree (no new IR
   node, so no new instruction).
 
-### 2.1.1 What this backend does **not** encode yet
+### 2.1.1 Aggregate layout and calls
 
-Every IR construct without an encoding raises `NativeBackendError` instead of
-guessing, and the CLI refuses it before encoding:
+N2, N3 and N4 allocate one 8-byte word per field. An array of 64 eight-field
+records therefore needs 4096 bytes before any other locals. The backend checks
+a dynamic row index before multiplying by the field count. It then adds the
+field displacement. The same rule applies to reads and writes.
 
-* A **struct parameter** (`params="p:Point"`) and a **struct array**
-  (`<array type="Point">`). This backend gives every frame binding one 8-byte
-  slot, so either would silently overlap its neighbour; `htmlk check/build/run
-  --native` reports `HK212_NATIVE_SCOPE` and points at the generated-C targets,
-  which compile the same source. The struct-array statement and expression nodes
-  are also unknown to this backend, so a direct call fails closed.
-* Struct returns, struct pointers/references and whole-struct assignment (the
-  front end refuses these for every target).
-* Budgets: 128 KiB source, 1024 nodes, 16 KiB estimated output, 20 000
-  estimated steps, 4 KiB per literal print.
+A private HTMLK call passes each struct variable's address in one integer
+argument register. Before executing the body the callee copies every field
+into its own frame. Passing one variable twice produces independent values.
+This convention is internal to HTMLK. The public entry points stay unchanged.
+Struct returns, source pointers and whole-struct assignment remain unsupported.
 
-A native backend therefore needs *no* calling-convention edge cases beyond
-small integer parameters and returns, no varargs, no aggregates, no stack
-objects beyond arrays. This is the single most important fact in this
-comparison: the compiler problem is small.
+For Ring3, `htmlk check --native --target user` reports `HK212_NATIVE_SCOPE`
+when code and text exceed 4064 bytes or the aligned frame sum plus a 768-byte
+reserve exceeds 4096 bytes. The Linux and kernel targets have separate layouts.
+See [the differential tests](M2_SWITCH_STRUCTS.md#evidence-and-reproduction).
 
 ### 2.2 Targets and their packaging
 
@@ -489,8 +486,13 @@ Parity evidence in `tests/test_typed_ir.py`:
 * invalid sources are rejected by both front ends; target rules (program root
   vs kernel, halt code placement, final Ring3 print) agree.
 
-Not delivered by N0, deliberately: budget *enforcement* (still in the C
-backend), any artifact and any boot. N0 itself still emits no code; the native
+Both expression checkers now count calls per source statement and share the
+call depth and function cost calculation. IR budgets include nested calls,
+bounded guard evaluations and the more expensive branch. The entry limit is
+20,000 steps. See `tests/test_branch_bounds.py` for exact costs, including
+`choose(0)` at 12,803 function steps in `examples/branch-budget.html`.
+
+N0 itself emits no code. The native
 artifacts came later — a Linux process image in N2
 ([N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md)), a Ring3 HKEX page in N3
 ([N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md)) and a relocatable kernel object in

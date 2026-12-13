@@ -64,6 +64,12 @@ PROGRAMS = (
     ("html-tcc-stress.html", [b"M5_C_USER_VALUE=14\n",
                               b"M5_C_USER_VALUE=4611686018427387904\n",
                               b"M5_C_USER_VALUE=3\n"], b"M5_RUN_DONE\n"),
+    ("html-struct-report.html", [b"M5_C_USER_VALUE=-21\n",
+                                 b"M5_C_USER_VALUE=4294967295\n",
+                                 b"M5_C_USER_VALUE=-1\n",
+                                 b"M5_C_USER_VALUE=0\n",
+                                 b"M5_C_USER_VALUE=6\n",
+                                 b"M5_F2_USER_TEXT=struct parity\n"], b"M5_RUN_DONE\n"),
 )
 
 # The N3 milestone text asks for a differential at width/sign/overflow,
@@ -114,7 +120,41 @@ SEMANTICS_EVENTS = [
     b"M5_RUN_DONE\n",
 ]
 
-# Two fault programs: the language defines a fault, and the Ring3 ABI answers
+# A three-slot stride, a call during an indexed store, and a signed field
+# modified inside the callee. Neither the original nor its neighbours change.
+STRUCTS = '''<program>
+  <struct name="Sample">
+    <field name="id" type="u64"/>
+    <field name="weight" type="i32"/>
+    <field name="score" type="i32"/>
+  </struct>
+  <function name="scaled" params="sample:Sample, factor:i32" returns="i32">
+    <set name="sample.weight" value="sample.weight * factor"/>
+    <return value="sample.weight + sample.score"/>
+  </function>
+  <main>
+    <let name="s" type="Sample"/>
+    <set name="s.weight" value="-7"/>
+    <set name="s.score" value="1"/>
+    <array name="rows" type="Sample" length="3"/>
+    <let name="i" value="2"/>
+    <set name="rows[1].score" value="19"/>
+    <set name="rows[i].id" value="4294967296"/>
+    <set name="rows[i].score" value="scaled(s, 3)"/>
+    <print value="rows[2].score"/>
+    <print value="s.weight"/>
+    <print value="rows[1].score"/>
+    <print value="rows[i].weight"/>
+    <print value="rows[i].id"/>
+    <halt/>
+  </main>
+</program>'''
+
+STRUCT_EVENTS = [b"M5_C_USER_VALUE=-20\n", b"M5_C_USER_VALUE=-7\n",
+                 b"M5_C_USER_VALUE=19\n", b"M5_C_USER_VALUE=0\n",
+                 b"M5_C_USER_VALUE=4294967296\n", b"M5_C_RING3_EXIT_OK\n"]
+
+# Fault programs: the language defines a fault, and the Ring3 ABI answers
 # it with syscall 99 (the C path's htmlk_user_abort) rather than a value.
 FAULTS = (
     ("divide-by-zero",
@@ -125,6 +165,11 @@ FAULTS = (
      '<program><main><array name="v" type="u64" length="4"/>'
      '<let name="i" type="u64" value="9"/>'
      '<print value="9"/><print value="v[i]"/><halt/></main></program>'),
+    ("struct-load",
+     '<program><struct name="Pair"><field name="x" type="u64"/>'
+     '<field name="y" type="u64"/></struct><main>'
+     '<array name="pairs" type="Pair" length="2"/><let name="i" value="2"/>'
+     '<print value="9"/><print value="pairs[i].y"/><halt/></main></program>'),
 )
 
 
@@ -181,6 +226,11 @@ def prove_pair(workspace: Path, cache: Path, source: Path,
     c_events = trace_events(c_trace)
     for marker in expected:
         assert marker in native_events, (source.name, marker, native_events)
+    # Membership alone cannot detect a lost duplicate or two reversed reports.
+    reports = (b"M5_C_USER_VALUE=", b"M5_F2_USER_TEXT=")
+    observed = [event for event in native_events if event.startswith(reports)]
+    required = [event for event in expected if event.startswith(reports)]
+    assert observed == required, (source.name, observed, required)
     assert native_events == c_events, (source.name, native_events, c_events)
     assert b"M5_C_RING3_STACK_OK\n" in native_trace, source.name
     assert b"M5_C_USER_FRAMES_RECLAIMED\n" in native_trace, source.name
@@ -193,6 +243,10 @@ def prove_pair(workspace: Path, cache: Path, source: Path,
 
 
 def main() -> int:
+    examples = ROOT / "examples/user-programs"
+    missing = {p.name for p in examples.glob("*.html")} - {name for name, _, _ in PROGRAMS}
+    if missing:
+        raise AssertionError(f"Ring3 examples missing from the boot proof: {sorted(missing)}")
     failures = 0
     with tempfile.TemporaryDirectory(prefix="htmlk-n3-") as temporary:
         workspace = Path(temporary)
@@ -200,7 +254,7 @@ def main() -> int:
         images: dict[str, tuple[str, int, int]] = {}
 
         for name, expected, done in PROGRAMS:
-            source = ROOT / "examples/user-programs" / name
+            source = examples / name
             try:
                 prove_pair(workspace, cache, source, expected, done,
                            workspace / (source.stem + "-native.hke"), images)
@@ -208,19 +262,19 @@ def main() -> int:
                 failures += 1
                 print(f"FAIL {name}: {error}", flush=True)
 
-        # Width/sign/overflow/control-flow/function/array differential.
-        semantics_source = workspace / "semantics.html"
-        semantics_source.write_text(SEMANTICS, encoding="utf-8")
-        try:
-            prove_pair(workspace, cache, semantics_source, SEMANTICS_EVENTS,
-                       b"M5_RUN_DONE\n",
-                       workspace / "semantics-native.hke", images)
-        except AssertionError as error:
-            failures += 1
-            print(f"FAIL semantics differential: {error}", flush=True)
+        for label, body, events in (("semantics", SEMANTICS, SEMANTICS_EVENTS),
+                                    ("structs", STRUCTS, STRUCT_EVENTS)):
+            source = workspace / f"{label}.html"
+            source.write_text(body, encoding="utf-8")
+            try:
+                prove_pair(workspace, cache, source, events, b"M5_RUN_DONE\n",
+                           workspace / f"{label}-native.hke", images)
+            except AssertionError as error:
+                failures += 1
+                print(f"FAIL {label} differential: {error}", flush=True)
 
         # Determinism and changed-source provenance on the artifact itself.
-        source = ROOT / "examples/user-programs" / "html-hello.html"
+        source = examples / "html-hello.html"
         original = source.read_text(encoding="utf-8")
         first = compile_user_source(original).image
         assert first == compile_user_source(original).image, "rebuild not identical"
@@ -229,6 +283,11 @@ def main() -> int:
         assert changed_source != original
         changed = compile_user_source(changed_source).image
         assert changed != first, "changed source kept identical bytes"
+        mutated = workspace / "changed-hello.html"
+        mutated.write_text(changed_source, encoding="utf-8")
+        prove_pair(workspace, cache, mutated,
+                   [b"M5_C_USER_VALUE=2025\n", b"M5_C_RING3_EXIT_OK\n"],
+                   b"M5_RUN_DONE\n", workspace / "changed-hello.hke", images)
         print(f"PASS determinism and source provenance: {len(first)} B -> "
               f"{len(changed)} B", flush=True)
 
@@ -260,7 +319,7 @@ def main() -> int:
         # No proof, no widening: the same native bytes offered as a plain
         # prebuilt image keep the legacy single numeric report ABI, so the
         # RIP-relative text report is an unknown syscall for that kernel.
-        message = ROOT / "examples/user-programs/html-message.html"
+        message = examples / "html-message.html"
         app = workspace / "legacy-message.hke"
         native_image(message, app)
         legacy = workspace / "legacy.iso"

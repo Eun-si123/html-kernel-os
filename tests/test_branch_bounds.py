@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from compiler.htmlk import compile_html
+from compiler.ir import lower
 from compiler.language import CompileError, estimate_bounds, parse
 from compiler.function_codegen import compile_functions
 
@@ -72,6 +73,68 @@ class BranchBoundsTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError,"function invocation work limit"):
             compile_html(EXAMPLE.replace("bump(bump(bump(n)))","bump(bump(bump(bump(bump(n)))))"),target="linux")
 
+    def test_direct_work_includes_nested_calls_and_exclusive_branches(self):
+        ir = lower(EXAMPLE, target="linux")
+        self.assertEqual({fn.name: fn.estimated_steps for fn in ir.functions},
+                         {"bump": 66, "choose": 12803})
+        self.assertEqual(ir.budget.max_function_steps, 12803)
+        self.assertEqual(ir.budget.estimated_steps, 12805)
+        exclusive = EXAMPLE.replace('<print value="choose(0)"/>',
+            '<if test="1 == 1"><print value="choose(0)"/><else>'
+            '<print value="choose(1)"/></else></if><print>done</print>')
+        self.assertEqual(lower(exclusive, target="linux").budget.estimated_steps, 12807)
+        for source, message in (
+            (EXAMPLE.replace("choose(0)", "choose(0)+choose(1)"), "expanded function work"),
+            (EXAMPLE.replace("bump(bump(bump(n)))", "bump(bump(bump(bump(bump(n)))))"),
+             "function invocation work limit"),
+        ):
+            for check in (compile_html, lower):
+                with self.subTest(check=check, message=message), self.assertRaisesRegex(
+                        CompileError, message):
+                    check(source, target="linux")
+
+    def test_record_index_and_value_calls_count_once_per_occurrence(self):
+        definitions = (
+            '<struct name="Row"><field name="x" type="u64"/></struct>'
+            '<function name="zero" params="" returns="u64"><return value="0"/></function>'
+            '<function name="read" params="" returns="u64">'
+            '<array name="a" type="Row" length="1"/>'
+            '<set name="a[zero()].x" value="zero()"/>'
+            '<return value="a[zero()].x"/></function>')
+        source = program('<print value="read()"/><halt/>', definitions)
+        parsed = parse(source)
+        _, costs = compile_functions(parsed.functions, parsed.structs)
+        self.assertEqual(costs["read"], 6)  # three statements and three calls
+        for target in ("linux", "user", "kernel"):
+            text = source if target != "kernel" else source.replace(
+                "program", "kernel").replace("main", "onboot")
+            ir = lower(text, target=target)
+            self.assertEqual(ir.function("read").estimated_steps, 6)
+            self.assertEqual(ir.budget.estimated_steps, 8)
+
+    def test_field_stores_include_all_calls_even_in_zero_trip_loops(self):
+        for store in ('<set name="r.x" value="CALL"/>',
+                      '<set name="rows[0].x" value="CALL"/>',
+                      '<set name="rows[CALL].x" value="0"/>'):
+            def chain(length, last):
+                definitions = '<struct name="Row"><field name="x" type="u64"/></struct>'
+                for i in range(length):
+                    call = f"f{i+1}()" if i+1 < length else last
+                    definitions += (
+                        f'<function name="f{i}" params="" returns="u64">'
+                        '<let name="r" type="Row"/><array name="rows" type="Row" length="1"/>'
+                        '<repeat times="0">' + store.replace("CALL", call) +
+                        '</repeat><return value="0"/></function>')
+                return program('<print value="f0()"/><halt/>', definitions)
+
+            for check in (compile_html, lower):
+                with self.subTest(check=check, store=store):
+                    check(chain(8, "0"), target="linux")
+                    with self.assertRaisesRegex(CompileError, "function call depth exceeds 8"):
+                        check(chain(9, "0"), target="linux")
+                    with self.assertRaisesRegex(CompileError, "recursive function calls"):
+                        check(chain(2, "f0()"), target="linux")
+
     def test_guard_and_branch_calls_are_added_not_maxed(self):
         fn='<function name="one" params="" returns="u64"><return value="1"/></function>'
         fn+='<function name="f" params="" returns="u64"><let name="n" value="0"/><while test="one() == 1" max="3"><if test="one() == 1"><set name="n" value="one()"/><else><set name="n" value="one()+one()"/></else></if></while><return value="n"/></function>'
@@ -79,6 +142,9 @@ class BranchBoundsTests(unittest.TestCase):
         # let+while+return = 3; each iteration: guard 1+call 1,
         # if 1+call 1, else assignment 1+2 calls = 7.
         self.assertEqual(costs["f"],24)
+        ir = lower(program('<print value="f()"/>',fn), target="linux")
+        self.assertEqual(ir.function("f").estimated_steps, 24)
+        self.assertEqual(ir.budget.estimated_steps, 25)
         self.assertEqual(native(program('<print value="f()"/>',fn)),b"1\n")
 
     def test_all_paths_are_checked_even_if_constant_condition(self):

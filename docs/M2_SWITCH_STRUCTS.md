@@ -119,7 +119,7 @@ diagnostic (`HK202_TYPE`), and a negative case needs a signed subject.
 | more than 64 cases | `HK110_SWITCH` | `a <switch> supports at most 64 <case> elements, which also bounds the lowered branch depth` |
 | `<case>`/`<default>` outside a switch | `HK101_TAG` | `<case> is not allowed under <onboot>` |
 | `<else>`/`<elseif>` after a switch | `HK108_CHAIN` | `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |
-| a struct parameter/array through `--native` | `HK212_NATIVE_SCOPE` | `… the direct x86-64 backend encodes scalar parameters only. Build without --native, or pass the fields as scalars.` |
+| native Ring3 frame or code page overflow | `HK212_NATIVE_SCOPE` | The diagnostic gives the requested bytes and page limit. |
 
 `htmlk explain HK110_SWITCH` and `htmlk explain HK212_NATIVE_SCOPE` carry a
 minimal failing example next to a minimal fixed one, and
@@ -139,26 +139,16 @@ catalog cannot drift from the compiler.
 - No limit was relaxed: array length, loop count, output bytes, function count,
   parameter count and call depth are unchanged.
 
-## Where the direct backend stops (explicitly)
+## Direct x86-64
 
-The direct x86-64 backend (`compiler/native_x86.py`) gives every binding one
-8-byte frame slot and every array one 8-byte slot per element. Struct locals are
-supported that way; a **struct parameter or a struct array is not**, and would
-silently overlap the neighbouring slot. Rather than emit wrong machine code:
+Linux ELF, Ring3 HKEX and kernel objects use [the same field layout and
+parameter copies](NATIVE_BACKEND.md#211-aggregate-layout-and-calls). A dynamic
+row index is checked once before converting it to a word offset. Stores preserve
+that offset while evaluating the value, including nested calls. Scalar arrays
+read through computed indices in a store destination must stay in memory too.
 
-- `htmlk check/build/run --native` refuses the program with `HK212_NATIVE_SCOPE`
-  and a hint to build the generated-C target (this is the documented `--native`
-  route, `scripts/htmlk.py`), and
-- the backend itself fails closed on the statement and expression nodes that can
-  only come from a struct array (`NativeBackendError`, no guessed encoding), and
-- `scripts/ir_export.py` carries the M2-UX22 value-struct encoding for the
-  browser IR schema and refuses a struct parameter or a struct array by name
-  (`ExportError`: "struct parameters are not supported by the browser IR schema
-  yet" / "struct array elements are not supported … yet"), so the `/live/`
-  browser compiler refuses them the same way instead of guessing.
-
-The generated-C targets (`kernel`, `linux`, `user` with a C toolchain) compile
-the same source unchanged, which is what the corpus and the example use.
+The browser IR exporter still rejects struct parameters and struct arrays.
+It supports ordinary local structs and their fields.
 
 ## Evidence and reproduction
 
@@ -171,7 +161,7 @@ python3 scripts/htmlk.py explain HK212_NATIVE_SCOPE
 python3 scripts/htmlk.py check --native examples/switch-structs-kernel.html
 ```
 
-`tests/test_switch_structs.py` (30 tests) proves, locally and in CI:
+`tests/test_switch_structs.py` checks the following properties.
 
 - generated C is byte-identical to the hand-nested `<if>/<else>` spelling for
   `kernel`, `linux` and `user`;
@@ -191,8 +181,9 @@ python3 scripts/htmlk.py check --native examples/switch-structs-kernel.html
   host CPU under GCC `-fsanitize=undefined` and prints the recorded bytes,
   including a struct-array bounds fault (`HTMLK_ARRAY_BOUNDS`, exit 66);
 - the typed-IR reference evaluator produces exactly the recorded example output;
-- `--native` refuses a struct parameter and a struct array with
-  `HK212_NATIVE_SCOPE` while the generated-C check accepts the same file.
+- the Linux direct ELF agrees with the expected results, GCC and the typed IR
+  evaluator, including the last field of row 63 and two independent copies
+  of a single argument.
 
 Merged as PR #216 (squash `f9b2c5b`): PR head `a445909` passed
 `Validate prototype` `49090654634` (10m31s, including the QEMU steps), `CodeQL`,
@@ -201,11 +192,12 @@ own `Validate prototype` run was cancelled as superseded when `main` advanced,
 and `Validate prototype` `49092545755` succeeded on `b3c4fd7`, a `main` commit
 that contains the merge. The branch was rebased onto `main` `f14a7f4`.
 
-`examples/switch-structs-kernel.html` is a kernel-target program, so the object
-corpus that compiles every example with the direct backend
-(`tests/test_native_backend.py`, `scripts/test_native_linux.py`) lists it as
-explicitly excluded — its struct array is exactly the construct that backend
-refuses — and the generated-C differential test above carries it instead.
+Run `python3 scripts/test_native_linux.py` for Linux ELF execution and
+`python3 scripts/test_native_kernel.py` for BIOS QEMU, including
+`examples/switch-structs-kernel.html`. The full example exceeds the user
+report budget. `python3 scripts/test_native_ring3.py` uses a smaller
+three-field program for ordered CPL3 report comparisons and a separate
+out-of-range read to check repeatable fault recovery.
 
 ## Design context
 
@@ -225,9 +217,7 @@ refuses — and the generated-C differential test above carries it instead.
 ## What this does not claim
 
 - No UEFI, physical-hardware, Ring3 execution of this example or
-  browser-native guest claim. The example's kernel object is not produced by the
-  direct backend (which refuses struct arrays), and no QEMU boot of this
-  example is claimed here.
+  browser-native guest claim.
 - No measured human or model usability result.
 - No struct pointer, reference, return, whole-struct assignment or comparison;
   those keep their existing refusals.

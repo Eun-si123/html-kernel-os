@@ -43,12 +43,12 @@ from compiler.native_x86 import (  # noqa: E402
 )
 from test_boot import SUCCESS_EXIT, boot  # noqa: E402
 
-# Every example whose root form is <kernel><onboot>. The list is asserted
-# rather than globbed so a new example cannot silently drop out of the proof.
+# Keep an explicit list so a removed example still fails the boot proof.
 PROGRAMS = (
     "array-kernel.html",
     "division-kernel.html",
     "else-kernel.html",
+    "elseif-kernel.html",
     "framebuffer-kernel.html",
     "functions-kernel.html",
     "human-agent-hello.html",
@@ -57,11 +57,20 @@ PROGRAMS = (
     "math-kernel.html",
     "scoped-functions-kernel.html",
     "signed-bits-kernel.html",
+    "structs-kernel.html",
+    "switch-structs-kernel.html",
     "u32-kernel.html",
     "while-kernel.html",
 )
 BUILD_TIMEOUT = 300
 BOOT_TIMEOUT = 20
+
+# The callee doubles its own copy (area = 6 * 4). Both originals stay at 3.
+EXPECTED_OUTPUT = {
+    "switch-structs-kernel.html": (
+        "Switch and struct members!\n3\n4\n24\n3\n3\n11\n19\nsix\n"
+        "switch and struct PASS\n"),
+}
 
 # A dynamic zero divisor and a dynamic out-of-range index: the two faults the
 # language defines and the C kernel reports on debugcon with a distinct exit.
@@ -77,6 +86,12 @@ FAULT_BOUNDS = ('<kernel arch="x86_64"><onboot>'
                 '<let name="i" type="u64" value="9"/>'
                 '<print value="v[i]"/><halt/>'
                 '</onboot></kernel>')
+FAULT_STRUCT_STORE = (
+    '<kernel arch="x86_64"><struct name="Pair">'
+    '<field name="x" type="u64"/><field name="y" type="u64"/></struct>'
+    '<onboot><array name="pairs" type="Pair" length="2"/>'
+    '<let name="i" value="2"/><set name="pairs[i].y" value="1"/>'
+    '<print value="pairs[0].x"/><halt/></onboot></kernel>')
 
 
 def build_iso(source: Path, out: Path, cache: Path, work: Path, *,
@@ -172,6 +187,8 @@ def prove(source: Path, work: Path, cache: Path, *, expected_text: str | None = 
     if native_code != expected_code:
         raise AssertionError(f"{stem}: exit {native_code}, expected {expected_code}; "
                              f"trace={native_out!r}")
+    if source.name in EXPECTED_OUTPUT and native_out != EXPECTED_OUTPUT[source.name]:
+        raise AssertionError(f"{stem}: unexpected complete trace {native_out!r}")
     if expected_text is not None and expected_text not in native_out:
         raise AssertionError(f"{stem}: {expected_text!r} missing from "
                              f"{native_out!r}")
@@ -193,6 +210,10 @@ def main() -> int:
         "HTMLK_WORK_DIR", str(ROOT / "build"))))
     args = parser.parse_args()
     args.work_dir.mkdir(parents=True, exist_ok=True)
+
+    missing = {p.name for p in (ROOT / "examples").glob("*-kernel.html")} - set(PROGRAMS)
+    if missing:
+        raise AssertionError(f"kernel examples missing from the boot proof: {sorted(missing)}")
 
     failures = 0
     sizes: dict[str, dict] = {}
@@ -248,7 +269,8 @@ def main() -> int:
         # 4. Both fault paths: the language's marker and the C kernel's status.
         for label, body, marker, status in (
                 ("divide-by-zero", FAULT_DIVIDE, "HTMLK_DIVIDE_BY_ZERO\n", 35),
-                ("array-bounds", FAULT_BOUNDS, "HTMLK_ARRAY_BOUNDS\n", 37)):
+                ("array-bounds", FAULT_BOUNDS, "HTMLK_ARRAY_BOUNDS\n", 37),
+                ("struct-store", FAULT_STRUCT_STORE, "HTMLK_ARRAY_BOUNDS\n", 37)):
             source = work / f"fault-{label}.html"
             source.write_text(body, encoding="utf-8")
             try:

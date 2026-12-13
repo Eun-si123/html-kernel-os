@@ -70,11 +70,7 @@ ET_EXEC, EM_X86_64 = 2, 62
 # and ``html-u64-report.html`` is a Ring3 program whose ``halt code`` the Linux
 # target rejects; both are excluded from the Linux corpus on purpose, and the
 # latter is asserted to fail closed instead.
-# switch-structs-kernel.html holds a struct array, which this backend refuses on
-# purpose (HK212_NATIVE_SCOPE, asserted in tests/test_switch_structs.py); the
-# generated-C corpus and the typed IR cover that example instead.
-NOT_LINUX_EXAMPLES = {"libraries-app.html", "html-u64-report.html",
-                      "switch-structs-kernel.html"}
+NOT_LINUX_EXAMPLES = {"libraries-app.html", "html-u64-report.html"}
 
 
 def example_paths() -> list[Path]:
@@ -674,6 +670,7 @@ class NativeDifferentialTests(unittest.TestCase):
                 native = run_image(build_example(path), work, "native-program")
                 with self.subTest(example=path.name):
                     self.assertEqual(native.stdout, expected.stdout)
+                    self.assertEqual(native.stderr, expected.stderr)
                     self.assertEqual(native.returncode, expected.returncode)
 
 
@@ -1228,6 +1225,18 @@ class NativeArrayElementExecutionTests(unittest.TestCase):
             b = c ^ (a >> 11)
         source = (ROOT / "benchmarks" / "compute" / "array.html").read_text(encoding="utf-8")
         self.assertEqual(self.execute(source)[:2], (0, f"{a ^ b}\n".encode()))
+
+    def test_computed_load_in_store_index_sees_the_latest_element(self):
+        # keys[0] is hot enough for a register, but keys[i] must read its slot.
+        source = array_program(
+            '<array name="keys" type="u64" length="2"/>'
+            '<array name="data" type="u64" length="2"/><let name="i" value="0"/>'
+            '<store name="keys" index="0" value="0"/>'
+            '<store name="keys" index="0" value="1"/>'
+            '<store name="data" index="keys[i]" value="42"/>'
+            '<print value="data[1]"/>')
+        self.assertEqual(self.execute(source), (0, b"42\n", b""))
+        self.assert_matches_reference(source)
 
     def test_a_random_array_matrix_matches_the_reference_build(self):
         rng = random.Random(11827)

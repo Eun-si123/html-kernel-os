@@ -29,7 +29,6 @@ if str(ROOT) not in sys.path:
 
 from compiler.htmlk import compile_html  # noqa: E402
 from compiler import modules  # noqa: E402
-from compiler.language import CompileError, native_scope_problem, parse  # noqa: E402
 from htmlk_check import read_source  # noqa: E402
 from build_html_user_image import build as build_user_image  # noqa: E402
 from htmlk_bundle import MAX_LIBRARIES, bundle  # noqa: E402
@@ -119,15 +118,7 @@ def native_encode(source: str, *, target: str,
     `check --native` and a real `--native` build share this one call, so the
     limits an agent verifies are the limits the artifact obeys. A target the
     backend cannot package raises here; nothing is rebuilt through C instead.
-
-    The direct backend gives every frame binding one 8-byte slot, so a struct
-    parameter or a struct array would silently overlap its neighbour. Both are
-    refused here (HK212_NATIVE_SCOPE) instead of encoding a wrong program; the
-    generated-C targets compile the same source.
     """
-    problem = native_scope_problem(parse(source))
-    if problem is not None:
-        raise CompileError(problem)
     backend = native_backend()
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
     if target == "linux":
