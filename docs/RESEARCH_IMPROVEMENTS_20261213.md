@@ -149,8 +149,10 @@ across 44 checked assets in 67 requests, 3.2 s. The two warnings are
 `vendor/v86.wasm` and `vendor/libv86.mjs` served without a cache token; the
 notes are the eight ISO download links, the `(absent)` COOP/COEP pair, and
 `compiler/manifest.repo_drift` for four compiler files, because the deployed
-build predates this checkout (`d979552`). A green run is a **delivery** result
-only.
+build predates this checkout (`d979552`). The same check over a local mirror of
+the deployed bundle (`--artifact-dir` with `--repo`) reports 0 errors and 0
+warnings across 44 assets, so bundle mode passes on a real complete bundle and
+not only on the test fixtures. A green run is a **delivery** result only.
 
 **Evidence NOT obtained:** no browser boot, no CPU execution, no mobile
 rendering, no service-worker behaviour, no upload to Pages from this change.
