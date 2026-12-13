@@ -29,9 +29,9 @@ Pages serves are the files this repository commits, builds and attests. Section
 | [copy/v86](https://github.com/copy/v86) | Whole-machine x86 emulator: machine code is translated to WebAssembly at runtime; emulates CPU, PIC/PIT, VGA, PCI, IDE, NIC; upstream lists no 64-bit extensions and, since multicore, no SMP. |
 | [speedyHKjournalist/v64](https://github.com/speedyHKjournalist/v64), [docs/x86-64.md](https://github.com/speedyHKjournalist/v64/blob/master/docs/x86-64.md) | The fork this repository pins in `site/vendor/`: `cpu_type: "x86_64"` adds long mode, NX, SYSCALL/SYSRET, CMPXCHG16B, 4-level paging and `extended_memory_size`; up to 8 cores take turns on one thread **or each run in its own Worker when the page is cross-origin isolated**; an x86-64 kernel boots through SeaBIOS from a disk or ISO; the virtual machine manager keeps disks in the browser and can suspend and resume a machine. |
 | [MDN: Cross-Origin-Embedder-Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cross-Origin-Embedder-Policy) | COEP/COOP are the response headers that make a document cross-origin isolated; `require-corp` blocks cross-origin `no-cors` resources unless they carry CORP/CORS. |
-| [gzuidhof/coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker), [Tom Steiner, 2025-03-08](https://blog.tomayac.com/2025/03/08/setting-coop-coep-headers-on-static-hosting-like-github-pages/) | Headers set from a service worker are honoured, so static hosts that cannot send headers (GitHub Pages) can still be cross-origin isolated — at the cost of one extra reload on the first visit. |
+| [gzuidhof/coi-serviceworker](https://github.com/gzuidhof/coi-serviceworker), [Tom Steiner, 2025-03-08](https://blog.tomayac.com/2025/03/08/setting-coop-coep-headers-on-static-hosting-like-github-pages/) | Headers set from a service worker are honoured, so static hosts that cannot send headers (GitHub Pages does not allow response-header configuration) can still be cross-origin isolated — at the cost of one extra reload on the first visit. |
 | [aletheia-works/coi-serviceworker](https://github.com/aletheia-works/coi-serviceworker) | The scope rules that make the trick fragile: the worker controls only its own folder, every `Worker` script must live inside that scope, and cross-origin assets then need CORS/CORP. |
-| [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) | 1 GB published site, 100 GB/month soft bandwidth, 10 builds/hour (not for a custom Actions workflow), deployment timeout 10 minutes. Response headers are not configurable. |
+| [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits) | 1 GB published site, 100 GB/month soft bandwidth, 10 builds/hour (not for a custom Actions workflow), deployment timeout 10 minutes. |
 | [Copy-and-Patch Compilation (Xu & Kjolstad, 2021)](https://doi.org/10.1145/3485513), [arXiv 2011.13127](https://arxiv.org/abs/2011.13127) | Stitching pre-compiled binary stencils with holes patched per AST node gives near-LLVM-`-O0` code at negligible compile cost; stencil variants are how register allocation and constant operands are handled. |
 | [Andrew Kelley: Zig blurs compile-time and run-time](https://andrewkelley.me/post/zig-programming-language-blurs-line-compile-time-run-time.html), [matklad: error codes for control flow](https://matklad.github.io/2025/11/06/error-codes-for-control-flow.html) | Compile-time-known values must be declared and are then fully evaluated or refused; error sets are type-tracked and diagnostics travel through a separate sink. |
 | [COBOLAssist (arXiv 2604.03978)](https://arxiv.org/html/2604.03978) | Compiler-feedback self-repair lifted compilation success for GPT-4o from 41.8% to 95.9%, against 54.8% for refinement without compiler output. |
@@ -58,10 +58,13 @@ and journals the serial log. The pinned build does contain a CPU Worker path
 changed here because it needs a browser measurement to be worth anything.
 
 **F3 — No cross-origin isolation, therefore no SharedArrayBuffer and no
-multicore.** GitHub Pages cannot send COOP/COEP; the deployed pages send
-neither (reported by the new check as `headers.cross_origin_isolation`), and
-`site/vendor/libv86.mjs` references `SharedArrayBuffer` only behind the
-optional parallel path. v64 states that extra cores work only when each runs in
+multicore.** GitHub Pages does not allow response-header configuration, and the
+deployed pages send neither COOP nor COEP (reported by the new check as
+`headers.cross_origin_isolation`). The pinned build degrades quietly:
+`site/vendor/libv86.mjs` falls back to `ArrayBuffer` where
+`SharedArrayBuffer` is missing and carries a helper that names the reason a
+page cannot run extra CPUs (`not cross-origin isolated`, `no
+SharedArrayBuffer`). v64 states that extra cores work only when each runs in
 its own Worker on a cross-origin isolated page. A service-worker header shim is
 the only route on Pages, and it isolates every page in its scope and costs one
 reload.
@@ -108,9 +111,12 @@ error instead of its remaining headroom.
 ## 3. Implemented: `scripts/verify_pages_delivery.py`
 
 Chosen because it is the item that is unambiguously valuable, verifiable
-without a browser, and free of file overlap with the four pull requests that
-were open at the time (#205 structs, #207 branch chains, #208 kernel heap, #209
-agent-memory note). It turns Issue #137's Pages checklist — relative paths,
+without a browser, and free of overlap with the code the four pull requests
+open at the time were editing (#205 structs, #207 branch chains, #208 kernel
+heap, #209 agent-memory note all touched `compiler/`, `boot/` or
+`agent-evals/`); the two shared documentation files, `docs/README.md` and
+`docs/STATUS.md`, merged cleanly when this branch was rebased onto `d22675f`.
+It turns Issue #137's Pages checklist — relative paths,
 wasm loading, cache refresh, mobile metadata — into a command that runs on
 every build and against the live site.
 
