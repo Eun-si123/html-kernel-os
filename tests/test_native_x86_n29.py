@@ -130,18 +130,18 @@ class LoopCounterEncodingTests(unittest.TestCase):
                      '<repeat times="3"><set name="v" value="v + 2"/></repeat>'
                      '<print value="v"/>')
 
-    def test_the_head_compares_and_the_tail_increments_the_register(self):
+    def test_unindexed_repeat_counts_down_at_the_tail(self):
         text = compile_source(self.SOURCE).text
         entry = lower(self.SOURCE, target="linux").entry
         loop, = loop_nodes(entry)
         home = _make_frame(entry, register_locals=True).counter(loop)
-        self.assertIn(encoding(lambda asm: asm.cmp_ri32(home, 3)), text)
-        self.assertIn(encoding(lambda asm: asm.inc_rr(home)), text)
+        self.assertNotIn(encoding(lambda asm: asm.cmp_ri32(home, 3)), text)
+        self.assertIn(encoding(lambda asm: asm.dec_rr(home)), text)
         # The memory forms the same loop used before N2.9 are gone.
         self.assertNotIn(bytes.fromhex("48 81 7d"), text)       # CMP qword [rbp-x], imm
         self.assertNotIn(bytes.fromhex("48 83 45"), text)       # ADD qword [rbp-x], imm8
 
-    def test_a_runtime_index_is_still_written_from_the_counter(self):
+    def test_unindexed_repeat_does_not_reload_a_stack_counter(self):
         # ``<repeat>`` has no index binding in the current language, so the
         # only way a counter leaves its register is through a slot-bound
         # local; the counter register itself is never re-materialised.
@@ -152,7 +152,7 @@ class LoopCounterEncodingTests(unittest.TestCase):
         entry = lower(source, target="linux").entry
         loop, = loop_nodes(entry)
         home = _make_frame(entry, register_locals=True).counter(loop)
-        self.assertIn(encoding(lambda asm: asm.inc_rr(home)), image.text)
+        self.assertIn(encoding(lambda asm: asm.dec_rr(home)), image.text)
         self.assertNotIn(encoding(lambda asm: asm.mov_load(RAX, -16)), image.text)
 
 
@@ -176,6 +176,41 @@ class LoopCounterExecutionTests(unittest.TestCase):
                 '<print value="sum"/>')
         expected = sum(index for index in range(1, 11) if index != 5)
         self.assertEqual(self.execute(program(body)), (0, f"{expected}\n".encode(), b""))
+
+    def test_repeat_boundaries_and_indexed_for(self):
+        for n in (0, 1, 2, 63, 64):
+            body = ('<let name="v" value="0"/>'
+                    f'<repeat times="{n}"><set name="v" value="v + 1"/></repeat>'
+                    '<print value="v"/>')
+            with self.subTest(count=n):
+                self.assertEqual(self.execute(program(body)), (0, f"{n}\n".encode(), b""))
+        self.assertEqual(self.execute(program(
+            '<for name="i" from="61" to="64"><print value="i"/></for>')),
+            (0, b"61\n62\n63\n64\n", b""))
+
+    def test_stack_counter_nested_continue_and_break(self):
+        stores = "".join(f'<store name="a" index="{i}" value="a[{i}] + 1"/>'
+                         for i in range(5))
+        body = ('<array name="a" type="u64" length="5"/>'
+                '<repeat times="3"><repeat times="4">' + stores +
+                '<if test="a[0] == 2"><continue/></if>'
+                '<if test="a[0] == 5"><break/></if>'
+                '<store name="a" index="1" value="a[1] + 1"/>'
+                '</repeat></repeat><print value="a[0]"/><print value="a[1]"/>')
+        text = program(body)
+        frame = _make_frame(lower(text, target="linux").entry, register_locals=True)
+        self.assertFalse(frame.counters)
+        n = v = 0
+        for _ in range(3):
+            for _ in range(4):
+                n += 1
+                v += 1
+                if n == 2:
+                    continue
+                if n == 5:
+                    break
+                v += 1
+        self.assertEqual(self.execute(text), (0, f"{n}\n{v}\n".encode(), b""))
 
     def test_a_bounded_while_counter_is_a_register_too(self):
         body = ('<let name="i" type="u64" value="0"/>'
