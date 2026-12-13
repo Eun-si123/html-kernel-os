@@ -801,7 +801,7 @@ lab` `48946528912` and `Agent standards integrity` `48946528961`; and the head
 Kernel OS browser boot lab` `48951380607` and `Agent standards integrity`
 `48951380601`.
 
-## Issue #104 follow-up, second pass — the `HK310_TOOLCHAIN` explanation matches `--native` (merged PR #PENDING)
+## Issue #104 follow-up, second pass — `HK310_TOOLCHAIN` matches `--native` (merged PR #199)
 
 PR #194 fixed the `HK310_TOOLCHAIN` hint that failing `run`/`build` commands
 print, and recorded in its own section above that the separate
@@ -847,6 +847,15 @@ identical to `main` `0bf95b5` (114 tests, the same 9);
 `python3 -m unittest discover -s scripts -p 'test_*.py'` 49 OK;
 `agent_feature_map.py validate` 43 features; `check_docs.py` (23 documents,
 8 demos) and `roadmap.py --check` pass.
+
+PR head `0435634` passed `Validate prototype` `49072073270`, `CodeQL`
+`49072073289`, dependency review `49072073271`, `Agent standards
+integrity` `49072073277` and `Gitleaks` `49072073297`; merged as PR #199,
+squash `a0821cf`, whose five `main` workflows also succeeded:
+`Validate prototype` `49073249740`, `CodeQL` `49073249745`,
+`Gitleaks` `49073249728`, `Publish HTML Kernel OS browser boot lab`
+`49073249767` and `Agent standards integrity` `49073249748`, with no
+cancelled run.
 
 **Not** changed and **not** claimed: no grammar, IR, emitter, workflow, site or
 `compiler/native_x86.py` change; the generated-C path, the
