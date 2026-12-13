@@ -1544,6 +1544,208 @@ def _hoist_invariant_prefix(statements: tuple) -> tuple:
     return tuple(out)
 
 
+def _reuse_scalar_expressions(statements: tuple) -> tuple:
+    """Local CSE using already-computed scalar bindings, never new temporaries.
+
+    Match typed pure expressions without source positions. Invalidate on
+    writes to a dependency or its result holder; start afresh in every
+    branch and loop region. No alias, call, memory or fault reasoning.
+    """
+    available = {}
+
+    def key(expr):
+        if isinstance(expr, LiteralIR):
+            return ("literal", expr.type, expr.value), frozenset()
+        if isinstance(expr, VarIR) and isinstance(expr.binding.type, Type):
+            return ("var", expr.type, expr.binding.id), frozenset({expr.binding.id})
+        if isinstance(expr, BinaryIR) and expr.op in (
+                BinaryOp.ADD, BinaryOp.SUB, BinaryOp.MUL, BinaryOp.AND,
+                BinaryOp.OR, BinaryOp.XOR, BinaryOp.SHL, BinaryOp.SHR):
+            left, right = key(expr.left), key(expr.right)
+            if left is not None and right is not None:
+                return (("binary", expr.type, expr.op, expr.overflow, expr.fault,
+                         expr.shift, left[0], right[0]), left[1] | right[1])
+        elif isinstance(expr, UnaryIR) and expr.op in (UnaryOp.NEG, UnaryOp.POS, UnaryOp.INVERT):
+            operand = key(expr.operand)
+            if operand is not None:
+                return ("unary", expr.type, expr.op, expr.overflow, operand[0]), operand[1]
+        elif isinstance(expr, ConvertIR):
+            argument = key(expr.argument)
+            if argument is not None:
+                return ("convert", expr.type, expr.source_type, expr.rule, argument[0]), argument[1]
+        return None
+
+    def reusable(expr):
+        if not isinstance(expr, (BinaryIR, UnaryIR, ConvertIR)):
+            return None
+        result = key(expr)
+        if result is None or not result[1]:
+            return None
+        return result
+
+    def rewrite(expr):
+        item = reusable(expr)
+        if item is None:
+            return expr
+        found = available.get(item[0])
+        if found is not None:
+            return VarIR(expr.type, expr.pos, found[0])
+        if isinstance(expr, BinaryIR):
+            return _replace_ir(expr, left=rewrite(expr.left), right=rewrite(expr.right))
+        if isinstance(expr, UnaryIR):
+            return _replace_ir(expr, operand=rewrite(expr.operand))
+        return _replace_ir(expr, argument=rewrite(expr.argument))
+
+    out = []
+    for node in statements:
+        if isinstance(node, (LetIR, SetIR)):
+            item = reusable(node.value)
+            node = _replace_ir(node, value=rewrite(node.value))
+            target = node.binding.id
+            available = {k: v for k, v in available.items()
+                         if target != v[0].id and target not in v[1]}
+            if (item is not None and target not in item[1]
+                    and node.binding.type == node.value.type):
+                available[item[0]] = (node.binding, item[1])
+        elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR, StoreIR, ArraySetFieldIR)):
+            node = _replace_ir(node, value=rewrite(node.value))
+            if isinstance(node, ReturnIR):
+                available.clear()
+        elif isinstance(node, IfIR):
+            node = _replace_ir(node, body=_reuse_scalar_expressions(node.body),
+                               alternative=_reuse_scalar_expressions(node.alternative))
+            available.clear()
+        elif isinstance(node, (RepeatIR, WhileIR)):
+            node = _replace_ir(node, body=_reuse_scalar_expressions(node.body))
+            available.clear()
+        else:
+            # Unknown/effectful statements and explicit transfers are barriers.
+            available.clear()
+        out.append(node)
+    return tuple(out)
+
+
+def _prune_constant_branches(statements: tuple) -> tuple:
+    """Remove only if/else tests proved constant in source evaluation order.
+
+    Track scalar constant assignments within a straight-line region. Do
+    not carry facts across joins or into/out of loops. An unknown or
+    faulting evaluated operand prevents folding even if a later boolean
+    operand would decide the result. The original checked budget remains.
+    """
+    def condition(expr, facts):
+        if isinstance(expr, CompareIR):
+            left = _constant_value(_substitute_scalar_constants(expr.left, facts))
+            right = _constant_value(_substitute_scalar_constants(expr.right, facts))
+            if left is None or right is None:
+                return None
+            return {CompareOp.EQ: left == right, CompareOp.NE: left != right,
+                    CompareOp.LT: left < right, CompareOp.LE: left <= right,
+                    CompareOp.GT: left > right, CompareOp.GE: left >= right}[expr.op]
+        if isinstance(expr, NotIR):
+            value = condition(expr.operand, facts)
+            return None if value is None else not value
+        if isinstance(expr, BoolOpIR):
+            is_and = expr.op.value == "and"
+            for operand in expr.operands:
+                value = condition(operand, facts)
+                if value is None:
+                    return None
+                if value != is_and:
+                    return value
+            return is_and
+        return None
+
+    removed_test_reads = set()
+
+    def reads(expr):
+        if isinstance(expr, VarIR):
+            return {expr.binding.id}
+        if isinstance(expr, (LiteralIR, FieldIR)):
+            return set()
+        if isinstance(expr, (ConvertIR, UnaryIR, BinaryIR, CompareIR, BoolOpIR,
+                             NotIR, CallIR, ArrayLoadIR, ArrayFieldIR)):
+            return set().union(*(reads(child) for child in expr.children()))
+        return set(removed_test_reads)
+
+    def scan(nodes):
+        facts = {}
+        out = []
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+                value = _constant_value(_substitute_scalar_constants(node.value, facts))
+                if value is None or not isinstance(node.binding.type, Type):
+                    facts.pop(node.binding.id, None)
+                else:
+                    facts[node.binding.id] = value
+            elif isinstance(node, IfIR):
+                value = condition(node.test, facts)
+                if value is not None:
+                    removed_test_reads.update(reads(node.test))
+                    # Binding identities survive flattening the selected arm.
+                    out.extend(scan(node.body if value else node.alternative))
+                    facts.clear()
+                    continue
+                node = _replace_ir(node, body=scan(node.body),
+                                   alternative=scan(node.alternative))
+                facts.clear()
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                node = _replace_ir(node, body=scan(node.body))
+                facts.clear()
+            elif not isinstance(node, (PrintValueIR, PrintTextIR, ArrayDeclIR, StructDeclIR,
+                                       StoreIR, SetFieldIR, ArraySetFieldIR)):
+                facts.clear()
+            out.append(node)
+        return tuple(out)
+
+    result = scan(statements)
+    if not removed_test_reads:
+        return result
+
+    # Clean up a pure initializer used solely by an eliminated test.
+    # Any remaining read OR assignment anywhere in this function protects
+    # its declaration, including use in a sibling block or loop guard.
+    used = set()
+
+    def collect(nodes):
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR, ReturnIR, PrintValueIR, SetFieldIR)):
+                used.update(reads(node.value))
+                if isinstance(node, SetIR):
+                    used.add(node.binding.id)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                used.update(reads(node.index))
+                used.update(reads(node.value))
+            elif isinstance(node, (IfIR, RepeatIR, WhileIR)):
+                if isinstance(node, (IfIR, WhileIR)):
+                    used.update(reads(node.test))
+                collect(node.body)
+                if isinstance(node, IfIR):
+                    collect(node.alternative)
+            elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
+                                       BreakIR, ContinueIR, HaltIR)):
+                used.update(removed_test_reads)
+
+    collect(result)
+    unused = removed_test_reads - used
+
+    def cleanup(nodes):
+        out = []
+        for node in nodes:
+            if (isinstance(node, LetIR) and node.binding.id in unused
+                    and _discardable_scalar_value(node.value)):
+                continue
+            if isinstance(node, IfIR):
+                node = _replace_ir(node, body=cleanup(node.body),
+                                   alternative=cleanup(node.alternative))
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                node = _replace_ir(node, body=cleanup(node.body))
+            out.append(node)
+        return tuple(out)
+
+    return cleanup(result)
+
+
 def _dead_scalar_stores(statements: tuple) -> set[int]:
     """Find dead pure scalar writes in straight-line regions.
 
@@ -1640,7 +1842,9 @@ class _CodeGen:
         self._optimize_constants = self._optimize_operands
         if self._optimize_operands:
             def optimize_body(body):
-                return _hoist_invariant_prefix(_propagate_loop_constants(body))
+                body = _prune_constant_branches(body)
+                body = _hoist_invariant_prefix(_propagate_loop_constants(body))
+                return _reuse_scalar_expressions(body)
 
             program = _replace_ir(program, entry=optimize_body(program.entry),
                                   functions=tuple(_replace_ir(fn, body=optimize_body(fn.body))
