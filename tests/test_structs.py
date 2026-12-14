@@ -387,8 +387,8 @@ INVALID: list[tuple[str, str, str]] = [
      '<kernel>' + POINT + '<function name="f" params="p:Point" returns="i64">'
      '<return value="p.x"/></function><onboot><let name="q" type="Point"/>'
      '<print value="f(q.x)"/></onboot></kernel>',
-     r"function 'f' parameter 'p' takes a struct Point value; pass a Point "
-     r"variable"),
+     r"function 'f' parameter 'p' requires struct Point; that member is i64, "
+     r"not a whole Point value"),
     ("whole struct array element read",
      kernel('<array name="pts" type="Point" length="2"/><print value="pts[0]"/>'),
      r"a whole struct Point value is not a number"),

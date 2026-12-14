@@ -11,16 +11,16 @@ if __package__:
     from .language import (
         FunctionDef, INT_TYPES, MAX_RUNTIME_STEPS, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        c_declaration, element_code, function_costs, struct_code, struct_details,
-        struct_field_target, struct_member, struct_store, set_target,
+        c_declaration, element_code, function_costs, scatter_name, struct_code,
+        struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from .numeric_types import c_type
 else:
     from language import (
         FunctionDef, INT_TYPES, MAX_RUNTIME_STEPS, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        c_declaration, element_code, function_costs, struct_code, struct_details,
-        struct_field_target, struct_member, struct_store, set_target,
+        c_declaration, element_code, function_costs, scatter_name, struct_code,
+        struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from numeric_types import c_type
 
@@ -219,8 +219,16 @@ def compile_functions(functions: dict[str, FunctionDef],
                             value = checked(node.attrs["value"], struct_expected=element)
                             code.append(f"{pad}{location} = {value};")
                             continue
-                        field_type = struct_field_target(node, structs[struct_name],
-                                                         field, f"{base}[index]")
+                        field_type = struct_target_type(node, structs[struct_name],
+                                                        field, f"{base}[index]")
+                        if field_type not in INT_TYPES:
+                            # A whole nested member: one value written into
+                            # every slot under its path (M2-UX25).
+                            value = checked(node.attrs["value"],
+                                            struct_expected=struct_code(field_type))
+                            code.append(f"{pad}{scatter_name(struct_name, field)}"
+                                        f"(&({location}), {value});")
+                            continue
                         value = checked(node.attrs["value"], expected_type=field_type)
                         code.append(f"{pad}{location}.{struct_member(field)} = "
                                     f"{struct_store(field_type, value)};")
@@ -245,8 +253,14 @@ def compile_functions(functions: dict[str, FunctionDef],
                         if struct_name is None:
                             fail(node, f"variable {base!r} is not a struct; field access "
                                        f'needs <let name="{base}" type="StructName"/>')
-                        field_type = struct_field_target(node, structs[struct_name],
-                                                         field, base)
+                        field_type = struct_target_type(node, structs[struct_name],
+                                                        field, base)
+                        if field_type not in INT_TYPES:
+                            value = checked(node.attrs["value"],
+                                            struct_expected=struct_code(field_type))
+                            code.append(f"{pad}{scatter_name(struct_name, field)}"
+                                        f"(&({variables[base]}), {value});")
+                            continue
                         value = checked(node.attrs["value"], expected_type=field_type)
                         code.append(f"{pad}{variables[base]}.{struct_member(field)} = "
                                     f"{struct_store(field_type, value)};")

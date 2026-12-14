@@ -46,9 +46,9 @@ interpreter and no new backend shape.
 - **One access path, written out.** `r.br.x`, `pts[i].br.x`,
   `<set name="r.br.x" value="…"/>` and `<set name="pts[i].br.x" value="…"/>` are
   the accepted spellings: the base, the optional index, then the member path.
-  Access always ends at **one integer field**; `r.tl` on its own is a whole
-  struct value, which stays the documented generated-C-only form (§ *Honest
-  boundary*).
+  A path that ends at one integer field is a slot read or write; a path that ends
+  at a declared struct (such as `r.tl`) is a whole value of that struct type and
+  is copied as one (M2-UX25 below).
 - **Limits are the slot limits.** A struct holds at most **8** slots after nested
   structs are expanded (so `Rect { tl: Point, br: Point }` with two-field
   `Point` uses 4), nests at most **4** levels deep, and there are still at most
@@ -93,16 +93,92 @@ aggregate copy already did.
 | two paths that flatten to one C slot | `fields 'a.b' and 'a__b' of struct 'Rect' would share the generated slot name 'htmlk_f_a__b'; …` |
 | an unknown leaf | `struct Rect has no field 'br.z'; it declares tl.x, tl.y, br.x, br.y` |
 | a path that walks through an integer field | `field 'tl.x' of struct Rect is i64, not a struct; r.tl.x has no fields` |
-| a whole nested member value | generated C: `r.tl is a whole struct Point member, not one field: …`; typed IR: `HK213_STRUCT_VALUE` |
+| a whole nested member value | generated C: accepted since M2-UX25 (§ below); typed IR: `HK213_STRUCT_VALUE` |
+| two nested members whose generated helper names would collide | `nested members A._b and A_.b would share the generated helper name 'htmlk_gather_A__b'; …` |
 
 The C-slot collision rule exists because the flat layout joins a path with `__`:
 `a.b` and a literal field called `a__b` would otherwise address one slot, so the
 declaration is refused instead of silently aliasing.
 
+## M2-UX25 — a whole nested member is one value
+
+Nesting is only useful if a part is itself usable. `r.tl` is a `Point`, so it
+now goes wherever a `Point` value belongs, and it is a copy target as well:
+
+```html
+<struct name="Rect">
+  <field name="tl" type="Point"/>
+  <field name="br" type="Point"/>
+</struct>
+<struct name="Point">
+  <field name="x" type="i64"/>
+  <field name="y" type="i64"/>
+</struct>
+<function name="sum" params="p:Point" returns="i64">
+  <return value="p.x + p.y"/>
+</function>
+<function name="echo_tl" params="r:Rect" returns="Point">
+  <return value="r.tl"/>          <!-- a nested member returned by value -->
+</function>
+<onboot>
+  <let name="r" type="Rect"/>
+  <set name="r.tl.x" value="i64(2)"/><set name="r.tl.y" value="i64(3)"/>
+  <let name="p" type="Point" value="r.tl"/>   <!-- read one member as a value -->
+  <print value="sum(r.br)"/>                  <!-- pass one to a parameter -->
+  <set name="r.tl" value="r.br"/>             <!-- write one member whole -->
+  <array name="rects" type="Rect" length="3"/>
+  <set name="rects[i].br" value="p"/>         <!-- one checked index, one copy -->
+</onboot>
+```
+
+- **Accepted forms.** A whole nested member is a copy *source* for `<let
+  type="Point" value="r.tl"/>`, `<set name="q" value="r.tl"/>`, `<set
+  name="pts[i]" value="r.tl"/>`, a `Point` parameter (`sum(r.tl)`) and
+  `<return>`; it is a copy *target* for `<set name="r.tl" value="…"/>` and `<set
+  name="rects[i].br" value="…"/>`. A source may be a struct variable, a struct
+  array element, a call that returns the struct, or another whole nested member
+  (`r.tl` from `r.br`), at any accepted nesting depth (`bx.lo.tl`).
+- **Value semantics both ways.** The destination owns its slots: writing the
+  copy never changes the origin, and writing the origin never changes the copy —
+  the same rule a `Struct` variable copy already had, now for a member.
+- **One checked index.** A `rects[i].br` copy names its parent lvalue once, so
+  the bounds guard runs once per copy rather than once per slot.
+
+### Lowering: two named helpers per nested member
+
+A value struct is a flat record of 8-byte slots, so a member such as `r.tl` is
+**not** a C sub-object and C's own aggregate assignment cannot move it. The
+generated C therefore carries two `static inline` helpers per nested member,
+built from the same flattened table every other consumer reads:
+
+```c
+/* M2-UX25: Rect.tl as one Point value. */
+static inline struct htmlk_struct_Point htmlk_gather_Rect_tl(
+    const struct htmlk_struct_Rect *source) {
+  struct htmlk_struct_Point value;
+  value.htmlk_f_x = source->htmlk_f_tl__x;
+  value.htmlk_f_y = source->htmlk_f_tl__y;
+  return value;
+}
+static inline void htmlk_scatter_Rect_tl(
+    struct htmlk_struct_Rect *target, struct htmlk_struct_Point value) {
+  target->htmlk_f_tl__x = value.htmlk_f_x;
+  target->htmlk_f_tl__y = value.htmlk_f_y;
+}
+```
+
+`htmlk_gather_<Struct>_<path>` reads the member's slots into the member's own
+struct type and `htmlk_scatter_<Struct>_<path>` writes a value back into those
+slots, so a copy is one call on the parent lvalue: no C sub-object, no guessed
+layout, no `memcpy` of a presumed contiguous range and no second aggregate shape
+in any backend. They are `static inline`, so a member nobody copies cannot break
+`-Werror` with an unused function.
+
 ## Where the evidence is
 
 ```sh
 python3 -m unittest tests.test_nested_structs -v
+python3 -m unittest tests.test_nested_struct_values -v
 python3 scripts/htmlk.py run examples/nested-structs-kernel.html          # generated C
 python3 scripts/htmlk.py run examples/nested-structs-kernel.html --native # direct ELF
 python3 scripts/htmlk.py fmt --check examples/nested-structs-kernel.html
@@ -110,7 +186,7 @@ python3 scripts/build_browser_hkex.py \
     --source examples/user-programs/html-nested-struct-report.html --out /tmp/nested.hke
 ```
 
-`tests/test_nested_structs.py` (19 tests) checks:
+`tests/test_nested_structs.py` (20 tests) checks:
 
 - the declaration side: `members`/`leaves`/`paths`, slot order, the IR
   `StructType` and `SetFieldIR`/`ArrayFieldIR` slots, the generated C struct and
@@ -121,10 +197,19 @@ python3 scripts/build_browser_hkex.py \
   (QEMU's CPU core, the kernel's exact two-page layout) reporting `10, 27, -2`
   and `nested struct`;
 - eleven positioned refusals, each produced by both front halves with the same
-  message, plus the three whole-value cases where the IR refuses by name;
+  message, plus the whole-value cases where the C path carries the copy and the
+  IR refuses by name;
 - the shipped examples compile for kernel/Linux/Ring3, `fmt` keeps them
   canonical, and `describe()` states the nesting rules so an agent reads them
   before its first attempt.
+
+`tests/test_nested_struct_values.py` (16 tests) is the M2-UX25 contract: the
+gather/scatter helper shape, one checked index per nested copy, a member three
+levels deep, a copy inside an `if` block, an unused helper that cannot break
+`-Werror`, kernel and Ring3 C compiled as freestanding objects, eleven positioned
+refusals (ten misuse cases plus the helper-name collision), the HK213 refusals on
+the IR side, and one host-`gcc` program that prints the recorded bytes (including
+value semantics in both directions).
 
 **Not run here:** QEMU boot, CPL3 guest execution and physical hardware. Ring3 is
 covered by the C path plus the browser image on a CPU core; booting the Ring3
@@ -133,16 +218,14 @@ example is the existing `scripts/build_boot.py --user-app-image` /
 
 ## Honest boundary
 
-- A whole **nested** struct value (`r.tl` read as a value, `<set name="r.tl"
-  value="…"/>`, `<let type="Point" value="r.tl"/>`) is refused in every path.
-  Unlike a whole `Point` variable it has no flat C object of its own; supporting
-  it would need either per-leaf copy statements or a compound literal, which is a
-  different shape from the one M2-UX23 emits for variables, array elements and
-  calls. The message names the repair (write the leaf fields) instead of
-  inventing a second copy shape.
-- A whole struct value in general (M2-UX23) is still generated-C only: the typed
-  IR and the direct machine-code backends refuse it with `HK213_STRUCT_VALUE`, and
-  so does the browser. Nesting does not change that gap; see
+- A whole **nested** struct value is carried by the **generated-C** path
+  (kernel, Linux and Ring3 C). The typed IR, the direct N2/N3/N4 machine code
+  and the browser `/live/` backend still refuse it by name with
+  `HK213_STRUCT_VALUE`, exactly as they refuse every other whole struct value:
+  they would need an aggregate channel this bounded IR does not have. Build such
+  a program without `--native`, or read and write the leaf fields, which every
+  backend lowers.
+- A whole struct value in general (M2-UX23) keeps the same split; see
   [target parity](TARGET_PARITY.md).
-- No struct literal, pointer, comparison or by-reference parameter; no measured
-  human or model usability study.
+- No struct literal, pointer, comparison or by-reference parameter; no `memcpy`
+  of a member and no measured human or model usability study.

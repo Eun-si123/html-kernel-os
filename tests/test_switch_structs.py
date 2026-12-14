@@ -500,8 +500,8 @@ class StructParameterTests(unittest.TestCase):
              'returns="i64"><return value="p.x"/></function>'
              '<onboot><let name="q" type="Point"/>'
              '<print value="f(q.x)"/></onboot></kernel>',
-             r"function 'f' parameter 'p' takes a struct Point value; pass a "
-             r"Point variable"),
+             r"function 'f' parameter 'p' requires struct Point; that member is "
+             r"i64, not a whole Point value"),
             ("another struct type",
              '<kernel>' + POINT + '<struct name="Vec"><field name="x" type="i64"/>'
              '</struct><function name="f" params="p:Point" returns="i64">'

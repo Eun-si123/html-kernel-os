@@ -759,6 +759,15 @@ class _Lowerer:
         field or an array element is refused rather than copied implicitly.
         """
         if not isinstance(argument, ast.Name):
+            if isinstance(argument, ast.Attribute):
+                # One member path: an integer field is refused by name exactly
+                # as the generated-C path refuses it, and a whole nested member
+                # (r.tl) is a whole struct value, so it keeps this IR's named
+                # HK213 gap instead of being copied implicitly.
+                actual = self._kind(argument, node)
+                fail(node, f"function {name!r} parameter {param!r} requires "
+                           f"struct {required}; that member is {actual}, not a "
+                           f"whole {required} value")
             fail(node, f"function {name!r} parameter {param!r} takes a struct "
                        f"{required} value; pass a {required} variable")
         binding = self._lookup(argument.id)

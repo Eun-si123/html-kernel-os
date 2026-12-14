@@ -8,17 +8,19 @@ from pathlib import Path
 if __package__:
     from .language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node,
                            array_code, array_details, array_element, c_declaration,
-                           element_code, expression, fail, parse, set_target,
-                           struct_code, struct_details, struct_field_target,
-                           struct_member, struct_store, validate_name)
+                           element_code, expression, fail, nested_member_helpers,
+                           parse, scatter_name, set_target, struct_code,
+                           struct_details, struct_member, struct_store,
+                           struct_target_type, validate_name)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
     from language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node,
                           array_code, array_details, array_element, c_declaration,
-                          element_code, expression, fail, parse, set_target,
-                          struct_code, struct_details, struct_field_target,
-                          struct_member, struct_store, validate_name)
+                          element_code, expression, fail, nested_member_helpers,
+                          parse, scatter_name, set_target, struct_code,
+                          struct_details, struct_member, struct_store,
+                          struct_target_type, validate_name)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -205,6 +207,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                          for field, _typ in definition.fields)
         lines += [f"/* <struct name=\"{definition.name}\"> */",
                   f"struct htmlk_struct_{definition.name} {{ {slots} }};"]
+    lines.extend(nested_member_helpers(structs))
     if contains_numeric_print and target != "user":
         lines += [
             "static void htmlk_print_u64(uint64_t value) {",
@@ -443,8 +446,16 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         value = checked(node.attrs["value"], struct_expected=element)
                         lines.append(f"{pad}{location} = {value};")
                         continue
-                    field_type = struct_field_target(node, structs[struct_name],
-                                                     field, f"{base}[index]")
+                    field_type = struct_target_type(node, structs[struct_name],
+                                                    field, f"{base}[index]")
+                    if field_type not in INT_TYPES:
+                        # A whole nested member: one value written into every
+                        # slot under its path, with the index evaluated once.
+                        value = checked(node.attrs["value"],
+                                        struct_expected=struct_code(field_type))
+                        lines.append(f"{pad}{scatter_name(struct_name, field)}"
+                                     f"(&({location}), {value});")
+                        continue
                     value = checked(node.attrs["value"], expected_type=field_type)
                     lines.append(f"{pad}{location}.{struct_member(field)} = "
                                  f"{struct_store(field_type, value)};")
@@ -469,8 +480,16 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     if struct_name is None:
                         fail(node, f"variable {base!r} is not a struct; field access "
                                    f'needs <let name="{base}" type="StructName"/>')
-                    field_type = struct_field_target(node, structs[struct_name],
-                                                     field, base)
+                    field_type = struct_target_type(node, structs[struct_name],
+                                                    field, base)
+                    if field_type not in INT_TYPES:
+                        # A whole nested member target: scatter one value into
+                        # every slot under the path (M2-UX25).
+                        value = checked(node.attrs["value"],
+                                        struct_expected=struct_code(field_type))
+                        lines.append(f"{pad}{scatter_name(struct_name, field)}"
+                                     f"(&({symbols[base]}), {value});")
+                        continue
                     value = checked(node.attrs["value"], expected_type=field_type)
                     lines.append(f"{pad}{symbols[base]}.{struct_member(field)} = "
                                  f"{struct_store(field_type, value)};")
