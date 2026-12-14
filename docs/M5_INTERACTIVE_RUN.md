@@ -72,3 +72,40 @@ The old interactive profile still fails stop for unowned failures;
 recovery depends on the explicit M5-E flags. No normal boot change,
 compiler change, browser deployment, concurrent execution or hardware
 verification is implied.
+
+
+### Individual completed-run accounting
+
+The `inspect ID` command looks up a retained completion using a canonical
+nonzero decimal uint64 sequence (no signs, leading zeroes, overflow or
+trailing arguments). It reports the same outcome/path/exit information
+plus the actual accepted report count, number of successful owned-frame
+releases and verified timer IRQ count. A missing or evicted record returns
+`M5_ERR_RUN_NOT_RETAINED`; malformed IDs return
+`M5_ERR_INVALID_RUN_ID`. Neither changes counters. Older `status` and
+`history` output formats remain unchanged.
+
+The trusted loader resets its accounting at each launch, counts successful
+frame releases, obtains the existing report budget counter (or the
+single-report flag), and snapshots the timer count only after the timer
+stops and all owned frames are reclaimed. The console refuses incomplete
+or inconsistent snapshots. Timer-disabled runs print `verified_irq_ticks=-`.
+A normal nonyielding timeout with no reports records, for example:
+
+    M5_INSPECT id=4 result=timeout exit=- reports=0 frames_reclaimed=6 verified_irq_ticks=4 path=/apps/spin.hke
+
+The count is **not elapsed time**. The x2APIC timer is uncalibrated;
+invalid but owned IRQ contexts can retire a task without increasing the
+verified tick count. The frame count is released owned pages, not RSS,
+peak memory or an OS-wide leak measurement. See
+[Linux getrusage(2)](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+and [proc_pid_stat(5)](https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html)
+for the distinction between usage accounting and time units. No new
+user syscall, calibrated CPU clock or concurrent process table is added.
+
+Host tests cover lookup after wrap, invalid metrics, saturation and decimal
+ID boundaries. The existing interactive, mixed-lifecycle and exit-status
+QEMU gates check timer-disabled records, exact four-tick timeout records,
+healthy runs after timeouts and rejection of evicted IDs on COM1 and
+debugcon. The existing outcome markers and non-interactive parser remain
+compatible.

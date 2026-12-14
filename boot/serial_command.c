@@ -38,6 +38,20 @@ static bool equal(const char *a, const char *b) {
     return false;
 }
 
+bool htmlk_console_parse_sequence(const char *text, uint64_t *out) {
+    if (!text || !out || text[0] < '1' || text[0] > '9') return false;
+    uint64_t value = 0;
+    for (unsigned i = 0; i <= 20U; ++i) {
+        unsigned char ch = (unsigned char)text[i];
+        if (!ch) { *out = value; return true; }
+        if (i == 20U || ch < '0' || ch > '9') return false;
+        unsigned digit = ch - '0';
+        if (value > (UINT64_MAX - digit) / 10U) return false;
+        value = value * 10U + digit;
+    }
+    return false;
+}
+
 struct htmlk_console_command htmlk_console_parse(const char *line) {
     if (equal(line, "help")) return (struct htmlk_console_command){HTMLK_CONSOLE_HELP, 0};
     if (equal(line, "ls")) return (struct htmlk_console_command){HTMLK_CONSOLE_LS, 0};
@@ -52,6 +66,14 @@ struct htmlk_console_command htmlk_console_parse(const char *line) {
 #ifdef HTMLK_M5_INTERACTIVE_RUN
     if (equal(line, "status")) return (struct htmlk_console_command){HTMLK_CONSOLE_STATUS, 0};
     if (equal(line, "history")) return (struct htmlk_console_command){HTMLK_CONSOLE_HISTORY, 0};
+    if (equal(line, "inspect")) return (struct htmlk_console_command){HTMLK_CONSOLE_BAD_ID, 0};
+    if (line && line[0]=='i' && line[1]=='n' && line[2]=='s' &&
+        line[3]=='p' && line[4]=='e' && line[5]=='c' && line[6]=='t' && line[7]==' ') {
+        uint64_t sequence;
+        if (!htmlk_console_parse_sequence(line + 8, &sequence))
+            return (struct htmlk_console_command){HTMLK_CONSOLE_BAD_ID, 0};
+        return (struct htmlk_console_command){HTMLK_CONSOLE_INSPECT, line + 8};
+    }
     if (line != 0 && line[0] == 'r' && line[1] == 'u' &&
         line[2] == 'n' && line[3] == ' ') {
         const char *path = &line[4];

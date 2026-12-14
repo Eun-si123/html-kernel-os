@@ -154,6 +154,24 @@ static void show_history(void) {
     }
     send_text("M5_HISTORY_END\n");
 }
+static void inspect_run(const char *arg) {
+    uint64_t sequence;
+    if (!htmlk_console_parse_sequence(arg, &sequence)) serial_fatal();
+    const struct htmlk_run_record *r = htmlk_run_history_find(&run_history, sequence);
+    if (!r) { send_text("M5_ERR_RUN_NOT_RETAINED\n"); return; }
+    send_text("M5_INSPECT id="); send_u64(r->sequence);
+    send_text(" result="); send_text(result_name(r->result));
+    send_text(" exit=");
+    if (r->result == HTMLK_RUN_OK || r->result == HTMLK_RUN_NONZERO)
+        send_u64(r->exit_code);
+    else send('-');
+    send_text(" reports="); send_u64(r->usage.reports);
+    send_text(" frames_reclaimed="); send_u64(r->usage.reclaimed_frames);
+    send_text(" verified_irq_ticks=");
+    if (r->usage.timer_enabled) send_u64(r->usage.irq_ticks);
+    else send('-');
+    send_text(" path="); send_text(r->path); send('\n');
+}
 static void run_program(const char *path) {
     uint8_t image[4096];
     size_t length = 0;
@@ -191,7 +209,9 @@ static void run_program(const char *path) {
         if (exit_code != 0) result = HTMLK_RUN_NONZERO;
     }
 #endif
-    if (!htmlk_run_record_append(&run_history, path, result, exit_code))
+    struct htmlk_user_run_usage usage;
+    if (!htmlk_m5_user_last_usage(&usage) ||
+        !htmlk_run_record_append(&run_history, path, result, exit_code, usage))
         serial_fatal();
     switch (result) {
     case HTMLK_RUN_TIMEOUT: send_text("M5_ERR_USER_TIMEOUT\n"); break;
@@ -246,7 +266,7 @@ void htmlk_m5_serial_console(void) {
             switch (command.kind) {
                 case HTMLK_CONSOLE_HELP:
 #ifdef HTMLK_M5_INTERACTIVE_RUN
-                    send_text("M5_HELP help ls cat /path run /path exit status history\n");
+                    send_text("M5_HELP help ls cat /path run /path exit status history inspect ID\n");
 #else
                     send_text("M5_HELP help ls cat /path exit\n");
 #endif
@@ -263,6 +283,8 @@ void htmlk_m5_serial_console(void) {
                 case HTMLK_CONSOLE_RUN: run_program(command.path); break;
                 case HTMLK_CONSOLE_STATUS: show_status(); break;
                 case HTMLK_CONSOLE_HISTORY: show_history(); break;
+                case HTMLK_CONSOLE_INSPECT: inspect_run(command.path); break;
+                case HTMLK_CONSOLE_BAD_ID: send_text("M5_ERR_INVALID_RUN_ID\n"); break;
 #endif
                 case HTMLK_CONSOLE_BAD_PATH:
                     send_text("M5_ERR_INVALID_PATH\n"); break;

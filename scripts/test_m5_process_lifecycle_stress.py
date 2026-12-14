@@ -63,6 +63,7 @@ def main() -> None:
             (b'run /bad-id.hke\r',b'M5_ERR_USER_SYSCALL'),
             (b'run /apps/hello.hke\r',GOOD_TRACE),
             (b'run /apps/spin.hke\r',SPIN_TRACE),
+            (b'inspect 4\r', b'M5_INSPECT id=4 result=timeout exit=- reports=0 frames_reclaimed=6 verified_irq_ticks=4 path=/apps/spin.hke\n'),
             (b'run /apps/hello.hke\r',GOOD_TRACE),
             (b'run /apps/fault-io.hke\r',b'M5_ERR_USER_FAULT'),
             (b'run /apps/hello.hke\r',GOOD_TRACE),
@@ -97,15 +98,20 @@ def main() -> None:
              b'M5_HISTORY id=23 result=ok exit=0 path=/apps/hello.hke\n'
              b'M5_HISTORY id=24 result=ok exit=0 path=/apps/hello.hke\n'
              b'M5_HISTORY_END\n'),
+            (b'inspect 4\r', b'M5_ERR_RUN_NOT_RETAINED\n'),
+            (b'inspect 24\r', b'M5_INSPECT id=24 result=ok exit=0 reports=1 frames_reclaimed=6 verified_irq_ticks='),
             (b'exit\r',b'M5_CONSOLE_EXIT\n'+HTML),
         ]
         for boot in range(3):
             transcript,uart=exercise(iso,cmds,HTML,cpu=CPU)
             assert transcript.startswith(BASE) and transcript.endswith(b'M5_CONSOLE_EXIT\n'+HTML)
             for command, expected in cmds:
-                if command in (b'status\r', b'history\r'):
+                if command in (b'status\r', b'history\r') or command.startswith(b'inspect '):
                     assert transcript.count(expected) == 1, (boot, expected, transcript)
                     assert uart.count(expected) == 1, (boot, expected, uart)
+            import re
+            last = rb'M5_INSPECT id=24 result=ok exit=0 reports=1 frames_reclaimed=6 verified_irq_ticks=[0-3] path=/apps/hello.hke\n'
+            assert len(re.findall(last, transcript)) == len(re.findall(last, uart)) == 1
             assert transcript.count(GOOD_TRACE)==10,(boot,transcript)
             assert transcript.count(SPIN_TRACE)==2,(boot,transcript)
             assert transcript.count(b'M5_E2_REAL_USER_IRQ_LIMIT')==2,(boot,transcript)

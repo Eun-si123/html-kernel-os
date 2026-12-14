@@ -145,6 +145,8 @@ static volatile unsigned user_report_count;
 #endif
 #ifdef HTMLK_M5_INTERACTIVE_RUN
 static const char *selected_app_path;
+static struct htmlk_user_run_usage last_usage;
+static bool usage_ready;
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
 static volatile bool user_faulted;
 static volatile bool user_bad_syscall;
@@ -585,9 +587,24 @@ void htmlk_m4_user_probe(const struct limine_memmap_response *map,
             i<4U ? HTMLK_FRAME_TABLE : HTMLK_FRAME_DATA;
         if (!htmlk_frame_release(&frames_registry,owner,frames[i]))
             reject("M4_USER_FRAME_RELEASE_FAIL\n");
+#ifdef HTMLK_M5_INTERACTIVE_RUN
+        ++last_usage.reclaimed_frames;
+#endif
     }
     if (frames_registry.live != 0)
         reject("M4_USER_FRAME_LEAK\n");
+#ifdef HTMLK_M5_INTERACTIVE_RUN
+#ifdef HTMLK_M5_USER_MULTI_REPORT
+    last_usage.reports = user_report_count;
+#else
+    last_usage.reports = user_reported ? 1U : 0U;
+#endif
+#ifdef HTMLK_M5_USER_TIMEOUT
+    last_usage.timer_enabled = true;
+    last_usage.irq_ticks = htmlk_m5_timeout_ticks();
+#endif
+    usage_ready = true;
+#endif
 #ifdef HTMLK_M5_USER_LOADER
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
 #ifdef HTMLK_M5_USER_TIMEOUT
@@ -1018,8 +1035,15 @@ bool htmlk_m5_accept_user_fault(unsigned vector, uint64_t rip,
 void htmlk_m5_user_run(const char *path,
                        const struct limine_memmap_response *map,
                        const struct limine_hhdm_response *hhdm) {
+    last_usage = (struct htmlk_user_run_usage){0};
+    usage_ready = false;
     selected_app_path = path;
     htmlk_m4_user_probe(map, hhdm);
     selected_app_path = 0;
+}
+bool htmlk_m5_user_last_usage(struct htmlk_user_run_usage *out) {
+    if (!out || !usage_ready || selected_app_path) return false;
+    *out = last_usage;
+    return true;
 }
 #endif

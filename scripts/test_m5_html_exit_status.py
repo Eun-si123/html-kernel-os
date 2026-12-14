@@ -47,8 +47,18 @@ def expect_completed(iso:Path,code:int,*,full:bool=False)->None:
         history = (f'M5_HISTORY_BEGIN count=2\nM5_HISTORY id=1 result={label} exit={code} path=/apps/hello.hke\n'
                    f'M5_HISTORY id=2 result={label} exit={code} path=/apps/hello.hke\nM5_HISTORY_END\n').encode()
     actions.extend(((b'status\r',summary),(b'history\r',history)))
+    detail = f'M5_INSPECT id=1 result={"ok" if code==0 else "nonzero"} exit={code} reports=1 frames_reclaimed=6 verified_irq_ticks='.encode()
+    actions.append((b'inspect 1\r',detail))
+    if full:
+        actions.append((b'inspect 5\r',b'M5_INSPECT id=5 result=timeout exit=- reports=0 frames_reclaimed=6 verified_irq_ticks=4 path=/apps/spin.hke\n'))
     actions.append((b'exit\r',b'M5_CONSOLE_EXIT\n'+HTML))
     trace,uart=exercise(iso,actions,HTML,cpu=CPU)
+    import re
+    assert len(re.findall(re.escape(detail)+rb'[0-3] path=/apps/hello.hke\n',trace))==1
+    assert len(re.findall(re.escape(detail)+rb'[0-3] path=/apps/hello.hke\n',uart))==1
+    if full:
+        expected=actions[-2][1]
+        assert trace.count(expected)==uart.count(expected)==1
     assert trace.count(summary)==1 and uart.count(summary)==1,(code,trace,uart)
     assert trace.count(history)==1 and uart.count(history)==1,(code,trace,uart)
     assert trace.startswith(BASE) and trace.endswith(b'M5_CONSOLE_EXIT\n'+HTML)
