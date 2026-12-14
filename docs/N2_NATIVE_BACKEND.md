@@ -1459,14 +1459,15 @@ before (`8be8f33`) and after (`scripts/bench_disasm.py` counting, with
 | local-cse | 25 → 21 | 79 → 74 | 7 → 7 | 1 → 1 |
 | constant-branch | 16 → 10 | 48 → 37 | 0 → 0 | 1 → 1 |
 
-Every kernel that emits no call lost its callee-saved push/pop: `mix` (−5
-pushes, −5 pops), `branch` (−3/−3), `compound` (−3/−3), `phases` (−3/−3),
-`dead-stores`, `loop-constants`, `invariant-prefix`, `local-cse` and
-`constant-branch`. `calls` is the control row and does not change by one byte,
-because it holds a `CallIR`. `array` keeps a frame — its parameter is spilled
-once the four hot elements and the counter own the pool — but loses its six
-pushes, its two reloads of the parameter are unchanged, and two of its four
-element stores are now a single LEA.
+Every kernel that emits no call lost all of its callee-saved `PUSH`/`POP`
+pairs: `mix` 5→0 pushes, `branch` 3→0, `compound` 3→0, `phases` 3→0,
+`dead-stores` 3→0, `constant-branch` 2→0, and `array` 6→1, `loop-constants`
+3→1, `invariant-prefix` 4→1 and `local-cse` 3→1, where the one remaining push
+is the `RBP` frame those four still need for a spilled value. `calls` is the
+control row and does not change by one byte, because it holds a `CallIR`.
+`array` keeps a frame — its parameter is spilled once the four hot elements and
+the counter own the pool — but its two reloads of that parameter are unchanged
+and two of its four element stores are now a single LEA.
 
 The fourteen whole programs in `examples/algorithms/` (identical sources, one
 session): `.text` **17,263 → 17,195 bytes (−0.4 %)**, six shrank
