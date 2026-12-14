@@ -198,7 +198,7 @@ format. Existing eight-record retention remains unchanged. The shell
 still waits for the entire batch, including orphaned children, before
 accepting another command. There is no shell background job control,
 POSIX fork/exec, signals, global PID namespace, arbitrary user memory
-sharing, or FPU/SIMD/FS/GS support.
+sharing, or general extended-state support (see the optional legacy FX-state profile below).
 
 References: [Linux wait(2)](https://man7.org/linux/man-pages/man2/waitpid.2.html)
 and [mq_send(3)](https://man7.org/linux/man-pages/man3/mq_send.3.html).
@@ -217,3 +217,54 @@ execution, FIFO payload ordering and repeated queue use. Every
 completion asserts six successfully reclaimed frames and exact
 COM1/debugcon outcome records. The gate is wired into the existing
 M4-D1 CI script.
+
+## Opt-in legacy floating-point and FS/GS contexts
+
+The separate `--dual-fxstate` option requires the dual HKEX mode and
+hardware CPUID support for x87, FXSR, SSE2 and FSGSBASE. Default dual
+execution remains integer-only. The new profile refuses a preexisting
+enabled OSXSAVE or protection-key state and AMD fast FXSAVE, rather
+than silently discarding unrepresented state. It enables the legacy
+FXSR/SSE controls and FSGSBASE, clears CR0.EM/TS, and saves the original
+kernel FX state, FS/GS selectors and bases. It deliberately leaves
+OSXSAVE disabled, so AVX/YMM/ZMM are not supported.
+
+Every resident slot owns a 16-byte-aligned 512-byte FXSAVE64 image and
+FS/GS selectors and 64-bit bases. The image starts with zero registers,
+empty x87 tags, control word 037f and MXCSR 1f80. On a real timer or
+syscall context switch, the outgoing live slot is saved before the
+incoming slot is restored. Segment selectors are restored before their
+bases. Cancelled and retired slots are cleared; dynamically spawned
+children get pristine state, not inherited registers. Kernel code is
+compiled general-regs-only and does not use FS/GS-relative data or
+SWAPGS. This is not a general kernel TLS or XSAVE implementation.
+
+After the last task retires, kernel FX state, selectors and bases are
+restored and read back (defined x87 control/status/tag fields, occupied
+x87 data registers, MXCSR and all 256 XMM bytes). CR0 and CR4 are
+restored and checked. The same exact owned-frame fault path also
+accepts genuine x87 #MF in this optional mode. The original integer
+mode still rejects floating-point instructions with #NM. SSE #XM
+remains fail-stop: a divide-by-zero with MXCSR mask cleared ran through
+to the sentinel on local QEMU 10.2.1 TCG instead of generating #XM.
+The current account lacks read/write access to /dev/kvm, so no real
+#XM recovery claim or KVM/bare-metal claim is made.
+
+```sh
+python3 scripts/test_m5_fxstate.py
+```
+
+The dedicated real-QEMU gate verifies two repeated pairs with distinct
+values in **all 16 full-width XMM registers**, two occupied x87 stack
+entries, x87 control word, MXCSR and FS/GS selectors and bases; the same
+checks under nonyielding alternating timer IRQs; dynamic child creation
+with pristine state and parent restoration after blocking wait; actual
+#MF isolation; AVX instruction rejection on the max CPU model without
+a trailing #UD instruction that could falsely pass the oracle; and
+unsupported CPU/incompatible builder rejection. A healthy peer retains
+its state across each tested offender retirement. This gate joins the
+existing M4-D1 test script, without workflow changes. No benchmark or
+full SIMD/AVX/physical-machine coverage is implied.
+
+Design references: [Linux FS/GS usage](https://www.kernel.org/doc/html/v6.14/arch/x86/x86_64/fsgs.html)
+and [Intel architecture manuals](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).

@@ -4,6 +4,9 @@
 #include "user_dual.h"
 #include "kernel_fifo.h"
 #include "user_runtime_abi.h"
+#ifdef HTMLK_M5_DUAL_FXSTATE
+#include "user_fxstate.h"
+#endif
 #include "user_space.h"
 #include "user_image.h"
 #include "romfs.h"
@@ -34,6 +37,10 @@ static uint64_t old_cr3, old_rsp0, old_efer, old_cr0;
 static unsigned active, live, completed, started;
 static struct htmlk_dual_completion completions[HTMLK_DUAL_BATCH_LIMIT];
 static bool drain_pending;
+#ifdef HTMLK_M5_DUAL_FXSTATE
+static struct htmlk_fxstate fx[COUNT];
+static int loaded_fx=-1;
+#endif
 uint64_t *htmlk_m4_d1_main_rsp;
 static void out(uint16_t port,uint8_t byte) {
     __asm__ volatile("outb %0,%1"::"a"(byte),"Nd"(port):"memory");
@@ -118,6 +125,11 @@ static struct htmlk_m4_d1_irq_frame *activate(unsigned id) {
         !resumable(id,tasks[id].saved) ||
         htmlk_user_space_frames(&spaces,tasks[id].handle)!=tasks[id].phys)
         fail("M5_DUAL_NEXT_INVALID\n");
+#ifdef HTMLK_M5_DUAL_FXSTATE
+    if (loaded_fx>=0 && tasks[loaded_fx].live) htmlk_fxstate_save(&fx[loaded_fx]);
+    htmlk_fxstate_restore(&fx[id]);
+    loaded_fx=(int)id;
+#endif
     active=id;
     htmlk_tss_set_rsp0(top(id));
     __asm__ volatile("mov %0,%%cr3"::"r"(tasks[id].phys[0]):"memory");
@@ -133,6 +145,9 @@ static void finish_inactive(unsigned id, enum htmlk_run_result result,
         fail("M5_DUAL_RECLAIM_FAIL\n");
     tasks[id].saved=0; tasks[id].phys=0;
     tasks[id].inbox=(struct htmlk_fifo){0};
+#ifdef HTMLK_M5_DUAL_FXSTATE
+    htmlk_fxstate_reset(&fx[id]);
+#endif
     tasks[id].blocked=RUNNABLE;tasks[id].wait_target=0;
     if (completed>=HTMLK_DUAL_BATCH_LIMIT) fail("M5_DUAL_COMPLETION_OVERFLOW\n");
     completions[completed++]=(struct htmlk_dual_completion){
@@ -313,7 +328,11 @@ bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
     if (vector==14) {
         if (address!=htmlk_tss_pf_ist2_top()-40U || !(error&4U) ||
             (error&~UINT64_C(0x17))) return false;
-    } else if ((vector==6 || vector==7 || vector==13) &&
+    } else if ((vector==6 || vector==7 || vector==13
+#ifdef HTMLK_M5_DUAL_FXSTATE
+                || vector==16
+#endif
+               ) &&
                address==top(id)-40U && error==0) {
         /* exact five hardware words, error word (GP) immediately below */
     } else return false;
@@ -327,6 +346,9 @@ static void prepare(unsigned id,const struct htmlk_romfs_file *file,
     tasks[id].entered=false;tasks[id].ticks=tasks[id].reports=0;
     tasks[id].blocked=RUNNABLE;tasks[id].wait_target=0;
     tasks[id].inbox=(struct htmlk_fifo){0};
+#ifdef HTMLK_M5_DUAL_FXSTATE
+    htmlk_fxstate_reset(&fx[id]);
+#endif
     if (!htmlk_user_space_claim(&spaces,id,&tasks[id].handle) ||
         !(tasks[id].phys=htmlk_user_space_frames(&spaces,tasks[id].handle)))
         fail("M5_DUAL_ALLOC\n");
@@ -418,12 +440,17 @@ bool htmlk_m5_dual_run(const struct limine_memmap_response *map,
     old_efer=rdmsr(0xc0000080U);wrmsr(0xc0000080U,old_efer|(1U<<11));
     if (!(rdmsr(0xc0000080U)&(1U<<11))) fail("M5_DUAL_NX_NOT_ACTIVE\n");
     __asm__ volatile("mov %%cr0,%0":"=r"(old_cr0));
+#ifdef HTMLK_M5_DUAL_FXSTATE
+    if (loaded_fx!=-1 || !htmlk_fxstate_begin()) fail("M5_DUAL_FXSTATE_UNSUPPORTED\n");
+    log_text("M5_DUAL_FXSTATE_READY\n");
+#else
     /* TS prevents x87/MMX/SSE use (no per-task extended-state support). */
     uint64_t restricted=old_cr0|8U;
     __asm__ volatile("mov %0,%%cr0"::"r"(restricted):"memory");
     uint64_t check_cr0;
     __asm__ volatile("mov %%cr0,%0":"=r"(check_cr0));
     if (check_cr0!=restricted) fail("M5_DUAL_CR0_NOT_ACTIVE\n");
+#endif
     for(unsigned i=0;i<count;++i) prepare(i,files[i],&programs[i],0);
     if(registry.live!=count*6 || !htmlk_user_spaces_valid(&spaces)) fail("M5_DUAL_OWNERS\n");
     log_text(count==2?"M5_DUAL_TWO_HKEX_READY\n":"M5_DUAL_ONE_HKEX_READY\n");
@@ -432,7 +459,14 @@ bool htmlk_m5_dual_run(const struct limine_memmap_response *map,
     htmlk_m4_d1_main_rsp=0;
     if(completed!=started || completed<count || live || registry.live || cr3()!=old_cr3 || htmlk_tss_rsp0()!=old_rsp0 ||
        !htmlk_user_spaces_valid(&spaces)) fail("M5_DUAL_MAIN_RESTORE\n");
+#ifdef HTMLK_M5_DUAL_FXSTATE
+    if (!htmlk_fxstate_end()) fail("M5_DUAL_FXSTATE_RESTORE\n");
+    loaded_fx=-1;
+    log_text("M5_DUAL_FXSTATE_RESTORED\n");
+    uint64_t check_cr0;
+#else
     __asm__ volatile("mov %0,%%cr0"::"r"(old_cr0):"memory");
+#endif
     wrmsr(0xc0000080U,old_efer);
     __asm__ volatile("mov %%cr0,%0":"=r"(check_cr0));
     if (check_cr0!=old_cr0 || rdmsr(0xc0000080U)!=old_efer)

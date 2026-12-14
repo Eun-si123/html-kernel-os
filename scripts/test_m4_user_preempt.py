@@ -165,3 +165,5 @@ if __name__ == "__main__":
                    cwd=ROOT, check=True, timeout=180)
     subprocess.run([sys.executable, str(ROOT / "scripts/test_m5_runtime_lifecycle.py")],
                    cwd=ROOT, check=True, timeout=180)
+    subprocess.run([sys.executable, str(ROOT / "scripts/test_m5_fxstate.py")],
+                   cwd=ROOT, check=True, timeout=180)
