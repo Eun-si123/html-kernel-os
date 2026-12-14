@@ -529,3 +529,276 @@ evaluation.
 
 Evidence:
 `agent-evals/comparison/results/2026-12-13-qwen2.5-coder-1.5b-value-preserving/`.
+
+## 9. Grammar-constrained decoding, and the token bug fixed at the source — 2026-12-15
+
+Scope: three things, and no more.
+
+1. The token measurement error recorded in section 5.3 is fixed where it was
+   created. The adapter no longer retokenizes printed text; it reports the
+   counters the runtime itself prints.
+2. A GBNF grammar for HTMLK is generated from the compiler's own tables, and is
+   validated against real programs and against the failures this document
+   recorded.
+3. The six tasks are measured once more, unconstrained versus grammar
+   constrained, on the same model, host, prompt, seed, attempt budget and token
+   budget — but **only as a static compile check**. This host has no
+   bubblewrap and unprivileged user namespaces are disabled
+   (`/proc/sys/user/max_user_namespaces` is `0`), so section 8's isolation
+   requirement cannot be met for a candidate build or run. **Functional
+   correctness is not measured here at all**, and the grammar is therefore not
+   enabled by default.
+
+Base revision: `fca8054`.
+
+### 9.1 The token measurement error
+
+**What 5.3 recorded.** 22 of 54 attempts reported more than the configured 300
+completion tokens (up to 1,482), and some recorded replies visibly contained
+prompt and role text.
+
+**Cause.** The adapter from #223 (`agent-evals/adapters/local_llama_gguf.py`)
+recovered the reply by splitting `llama-cli` stdout on the *exact* rendering of
+the prompt it had sent, then measured the remainder with `llama-tokenize`. Three
+independent faults:
+
+* `llama-cli` re-renders a ChatML transcript (special tokens dropped,
+  whitespace normalised), so the exact-match split missed whenever the render
+  differed; whatever was left included the prompt and its role lines.
+* The count was taken from *text*, so it could never equal the number of
+  generated tokens anyway: special tokens, byte-fallback pieces and the final
+  sampled token are not recoverable from printed text.
+* An empty tail tokenized to `0`, which made a failed split look like a cheap
+  reply instead of an error. The `> budget` values are the sum of these.
+
+**Fix.** The adapter asks `llama-completion` for its own statistics and reads
+them: `prompt eval time … / N tokens` for the prompt, `samplers time … / S
+tokens` for sampling calls, and reports `completion = S − N`. Those numbers are
+produced by the tokenizer and the sampler, so prompt text cannot enter them, and
+nothing is inferred from the reply.
+
+The relation was measured on this binary and model rather than assumed: for
+prompt lengths of 1, 2 and 13 tokens and budgets of 1–80 tokens, `S` equalled
+`prompt + generated` in every case (`S = 105` for 25 prompt + 80 generated,
+`S = 29` for 13 prompt + 16 generated). `eval time … / R runs` is the decode
+count and is recorded next to it (`R = 79` for those 80 generated tokens); it is
+not used for the completion count because the last sampled token is never
+decoded.
+
+**Guards kept.** `validate_reply()` still refuses a completion count above
+`max_tokens`, and a missing counter stays `null` — never `0`. The echo refusal
+("unexpected prompt echo") is unchanged, so a contaminated reply is an
+infrastructure error, not a measurement.
+
+**Re-verification (this section's run).** 20 attempts, every one with a reported
+count: prompt 557–1,070 tokens, completion 36–300 tokens, maximum exactly the
+300-token budget, no count above it. The numbers in 9.3 are the first in this
+document produced by the fixed accounting.
+
+### 9.2 The grammar
+
+| File | What it is |
+| --- | --- |
+| `scripts/build_htmlk_gbnf.py` | Generator. Reads `compiler.diagnostics.describe()` — the same tables `htmlk describe --brief` prints — and emits the grammar. `--check` fails when the committed file has drifted. |
+| `agent-evals/comparison/htmlk.gbnf` | The generated grammar (9 417 bytes, 129 rules). Hand-editing it is a test failure. |
+| `scripts/gbnf_match.py` | Independent membership oracle: a GBNF parser and an Earley recogniser, used to prove what the grammar accepts and refuses. No model, no decoding. |
+| `tests/test_htmlk_grammar.py` | Generator drift, the oracle's own regression cases, six reference programs, the example corpus, and the recorded failure shapes. |
+| `tests/test_comparison_accounting.py` | 9.1's accounting and the static-check-only mode. |
+
+**What it constrains.** One fenced block and nothing outside it; a `<program>`
+or `<kernel>` root; only compiler tags, each only inside a parent the compiler
+accepts, with matched open and close names (GBNF has no back-references, so
+every tag gets its own rule pair and carries the parent table); only declared
+attributes; and attribute values from a small value grammar — integer
+expression, condition (a comparison, never a bare number), literal number,
+identifier/member path, type, parameter list, literal list, module path.
+`<print>` is either a value print or a console text print, never both
+(`HK105_TEXT`). Tags with no children are self-closing only. A tag whose one
+attribute is required by the compiler must carry it exactly once (`<if test>`,
+`<elseif test>`, `<repeat times>`, `<case value>`, `<switch expr>`,
+`<return value>`).
+
+Two shapes come from the compiler rather than from the parent table, both
+recorded in the generator: `<elseif>`, `<elif>`, `<case>` and `<default>` bodies
+are ordinary statement blocks of their parent block
+(`compiler/language.py`: `parent = {"elseif": "if", "case": "if", …}`), and
+`<import>`/`<elif>` are added because `describe()` omits them (one is resolved
+before parsing, the other is a `TAG_ALIASES` spelling).
+
+**What it cannot constrain.** Types, names, array lengths, loop iteration
+counts, the 20 000-step and 16 384-byte budgets, nesting depth, or whether the
+program computes the right answer. A program inside the grammar can still be
+refused by `htmlk check`, and a program that passes can still print the wrong
+numbers — section 9.3 contains an example of exactly that.
+
+**Validation (no model involved).**
+
+| Check | Result |
+| --- | --- |
+| All six comparison reference programs, fenced | 6/6 accepted |
+| Every full-document program under `examples/` (51 files, complete `<!-- -->` comments removed first) | 51/51 accepted |
+| Function-fragment files (`examples/libraries/math.html`, `examples/modules/lib/math.html`) against the `fragment` root | accepted |
+| Recorded failure shapes: C-like body, `<print value="1 1 2 3 5"/>`, `<print value="0">0</print>`, `<let values=…>`, `<set index=…>`, `<if test="1">`, unknown tag, mismatched close tag, prose around the block, unfenced program | all refused |
+| Control: a plain valid program | accepted |
+
+**Two limitations found while validating, both measured, neither hidden.**
+
+* *Comments are outside the grammar.* With a comment alternative in the
+  whitespace rule, `llama.cpp` b13171 stopped filtering tokens for this model:
+  a probe grammar whose comment body allowed only `[a-z]` was silently violated,
+  and the model wrote a full HTML page outside the grammar
+  (`<!---->` followed by `<html lang="en">`). The same construct spelled with an
+  explicit character set instead produced nothing but `<!---->` filler. Removing
+  the alternative restored filtering on every probe. Complete comments are
+  therefore stripped before the corpus check, and a comment inside a generated
+  program is refused by the grammar.
+* *Whitespace inside a tag is unbounded.* `ws` before `/>` is `[ \t\n]*`, so a
+  confident model can pad. `fib-16` attempt 1 spent 307 of its 337 characters on
+  spaces after `value="1` and hit the token budget doing it. Tightening this
+  would help weak models pad less and has not been tried; it would also make the
+  grammar stricter than the language in indentation.
+
+### 9.3 The A/B (static check only)
+
+**Why not a full run.** `scripts/comparison_sandbox.py` requires bubblewrap;
+this host has no `/usr/bin/bwrap`, `unshare -Ur` returns `Operation not
+permitted`, `max_user_namespaces` is `0` and the container has no capabilities.
+The harness therefore refuses to build or run any candidate, exactly as section
+8 says it must. `--static-check-only` was added for this host: it runs
+`htmlk.py check --json` on the generated source and **nothing else**. No
+candidate binary is produced, no candidate process is started, no stdout, exit
+status or sandbox is observed. The manifest records
+`execution_isolation: none-static-check-only` and `mode: static-check-only`, and
+the summary has no correctness field at all.
+
+| Condition | Value |
+| --- | --- |
+| Model | `Qwen2.5-Coder-0.5B-Instruct` Q4_K_M, `/workspace/work/models/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf` |
+| Runtime | llama.cpp b13171 `llama-completion`, 4 threads, `--temp 0 --seed 20261213` |
+| Tasks | the same six, same prompts, same output contract (`agent-evals/comparison/tasks.json`, unchanged) |
+| Conditions | unconstrained (no `--grammar-file`) versus `--grammar-file agent-evals/comparison/htmlk.gbnf` |
+| Attempts / budget | 2 per cell, `max_tokens` 300 (unchanged from section 5) |
+| Outcome measured | `htmlk check --json` `ok` for `--target linux` |
+| Isolation | none (static check only); no correctness result exists |
+| Invocations | one runner invocation per task, summed by `results/2026-12-15-gbnf-static/aggregate.py` |
+
+| Condition | First attempt static pass | Final static pass | Attempts | Prompt tokens | Completion tokens | Attempt seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unconstrained | 1/6 | 1/6 | 11 | 7 761 | 791 | 315.1 |
+| GBNF | 3/6 | 3/6 | 9 | 6 162 | 1 518 | 181.7 |
+
+Per task (`1` = static check passed):
+
+| Task | Unconstrained first | Unconstrained final | GBNF first | GBNF final | Unconstrained completion tokens | GBNF completion tokens |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| print-1-2-3 | `1` | `1` | `1` | `1` | 40 | 40 |
+| sum-1-to-10 | `0` | `0` | `1` | `1` | 103 | 54 |
+| sum-1-to-42 | `0` | `0` | `0` | `0` | 103 | 600 |
+| fib-16 | `0` | `0` | `0` | `0` | 73 | 600 |
+| primes-under-50 | `0` | `0` | `1` | `1` | 279 | 36 |
+| sort-8 | `0` | `0` | `0` | `0` | 193 | 188 |
+
+**Do the outputs belong to the language at all?** Every attempt's source was
+tested against the grammar itself (`scripts/gbnf_match.py`; a truncated answer is
+a *prefix* of a sentence, which is what a decoder cut off by a budget leaves):
+
+| Condition | Attempts | Complete grammar-conformant documents | Extendable prefixes |
+| --- | ---: | ---: | ---: |
+| Unconstrained | 11 | 3 | 3 |
+| GBNF | 9 | 5 | 9 |
+
+So the constraint did what a constraint can do — no attempt in the second
+condition is syntactically outside the language — and did nothing for the four
+cells where the answer itself was wrong or too long.
+
+**What changed, cell by cell (from the recorded sources and diagnostics).**
+
+* `print-1-2-3`: identical in both conditions; solved on the first attempt.
+* `sum-1-to-10`: unconstrained wrote a C-shaped body
+  (`let x = 1; for i in 0..7 { print x; }`) and repeated it after the repair
+  (`HK105_TEXT`). Constrained wrote
+  `<print value="1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10"/>`, which compiles and
+  would print 55. Whether it prints 55 is not measured here.
+* `primes-under-50`: unconstrained wrote `<print value="0">Prime numbers below
+  50:</print>` — a value plus a text body, refused as `HK105_TEXT`, and the
+  repair repeated it. Constrained wrote `<print value="0" /><print value="50" />`:
+  it compiles, and it is **wrong** — the answers are 15 and 47. This is the
+  clearest single fact in 9.3: a static pass is not an answer.
+* `sum-1-to-42` and `fib-16`: in the constrained condition the model started
+  enumerating one `<print>` per number (or padding after `value="1`) and ran
+  into the 300-token budget; both answers are truncated prefixes. The constraint
+  removed the syntax error and replaced it with a length failure.
+* `sort-8`: identical failure in both conditions — `<store … value="EXPR">`,
+  an undefined placeholder variable (`HK100_COMPILE`). The grammar has no way to
+  say "write a real expression here".
+
+**Cost.** The constrained condition used 1 518 completion tokens against 791,
+because a valid-but-wasteful answer no longer fails early; it also used fewer
+attempts (9 against 11) and fewer prompt tokens (6 162 against 7 761) for the
+same reason. Wall-clock seconds are not comparable: one unconstrained cell
+(`sum-1-to-10`, 188.8 s) ran while this container was shared, and the cells are
+sequential.
+
+### 9.4 What this does not establish
+
+1. **No functional correctness, at all.** The six static passes above include at
+   least one program that prints the wrong numbers.
+2. **No isolation claim.** Nothing beyond `htmlk check --json` ran.
+3. **No statistics.** Six tasks, one run per condition, one seed, one 0.5B
+   model. 1/6 versus 3/6 is one or two cells, well inside what this model's
+   variance produces; section 5.2 already showed the same model solving 1/6 and
+   the C baseline solving 3/6 with no language conclusion attached.
+4. **No general grammar claim.** The grammar refuses comments and cannot express
+   types or limits; it is not "the HTMLK language", it is a decoder-side profile
+   of it.
+5. **No cost claim.** The token counts are exact (9.1) but a 0.5B model's
+   token habits say nothing about a larger one.
+
+### 9.5 Decision
+
+The grammar is **not adopted as a default** and is wired to nothing: it is an
+opt-in `--grammar-file` on an adapter, off unless passed, and the prompt is
+unchanged. Section 8's rule stands — the treatment needs a functional result
+before adoption, and this host cannot produce one.
+
+What would change the verdict, in order of value:
+
+1. Run the schema-2 comparison (`--endpoint` to a loopback `llama-server`, which
+   also reports usage) with and without `--grammar-file` on a host with working
+   bubblewrap, at 1.5B and at least three seeds, and compare *correct answers*
+   rather than static passes.
+2. Try the tighter whitespace rule from 9.2 and see whether the budget failures
+   in `fib-16` and `sum-1-to-42` become answers.
+3. Only if (1) shows a correctness gain: consider a `--grammar` field for the
+   gateway path, where `llama-server` accepts a grammar inline.
+
+### 9.6 Reproduce
+
+```sh
+# the grammar is generated, never edited
+python3 scripts/build_htmlk_gbnf.py --check
+python3 -m unittest tests.test_htmlk_grammar -v
+HTMLK_GBNF_FULL_CORPUS=1 python3 -m unittest tests.test_htmlk_grammar -v
+
+# the accounting fix and the static mode
+python3 -m unittest tests.test_comparison_accounting -v
+
+# the A/B (needs the local GGUF and llama-completion from section 5.4)
+export HTMLK_EVAL_LLAMA_CLI=/path/to/llama-completion
+export HTMLK_EVAL_GGUF=/path/to/qwen2.5-coder-0.5b-instruct-q4_k_m.gguf
+python3 scripts/eval_language_comparison.py --adapter agent-evals/adapters/local_llama_gguf.py \
+  --language htmlk --attempts 2 --max-tokens 300 --static-check-only \
+  --out /tmp/gbnf-unconstrained
+python3 scripts/eval_language_comparison.py --adapter agent-evals/adapters/local_llama_gguf.py \
+  --language htmlk --attempts 2 --max-tokens 300 --static-check-only \
+  --grammar-file agent-evals/comparison/htmlk.gbnf --out /tmp/gbnf-constrained
+
+# the full, isolated comparison this section could not run, on a bwrap host
+python3 scripts/eval_language_comparison.py --endpoint http://127.0.0.1:8080/v1/chat/completions \
+  --model qwen2.5-coder-0.5b-instruct --attempts 2 --max-tokens 300 \
+  --out /tmp/comparison-unconstrained
+```
+
+Evidence: `agent-evals/comparison/results/2026-12-15-gbnf-static/`
+(`unconstrained/<task>/`, `gbnf/<task>/`, each with `manifest.json`,
+`attempts.jsonl`, `summary.json`; `aggregate.py` → `combined.json`).

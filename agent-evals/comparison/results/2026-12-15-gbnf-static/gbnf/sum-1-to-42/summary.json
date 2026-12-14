@@ -1,0 +1,70 @@
+{
+  "schema_version": 2,
+  "model": "adapter:agent-evals/adapters/local_llama_gguf.py",
+  "mode": "static-check-only",
+  "grammar_file": "agent-evals/comparison/htmlk.gbnf",
+  "cells": [
+    {
+      "language": "htmlk",
+      "task": "sum-1-to-42",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "```html\n<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n        <print value=\"4\"/>\n        <print value=\"5\"/>\n        <print value=\"6\"/>\n        <print value=\"7\"/>\n        <print value=\"8\"/>\n        <print value=\"9\"/>\n        <print value=\"10\"/>\n        <print value=\"11\"/>\n        <print value=\"12\"/>\n        <print value=\"13\"/>\n        <print value=\"14\"/>\n        <print value=\"15\"/>\n        <print value=\"16\"/>\n        <print value=\"17\"/>\n        <print value=\"18\"/>\n        <print value=\"19\"/>\n        <print value=\"20\"/>\n        <print value=\"21\"/>\n        <print value=\"22\"/>\n        <print value=\"23\"/>\n        <print value=\"24\"/>\n        <print value=\"25\"/>\n        <print value=\"26\"/>\n        <print value=\"27\"/>\n        <print value=\"28\"/>\n        <print value=\"29\"/>\n        <print value=\"30\"/>\n        <print value=\"31\"/>\n        <print value=\"32\"/>\n        <print value=\"33\"/>\n        <print value=\"34\"/>\n        <print value=\"35\"/>\n        <print value=\"36\"/>\n        <print value=\"37\"/>\n        <print\n",
+          "compiled": false,
+          "static_ok": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 1, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 1, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-5sc5iy1p/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"5293466c4299dbc4f92d37bbf24686cf37f263f264c28fba6070819e0535af73\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 557,
+          "completion_tokens": 300,
+          "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+          "seconds": 26.07,
+          "raw_reply_tail": "nt value=\"31\"/>\n        <print value=\"32\"/>\n        <print value=\"33\"/>\n        <print value=\"34\"/>\n        <print value=\"35\"/>\n        <print value=\"36\"/>\n        <print value=\"37\"/>\n        <print\n\n",
+          "finish_reason": null,
+          "grammar_sha256": "2124ab665a958934670c8c239c763968bb25dcf5efa7f5ff7865d2a9e97943af",
+          "repair_prompt": "Your program did not compile. The compiler said:\n\n{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 1, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 1, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-5sc5iy1p/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"5293466c4299dbc4f92d37bbf24686cf37f263f264c28fba6070819e0535af73\", \"target\": \"linux\"}\n\nFix it and reply with the complete corrected program in one fenced code block."
+        },
+        {
+          "attempt": 2,
+          "source": "```html\n<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n        <print value=\"4\"/>\n        <print value=\"5\"/>\n        <print value=\"6\"/>\n        <print value=\"7\"/>\n        <print value=\"8\"/>\n        <print value=\"9\"/>\n        <print value=\"10\"/>\n        <print value=\"11\"/>\n        <print value=\"12\"/>\n        <print value=\"13\"/>\n        <print value=\"14\"/>\n        <print value=\"15\"/>\n        <print value=\"16\"/>\n        <print value=\"17\"/>\n        <print value=\"18\"/>\n        <print value=\"19\"/>\n        <print value=\"20\"/>\n        <print value=\"21\"/>\n        <print value=\"22\"/>\n        <print value=\"23\"/>\n        <print value=\"24\"/>\n        <print value=\"25\"/>\n        <print value=\"26\"/>\n        <print value=\"27\"/>\n        <print value=\"28\"/>\n        <print value=\"29\"/>\n        <print value=\"30\"/>\n        <print value=\"31\"/>\n        <print value=\"32\"/>\n        <print value=\"33\"/>\n        <print value=\"34\"/>\n        <print value=\"35\"/>\n        <print value=\"36\"/>\n        <print value=\"37\"/>\n        <print\n",
+          "compiled": false,
+          "static_ok": false,
+          "build_output": "{\"diagnostics\": [{\"code\": \"HK105_TEXT\", \"column\": 1, \"hint\": \"Place printable text inside <print>...</print>.\", \"line\": 1, \"message\": \"text is only allowed inside <print>\", \"severity\": \"error\"}], \"file\": \"/tmp/htmlk-comparison-a27a0gdi/cell/program.html\", \"generated_c_sha256\": null, \"ok\": false, \"schema_version\": 1, \"source_sha256\": \"5293466c4299dbc4f92d37bbf24686cf37f263f264c28fba6070819e0535af73\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 1070,
+          "completion_tokens": 300,
+          "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+          "seconds": 16.68,
+          "raw_reply_tail": "nt value=\"31\"/>\n        <print value=\"32\"/>\n        <print value=\"33\"/>\n        <print value=\"34\"/>\n        <print value=\"35\"/>\n        <print value=\"36\"/>\n        <print value=\"37\"/>\n        <print\n\n",
+          "finish_reason": null,
+          "grammar_sha256": "2124ab665a958934670c8c239c763968bb25dcf5efa7f5ff7865d2a9e97943af"
+        }
+      ],
+      "solved": false,
+      "repairs": 1
+    }
+  ],
+  "per_language": {
+    "htmlk": {
+      "mode": "static-check-only",
+      "cells": 1,
+      "first_attempt_static_pass": 0,
+      "first_attempt_static_rate": 0.0,
+      "final_static_pass": 0,
+      "final_static_rate": 0.0,
+      "attempts": 2,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 1627,
+      "completion_tokens": 600,
+      "seconds": 42.75
+    }
+  }
+}

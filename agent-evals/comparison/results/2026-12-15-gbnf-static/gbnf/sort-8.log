@@ -1,0 +1,15 @@
+{
+  "htmlk": {
+    "mode": "static-check-only",
+    "cells": 1,
+    "first_attempt_static_pass": 0,
+    "first_attempt_static_rate": 0.0,
+    "final_static_pass": 0,
+    "final_static_rate": 0.0,
+    "attempts": 2,
+    "infrastructure_error_cells": 0,
+    "prompt_tokens": 1462,
+    "completion_tokens": 188,
+    "seconds": 11.35
+  }
+}
