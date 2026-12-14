@@ -101,7 +101,14 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
           heap_vm_probe: bool = False,
           heap_vm_revoke_fault: bool = False,
           heap_vm_nx_fault: bool = False,
-          heap_vm_guard_fault: bool = False) -> None:
+          heap_vm_guard_fault: bool = False,
+          dual_hkex: bool = False) -> None:
+    if dual_hkex and (not user_preempt or not test_exit or not exception_idt or not tss_ist or
+                      any((user_preempt_mask,user_preempt_bad_frame,user_preempt_fault,
+                           user_preempt_survivor_fault,user_preempt_fault_gp,user_preempt_fault_ro,
+                           user_preempt_corrupt_gpr,user_preempt_bad_cr3,user_preempt_revoke_b,
+                           romfs_probe,romfs_console,user_loader,interactive_run))):
+        raise ValueError("dual HKEX requires standalone user-preempt, IDT, TSS and test-exit")
     if kernel_native and (video_console or video_test):
         raise ValueError("--kernel-native emits the serial/debugcon channel only; "
                          "the mapped RGB framebuffer console is not implemented (N4 limit)")
@@ -379,6 +386,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
                     task_probe or timer_probe or fault_test is not None or double_fault_test):
                 raise ValueError("M4 D1 user preemption requires only IDT and TSS")
             define.append("-DHTMLK_M4_USER_PREEMPT")
+            if dual_hkex:
+                define.append("-DHTMLK_M5_DUAL_HKEX")
         d1_negatives=(user_preempt_mask, user_preempt_bad_frame,
                       user_preempt_corrupt_gpr, user_preempt_bad_cr3,
                       user_preempt_revoke_b)
@@ -539,7 +548,11 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             if user_probe:
                 sources.extend(("frame_owner", "user_pages", "user_space", "user_probe"))
             if user_preempt:
-                sources.extend(("frame_owner", "user_pages", "user_space", "user_preempt_frame", "user_preempt"))
+                sources.extend(("frame_owner", "user_pages", "user_space"))
+                if dual_hkex:
+                    sources.extend(("romfs", "user_image", "user_dual"))
+                else:
+                    sources.extend(("user_preempt_frame", "user_preempt"))
             if isolation_probe:
                 sources.extend(("frame_owner", "user_pages",
                                 "isolation_policy", "user_isolation"))
@@ -554,7 +567,7 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
                 run("gcc", *flags, *define, "-I", header.parent, "-I", ROOT / "boot",
                     "-c", ROOT / "boot" / (source_name + ".c"), "-o", obj)
                 extra_objects.append(obj)
-            if romfs_probe or romfs_console or user_loader or interactive_run:
+            if romfs_probe or romfs_console or user_loader or interactive_run or dual_hkex:
                 generated_romfs = build_dir / "romfs_generated.c"
                 selected_root = (romfs_root or ROOT / "examples/romfs").resolve()
                 if user_loader or interactive_run:
@@ -633,7 +646,7 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
                     *define, ROOT / "boot/user_preempt_switch.S", "-o", obj)
                 extra_objects.append(obj)
             if user_preempt:
-                for name in ("user_preempt_switch", "user_preempt_payload"):
+                for name in (("user_preempt_switch",) if dual_hkex else ("user_preempt_switch", "user_preempt_payload")):
                     obj = build_dir / (name + ".o")
                     run("gcc", "-c", "-m64", "-fno-pie", "-fno-pic",
                         *define, ROOT / "boot" / (name + ".S"), "-o", obj)
@@ -810,6 +823,7 @@ def main() -> None:
                         help="M5-B interactive QEMU COM1 help/ls/cat/exit")
     parser.add_argument("--romfs-negative", action="store_true",
                         help="M5-A rejection oracle, ROMFS + test-exit required")
+    parser.add_argument("--dual-hkex", action="store_true", help="Opt-in two ROMFS HKEX scheduler; requires user-preempt/IDT/TSS/test-exit")
     parser.add_argument("--romfs-root", type=Path, default=ROOT / "examples/romfs",
                         help="Trusted ROMFS input (16 files, up to 4KiB each)")
     a = parser.parse_args()
@@ -1062,7 +1076,7 @@ def main() -> None:
           a.user_app_js_proof, a.user_app_js_node,
           a.user_app_native_proof, a.kernel_native, a.heap_probe,
           a.heap_vm_probe, a.heap_vm_revoke_fault, a.heap_vm_nx_fault,
-          a.heap_vm_guard_fault)
+          a.heap_vm_guard_fault, a.dual_hkex)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,267 @@
+/* Opt-in two-image single-vCPU integer-only HKEX scheduler.
+ * No general process ABI, untrusted code certification or SIMD context. */
+#include "user_preempt.h"
+#include "user_space.h"
+#include "user_image.h"
+#include "romfs.h"
+#include "tss_ist.h"
+#include <stddef.h>
+
+enum { COUNT=2, KSTACK=2048, BUDGET=4, REPORT_LIMIT=8 };
+#define CANARY UINT64_C(0x48544d4c4455414c)
+#define MSR_EOI 0x80bU
+static uint64_t kstack[COUNT][KSTACK] __attribute__((aligned(16)));
+static struct htmlk_frame_registry registry;
+static struct htmlk_user_spaces spaces;
+static struct {
+    uint64_t handle, length;
+    const uint64_t *phys;
+    struct htmlk_m4_d1_irq_frame *saved;
+    unsigned ticks, reports;
+    bool entered, live;
+} tasks[COUNT];
+static uint64_t old_cr3, old_rsp0, old_efer, old_cr0;
+static unsigned active, live;
+uint64_t *htmlk_m4_d1_main_rsp;
+static void out(uint16_t port,uint8_t byte) {
+    __asm__ volatile("outb %0,%1"::"a"(byte),"Nd"(port):"memory");
+}
+static void log_text(const char *s) { while (*s) out(0xe9U,(uint8_t)*s++); }
+static void number(uint64_t n) {
+    char digits[20]; unsigned count=0;
+    do { digits[count++]=(char)('0'+n%10); n/=10; } while(n);
+    while(count) out(0xe9U,(uint8_t)digits[--count]);
+}
+static void event(unsigned id,const char *s) {
+    log_text("M5_DUAL "); number(id); log_text(" "); log_text(s);
+}
+__attribute__((noreturn)) static void fail(const char *s) {
+    __asm__ volatile("cli":::"memory");
+    log_text(s);
+#ifdef HTMLK_QEMU_TEST_EXIT
+    out(0xf4U,0x1cU);
+#endif
+    for (;;) __asm__ volatile("hlt");
+}
+static uint64_t cr3(void) {
+    uint64_t v; __asm__ volatile("mov %%cr3,%0":"=r"(v)); return v;
+}
+static uint64_t rdmsr(uint32_t m) {
+    uint32_t lo,hi; __asm__ volatile("rdmsr":"=a"(lo),"=d"(hi):"c"(m));
+    return ((uint64_t)hi<<32)|lo;
+}
+static void wrmsr(uint32_t m,uint64_t v) {
+    __asm__ volatile("wrmsr"::"c"(m),"a"((uint32_t)v),"d"((uint32_t)(v>>32)):"memory");
+}
+static uint64_t top(unsigned id) {
+    return (uintptr_t)&kstack[id][KSTACK];
+}
+static void timer_start(void) {
+    uint32_t a,b,c,d;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(1U),"c"(0U));
+    if (!(d&(1U<<9)) || !(c&(1U<<21)) || !(rdmsr(0x1b)&(1U<<11)))
+        fail("M5_DUAL_X2APIC_REQUIRED\n");
+    wrmsr(0x1b,rdmsr(0x1b)|(1U<<10));
+    if ((rdmsr(0x1b)&(3ULL<<10))!=(3ULL<<10)) fail("M5_DUAL_X2APIC_NOT_ACTIVE\n");
+    out(0x21,0xff);out(0xa1,0xff);
+    wrmsr(0x808,0);wrmsr(0x80f,0x1ff);wrmsr(0x83e,3);
+    wrmsr(0x832,0x20040);wrmsr(0x838,1000000);
+}
+static bool origin(unsigned id) {
+    return id<COUNT && tasks[id].live && live>0 &&
+        registry.live==live*HTMLK_USER_SPACE_FRAMES &&
+        htmlk_user_space_frames(&spaces,tasks[id].handle)==tasks[id].phys &&
+        cr3()==tasks[id].phys[0] && htmlk_tss_rsp0()==top(id) &&
+        kstack[id][0]==CANARY && htmlk_m4_d1_main_rsp;
+}
+static bool flags_valid(uint64_t flags) {
+    return (flags&0x202U)==0x202U && !(flags&((3U<<12)|(1U<<14)|(1U<<17)));
+}
+static bool frame_owned(unsigned id,const struct htmlk_m4_d1_irq_frame *f) {
+    return id<COUNT && tasks[id].live && kstack[id][0]==CANARY &&
+        (uintptr_t)f==top(id)-sizeof(*f) && f->cs==0x2b && f->ss==0x33 &&
+        flags_valid(f->rflags);
+}
+static bool resumable(unsigned id,const struct htmlk_m4_d1_irq_frame *f) {
+    return frame_owned(id,f) && f->rip>=HTMLK_M4_USER_BASE &&
+        f->rip-HTMLK_M4_USER_BASE<tasks[id].length &&
+        f->rsp>HTMLK_M4_USER_BASE+HTMLK_PAGE_SIZE && f->rsp<=HTMLK_M4_USER_STACK;
+}
+static struct htmlk_m4_d1_irq_frame *activate(unsigned id) {
+    if (!resumable(id,tasks[id].saved) ||
+        htmlk_user_space_frames(&spaces,tasks[id].handle)!=tasks[id].phys)
+        fail("M5_DUAL_NEXT_INVALID\n");
+    active=id;
+    htmlk_tss_set_rsp0(top(id));
+    __asm__ volatile("mov %0,%%cr3"::"r"(tasks[id].phys[0]):"memory");
+    return tasks[id].saved;
+}
+static struct htmlk_m4_d1_irq_frame *retire(const char *reason,uint64_t detail) {
+    const unsigned id=active, peer=id^1U;
+    if (!origin(id)) fail("M5_DUAL_RETIRE_ORIGIN\n");
+    tasks[id].live=false;
+    --live;
+    struct htmlk_m4_d1_irq_frame *next=0;
+    if (live) next=activate(peer);
+    else {
+        wrmsr(0x832,0x30040);wrmsr(0x838,0);
+        htmlk_tss_set_rsp0(old_rsp0);
+        __asm__ volatile("mov %0,%%cr3"::"r"(old_cr3):"memory");
+    }
+    unsigned released=0;
+    if (!htmlk_user_space_release(&spaces,tasks[id].handle,cr3(),&released) ||
+        released!=6 || registry.live!=live*6 ||
+        htmlk_user_space_frames(&spaces,tasks[id].handle))
+        fail("M5_DUAL_RECLAIM_FAIL\n");
+    tasks[id].saved=0; tasks[id].phys=0;
+    event(id,reason); number(detail);log_text(" ticks=");number(tasks[id].ticks);
+    log_text(" reports=");number(tasks[id].reports);log_text(" reclaimed=6\n");
+    return next;
+}
+struct htmlk_m4_d1_irq_frame *htmlk_m4_d1_on_irq(struct htmlk_m4_d1_irq_frame *f) {
+    unsigned id=active;
+    if (!origin(id) || !frame_owned(id,f)) fail("M5_DUAL_IRQ_ORIGIN\n");
+    wrmsr(MSR_EOI,0);
+    if (!resumable(id,f)) return retire("bad-frame=",0);
+    tasks[id].saved=f;
+    ++tasks[id].ticks;
+    event(id,"irq=");number(tasks[id].ticks);log_text("\n");
+    if (tasks[id].ticks>=BUDGET) return retire("timeout=",0);
+    return tasks[id^1U].live?activate(id^1U):f;
+}
+/* Separate INT80 entry shares the proven GPR frame layout but never EOIs. */
+struct htmlk_m4_d1_irq_frame *htmlk_m5_dual_syscall(struct htmlk_m4_d1_irq_frame *f) {
+    unsigned id=active;
+    if (!origin(id) || !frame_owned(id,f)) fail("M5_DUAL_SYSCALL_ORIGIN\n");
+    const bool at_end=f->rip==HTMLK_M4_USER_BASE+tasks[id].length;
+    if ((!resumable(id,f) && !(at_end && f->rax==1 &&
+           f->rsp>HTMLK_M4_USER_BASE+HTMLK_PAGE_SIZE && f->rsp<=HTMLK_M4_USER_STACK)))
+        return retire("syscall=",f->rax);
+    if (f->rax==0 && f->rdi==0x1234 && !tasks[id].entered) {
+        tasks[id].entered=true;
+        return f;
+    }
+    if (f->rax==1 && f->rdi<=255 && tasks[id].entered && tasks[id].reports)
+        return retire("exit=",f->rdi);
+    if ((f->rax==2 || f->rax==4) && tasks[id].entered &&
+        tasks[id].reports<REPORT_LIMIT) {
+        ++tasks[id].reports;
+        event(id,"value=");
+        if(f->rax==4 && (f->rdi>>63)) {log_text("-");number(0-f->rdi);}
+        else number(f->rdi);
+        log_text("\n");
+        return f;
+    }
+    return retire("syscall=",f->rax);
+}
+/* Called only from genuine CPU exception handlers on trusted stacks.
+ * Admit three fault classes and #NM (FPU/SIMD deliberately disabled).
+ * Other exceptions, malformed provenance and supervisor faults fail-stop. */
+bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
+                         uint64_t ss,uint64_t flags,uint64_t error) {
+    unsigned id=active;
+    if (!origin(id) || cs!=0x2b || ss!=0x33 || !flags_valid(flags)) return false;
+    if (vector==14) {
+        if (address!=htmlk_tss_pf_ist2_top()-40U || !(error&4U) ||
+            (error&~UINT64_C(0x17))) return false;
+    } else if ((vector==6 || vector==7 || vector==13) &&
+               address==top(id)-40U && error==0) {
+        /* exact five hardware words, error word (GP) immediately below */
+    } else return false;
+    htmlk_m5_dual_resume(retire("fault=",vector));
+}
+static void prepare(unsigned id,const struct htmlk_romfs_file *file,
+                    const struct htmlk_hke_program *p) {
+    if (!htmlk_user_space_claim(&spaces,id,&tasks[id].handle) ||
+        !(tasks[id].phys=htmlk_user_space_frames(&spaces,tasks[id].handle)))
+        fail("M5_DUAL_ALLOC\n");
+    const uint64_t *phys=tasks[id].phys;
+    volatile uint64_t *root=(void *)(uintptr_t)(spaces.hhdm+phys[0]);
+    volatile uint64_t *pdpt=(void *)(uintptr_t)(spaces.hhdm+phys[1]);
+    volatile uint64_t *pd=(void *)(uintptr_t)(spaces.hhdm+phys[2]);
+    volatile uint64_t *pt=(void *)(uintptr_t)(spaces.hhdm+phys[3]);
+    volatile uint8_t *code=(void *)(uintptr_t)(spaces.hhdm+phys[4]);
+    volatile uint8_t *stack=(void *)(uintptr_t)(spaces.hhdm+phys[5]);
+    const volatile uint64_t *original=(const void *)(uintptr_t)(spaces.hhdm+old_cr3);
+    for(unsigned j=0;j<512;++j) root[j]=original[j]&~HTMLK_M4_USER_BIT;
+    for(unsigned j=0;j<HTMLK_PAGE_SIZE;++j) {
+        code[j]=j<p->code_length?file->data[HTMLK_HKE_HEADER_BYTES+j]:0;
+        stack[j]=0;
+    }
+    if (!htmlk_m4_user_wire(root,pdpt,pd,pt,phys)) fail("M5_DUAL_WIRE\n");
+    pt[1]|=HTMLK_M4_USER_NX;
+    for(unsigned j=0;j<KSTACK;++j) kstack[id][j]=0;
+    kstack[id][0]=CANARY;
+    tasks[id].saved=(void *)(uintptr_t)(top(id)-sizeof(*tasks[id].saved));
+    tasks[id].saved->rip=HTMLK_M4_USER_BASE;
+    tasks[id].saved->rsp=HTMLK_M4_USER_STACK-16;
+    tasks[id].saved->cs=0x2b;tasks[id].saved->ss=0x33;tasks[id].saved->rflags=0x202;
+    tasks[id].length=p->code_length;
+    tasks[id].live=true;
+    ++live;
+}
+void htmlk_m4_user_preempt_probe(const struct limine_memmap_response *map,
+                                const struct limine_hhdm_response *addr) {
+    __asm__ volatile("cli":::"memory");
+    const char *paths[COUNT]={"/dual-a.hke","/dual-b.hke"};
+    const struct htmlk_romfs_file *files[COUNT]={0};
+    struct htmlk_hke_program programs[COUNT];
+    if (!htmlk_romfs_validate(&htmlk_romfs_image)) fail("M5_DUAL_ROMFS_INVALID\n");
+    /* Both images validated before touching the page pool or timer. */
+    for(unsigned i=0;i<COUNT;++i) {
+        for(size_t j=0;j<htmlk_romfs_image.count;++j) {
+            const struct htmlk_romfs_file *f=&htmlk_romfs_image.files[j];
+            size_t k=0;
+            while(paths[i][k] && paths[i][k]==f->path[k]) ++k;
+            if(paths[i][k]==0 && f->path[k]==0) files[i]=f;
+        }
+        if (!files[i] || !htmlk_hke_validate(files[i]->data,files[i]->length,&programs[i])) {
+            event(i,"preflight-rejected\n");return;
+        }
+    }
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4,%0":"=r"(cr4));
+    if(!map || !addr || !map->entries || !map->entry_count ||
+       map->entry_count>HTMLK_MAX_MEMORY_REGIONS || (cr4&((1ULL<<12)|(1ULL<<17))))
+        fail("M5_DUAL_MEMMAP\n");
+    struct htmlk_phys_range regions[HTMLK_MAX_MEMORY_REGIONS];
+    for(uint64_t i=0;i<map->entry_count;++i) {
+        if(!map->entries[i]) fail("M5_DUAL_NULL_REGION\n");
+        regions[i]=(struct htmlk_phys_range){map->entries[i]->base,map->entries[i]->length,map->entries[i]->type};
+    }
+    struct htmlk_page_pool pool;
+    old_cr3=cr3();old_rsp0=htmlk_tss_rsp0();
+    if (!old_cr3 || (old_cr3&~HTMLK_M4_USER_PHYS_MASK) || !old_rsp0 ||
+        addr->offset>UINT64_MAX-old_cr3-HTMLK_PAGE_SIZE ||
+        !htmlk_page_pool_init(regions,map->entry_count,&pool) ||
+        !htmlk_frames_init(&registry,&pool) ||
+        !htmlk_user_spaces_init(&spaces,&registry,addr->offset))
+        fail("M5_DUAL_POOL\n");
+    uint32_t a,b,c,d;
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000000U),"c"(0U));
+    if(a<0x80000001U) fail("M5_DUAL_NX_REQUIRED\n");
+    __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000001U),"c"(0U));
+    if(!(d&(1U<<20))) fail("M5_DUAL_NX_REQUIRED\n");
+    old_efer=rdmsr(0xc0000080U);wrmsr(0xc0000080U,old_efer|(1U<<11));
+    if (!(rdmsr(0xc0000080U)&(1U<<11))) fail("M5_DUAL_NX_NOT_ACTIVE\n");
+    __asm__ volatile("mov %%cr0,%0":"=r"(old_cr0));
+    /* TS prevents x87/MMX/SSE use (no per-task extended-state support). */
+    uint64_t restricted=old_cr0|8U;
+    __asm__ volatile("mov %0,%%cr0"::"r"(restricted):"memory");
+    uint64_t check_cr0;
+    __asm__ volatile("mov %%cr0,%0":"=r"(check_cr0));
+    if (check_cr0!=restricted) fail("M5_DUAL_CR0_NOT_ACTIVE\n");
+    prepare(0,files[0],&programs[0]);prepare(1,files[1],&programs[1]);
+    if(registry.live!=12 || !htmlk_user_spaces_valid(&spaces)) fail("M5_DUAL_OWNERS\n");
+    log_text("M5_DUAL_TWO_HKEX_READY\n");
+    timer_start();
+    htmlk_m4_d1_start(activate(0));
+    if(live || registry.live || cr3()!=old_cr3 || htmlk_tss_rsp0()!=old_rsp0 ||
+       !htmlk_user_spaces_valid(&spaces)) fail("M5_DUAL_MAIN_RESTORE\n");
+    __asm__ volatile("mov %0,%%cr0"::"r"(old_cr0):"memory");
+    wrmsr(0xc0000080U,old_efer);
+    __asm__ volatile("mov %%cr0,%0":"=r"(check_cr0));
+    if (check_cr0!=old_cr0 || rdmsr(0xc0000080U)!=old_efer)
+        fail("M5_DUAL_ARCH_RESTORE\n");
+    log_text("M5_DUAL_ALL_RECLAIMED\n");
+}
