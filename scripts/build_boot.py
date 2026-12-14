@@ -505,10 +505,10 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             sources = (["page_pool"] if (memory_probe or paging_probe or user_probe or isolation_probe or user_preempt or user_loader or interactive_run or heap_probe or heap_vm_probe) else [])
             if heap_probe:
                 sources.extend(("frame_owner", "kernel_vm", "kernel_heap",
-                                "kernel_heap_selftest", "kernel_heap_probe"))
+                                "kernel_handle_pool", "kernel_heap_selftest", "kernel_heap_probe"))
             if heap_vm_probe:
                 sources.extend(("frame_owner", "kernel_vm", "kernel_heap",
-                                "kernel_heap_selftest", "kernel_vm_probe"))
+                                "kernel_handle_pool", "kernel_heap_selftest", "kernel_vm_probe"))
             if memory_probe:
                 sources.append("memory_probe")
             if romfs_probe:
