@@ -20,6 +20,7 @@
 #include "frame_owner.h"
 #include "kernel_heap.h"
 #include "kernel_heap_selftest.h"
+#include "task_runtime.h"
 #include "kernel_vm.h"
 #include "limine.h"
 #include "page_pool.h"
@@ -247,6 +248,7 @@ void htmlk_kernel_heap_vm_probe(const struct limine_memmap_response *map,
 
     const char *failure = htmlk_kernel_heap_selftest(&vm_heap, report);
     if (failure != 0) failed(failure);
+    htmlk_m3_job_worker_probe(&vm_heap);
 
     if (!alias_round_trip(hhdm_base)) failed("M3_VM_HHDM_ALIAS_FAILED\n");
     report("M3_VM_HHDM_ALIAS_OK\n");

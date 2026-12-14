@@ -28,6 +28,11 @@ import tempfile
 
 from test_boot import ROOT, SUCCESS_EXIT, boot
 
+WORKER = ("M3_JOB_WORKER_WAIT\n"
+          "M3_JOB_WORKER_SUBMITTED\n"
+          "M3_JOB_WORKER_DRAINED\n"
+          "M3_JOB_WORKER_ACK\n"
+          "M3_JOB_WORKER_OK\n")
 MARKERS = ("M3_HEAP_READY\n"
            "M3_HEAP_ALLOC_OK\n"
            "M3_HEAP_ALIGN_OK\n"
@@ -38,7 +43,7 @@ MARKERS = ("M3_HEAP_READY\n"
            "M3_HEAP_OOM_HANDLED\n"
            "M3_HEAP_HANDLES_OK\n"
            "M3_HEAP_JOBS_OK\n"
-           "M3_HEAP_NO_LEAK\n")
+           "M3_HEAP_NO_LEAK\n" + WORKER)
 # Same scenario, now every payload address is a kernel window address.
 MARKERS_VM = ("M3_VM_ACTIVE\n"
               "M3_HEAP_ALLOC_OK\n"
@@ -51,7 +56,7 @@ MARKERS_VM = ("M3_VM_ACTIVE\n"
               "M3_HEAP_HANDLES_OK\n"
               "M3_HEAP_JOBS_OK\n"
               "M3_VM_WINDOW_OK\n"
-              "M3_HEAP_NO_LEAK\n"
+              "M3_HEAP_NO_LEAK\n" + WORKER +
               "M3_VM_HHDM_ALIAS_OK\n"
               "M3_VM_REMAP_OK\n"
               "M3_VM_TABLE_FRAMES_RECLAIMED\n"

@@ -525,7 +525,7 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
                 sources.extend(("user_fault_policy", "user_syscall_policy"))
             if user_timeout:
                 sources.extend(("user_timeout_frame", "user_timeout"))
-            if task_probe:
+            if task_probe or heap_probe or heap_vm_probe:
                 sources.extend(("task_model", "task_runtime"))
             if timer_probe:
                 sources.append("timer_irq")
@@ -608,7 +608,7 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
                 run("gcc", *flags, *define, "-I", ROOT / "boot", "-c",
                     generated_romfs, "-o", generated_romfs_obj)
                 extra_objects.append(generated_romfs_obj)
-            if task_probe:
+            if task_probe or heap_probe or heap_vm_probe:
                 obj = build_dir / "task_switch.o"
                 run("gcc", "-c", "-m64", "-fno-pie", "-fno-pic",
                     ROOT / "boot/task_switch.S", "-o", obj)

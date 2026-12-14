@@ -10,6 +10,8 @@ HTML = "Hello from HTML Kernel!\nNative code, not a browser.\n"
 CHANGED = "M4 HTML SOURCE CHANGED!\nNative code, not a browser.\n"
 TASKS = "".join(f"M4_TASK_{id}_{turn}\n" for turn in range(3) for id in "AB")
 DONE = "M4_TASKS_DONE\n"
+MAILBOX = ("M4_MAILBOX_WAIT\nM4_MAILBOX_SENT\nM4_MAILBOX_DRAIN\n"
+           "M4_MAILBOX_ACK\nM4_MAILBOX_RECEIVED\nM4_MAILBOX_OK\n")
 
 def build(source: Path, iso: Path, cache: Path, work: Path, *, negative=False, native=False):
     cmd = [sys.executable, str(ROOT / "scripts/build_boot.py"),
@@ -70,7 +72,7 @@ def main():
         expected = ("M4_TASK_NEGATIVE_REJECTED\n" + TASKS +
                     "M4_TASK_RESTART_REJECTED\nM4_TASK_REAP_READY\n" +
                     "".join(f"M4_TASK_A_{turn}\n" for turn in range(3)) +
-                    "M4_TASK_REUSE_OK\n" + DONE + HTML)
+                    "M4_TASK_REUSE_OK\n" + MAILBOX + DONE + HTML)
         assert (code, output) == (SUCCESS_EXIT, expected), (code, output)
         print("M4 REAL QEMU DUPLICATE/OOB/DEAD-TASK REJECTION + REAP/REUSE PASS")
 
