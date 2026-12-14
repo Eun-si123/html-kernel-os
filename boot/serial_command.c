@@ -50,6 +50,8 @@ struct htmlk_console_command htmlk_console_parse(const char *line) {
         return (struct htmlk_console_command){HTMLK_CONSOLE_CAT, path};
     }
 #ifdef HTMLK_M5_INTERACTIVE_RUN
+    if (equal(line, "status")) return (struct htmlk_console_command){HTMLK_CONSOLE_STATUS, 0};
+    if (equal(line, "history")) return (struct htmlk_console_command){HTMLK_CONSOLE_HISTORY, 0};
     if (line != 0 && line[0] == 'r' && line[1] == 'u' &&
         line[2] == 'n' && line[3] == ' ') {
         const char *path = &line[4];

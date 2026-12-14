@@ -5,7 +5,7 @@
 ## Execution contract
 
 - Build with `--exception-idt --tss-ist --romfs-run-console`. This is independent of existing `--romfs-console` (M5-B) and `--user-loader-probe` (M5-C1) modes; incompatible probes are rejected. Default kernel and public Boot Lab are unchanged.
-- Reuse M5-A bounded ROMFS image and M5-C1 `HKEX` separate x86-64 machine-code builder. The kernel still receives actual characters from the QEMU 16550 COM1 hardware, not a simulated browser console. New `run /canonical/path` command is accepted only in the combined mode. The existing `help`, `ls`, `cat`, and `exit` work unchanged.
+- Reuse M5-A bounded ROMFS image and M5-C1 `HKEX` separate x86-64 machine-code builder. The kernel still receives actual characters from the QEMU 16550 COM1 hardware, not a simulated browser console. New `run /canonical/path` command is accepted only in the combined mode. The existing `ls`, `cat`, and `exit` retain their behavior; help also advertises `status` and `history` in combined mode.
 - Before `run` enters Ring3, the trusted kernel copies at most 4KiB of ROMFS data into bounded kernel scratch and checks the HKEX header, size, entry and checksum. Bad path returns `M5_ERR_INVALID_PATH`; absent file returns `M5_ERR_NOT_FOUND`; existing but malformed file returns `M5_ERR_BAD_EXEC`. All are handled **without leaving the console**.
 - After successful preflight the kernel rereads and revalidates the **actual immutable ROMFS bytes** inside M5-C1's user loader, creates a fresh user CR3 and user RO code/RW stack from existing M4-C1 helpers, and enters real CPU CPL3 using `iretq`. The separate program performs restricted `INT 0x80` syscalls, reports its own source-derived number, explicitly exits and reclaims all six owned physical frames. Debug output is mirrored to actual COM1 TX as well as port E9.
 - The shell prints `M5_RUN_DONE` and another `M5_PROMPT>`. Running the same app twice creates and destroys two separate user execution contexts. `exit` then invokes original HTML-generated kernel logic, with a successful QEMU test exit 33.
@@ -25,3 +25,50 @@ python3 scripts/run_m5_console.py --with-user-program
 - Only **trusted build-time** embedded apps are supported; FNV is a corruption check, **not** code authentication or a sandbox certification. If an otherwise well-formed app triggers a CPU fault or uses an unsupported syscall, current M5-C1 handler **fails stop** rather than recovering the console. The tests only claim recovery for **invalid paths / missing or damaged *files before execution***.
 - No executable loader from host disks, no writable filesystem, no generic ELF/PE relocation, no arbitrary HTML-to-user-mode compilation, no copyin/copyout syscall API, no timeout preemption of user-loaded app, no FPU/FS-GS/SMP/UEFI/physical PC proof or production multi-process isolation.
 - This closes the **bounded interactive proof** of one command-read-run-exit sequence, not the general M5-C2/M5-D runtime, trusted user ABI, broader reliability or the physical M6 milestone.
+
+
+## Completed-run observability
+
+Design references: [Linux wait(2)](https://man7.org/linux/man-pages/man2/waitpid.2.html)
+and [FreeBSD wait(2)](https://man.freebsd.org/cgi/man.cgi?query=wait&sektion=2)
+distinguish ordinary exit status from other termination causes.
+[MIT xv6, section 9.4](https://mit-pdos.github.io/xv6-riscv-book/sleep.html)
+describes preserving completion state until a waiting parent can collect it.
+HTMLK currently runs one synchronous ROMFS program at a time, so this
+feature deliberately preserves a small completed-run record rather than
+inventing a concurrent process table or a POSIX wait ABI.
+
+`status` prints the total number of completed runs and five mutually
+exclusive outcomes: zero exit, nonzero exit, owned CPU fault, rejected
+user syscall, and timer timeout. `history` prints the most recent eight
+completed runs, oldest first, including the 64-bit session-local sequence,
+outcome, exit code for normal exits only, and a copied canonical ROMFS path.
+The existing output markers are unchanged. A missing file, malformed image,
+invalid command or path cannot consume an entry or increment the counters.
+The kernel publishes a record only when the existing loader returns to the
+trusted console after restoring CR3 and reclaiming all six owned frames.
+If recovery is not enabled and a kernel fault stops the system, no fictitious
+completion is recorded. The sequence cannot wrap: saturation refuses a new
+run before execution. The history is fixed-size kernel memory, not persistent
+storage, a PID namespace, a running-process list, or user-writable state.
+
+Example after one successful run and one owned CPU fault:
+
+    M5_STATUS completed=2 ok=1 nonzero=0 fault=1 syscall=0 timeout=0
+    M5_HISTORY_BEGIN count=2
+    M5_HISTORY id=1 result=ok exit=0 path=/apps/hello.hke
+    M5_HISTORY id=2 result=fault exit=- path=/apps/fault-ud.hke
+    M5_HISTORY_END
+
+Both commands are read-only and are absent from plain ROMFS-only consoles.
+The parser/record host tests cover invalid results, copied path lifetime,
+ring wrap, bounded lookup and test-seeded sequence saturation with UBSan
+at -O0 and -O3. The existing mixed lifecycle stress gate checks empty
+history, 24 real completions in each of three independent boots, exact
+last-eight records, counters and invalid preflight exclusion on both
+COM1 and debugcon. The existing exit-status gate checks records for
+normal exits 0, 7 and 255 alongside faults, syscall rejection and timeout.
+The old interactive profile still fails stop for unowned failures;
+recovery depends on the explicit M5-E flags. No normal boot change,
+compiler change, browser deployment, concurrent execution or hardware
+verification is implied.

@@ -31,8 +31,26 @@ def expect_completed(iso:Path,code:int,*,full:bool=False)->None:
         ]
     else:
         actions.append((b'run /apps/hello.hke\r',status))
+    if full:
+        assert code == 7
+        summary = b'M5_STATUS completed=6 ok=0 nonzero=3 fault=1 syscall=1 timeout=1\n'
+        history = (b'M5_HISTORY_BEGIN count=6\n'
+                   b'M5_HISTORY id=1 result=nonzero exit=7 path=/apps/hello.hke\n'
+                   b'M5_HISTORY id=2 result=syscall exit=- path=/badexit.hke\n'
+                   b'M5_HISTORY id=3 result=nonzero exit=7 path=/exit7.hke\n'
+                   b'M5_HISTORY id=4 result=fault exit=- path=/apps/fault-ud.hke\n'
+                   b'M5_HISTORY id=5 result=timeout exit=- path=/apps/spin.hke\n'
+                   b'M5_HISTORY id=6 result=nonzero exit=7 path=/apps/hello.hke\nM5_HISTORY_END\n')
+    else:
+        label = 'ok' if code == 0 else 'nonzero'
+        summary = f'M5_STATUS completed=2 ok={2 if code==0 else 0} nonzero={0 if code==0 else 2} fault=0 syscall=0 timeout=0\n'.encode()
+        history = (f'M5_HISTORY_BEGIN count=2\nM5_HISTORY id=1 result={label} exit={code} path=/apps/hello.hke\n'
+                   f'M5_HISTORY id=2 result={label} exit={code} path=/apps/hello.hke\nM5_HISTORY_END\n').encode()
+    actions.extend(((b'status\r',summary),(b'history\r',history)))
     actions.append((b'exit\r',b'M5_CONSOLE_EXIT\n'+HTML))
     trace,uart=exercise(iso,actions,HTML,cpu=CPU)
+    assert trace.count(summary)==1 and uart.count(summary)==1,(code,trace,uart)
+    assert trace.count(history)==1 and uart.count(history)==1,(code,trace,uart)
     assert trace.startswith(BASE) and trace.endswith(b'M5_CONSOLE_EXIT\n'+HTML)
     assert trace.count(status)==(3 if full and code==7 else 2),(code,trace)
     assert uart.count(status)==(3 if full and code==7 else 2),(code,uart)
