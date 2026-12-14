@@ -1,5 +1,6 @@
 #include "user_probe.h"
 #include "user_pages.h"
+#include "user_space.h"
 #include "page_pool.h"
 #include "frame_owner.h"
 #ifdef HTMLK_M5_USER_LOADER
@@ -27,7 +28,9 @@ static const uint64_t user_cs = 0x2bU, user_ss = 0x33U;
 uint64_t *htmlk_m4_saved_main_rsp;
 uint64_t htmlk_m4_saved_cr3;
 static struct htmlk_frame_registry frames_registry;
-static uint64_t frames[6];
+static struct htmlk_user_spaces spaces;
+static const uint64_t *frames;
+static uint64_t space_handle;
 static volatile bool syscall_seen;
 static volatile bool user_exited;
 #ifdef HTMLK_M5_USER_LOADER
@@ -434,8 +437,7 @@ void htmlk_m4_user_probe(const struct limine_memmap_response *map,
         regions[i].type = map->entries[i]->type;
     }
     struct htmlk_page_pool pool = {0};
-    if (!htmlk_page_pool_init(regions, map->entry_count, &pool) ||
-        !htmlk_frames_init(&frames_registry, &pool))
+    if (!htmlk_page_pool_init(regions, map->entry_count, &pool))
         reject("M4_USER_NO_FRAME_POOL\n");
     __asm__ volatile ("mov %%cr3, %0" : "=r"(htmlk_m4_saved_cr3));
     const uint64_t old_root = htmlk_m4_saved_cr3 & HTMLK_M4_USER_PHYS_MASK;
@@ -447,14 +449,23 @@ void htmlk_m4_user_probe(const struct limine_memmap_response *map,
     if (!old_root || !offset || (offset & (HTMLK_PAGE_SIZE - 1U)) ||
         offset > UINT64_MAX - old_root - HTMLK_PAGE_SIZE)
         reject("M4_USER_BAD_CR3_HHDM\n");
-    for (unsigned i=0; i<6; ++i) {
-        enum htmlk_frame_owner owner =
-            i<4U ? HTMLK_FRAME_TABLE : HTMLK_FRAME_DATA;
-        if (!htmlk_frame_claim(&frames_registry, owner, &frames[i]) ||
-            frames[i] > HTMLK_M4_USER_PHYS_MASK ||
-            offset > UINT64_MAX - frames[i] - HTMLK_PAGE_SIZE)
-            reject("M4_USER_ALLOC_FAILED\n");
+    if (!spaces.registry) {
+        if (!htmlk_frames_init(&frames_registry, &pool) ||
+            !htmlk_user_spaces_init(&spaces, &frames_registry, offset))
+            reject("M4_USER_NO_FRAME_POOL\n");
+    } else if (spaces.registry != &frames_registry ||
+               frames_registry.base != pool.first_phys || spaces.hhdm != offset ||
+               frames_registry.live || !htmlk_user_spaces_valid(&spaces)) {
+        /* Keep one owner lifetime across repeated console runs. Do not
+         * reset a registry to hide leaked frames or revive old handles. */
+        reject("M4_USER_STALE_FRAME_POOL\n");
     }
+    const uint64_t previous_handle = space_handle;
+    if (!htmlk_user_space_claim(&spaces, 0, &space_handle) ||
+        space_handle == previous_handle ||
+        htmlk_user_space_frames(&spaces, previous_handle) ||
+        !(frames = htmlk_user_space_frames(&spaces, space_handle)))
+        reject("M4_USER_ALLOC_FAILED\n");
     volatile uint64_t *original =
         (volatile uint64_t *)(uintptr_t)(offset + old_root);
     volatile uint64_t *root =
@@ -582,15 +593,14 @@ void htmlk_m4_user_probe(const struct limine_memmap_response *map,
 #endif
         restored_cr3 != htmlk_m4_saved_cr3)
         reject("M4_USER_NOT_RESTORED\n");
-    for (unsigned i=0; i<6; ++i) {
-        enum htmlk_frame_owner owner =
-            i<4U ? HTMLK_FRAME_TABLE : HTMLK_FRAME_DATA;
-        if (!htmlk_frame_release(&frames_registry,owner,frames[i]))
-            reject("M4_USER_FRAME_RELEASE_FAIL\n");
+    unsigned released = 0;
+    if (!htmlk_user_space_release(&spaces, space_handle, restored_cr3, &released) ||
+        released != HTMLK_USER_SPACE_FRAMES ||
+        htmlk_user_space_frames(&spaces, space_handle))
+        reject("M4_USER_FRAME_RELEASE_FAIL\n");
 #ifdef HTMLK_M5_INTERACTIVE_RUN
-        ++last_usage.reclaimed_frames;
+    last_usage.reclaimed_frames = released;
 #endif
-    }
     if (frames_registry.live != 0)
         reject("M4_USER_FRAME_LEAK\n");
 #ifdef HTMLK_M5_INTERACTIVE_RUN

@@ -1,5 +1,6 @@
 #include "user_preempt.h"
 #include "user_pages.h"
+#include "user_space.h"
 #include "page_pool.h"
 #include "frame_owner.h"
 #include "tss_ist.h"
@@ -21,7 +22,9 @@ uint64_t *htmlk_m4_d1_main_rsp;
 static uint64_t kstack[2][KSTACK] __attribute__((aligned(16)));
 static struct htmlk_m4_d1_irq_frame *saved[2];
 static struct htmlk_frame_registry owners;
-static uint64_t phys[2][6], hhdm, old_cr3, old_rsp0;
+static struct htmlk_user_spaces spaces;
+static const uint64_t *phys[2];
+static uint64_t handles[2], hhdm, old_cr3, old_rsp0;
 static uint64_t image_len[2], loop_off[2], progress[2], samples[2];
 static uint64_t ticks, switches;
 static unsigned active;
@@ -183,6 +186,27 @@ struct htmlk_m4_d1_irq_frame *htmlk_m4_d1_on_irq(
     wrmsr(APIC_EOI,0U);
     return saved[next];
 }
+static void verify_retired_space_reuse(void) {
+    uint64_t fresh=0;
+    unsigned released=0;
+    const unsigned baseline=owners.live;
+    if (!htmlk_user_space_claim(&spaces, 0, &fresh) ||
+        fresh==handles[0] || htmlk_user_space_frames(&spaces, handles[0]) ||
+        htmlk_user_space_release(&spaces, handles[0], cr3_now(), &released))
+        fail("M4_D1_STALE_SPACE_HANDLE\n");
+    const uint64_t *reused=htmlk_user_space_frames(&spaces, fresh);
+    if (!reused) fail("M4_D1_REUSE_MISSING\n");
+    for (unsigned i=0;i<6;i++) {
+        if (reused[i]!=owners.base+(uint64_t)i*HTMLK_PAGE_SIZE)
+            fail("M4_D1_REUSE_DIFFERENT_FRAME\n");
+        const volatile uint64_t *page=(const volatile uint64_t *)(uintptr_t)(hhdm+reused[i]);
+        for (unsigned j=0;j<HTMLK_PAGE_SIZE/sizeof(uint64_t);j++)
+            if (page[j]) fail("M4_D1_REUSED_PAGE_NOT_ZERO\n");
+    }
+    if (!htmlk_user_space_release(&spaces, fresh, cr3_now(), &released) ||
+        released!=6 || owners.live!=baseline || !htmlk_user_spaces_valid(&spaces))
+        fail("M4_D1_REUSE_LEAK\n");
+}
 static void task_init(unsigned i,const unsigned char *begin,
                       const unsigned char *end,const unsigned char *loop,
                       volatile uint64_t *original) {
@@ -249,13 +273,26 @@ void htmlk_m4_user_preempt_probe(const struct limine_memmap_response *map,
         !old_rsp0 || !hhdm || (hhdm&(HTMLK_PAGE_SIZE-1U)) ||
         hhdm>UINT64_MAX-old_cr3-HTMLK_PAGE_SIZE)
         fail("M4_D1_BAD_CR3_HHDM\n");
-    for (unsigned i=0;i<2;i++) for (unsigned j=0;j<6;j++) {
-        const enum htmlk_frame_owner kind=j<4?HTMLK_FRAME_TABLE:HTMLK_FRAME_DATA;
-        if (!htmlk_frame_claim(&owners,kind,&phys[i][j]) ||
-            phys[i][j]>HTMLK_M4_USER_PHYS_MASK ||
-            hhdm>UINT64_MAX-phys[i][j]-HTMLK_PAGE_SIZE)
-            fail("M4_D1_ALLOC_FAIL\n");
-    }
+    if (!htmlk_user_spaces_init(&spaces, &owners, hhdm) ||
+        !htmlk_user_space_claim(&spaces, 0, &handles[0]))
+        fail("M4_D1_ALLOC_FAIL\n");
+    phys[0] = htmlk_user_space_frames(&spaces, handles[0]);
+    /* Real partial claim: leave only five free pages for a six-page
+     * second process, prove rollback, then restore capacity and retry. */
+    uint64_t pressure[5], rejected = UINT64_MAX;
+    for (unsigned i=0;i<5;i++)
+        if (!htmlk_frame_claim(&owners, HTMLK_FRAME_DATA, &pressure[i]))
+            fail("M4_D1_PRESSURE_FAIL\n");
+    if (htmlk_user_space_claim(&spaces, 1, &rejected) ||
+        rejected != UINT64_MAX || owners.live != 11 ||
+        spaces.slots[1].generation != 0 || !htmlk_user_spaces_valid(&spaces))
+        fail("M4_D1_PARTIAL_CLAIM_LEAK\n");
+    for (unsigned i=0;i<5;i++)
+        if (!htmlk_frame_release(&owners, HTMLK_FRAME_DATA, pressure[i]))
+            fail("M4_D1_PRESSURE_RELEASE\n");
+    if (!phys[0] || !htmlk_user_space_claim(&spaces, 1, &handles[1]) ||
+        !(phys[1] = htmlk_user_space_frames(&spaces, handles[1])))
+        fail("M4_D1_ALLOC_FAIL\n");
     if (owners.live!=12 || phys[0][0]==phys[1][0] ||
         phys[0][5]==phys[1][5])
         fail("M4_D1_SHARED_FRAMES\n");
@@ -292,15 +329,19 @@ void htmlk_m4_user_preempt_probe(const struct limine_memmap_response *map,
     if (progress[0]!=STEPS || progress[1]!=STEPS)
         fail("M4_D1_BAD_PROGRESS\n");
 #endif
-    for (unsigned i=0;i<2;i++) for (unsigned j=0;j<6;j++) {
+    for (unsigned i=0;i<2;i++) {
 #ifdef HTMLK_M4_D2_FAULT
         if (i==0U && retired_a) continue; /* already reclaimed on IST2 */
 #endif
-        const enum htmlk_frame_owner kind=j<4?HTMLK_FRAME_TABLE:HTMLK_FRAME_DATA;
-        if (!htmlk_frame_release(&owners,kind,phys[i][j]))
+        unsigned released=0;
+        if (!htmlk_user_space_release(&spaces, handles[i], cr3_now(), &released) ||
+            released!=6 || htmlk_user_space_frames(&spaces, handles[i]))
             fail("M4_D1_WRONG_OWNER_OR_DOUBLE_RELEASE\n");
     }
     if (owners.live!=0) fail("M4_D1_FRAME_LEAK\n");
+    /* Reuse the retired pages after both tasks finish. */
+    verify_retired_space_reuse();
+    log_text("M4_D1_SPACE_ROLLBACK_REUSE_OK\n");
     log_text("M4_D1_ALL_FRAMES_RECLAIMED\n");
 }
 
@@ -331,6 +372,10 @@ struct htmlk_m4_d1_irq_frame *htmlk_m4_d1_user_fault(
         cr2!=UINT64_C(0xffffffff80001000)) return NULL;
     log_text("M4_D2_A_PF_ERROR_5\n");
 #endif
+    unsigned released=0;
+    if (htmlk_user_space_release(&spaces, handles[0], cr3_now(), &released) ||
+        released!=0 || owners.live!=12)
+        fail("M4_D2_ACTIVE_SPACE_RELEASED\n");
     retired_a=true;
     active=1U;
     htmlk_tss_set_rsp0(top(1U));
@@ -338,12 +383,16 @@ struct htmlk_m4_d1_irq_frame *htmlk_m4_d1_user_fault(
     /* No CPU references A's page tables after the CR3 reload.
      * Fault delivery uses trusted IST2 (#PF) or TSS.RSP0 (#GP), never
      * A's user stack; kernel stacks are static and are not reclaimed. */
-    for (unsigned j=0;j<6;j++) {
-        const enum htmlk_frame_owner kind=j<4?HTMLK_FRAME_TABLE:HTMLK_FRAME_DATA;
-        if (!htmlk_frame_release(&owners,kind,phys[0][j]))
-            fail("M4_D2_WRONG_OWNER_OR_DOUBLE_FREE\n");
-    }
-    if (owners.live!=6 || !valid(1U,saved[1]))
+    if (!htmlk_user_space_release(&spaces, handles[0], cr3_now(), &released) ||
+        released!=6 || htmlk_user_space_frames(&spaces, handles[0]))
+        fail("M4_D2_WRONG_OWNER_OR_DOUBLE_FREE\n");
+    /* Exercise reuse of A's physical frames while B's CR3 is active,
+     * without ever switching to the newly reserved address space. */
+    const uint64_t b_sentinel=slot(1U,24U), b_counter=slot(1U,32U);
+    verify_retired_space_reuse();
+    if (owners.live!=6 || cr3_now()!=phys[1][0] ||
+        slot(1U,24U)!=b_sentinel || slot(1U,32U)!=b_counter ||
+        !valid(1U,saved[1]))
         fail("M4_D2_B_CORRUPTED_AFTER_A_RECLAIM\n");
     log_text("M4_D2_A_RECLAIMED\n");
     return saved[1]; /* assembly IRET resumes B; CPU faults require no APIC EOI */

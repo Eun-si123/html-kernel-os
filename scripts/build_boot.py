@@ -519,7 +519,7 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             if romfs_console or interactive_run:
                 sources.extend(("romfs", "serial_command", "serial_console"))
             if user_loader or interactive_run:
-                sources.extend(("user_image", "frame_owner", "user_pages", "user_probe"))
+                sources.extend(("user_image", "frame_owner", "user_pages", "user_space", "user_probe"))
             if user_loader:
                 sources.append("romfs")
             if user_app_html is not None or user_app_html_proof is not None:
@@ -537,9 +537,9 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             if paging_probe:
                 sources.extend(("frame_owner", "paging_tables", "paging_probe"))
             if user_probe:
-                sources.extend(("frame_owner", "user_pages", "user_probe"))
+                sources.extend(("frame_owner", "user_pages", "user_space", "user_probe"))
             if user_preempt:
-                sources.extend(("frame_owner", "user_pages", "user_preempt_frame", "user_preempt"))
+                sources.extend(("frame_owner", "user_pages", "user_space", "user_preempt_frame", "user_preempt"))
             if isolation_probe:
                 sources.extend(("frame_owner", "user_pages",
                                 "isolation_policy", "user_isolation"))

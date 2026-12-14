@@ -34,6 +34,7 @@ Expected QEMU output excerpt:
     M4_D1_USER_A_2
     M4_D1_USER_B_2
     M4_D1_CPL3_PREEMPT_PASS
+    M4_D1_SPACE_ROLLBACK_REUSE_OK
     M4_D1_ALL_FRAMES_RECLAIMED
 
 ## D2: real fault of preempted A, continuation of running B
@@ -67,6 +68,7 @@ Native QEMU log excerpt:
     M4_D1_USER_B_3
     M4_D1_USER_B_4
     M4_D2_CPL3_FAULT_SURVIVOR_PASS
+    M4_D1_SPACE_ROLLBACK_REUSE_OK
     M4_D1_ALL_FRAMES_RECLAIMED
 
 Success is native QEMU debug-exit 33, followed by exact output
@@ -114,3 +116,53 @@ SMEP/SMAP policy or broad memory ownership APIs. The scheduler rejects
 LA57 and PCID; no hardware compatibility beyond explicit QEMU
 configuration is implied. M5 and M6 are not implemented. Further M4
 hardening and user ABI remain tracked in Issue #61.
+
+
+## Shared resident address-space ownership
+
+Design references: [Linux page tables](https://docs.kernel.org/mm/page_tables.html)
+describes per-address-space page-table roots; the MIT
+[xv6 proc.c](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/proc.c)
+implementation explicitly releases the process page table and the physical
+pages it owns, including partial construction failure. The bounded HTMLK
+manager is a single-CPU resource-lifetime abstraction, not a Linux mm_struct
+or a complete xv6 process API.
+
+M4-D1/D2 and the M4-C1/M5 loader now share `boot/user_space.c`.
+One manager owns up to two distinct six-frame reservations in the existing
+16-page registry. Four frames per address space are page tables and two are
+code/stack data. Claim is transactional: validate the registry and every
+physical/HHDM bound, reserve all six frames before publishing a nonzero
+generation/slot handle, and return every partial claim on failure without
+consuming a generation or modifying the output. The manager rejects duplicate
+physical ownership and stale handles. Generations saturate rather than wrap.
+M5 retains its manager across synchronous runs; it no longer resets the
+registry before every run, and rejects a non-idle or changed pool.
+
+Retirement requires the caller's actual current CR3 not to reference any of
+the six frames. With interrupts disabled and after switching to the kernel
+or surviving private root, it clears all six physical pages via their HHDM
+aliases, releases their ownership and invalidates the handle. This assumes
+trusted kernel callers and a valid, exclusive HHDM mapping, not arbitrary
+metadata recovery or a multiprocessor TLB shootdown protocol.
+
+The real D1/D2 probes force failure on the sixth page of the second reservation
+by holding five extra pages alongside the first process. After rollback the
+second process can be constructed and both execute on their existing
+independent CR3s. In D2, releasing A while A's CR3 is active must fail; after
+switching to B's CR3 the release succeeds. The exact six A pages are claimed
+again with a new generation, verified all zero, and released while B's
+private stack sentinel/counter and saved IRQ frame stay intact. After both
+tasks retire, the same physical reuse check runs again and registry live
+count must be zero. Successful traces include
+`M4_D1_SPACE_ROLLBACK_REUSE_OK`. This is an actual resource-recycling probe,
+not execution of a newly loaded third task.
+
+Host GCC UBSan O0/O3 tests check partial claims, active-root rejection,
+registry corruption, unchanged other-process data, stale handles, saturation
+and address overflow. Existing D1/D2, M4-C1 and M5 mixed fault/timeout/exit
+tests exercise the migrated paths. The fixed-image preemption experiment
+still does not launch arbitrary ROMFS HKEX concurrently. Loading two
+independently selected HKEX images into live scheduled tasks, shared syscall
+dispatch, per-task architectural state and arbitrary offender retirement
+remain separate work.

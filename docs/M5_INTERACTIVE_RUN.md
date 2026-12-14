@@ -109,3 +109,13 @@ QEMU gates check timer-disabled records, exact four-tick timeout records,
 healthy runs after timeouts and rejection of evicted IDs on COM1 and
 debugcon. The existing outcome markers and non-interactive parser remain
 compatible.
+
+
+The synchronous loader now uses the shared two-slot address-space ownership
+manager described in [M4-D1/D2](M4_RING3_PREEMPT.md). Only one slot is used
+by this console. Its owner registry persists across runs and must be idle
+before re-entry; all six released physical pages are scrubbed after the
+original CR3 is restored. The completion accounting records the manager's
+successful release count. The older console commands and recovery ABI are
+unchanged; this is groundwork for a later concurrent HKEX loader, not
+concurrent execution in the M5 shell.
