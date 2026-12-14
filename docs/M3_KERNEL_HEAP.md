@@ -268,3 +268,30 @@ CPU with interrupts disabled. This is a bounded producer/consumer
 integration, not an arbitrary callback executor, general kernel task
 API, general multi-page stack allocator, user IPC or SMP synchronization.
 Normal boot and the HTMLK language remain unchanged.
+
+
+## Four-stack lifecycle integration
+
+The worker probe then runs a separate four-slot lifecycle scenario.
+It fills the registry so that three of four stack allocations succeed,
+requires a complete rollback on the fourth allocation failure, drains
+the pressure blocks and allocates four real 3,968-byte stacks. The
+same dispatcher verifies the stack guard and saved bounds at each
+switch. A waits for B, B waits for C, C rejects a cyclic join to A and
+waits for a message, and D waits for a message. The scheduler observes
+a stalled state and explicitly cancels C while no task runs. B receives
+the cancelled result, exits normally and wakes A. A collects B's
+normal result and sends to D, which completes. C's old stack is
+released only on the scheduler stack; the slot is recreated with a
+new generation and executes a new context. The stale handle cannot
+cancel it. All four contexts are retired and the heap/frame registry
+must return to baseline.
+
+The required trace contains `M3_LIFECYCLE_ALLOC_ROLLBACK_OK`,
+`M3_LIFECYCLE_CYCLE_REJECTED`, `M3_LIFECYCLE_STALL_RECOVERED`,
+`M3_LIFECYCLE_JOIN_CANCELLED`, `M3_LIFECYCLE_JOIN_COMPLETE`,
+`M3_LIFECYCLE_SURVIVOR_RAN`, `M3_LIFECYCLE_REPLACEMENT_RAN` and
+`M3_LIFECYCLE_OK`. See [M4 tasks](M4_TASKS.md) for the bounded API
+contract. This uses software stack guards, not unmapped guard pages;
+the existing revoked-page/NX probes remain separate. Normal boot and
+the HTMLK compiler are unchanged.
