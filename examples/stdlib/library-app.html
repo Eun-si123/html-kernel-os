@@ -1,0 +1,17 @@
+<!-- The same standard library with no import: a browser workbench, or a program
+     outside examples/stdlib, has no directory to resolve ./bits.html against.
+     Bundle it into one self-contained document first:
+       python3 scripts/htmlk.py bundle examples/stdlib/library-app.html \
+         --library examples/stdlib/bits.html --target user --out build/app.html
+     The bundle is about 3 KiB, so it also fits the /live/ editor's 4 KiB input,
+     and running the bundle prints 64, 1, 2, 100 and "library ok". -->
+<program>
+  <main>
+    <print value="popcount(18446744073709551615)"/>
+    <print value="bit_test(bit_set(0, 100), 100)"/>
+    <print value="rotl(1, 65)"/>
+    <print value="bit_word(100) * 64 + 100 % 64"/>
+    <print>library ok</print>
+    <halt/>
+  </main>
+</program>

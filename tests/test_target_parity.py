@@ -30,13 +30,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler import diagnostics, native_x86  # noqa: E402
+from compiler import diagnostics, modules, native_x86  # noqa: E402
 from compiler.htmlk import compile_html  # noqa: E402
 from scripts import ir_export  # noqa: E402
 from scripts.build_public_browser_compiler import COMPILER_FILES, build  # noqa: E402
 
 PARITY_DOC = ROOT / 'docs/TARGET_PARITY.md'
 WORKER = ROOT / 'site/live/compiler-worker.mjs'
+EDITOR = ROOT / 'site/live/editor.mjs'
 TARGETS = ('linux', 'kernel', 'ring3', 'browser')
 
 #: feature -> target -> support state.
@@ -69,6 +70,14 @@ MATRIX = {
     # browser editor compiles one in-memory document and has no file system to
     # resolve, so it refuses the declaration instead of guessing (HK230_IMPORT).
     'modules': {'linux': 'full', 'kernel': 'full', 'ring3': 'full', 'browser': 'none'},
+    # `htmlk bundle --library` is the other composition route: it rewrites an
+    # application plus its library fragments into one self-contained document
+    # before compiling, so reusable functions reach every target. The browser
+    # workbench compiles one in-memory document of 1..SOURCE_LIMIT UTF-8 bytes
+    # (site/live/editor.mjs), so the browser cell is bounded by that input size
+    # rather than by a missing file system.
+    'library_bundle': {'linux': 'full', 'kernel': 'full', 'ring3': 'full',
+                       'browser': 'bounded'},
     'text_output': {'linux': 'full', 'kernel': 'full', 'ring3': 'bounded',
                     'browser': 'bounded'},
     'numeric_report': {'linux': 'full', 'kernel': 'full', 'ring3': 'bounded',
@@ -232,7 +241,7 @@ class LanguageParityTests(unittest.TestCase):
 
     def test_supported_cells_compile_on_the_targets_that_claim_them(self):
         for feature, cells in MATRIX.items():
-            if feature in ('modules', 'halt_code', 'diagnostics'):
+            if feature in ('modules', 'library_bundle', 'halt_code', 'diagnostics'):
                 continue
             body = BODIES[feature]
             declarations = DECLARATIONS.get(feature, '')
@@ -286,6 +295,24 @@ class LanguageParityTests(unittest.TestCase):
         document = ir_export.export_source(source)
         self.assertEqual(document['entry'][-1]['kind'], 'halt')
         self.assertEqual(document['entry'][-1]['code'], 3)
+
+    def test_a_struct_parameter_is_carried_natively_and_refused_by_the_browser(self):
+        """The one struct boundary `docs/TARGET_PARITY.md` states in prose."""
+        source = ('<program><struct name="Point"><field name="x" type="i64"/>'
+                  '<field name="y" type="i64"/></struct>'
+                  '<function name="sum2" params="p:Point" returns="i64">'
+                  '<return value="p.x + p.y"/></function><main>'
+                  '<let name="a" type="Point"/><set name="a.x" value="i64(3)"/>'
+                  '<set name="a.y" value="i64(4)"/><print value="sum2(a)"/>'
+                  '<print>ok</print><halt/></main></program>')
+        self.assertTrue(check(source, 'linux')['ok'])
+        # Generated C and the direct machine-code backends carry the parameter.
+        native_x86.compile_source(source)
+        native_x86.compile_user_source(source)
+        # The browser IR schema refuses the whole value, by name
+        # (HK213_STRUCT_VALUE belongs to the returned/copied value, not here).
+        with self.assertRaises(ir_export.ExportError):
+            ir_export.export_source(source)
 
     def test_mod_imports_resolve_for_every_file_target(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -407,7 +434,7 @@ class BrowserBackendTests(unittest.TestCase):
 
     def test_every_supported_feature_builds_a_valid_hkex(self):
         for feature, cells in MATRIX.items():
-            if feature in ('modules', 'halt_code', 'diagnostics'):
+            if feature in ('modules', 'library_bundle', 'halt_code', 'diagnostics'):
                 continue
             if cells['browser'] == 'none':
                 continue
@@ -577,12 +604,91 @@ EDGE_CASES = {
 }
 
 
+class LibraryBundleParityTests(unittest.TestCase):
+    """`--library` composition reaches every target, the browser included."""
+
+    BODY = '<print value="extra(41)"/>'
+    LIBRARY = ('<function name="extra" params="x:u64" returns="u64">'
+               '<return value="x + 1"/></function>')
+
+    def bundle(self, directory: Path, target: str, body: str | None = None,
+               library: str | None = None) -> str:
+        app = directory / 'app.html'
+        app.write_text(wrap(body if body is not None else self.BODY, target),
+                       encoding='utf-8')
+        lib = directory / 'lib.html'
+        lib.write_text(library if library is not None else self.LIBRARY,
+                       encoding='utf-8')
+        out = directory / f'bundle-{target}.html'
+        done = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/htmlk.py'), 'bundle', str(app),
+             '--library', str(lib), '--target', target, '--out', str(out)],
+            cwd=ROOT, capture_output=True, text=True, timeout=180)
+        self.assertEqual(done.returncode, 0, (done.stdout[-800:], done.stderr[-800:]))
+        return out.read_text(encoding='utf-8')
+
+    def test_every_file_target_compiles_the_bundled_document(self):
+        for target in ('linux', 'kernel', 'user'):
+            with self.subTest(target=target):
+                with tempfile.TemporaryDirectory() as directory:
+                    text = self.bundle(Path(directory), target)
+                self.assertEqual(modules.scan(text).imports, ())
+                emitted = compile_html(text, target=target)
+                self.assertIn('htmlk_fn_extra', emitted)
+
+    def test_the_bundled_program_really_runs_on_linux(self):
+        if not (sys.platform.startswith('linux') and os.uname().machine == 'x86_64'):
+            self.skipTest('needs an x86-64 Linux host for the direct backend')
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            text = self.bundle(work, 'linux')
+            binary = work / 'bundled'
+            native_x86.compile_source(text).write(binary)
+            done = subprocess.run([str(binary)], capture_output=True, timeout=60)
+        self.assertEqual((done.returncode, done.stdout), (0, b'42\nok\n'))
+
+    def test_the_browser_cell_is_bounded_by_the_editor_input_size(self):
+        """A bundle is one document, so the workbench's input bound is the limit."""
+        limit = int(re.search(r'export const SOURCE_LIMIT = (\d+);',
+                              EDITOR.read_text(encoding='utf-8')).group(1))
+        self.assertIn(f'const MAX_EDITOR_BYTES = {limit};',
+                      WORKER.read_text(encoding='utf-8'))
+        with tempfile.TemporaryDirectory() as directory:
+            text = self.bundle(Path(directory), 'user')
+        self.assertEqual(MATRIX['library_bundle']['browser'], 'bounded')
+        # A bundle that fits the editor is one target-"user" document, so the
+        # browser front end and its code generator carry it.
+        self.assertLessEqual(len(text.encode('utf-8')), limit)
+        self.assertTrue(ir_export.export_source(text)['entry'])
+        if node_binary() is not None:
+            self.assertEqual(compile_browser_hkex(text)[:4], b'HKEX')
+        # Above the bound the workbench refuses the source before compiling;
+        # that refusal lives in its own test (scripts/test_live_editor.mjs).
+        self.assertGreater(len(text.encode('utf-8') * 40), limit)
+
+    def test_a_library_may_hold_no_import_and_the_documentation_says_so(self):
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / 'app.html'
+            app.write_text(wrap(self.BODY, 'linux'), encoding='utf-8')
+            lib = Path(directory) / 'lib.html'
+            lib.write_text('<import path="./other.html"/>\n' + self.LIBRARY,
+                           encoding='utf-8')
+            done = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts/htmlk.py'), 'bundle',
+                 str(app), '--library', str(lib), '--target', 'linux',
+                 '--out', str(Path(directory) / 'out.html')],
+                cwd=ROOT, capture_output=True, text=True, timeout=180)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('HK230_IMPORT', done.stdout + done.stderr)
+        self.assertIn('must not declare <import>', done.stdout + done.stderr)
+
+
 class NativeBackendParityTests(unittest.TestCase):
     """The direct machine-code backends accept the same language subset."""
 
     def test_every_supported_feature_compiles_without_a_c_toolchain(self):
         for feature, cells in MATRIX.items():
-            if feature in ('modules', 'halt_code', 'diagnostics'):
+            if feature in ('modules', 'library_bundle', 'halt_code', 'diagnostics'):
                 continue
             body = BODIES[feature]
             declarations = DECLARATIONS.get(feature, '')
