@@ -67,6 +67,9 @@ static void task_return_trap(void) {
 static void init_stack(unsigned id) {
     /* 16-byte aligned switch frame: six saved registers, then return IP.
      * Fake caller address yields ABI-correct %rsp=8 (mod 16) in task_entry. */
+    /* Only called on the scheduler stack for an unstarted context.
+     * Clear the old stack before constructing the new initial frame. */
+    for (unsigned i = 0; i < STACK_WORDS; ++i) stacks[id][i] = 0;
     uint64_t *sp = &stacks[id][STACK_WORDS];
     *--sp = (uint64_t)(uintptr_t)&task_return_trap;
     *--sp = (uint64_t)(uintptr_t)&task_entry;
@@ -88,24 +91,41 @@ void htmlk_m4_task_probe(void) {
 #endif
     init_stack(0);
     init_stack(1);
-    unsigned last = HTMLK_M4_MAX_TASKS - 1;
     for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
-        int next = htmlk_task_next(&tasks, last);
+        int next = htmlk_task_next(&tasks);
         if (next == -1) break;
         if (!htmlk_task_run(&tasks, (unsigned)next))
             fail("M4_BAD_TRANSITION\n");
         running = (unsigned)next;
         htmlk_m4_context_switch(&scheduler_sp, saved_sp[running]);
-        last = running;
     }
     if (!htmlk_task_all_done(&tasks))
         fail("M4_SCHEDULER_STALLED\n");
 #ifdef HTMLK_M4_TASK_NEGATIVE_TEST
     if (htmlk_task_run(&tasks, 0) ||
         htmlk_task_yield_state(&tasks, 1) ||
-        htmlk_task_next(&tasks, 0) != -1)
+        htmlk_task_next(&tasks) != -1)
         fail("M4_TASK_RESTART_ACCEPTED\n");
     log_text("M4_TASK_RESTART_REJECTED\n");
+    /* Explicit reap is the only way to reuse a completed task slot.
+     * Rebuild the stack while still on the scheduler stack, not in the
+     * exited task. Dispatch the new context through the same ready FIFO. */
+    saved_sp[0] = 0;
+    if (!htmlk_task_reap(&tasks, 0) || !htmlk_task_create(&tasks, 0))
+        fail("M4_TASK_REAP_FAILED\n");
+    init_stack(0);
+    log_text("M4_TASK_REAP_READY\n");
+    for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
+        int next = htmlk_task_next(&tasks);
+        if (next == -1) break;
+        if (next != 0 || !htmlk_task_run(&tasks, 0))
+            fail("M4_TASK_REAP_DISPATCH\n");
+        running = 0;
+        htmlk_m4_context_switch(&scheduler_sp, saved_sp[0]);
+    }
+    if (!htmlk_task_all_done(&tasks) || tasks.ready.count != 0)
+        fail("M4_TASK_REAP_STALLED\n");
+    log_text("M4_TASK_REUSE_OK\n");
 #endif
     log_text("M4_TASKS_DONE\n");
 }

@@ -11,7 +11,7 @@ typedef void (*htmlk_heap_report_fn)(const char *marker);
  * heap: real payload writes/reads, every supported alignment, reuse, forward
  * and backward coalescing, damaged magic/checksum/tail rejection, rejected
  * requests and double free, registry exhaustion, generation-tagged heap
- * handles and a leak-free drain.
+ * handles, heap-backed FIFO jobs and a leak-free drain.
  *
  * Returns 0 when every phase passed, otherwise the failure marker line. Callers
  * decide how to report and exit; this function never performs I/O itself, so

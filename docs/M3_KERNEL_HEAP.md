@@ -63,8 +63,9 @@ HTML-derived kernel runs, the guest:
    `frame_count`, live blocks, live payload and registry claims to reach zero — and that the
    same heap can own a frame again afterwards (`M3_HEAP_OOM_HANDLED`);
 9. exercises the bounded generation-tagged handle pool over that same heap
-   (`M3_HEAP_HANDLES_OK`), then requires a leak-free heap
-   (`M3_HEAP_NO_LEAK`).
+   (`M3_HEAP_HANDLES_OK`);
+10. tests the heap-backed work queue (`M3_HEAP_JOBS_OK`), then requires
+    a leak-free heap (`M3_HEAP_NO_LEAK`).
 
 Expected debugcon output of the opt-in image, followed by the normal source-derived kernel
 output and QEMU test-exit status 33:
@@ -79,6 +80,7 @@ M3_HEAP_CORRUPTION_OK
 M3_HEAP_NEGATIVE_OK
 M3_HEAP_OOM_HANDLED
 M3_HEAP_HANDLES_OK
+M3_HEAP_JOBS_OK
 M3_HEAP_NO_LEAK
 Hello from HTML Kernel!
 Native code, not a browser.
@@ -199,3 +201,28 @@ entire expected marker/source output and exit 33. The test verifies
 the linked kernel contains the native program bytes (except resolved
 PC32 relocation fields). This establishes actual integration with the
 native boot path, not HTMLK-source access to the handle pool.
+
+
+## Bounded heap-backed work queue
+
+`boot/kernel_fifo.h` supplies a sequential eight-entry ring with checked
+push, peek, pop and stable-order removal. `boot/kernel_job_queue.c/.h`
+combines it with the generation-tagged handle pool: submitting a u64
+work value allocates a real heap payload and enqueues its handle;
+taking the oldest work value or cancelling a particular queued handle
+releases that payload. A full queue never overwrites pending work.
+Queue validity requires a one-to-one relationship between live pool
+slots and queued handles, so duplicate or orphaned entries are rejected.
+The API assumes trusted, serialized callers and exclusive pool ownership.
+It is a work-value queue, not a callback executor or an IPC mechanism.
+
+The shared host/guest heap selftest verifies capacity, FIFO order
+through wraparound, cancellation in the middle, stale and duplicate
+handle rejection, rejection on heap corruption without losing the
+pending head, repeated wraparound, exhaustion rollback (no consumed
+generation), recovery and complete frame drain. Both direct HHDM and
+kernel-window profiles use the same implementation. Existing fault
+probes retain their exact protection checks. This queue is not yet
+consumed by the cooperative scheduler: that scheduler uses the same
+FIFO primitive for its distinct task-ready queue. Neither path changes
+normal boot, adds syscalls, or proves interrupt/SMP safety.

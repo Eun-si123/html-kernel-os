@@ -11,13 +11,15 @@ CHANGED = "M4 HTML SOURCE CHANGED!\nNative code, not a browser.\n"
 TASKS = "".join(f"M4_TASK_{id}_{turn}\n" for turn in range(3) for id in "AB")
 DONE = "M4_TASKS_DONE\n"
 
-def build(source: Path, iso: Path, cache: Path, work: Path, *, negative=False):
+def build(source: Path, iso: Path, cache: Path, work: Path, *, negative=False, native=False):
     cmd = [sys.executable, str(ROOT / "scripts/build_boot.py"),
            "--source", str(source), "--out", str(iso),
            "--cache-dir", str(cache), "--work-dir", str(work),
            "--test-exit", "--task-probe"]
     if negative:
         cmd.append("--task-negative-test")
+    if native:
+        cmd.append("--kernel-native")
     result = subprocess.run(cmd, cwd=ROOT, capture_output=True,
                             text=True, timeout=180)
     if result.returncode:
@@ -66,9 +68,24 @@ def main():
         build(source, rejected, cache, work, negative=True)
         code, output = boot(rejected, timeout=20)
         expected = ("M4_TASK_NEGATIVE_REJECTED\n" + TASKS +
-                    "M4_TASK_RESTART_REJECTED\n" + DONE + HTML)
+                    "M4_TASK_RESTART_REJECTED\nM4_TASK_REAP_READY\n" +
+                    "".join(f"M4_TASK_A_{turn}\n" for turn in range(3)) +
+                    "M4_TASK_REUSE_OK\n" + DONE + HTML)
         assert (code, output) == (SUCCESS_EXIT, expected), (code, output)
-        print("M4 REAL QEMU DUPLICATE/OOB/DEAD-TASK REJECTION PASS")
+        print("M4 REAL QEMU DUPLICATE/OOB/DEAD-TASK REJECTION + REAP/REUSE PASS")
+
+        # The same scheduler and stack-reuse proof must execute before
+        # directly generated HTMLK code, with no C lowering of that program.
+        from test_native_kernel import (compile_kernel_source, linked_text,
+                                        emitted_code_is_linked)
+        direct = work / "native-reuse.iso"
+        build(source, direct, cache, work, negative=True, native=True)
+        image = compile_kernel_source(original, test_exit=True)
+        assert emitted_code_is_linked(linked_text(direct.with_suffix(".elf")),
+                                      image.text, [r.offset for r in image.relocations])
+        code, output = boot(direct, timeout=20)
+        assert (code, output) == (SUCCESS_EXIT, expected), (code, output)
+        print("M4 REAL QEMU FIFO/STACK REUSE + DIRECT HTMLK KERNEL PASS")
 
         invalid_iso = work / "invalid.iso"
         result = subprocess.run([

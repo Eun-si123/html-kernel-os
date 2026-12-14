@@ -4,11 +4,20 @@
 
 This bounded x86-64 slice introduces two distinct ring-0 task stacks and
 SysV AMD64 callee-saved register context switching. A fixed-state task model
-enforces EMPTY -> READY -> RUNNING -> READY or DONE. A round-robin dispatcher
+enforces EMPTY -> READY -> RUNNING -> READY or DONE. An eight-entry
+bounded FIFO (with at most two task IDs) records READY tasks in order.
+Creation and yield append to the FIFO; dispatch removes its head and
+rejects a second RUNNING task. Every transition validates the queue/state
+bijection and the single-running-task invariant. A FIFO round-robin dispatcher
 runs two independent kernel tasks, three rounds each. The tasks preserve
 stack-local tokens across actual stack switches, then both terminate. An
 opt-in negative probe rejects duplicate creation, out-of-range task IDs,
-restarting terminated tasks, and invalid state transitions.
+restarting terminated tasks without explicit retirement, and invalid state
+transitions. The explicit reap operation transitions DONE to EMPTY only
+when no task is running. The opt-in negative probe then reaps task A,
+clears its old saved stack pointer and reconstructs its stack on the
+scheduler stack, and dispatches a fresh A context through the same FIFO.
+The fresh context runs all three rounds and terminates again.
 
 Run:
 
@@ -19,6 +28,13 @@ The QEMU oracle must observe alternating M4_TASK_A_0/B_0/.../A_2/B_2,
 followed by M4_TASKS_DONE and then the HTML-derived kernel output.
 The test also changes the HTML source and builds a distinct ISO, rejects
 stale output, and compiles the pure C state model with GCC UBSan -O0/-O3.
+The host model also checks FIFO wraparound, attempts to dispatch out of
+order or while running, explicit reap/recreate and invalid metadata.
+The negative trace contains `M4_TASK_REAP_READY`, three fresh A rounds
+and `M4_TASK_REUSE_OK`; it is also checked with a directly emitted
+HTMLK kernel and a linked-native-byte check. The combined PIT timer
+and negative-task probe additionally proves IRQ-paced execution after
+reap and stack reconstruction.
 --task-negative-test requires --task-probe. Default images are unchanged.
 
 **Not proven:** preemption, timer IRQs, ring 3, protected page tables,
@@ -34,3 +50,11 @@ x2APIC local timer and actual timer-driven ring-0 preemption (QEMU-only,
 [M4-B2 proof](M4_X2APIC_PREEMPT.md)); C — ring-3
 GDT/IDT syscall entry with TSS.RSP0, separate user mappings; D — negative
 read/write privilege fault controls and safe task cleanup.
+
+
+The task-ready queue shares the sequential FIFO primitive with the
+heap-backed work-value queue, but does not consume heap work values or
+allocate its two static stacks from the heap. Task IDs are scheduler
+internal, not generation-tagged external handles. Reaping is not
+cancellation of a running context. No new user API, IRQ-safe queue,
+preemption policy, dynamic task count or normal-boot change is implied.

@@ -11,6 +11,7 @@
 
 #include "kernel_vm.h"
 #include "kernel_handle_pool.h"
+#include "kernel_job_queue.h"
 
 #define REQUIRE(condition, marker) do { \
     if (!(condition)) return marker; \
@@ -451,6 +452,89 @@ static const char *phase_handles(struct htmlk_heap *heap) {
     return 0;
 }
 
+/* Queue entries own real heap objects; test cancellation, wraparound,
+ * stale handles, invalid metadata, OOM rollback and leak-free drain. */
+static const char *phase_jobs(struct htmlk_heap *heap) {
+    struct htmlk_job_queue jobs = { .pool.heap = heap };
+    const uint32_t baseline = heap->frames->live;
+    uint64_t handles[HTMLK_FIFO_CAPACITY], value = 123;
+    REQUIRE(htmlk_jobs_valid(&jobs) && !htmlk_jobs_take(&jobs, &value) &&
+            value == 123 && !htmlk_jobs_cancel(&jobs, 0), "M3_JOBS_EMPTY\n");
+    for (unsigned i = 0; i < HTMLK_FIFO_CAPACITY; ++i) {
+        handles[i] = htmlk_jobs_submit(&jobs, i);
+        REQUIRE(handles[i] != 0 && htmlk_jobs_valid(&jobs), "M3_JOBS_SUBMIT\n");
+    }
+    REQUIRE(htmlk_jobs_submit(&jobs, 100) == 0 &&
+            htmlk_heap_live_blocks(heap) == HTMLK_FIFO_CAPACITY,
+            "M3_JOBS_FULL\n");
+    for (unsigned i = 0; i < 3; ++i) {
+        REQUIRE(htmlk_jobs_take(&jobs, &value) && value == i &&
+                !htmlk_jobs_cancel(&jobs, handles[i]), "M3_JOBS_FIFO\n");
+    }
+    uint64_t first = htmlk_jobs_submit(&jobs, 80);
+    uint64_t middle = htmlk_jobs_submit(&jobs, 81);
+    uint64_t last = htmlk_jobs_submit(&jobs, UINT64_MAX);
+    REQUIRE(first && middle && last && first != handles[0] &&
+            htmlk_jobs_cancel(&jobs, middle) &&
+            !htmlk_jobs_cancel(&jobs, middle) &&
+            !htmlk_jobs_cancel(&jobs, handles[0]), "M3_JOBS_WRAP_CANCEL\n");
+
+    /* A duplicate queue entry is rejected before any heap mutation. */
+    unsigned second = htmlk_fifo_index(&jobs.ready, 1);
+    uint64_t saved = jobs.ready.items[second];
+    jobs.ready.items[second] = jobs.ready.items[jobs.ready.head];
+    value = 123;
+    REQUIRE(!htmlk_jobs_valid(&jobs) && !htmlk_jobs_take(&jobs, &value) &&
+            value == 123 && !htmlk_jobs_submit(&jobs, 90) &&
+            !htmlk_jobs_cancel(&jobs, first), "M3_JOBS_DUPLICATE\n");
+    jobs.ready.items[second] = saved;
+    REQUIRE(htmlk_jobs_valid(&jobs), "M3_JOBS_RESTORE\n");
+
+    /* Refused heap release must leave both the head and its value intact. */
+    const uint64_t head = jobs.ready.items[jobs.ready.head];
+    volatile uint64_t *header = (volatile uint64_t *)
+        ((uintptr_t)jobs.pool.slots[head & 7U].payload - HTMLK_HEAP_HEADER_SIZE);
+    const uint64_t magic = header[0];
+    unsigned count = jobs.ready.count;
+    header[0] = 0;
+    REQUIRE(!htmlk_jobs_take(&jobs, &value) && value == 123 &&
+            !htmlk_jobs_cancel(&jobs, head) && !htmlk_jobs_submit(&jobs, 91) &&
+            jobs.ready.count == count && jobs.ready.items[jobs.ready.head] == head,
+            "M3_JOBS_CORRUPTION\n");
+    header[0] = magic;
+    REQUIRE(!htmlk_jobs_take(&jobs, 0), "M3_JOBS_NULL_OUTPUT\n");
+    for (unsigned i = 3; i < HTMLK_FIFO_CAPACITY; ++i)
+        REQUIRE(htmlk_jobs_take(&jobs, &value) && value == i, "M3_JOBS_ORDER\n");
+    REQUIRE(htmlk_jobs_take(&jobs, &value) && value == 80 &&
+            htmlk_jobs_take(&jobs, &value) && value == UINT64_MAX &&
+            !htmlk_jobs_cancel(&jobs, last) && htmlk_jobs_valid(&jobs) &&
+            htmlk_heap_idle(heap), "M3_JOBS_DRAIN\n");
+
+    /* Repeat wraparound far beyond the ring's capacity. */
+    for (unsigned i = 0; i < 32; ++i) {
+        REQUIRE(htmlk_jobs_submit(&jobs, i) != 0 &&
+                htmlk_jobs_take(&jobs, &value) && value == i &&
+                htmlk_jobs_valid(&jobs), "M3_JOBS_REPEATED_WRAP\n");
+    }
+    uint64_t *blocks[HTMLK_HEAP_MAX_FRAMES];
+    const uint32_t capacity = heap_capacity(heap);
+    for (uint32_t i = 0; i < capacity; ++i) {
+        blocks[i] = htmlk_kalloc(heap, HTMLK_HEAP_MAX_PAYLOAD, 16);
+        REQUIRE(blocks[i] != 0, "M3_JOBS_OOM_SETUP\n");
+    }
+    const uint64_t gen = jobs.pool.slots[0].generation;
+    REQUIRE(htmlk_jobs_submit(&jobs, 7) == 0 &&
+            jobs.ready.count == 0 && jobs.pool.slots[0].generation == gen &&
+            htmlk_jobs_valid(&jobs), "M3_JOBS_OOM_ROLLBACK\n");
+    for (uint32_t i = capacity; i > 0; --i)
+        REQUIRE(htmlk_kfree(heap, blocks[i - 1]), "M3_JOBS_OOM_DRAIN\n");
+    REQUIRE(htmlk_jobs_submit(&jobs, 7) == ((gen + 1) << 3) &&
+            htmlk_jobs_take(&jobs, &value) && value == 7 &&
+            htmlk_jobs_valid(&jobs) && htmlk_heap_idle(heap) &&
+            heap->frames->live == baseline, "M3_JOBS_FINAL_LEAK\n");
+    return 0;
+}
+
 const char *htmlk_kernel_heap_selftest(struct htmlk_heap *heap,
                                        htmlk_heap_report_fn reporter) {
     const char *error;
@@ -490,6 +574,10 @@ const char *htmlk_kernel_heap_selftest(struct htmlk_heap *heap,
     error = phase_handles(heap);
     REQUIRE(error == 0, error);
     REPORT("M3_HEAP_HANDLES_OK\n");
+
+    error = phase_jobs(heap);
+    REQUIRE(error == 0, error);
+    REPORT("M3_HEAP_JOBS_OK\n");
 
     if (heap->vm != 0) {
         error = phase_vm_window(heap);

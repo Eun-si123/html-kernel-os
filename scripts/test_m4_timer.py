@@ -14,7 +14,7 @@ PREFIX = "M3_IDT_READY\nM4_TIMER_READY\n"
 HTML = "Hello from HTML Kernel!\nNative code, not a browser.\n"
 CHANGED = "M4 IRQ SOURCE MODIFIED!\nNative code, not a browser.\n"
 
-def build(source, iso, work, *, masked=False):
+def build(source, iso, work, *, masked=False, negative=False):
     args = [sys.executable, str(ROOT / "scripts/build_boot.py"),
             "--source", str(source), "--out", str(iso),
             "--work-dir", str(work),
@@ -23,6 +23,8 @@ def build(source, iso, work, *, masked=False):
             "--test-exit", "--exception-idt", "--task-probe", "--timer-probe"]
     if masked:
         args.append("--timer-mask-test")
+    if negative:
+        args.append("--task-negative-test")
     result = subprocess.run(args, capture_output=True, text=True, timeout=180)
     if result.returncode:
         raise AssertionError(result.stdout + "\n" + result.stderr)
@@ -81,6 +83,19 @@ def main():
             CHANGED), (result.returncode, decoded(result))
         assert normal.read_bytes() != altered.read_bytes()
         print("M4 IRQ-DRIVEN HTML SOURCE-MUTATION/STALENESS REJECTION PASS")
+
+        # Both options are supported together. Reaped tasks must continue
+        # to receive real timer IRQs after their stack is reconstructed.
+        reused = root / "reused.iso"
+        build(source, reused, root, negative=True)
+        result = qemu(reused, no_apic=True)
+        expected_reuse = (PREFIX + "M4_TASK_NEGATIVE_REJECTED\n" + TASKS +
+                          "M4_TASK_RESTART_REJECTED\nM4_TASK_REAP_READY\n" +
+                          "".join(f"M4_TASK_A_{turn}\n" for turn in range(3)) +
+                          "M4_TASK_REUSE_OK\nM4_TASKS_DONE\nM4_TIMER_IRQ_PASS\n" + HTML)
+        assert (result.returncode, decoded(result)) == (
+            SUCCESS_EXIT, expected_reuse), (result.returncode, decoded(result))
+        print("M4 REAL PIT IRQ0 PACES REAPED/REBUILT TASK PASS")
 
         unsupported = qemu(normal, no_apic=False)
         assert (unsupported.returncode, decoded(unsupported)) == (

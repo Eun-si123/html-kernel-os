@@ -18,6 +18,7 @@ SOURCES = (
     "boot/kernel_vm.c",
     "boot/kernel_heap.c",
     "boot/kernel_handle_pool.c",
+    "boot/kernel_job_queue.c",
     "boot/kernel_heap_selftest.c",
     "tests/native/test_kernel_heap_vm.c",
 )
