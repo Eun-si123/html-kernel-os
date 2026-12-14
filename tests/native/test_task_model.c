@@ -1,4 +1,5 @@
 #include "task_model.h"
+#include "task_stack.h"
 #include <assert.h>
 #include <stdio.h>
 static void mailbox_contract(void) {
@@ -89,7 +90,49 @@ static void mailbox_contract(void) {
     assert(htmlk_task_next(&m) == -1 && !htmlk_task_all_done(&m));
 }
 
+static void stack_contract(void) {
+    _Alignas(16) uint64_t memory[64];
+    struct htmlk_task_stack stack = {memory, 64};
+    struct htmlk_task_stack invalid = {0};
+    assert(!htmlk_stack_shape(NULL));
+    assert(!htmlk_stack_shape(&invalid));
+    invalid = (struct htmlk_task_stack){memory + 1, 62};
+    assert(!htmlk_stack_shape(&invalid));
+    invalid = (struct htmlk_task_stack){memory, 11};
+    assert(!htmlk_stack_shape(&invalid));
+    invalid = (struct htmlk_task_stack){memory, 63};
+    assert(!htmlk_stack_shape(&invalid));
+    assert(!htmlk_stack_init(&stack, 0, 2));
+    assert(!htmlk_stack_init(&stack, 1, 0));
+    for (unsigned i = 0; i < 64; ++i) memory[i] = UINT64_MAX;
+    uint64_t *sp = htmlk_stack_init(&stack, 123, 456);
+    assert(sp == memory + 56);
+    assert(htmlk_stack_saved_ok(&stack, sp));
+    for (unsigned i = 0; i < 4; ++i)
+        assert(memory[i] == (HTMLK_STACK_GUARD ^ i));
+    for (unsigned i = 4; i < 62; ++i) assert(memory[i] == 0);
+    assert(memory[62] == 123 && memory[63] == 456);
+    assert(htmlk_stack_saved_ok(&stack, memory + 4));
+    assert(htmlk_stack_saved_ok(&stack, memory + 57));
+    assert(!htmlk_stack_saved_ok(&stack, memory + 3));
+    assert(!htmlk_stack_saved_ok(&stack, memory + 58));
+    assert(!htmlk_stack_saved_ok(&stack, memory + 64));
+    assert(!htmlk_stack_saved_ok(&stack, NULL));
+    assert(!htmlk_stack_saved_ok(&stack,
+             (const uint64_t *)((uintptr_t)sp + 1)));
+    for (unsigned i = 0; i < HTMLK_STACK_GUARD_WORDS; ++i) {
+        memory[i] ^= 1;
+        assert(!htmlk_stack_saved_ok(&stack, sp));
+        memory[i] ^= 1;
+        assert(htmlk_stack_saved_ok(&stack, sp));
+    }
+    memory[10] = UINT64_MAX;
+    assert(htmlk_stack_init(&stack, 456, 123) == sp);
+    assert(memory[10] == 0 && memory[62] == 456 && memory[63] == 123);
+}
+
 int main(void) {
+    stack_contract();
     mailbox_contract();
     struct htmlk_task_model m;
     htmlk_task_model_init(&m);

@@ -74,8 +74,17 @@ recognition and corrupt mailbox metadata at -O0 and -O3 with UBSan.
 
 The separate heap probe uses the same cooperative scheduler, with a
 producer and a worker consuming actual heap-backed work values (see
-[M3 kernel heap](M3_KERNEL_HEAP.md)). The stacks remain fixed static
-8KiB arrays, not heap allocations. These are trusted single-CPU kernel
+[M3 kernel heap](M3_KERNEL_HEAP.md)). The standalone task and PIT
+profiles use static 8KiB stacks. The heap-worker profile instead
+allocates two 3,968-byte stacks from the heap, rolls back partial
+allocation on exhaustion and releases both after retirement.
+Both profiles use software boundary sentinels and saved-stack range
+checks around dispatch; these are not hardware guard pages.
+Host tests check the initial switch frame, alignment, invalid
+addresses, every sentinel word and reinitialization. The heap-worker
+guest additionally rejects a corrupt ready context through the
+dispatcher, checks actual task-local addresses and confirms complete
+frame reclamation. These are trusted single-CPU kernel
 messages, not a user-mode IPC ABI, generation-tagged task identity,
 concurrent queue or asynchronous interrupt wakeup. No new preemption
 policy, task count, hardware stack guard or normal-boot change is implied.

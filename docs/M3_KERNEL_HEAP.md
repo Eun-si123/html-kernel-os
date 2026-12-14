@@ -227,23 +227,44 @@ probes retain their exact protection checks.
 ## Actual cooperative worker integration
 
 After the allocator selftest drains its heap, both heap probe profiles
-run two independent static kernel stacks through the M4 cooperative
+run two independent dynamically allocated kernel stacks through the M4 cooperative
 scheduler. The worker blocks on an empty mailbox. The producer submits
 eight real heap allocations, rejects an extra submission, cancels one
 entry, submits its replacement, and wakes the worker with a message.
 The producer then blocks awaiting the result. The worker consumes the
 eight work values in order (1, 2, 3, 5, 6, 7, 8, 99), releasing each
 payload through the owned heap, yields between items and returns the
-sum 131 via the producer's mailbox. The producer verifies it, both
-contexts terminate and are reaped on the scheduler stack, and the
-probe requires an idle heap and the exact original owned-frame count.
+sum 131 via the producer's mailbox. The producer verifies it. At this
+point the only live heap payloads must be the two worker stacks; both
+contexts terminate, are reaped and freed on the scheduler stack, and
+the probe requires an idle heap and the exact original owned-frame count.
 
-The real debugcon trace is `M3_JOB_WORKER_WAIT`,
+Each worker stack is a distinct 3,968-byte, 16-byte aligned heap
+allocation (3,936 bytes above the four-word software guard). A task's
+local address must be inside its own allocated stack. The heap profile
+does not include the static task-probe stacks. Before creating either
+task, the probe fills all but one available frame, proves that failure
+to allocate the second stack rolls back the first, drains the pressure
+allocations and retries successfully. Every dispatch validates the saved
+stack pointer and software guard before restoring the context and after
+returning to the scheduler. Deliberate bad stack pointer and guard
+controls are rejected through the actual dispatcher without switching or
+changing the ready queue. The context frame is initialized with six
+callee-saved registers, entry and return trap. Retirement invalidates
+the saved pointer before releasing its backing heap allocation.
+
+These checks detect invalid suspended-context bounds and a changed
+boundary sentinel at dispatch; they are not guard pages and do not
+prevent arbitrary writes or every overflow during active execution.
+
+The real debugcon trace starts with `M3_JOB_STACK_ALLOC_OK` and
+`M3_JOB_STACK_DISPATCH_REJECT_OK`, followed by `M3_JOB_WORKER_WAIT`,
 `M3_JOB_WORKER_SUBMITTED`, `M3_JOB_WORKER_DRAINED`,
-`M3_JOB_WORKER_ACK`, `M3_JOB_WORKER_OK`. The existing QEMU gate checks
+`M3_JOB_WORKER_ACK`, `M3_JOB_STACK_GUARD_FREE_OK`,
+`M3_JOB_WORKER_OK`. The existing QEMU gate checks
 the whole trace, source mutation, directly emitted HTMLK kernel bytes,
 and genuine revoked-page/NX exceptions. All work is sequential on one
 CPU with interrupts disabled. This is a bounded producer/consumer
 integration, not an arbitrary callback executor, general kernel task
-API, dynamic stack allocator, user IPC or SMP synchronization.
+API, general multi-page stack allocator, user IPC or SMP synchronization.
 Normal boot and the HTMLK language remain unchanged.

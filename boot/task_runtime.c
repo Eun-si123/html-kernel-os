@@ -1,5 +1,6 @@
 #include "task_runtime.h"
 #include "task_model.h"
+#include "task_stack.h"
 #ifdef HTMLK_M4_TIMER_PROBE
 #include "timer_irq.h"
 #endif
@@ -11,9 +12,12 @@
 /* Opt-in two independent ring-0 stacks. The C state model is host-testable. */
 #define STACK_WORDS 1024U
 #define MAX_DISPATCH 16U
+#ifdef HTMLK_M4_TASK_PROBE
 static uint64_t stacks[HTMLK_M4_MAX_TASKS][STACK_WORDS]
     __attribute__((aligned(16)));
+#endif
 static uint64_t *saved_sp[HTMLK_M4_MAX_TASKS];
+static struct htmlk_task_stack contexts[HTMLK_M4_MAX_TASKS];
 static uint64_t *scheduler_sp;
 static struct htmlk_task_model tasks;
 static unsigned running;
@@ -32,6 +36,19 @@ static void fail(const char *text) {
                       "a"((uint8_t)0x17), "Nd"((unsigned short)0xf4));
 #endif
     for (;;) __asm__ volatile ("cli; hlt");
+}
+/* Check suspended contexts before and after every dispatch. A damaged
+ * context must never be restored by the assembly switch. */
+static bool dispatch(unsigned id) {
+    if (id >= HTMLK_M4_MAX_TASKS ||
+        !htmlk_stack_saved_ok(&contexts[id], saved_sp[id]) ||
+        !htmlk_task_run(&tasks, id))
+        return false;
+    running = id;
+    htmlk_m4_context_switch(&scheduler_sp, saved_sp[id]);
+    if (!htmlk_stack_saved_ok(&contexts[id], saved_sp[id]))
+        fail("M4_STACK_DAMAGED\n");
+    return true;
 }
 static void yield_to_scheduler(void) {
     if (!htmlk_task_yield_state(&tasks, running))
@@ -99,9 +116,46 @@ static void mailbox_entry(void) {
 #endif
 
 #ifdef HTMLK_M3_JOB_WORKER
+#define WORKER_STACK_BYTES 3968U
+_Static_assert(WORKER_STACK_BYTES <= HTMLK_HEAP_MAX_PAYLOAD, "stack must fit in a heap page");
+_Static_assert(WORKER_STACK_BYTES % 16U == 0, "stack alignment");
 static struct htmlk_job_queue *active_jobs;
+static bool only_worker_stacks(const struct htmlk_heap *heap) {
+    return htmlk_heap_validate(heap) &&
+           htmlk_heap_live_blocks(heap) == HTMLK_M4_MAX_TASKS &&
+           htmlk_heap_live_payload(heap) == HTMLK_M4_MAX_TASKS * WORKER_STACK_BYTES;
+}
+static bool allocate_worker_stacks(struct htmlk_heap *heap) {
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+        if (contexts[id].base != 0 || saved_sp[id] != 0)
+            fail("M3_JOB_STACK_BUSY\n");
+    }
+    if (!htmlk_heap_validate(heap)) return false;
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+        uint64_t *base = htmlk_kalloc(heap, WORKER_STACK_BYTES, 16);
+        if (base == 0) {
+            while (id > 0) {
+                --id;
+                if (!htmlk_kfree(heap, contexts[id].base))
+                    fail("M3_JOB_STACK_ROLLBACK_FAILED\n");
+                contexts[id] = (struct htmlk_task_stack){0};
+            }
+            return false;
+        }
+        contexts[id] = (struct htmlk_task_stack){
+            .base = base, .words = WORKER_STACK_BYTES / sizeof(uint64_t)
+        };
+    }
+    return true;
+}
 __attribute__((noreturn))
 static void job_worker_entry(void) {
+    volatile uint64_t local = running;
+    uintptr_t address = (uintptr_t)&local;
+    uintptr_t base = (uintptr_t)contexts[running].base;
+    if (address < base + HTMLK_STACK_GUARD_WORDS * sizeof(uint64_t) ||
+        address > base + WORKER_STACK_BYTES - sizeof(local))
+        fail("M3_JOB_STACK_NOT_ACTIVE\n");
     if (running == 0) {
         log_text("M3_JOB_WORKER_WAIT\n");
         if (receive_or_wait() != HTMLK_FIFO_CAPACITY)
@@ -115,7 +169,7 @@ static void job_worker_entry(void) {
             sum += value;
             if (i + 1 < HTMLK_FIFO_CAPACITY) yield_to_scheduler();
         }
-        if (!htmlk_heap_idle(active_jobs->pool.heap) ||
+        if (!only_worker_stacks(active_jobs->pool.heap) ||
             !htmlk_jobs_valid(active_jobs) || active_jobs->ready.count ||
             !htmlk_task_send(&tasks, 0, 1, sum))
             fail("M3_JOB_WORKER_DRAIN_FAILED\n");
@@ -139,7 +193,7 @@ static void job_worker_entry(void) {
         /* This blocks on the acknowledgement. Only the worker remains
          * runnable while the real heap objects are consumed. */
         if (receive_or_wait() != 131 ||
-            !htmlk_heap_idle(active_jobs->pool.heap))
+            !only_worker_stacks(active_jobs->pool.heap))
             fail("M3_JOB_WORKER_ACK_FAILED\n");
         log_text("M3_JOB_WORKER_ACK\n");
     }
@@ -177,17 +231,20 @@ static void task_return_trap(void) {
     fail("M4_TASK_RETURNED\n");
 }
 static void init_stack(unsigned id) {
-    /* 16-byte aligned switch frame: six saved registers, then return IP.
-     * Fake caller address yields ABI-correct %rsp=8 (mod 16) in task_entry. */
-    /* Only called on the scheduler stack for an unstarted context.
-     * Clear the old stack before constructing the new initial frame. */
-    for (unsigned i = 0; i < STACK_WORDS; ++i) stacks[id][i] = 0;
-    uint64_t *sp = &stacks[id][STACK_WORDS];
-    *--sp = (uint64_t)(uintptr_t)&task_return_trap;
-    *--sp = (uint64_t)(uintptr_t)&task_entry;
-    for (unsigned reg = 0; reg < 6; ++reg) *--sp = 0;
-    saved_sp[id] = sp;
+#ifdef HTMLK_M4_TASK_PROBE
+    if (contexts[id].base == 0) {
+        contexts[id] = (struct htmlk_task_stack){
+            .base = stacks[id], .words = STACK_WORDS
+        };
+    }
+#endif
+    saved_sp[id] = htmlk_stack_init(&contexts[id],
+                                    (uintptr_t)&task_entry,
+                                    (uintptr_t)&task_return_trap);
+    if (!htmlk_stack_saved_ok(&contexts[id], saved_sp[id]))
+        fail("M4_STACK_INIT_FAILED\n");
 }
+#ifdef HTMLK_M4_TASK_PROBE
 void htmlk_m4_task_probe(void) {
     __asm__ volatile ("cli" ::: "memory");
     htmlk_task_model_init(&tasks);
@@ -206,10 +263,7 @@ void htmlk_m4_task_probe(void) {
     for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
         int next = htmlk_task_next(&tasks);
         if (next == -1) break;
-        if (!htmlk_task_run(&tasks, (unsigned)next))
-            fail("M4_BAD_TRANSITION\n");
-        running = (unsigned)next;
-        htmlk_m4_context_switch(&scheduler_sp, saved_sp[running]);
+        if (!dispatch((unsigned)next)) fail("M4_STACK_OR_TRANSITION_INVALID\n");
     }
     if (!htmlk_task_all_done(&tasks))
         fail("M4_SCHEDULER_STALLED\n");
@@ -230,10 +284,8 @@ void htmlk_m4_task_probe(void) {
     for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
         int next = htmlk_task_next(&tasks);
         if (next == -1) break;
-        if (next != 0 || !htmlk_task_run(&tasks, 0))
-            fail("M4_TASK_REAP_DISPATCH\n");
-        running = 0;
-        htmlk_m4_context_switch(&scheduler_sp, saved_sp[0]);
+        if (next != 0) fail("M4_TASK_REAP_DISPATCH\n");
+        if (!dispatch(0)) fail("M4_STACK_OR_TRANSITION_INVALID\n");
     }
     if (!htmlk_task_all_done(&tasks) || tasks.ready.count != 0)
         fail("M4_TASK_REAP_STALLED\n");
@@ -248,10 +300,7 @@ void htmlk_m4_task_probe(void) {
     for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
         int next = htmlk_task_next(&tasks);
         if (next == -1) break;
-        if (!htmlk_task_run(&tasks, (unsigned)next))
-            fail("M4_MAILBOX_DISPATCH\n");
-        running = (unsigned)next;
-        htmlk_m4_context_switch(&scheduler_sp, saved_sp[running]);
+        if (!dispatch((unsigned)next)) fail("M4_STACK_OR_TRANSITION_INVALID\n");
     }
     if (!htmlk_task_all_done(&tasks) || tasks.ready.count != 0)
         fail("M4_MAILBOX_STALLED\n");
@@ -260,16 +309,39 @@ void htmlk_m4_task_probe(void) {
 #endif
     log_text("M4_TASKS_DONE\n");
 }
-
+#endif
 
 #ifdef HTMLK_M3_JOB_WORKER
-/* The caller owns an initialized, idle heap. The two fixed stack contexts
- * below run only in the opt-in heap probe, with interrupts disabled. */
+/* The caller owns an initialized, idle heap. The two dynamically backed
+ * stacks run only in the opt-in heap probe, with interrupts disabled. */
 void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
     __asm__ volatile ("cli" ::: "memory");
     if (!htmlk_heap_validate(heap) || !htmlk_heap_idle(heap))
         fail("M3_JOB_WORKER_HEAP_INVALID\n");
     const uint32_t baseline = heap->frames->live;
+
+    /* Leave room for one stack but not two; a partial creation must roll
+     * back the first stack on the scheduler's original stack. */
+    uint64_t *pressure[HTMLK_HEAP_MAX_FRAMES];
+    if (baseline > HTMLK_POOL_PAGES - HTMLK_M4_MAX_TASKS)
+        fail("M3_JOB_STACK_CAPACITY\n");
+    unsigned count = HTMLK_POOL_PAGES - baseline - 1U;
+    for (unsigned i = 0; i < count; ++i) {
+        pressure[i] = htmlk_kalloc(heap, HTMLK_HEAP_MAX_PAYLOAD, 16);
+        if (!pressure[i]) fail("M3_JOB_STACK_OOM_SETUP\n");
+    }
+    if (allocate_worker_stacks(heap) ||
+        contexts[0].base || contexts[1].base ||
+        htmlk_heap_live_blocks(heap) != count ||
+        heap->frames->live != baseline + count || !htmlk_heap_validate(heap))
+        fail("M3_JOB_STACK_OOM_ROLLBACK\n");
+    while (count > 0)
+        if (!htmlk_kfree(heap, pressure[--count]))
+            fail("M3_JOB_STACK_OOM_DRAIN\n");
+    if (!htmlk_heap_idle(heap) || !allocate_worker_stacks(heap) ||
+        !only_worker_stacks(heap) || contexts[0].base == contexts[1].base)
+        fail("M3_JOB_STACK_ALLOC_FAILED\n");
+    log_text("M3_JOB_STACK_ALLOC_OK\n");
     struct htmlk_job_queue jobs = { .pool.heap = heap };
     active_jobs = &jobs;
     htmlk_task_model_init(&tasks);
@@ -277,23 +349,51 @@ void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
         if (!htmlk_task_create(&tasks, id)) fail("M3_JOB_WORKER_CREATE\n");
         init_stack(id);
     }
+    /* Reject a damaged READY context through the real dispatcher,
+     * before any state mutation or assembly stack switch. */
+    uint64_t *valid_sp = saved_sp[0];
+    saved_sp[0] = contexts[0].base;
+    if (dispatch(0)) fail("M3_JOB_STACK_BAD_SP_ACCEPTED\n");
+    saved_sp[0] = valid_sp;
+    contexts[0].base[0] ^= 1U;
+    if (dispatch(0)) fail("M3_JOB_STACK_BAD_GUARD_ACCEPTED\n");
+    contexts[0].base[0] ^= 1U;
+    if (!htmlk_task_model_valid(&tasks) || htmlk_task_next(&tasks) != 0 ||
+        tasks.ready.count != HTMLK_M4_MAX_TASKS)
+        fail("M3_JOB_STACK_REJECTION_MUTATED_STATE\n");
+    log_text("M3_JOB_STACK_DISPATCH_REJECT_OK\n");
     for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
         int next = htmlk_task_next(&tasks);
         if (next == -1) break;
-        if (!htmlk_task_run(&tasks, (unsigned)next))
-            fail("M3_JOB_WORKER_DISPATCH\n");
-        running = (unsigned)next;
-        htmlk_m4_context_switch(&scheduler_sp, saved_sp[running]);
+        if (!dispatch((unsigned)next)) fail("M4_STACK_OR_TRANSITION_INVALID\n");
     }
     if (!htmlk_task_all_done(&tasks) || !htmlk_jobs_valid(&jobs) ||
-        jobs.ready.count || !htmlk_heap_idle(heap) ||
-        heap->frames->live != baseline)
+        jobs.ready.count || !only_worker_stacks(heap))
         fail("M3_JOB_WORKER_LEAK_OR_STALL\n");
+    /* Explicit corruption and out-of-range controls exercise the exact
+     * predicate used by dispatch, without jumping onto damaged memory. */
     for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
-        saved_sp[id] = 0;
+        if (!htmlk_stack_saved_ok(&contexts[id], saved_sp[id]) ||
+            htmlk_stack_saved_ok(&contexts[id], contexts[id].base) ||
+            htmlk_stack_saved_ok(&contexts[id],
+                                 contexts[id].base + contexts[id].words))
+            fail("M3_JOB_STACK_BOUNDS_FAILED\n");
+        contexts[id].base[0] ^= 1U;
+        if (htmlk_stack_saved_ok(&contexts[id], saved_sp[id]))
+            fail("M3_JOB_STACK_GUARD_FAILED\n");
+        contexts[id].base[0] ^= 1U;
+        if (!htmlk_stack_saved_ok(&contexts[id], saved_sp[id]))
+            fail("M3_JOB_STACK_RESTORE_FAILED\n");
         if (!htmlk_task_reap(&tasks, id)) fail("M3_JOB_WORKER_REAP\n");
+        saved_sp[id] = 0;
+        if (!htmlk_kfree(heap, contexts[id].base))
+            fail("M3_JOB_STACK_FREE_FAILED\n");
+        contexts[id] = (struct htmlk_task_stack){0};
     }
+    if (!htmlk_heap_idle(heap) || !htmlk_heap_validate(heap) ||
+        heap->frames->live != baseline) fail("M3_JOB_STACK_LEAK\n");
     active_jobs = 0;
+    log_text("M3_JOB_STACK_GUARD_FREE_OK\n");
     log_text("M3_JOB_WORKER_OK\n");
 }
 #endif
