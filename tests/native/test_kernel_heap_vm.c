@@ -184,6 +184,61 @@ int main(void) {
         CHECK(out == 0);
     }
 
+    /* Guarded stack pairs use two virtual slots but just one DATA frame.
+     * The host verifies metadata/entries; only QEMU enforces translations. */
+    {
+        uint64_t frames[8], addresses[8], extra = 0, out = UINT64_MAX;
+        for (unsigned i = 0; i < 8; ++i) {
+            CHECK(htmlk_frame_claim(&registry, HTMLK_FRAME_DATA, &frames[i]));
+            CHECK(htmlk_vm_map_guarded(&vm, frames[i], &addresses[i]));
+            CHECK(addresses[i] == base + (2U * i + 1U) * HTMLK_PAGE_SIZE);
+            CHECK(htmlk_vm_entry(&vm, addresses[i] - HTMLK_PAGE_SIZE) == 0);
+            CHECK(htmlk_vm_translate(&vm, addresses[i]) == frames[i]);
+            CHECK(!htmlk_vm_unmap(&vm, addresses[i]));
+            CHECK(!htmlk_vm_unmap_guarded(&vm, addresses[i] - HTMLK_PAGE_SIZE));
+            CHECK(!htmlk_vm_map_guarded(&vm, frames[i], &out));
+            CHECK(out == UINT64_MAX && htmlk_vm_validate(&vm));
+        }
+        CHECK(vm.guards == 0x5555U && vm.mapped == 8);
+        CHECK(htmlk_frame_claim(&registry, HTMLK_FRAME_DATA, &extra));
+        CHECK(!htmlk_vm_map_guarded(&vm, extra, &out));
+        CHECK(!htmlk_vm_map(&vm, extra, &out));
+        CHECK(out == UINT64_MAX && htmlk_vm_validate(&vm));
+        /* Corrupted guard entries must be visible and guarded operations
+         * must refuse to mutate until the trusted caller restores them. */
+        page_table[vm.first_index] = extra | HTMLK_VM_LEAF_FLAGS;
+        CHECK(!htmlk_vm_validate(&vm));
+        CHECK(!htmlk_vm_unmap_guarded(&vm, addresses[0]));
+        page_table[vm.first_index] = 0;
+        CHECK(htmlk_vm_validate(&vm));
+        vm.guards |= 1U << 15;
+        CHECK(!htmlk_vm_validate(&vm));
+        vm.guards &= ~(1U << 15);
+        CHECK(htmlk_vm_unmap_guarded(&vm, addresses[3]));
+        CHECK(!htmlk_vm_unmap_guarded(&vm, addresses[3]));
+        CHECK(htmlk_frame_release(&registry, HTMLK_FRAME_DATA, frames[3]));
+        CHECK(htmlk_vm_map_guarded(&vm, extra, &out) && out == addresses[3]);
+        frames[3] = extra;
+        for (unsigned i = 0; i < 8; ++i) {
+            CHECK(htmlk_vm_unmap_guarded(&vm, addresses[i]));
+            CHECK(htmlk_frame_release(&registry, HTMLK_FRAME_DATA, frames[i]));
+        }
+        CHECK(htmlk_vm_validate(&vm) && htmlk_vm_idle(&vm) && htmlk_heap_idle(&heap));
+        /* An ordinary mapping between free slots prevents pair allocation
+         * from stealing either occupied page. */
+        CHECK(htmlk_frame_claim(&registry, HTMLK_FRAME_DATA, &frames[0]));
+        CHECK(htmlk_frame_claim(&registry, HTMLK_FRAME_DATA, &frames[1]));
+        CHECK(htmlk_vm_map(&vm, frames[0], &out) && out == base);
+        CHECK(htmlk_vm_map_guarded(&vm, frames[1], &out));
+        CHECK(out == base + 2U * HTMLK_PAGE_SIZE);
+        CHECK(!htmlk_vm_unmap_guarded(&vm, base));
+        CHECK(htmlk_vm_unmap_guarded(&vm, out));
+        CHECK(htmlk_vm_unmap(&vm, base));
+        CHECK(htmlk_frame_release(&registry, HTMLK_FRAME_DATA, frames[0]));
+        CHECK(htmlk_frame_release(&registry, HTMLK_FRAME_DATA, frames[1]));
+        CHECK(htmlk_vm_validate(&vm) && htmlk_heap_idle(&heap));
+    }
+
     /* --- the window is bounded by the registry it draws from ---------- */
     {
         uint64_t phys[HTMLK_VM_MAX_PAGES];

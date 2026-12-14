@@ -37,6 +37,7 @@ bool htmlk_vm_init(struct htmlk_vm *vm, struct htmlk_frame_registry *frames,
     vm->first_index = 0;
     vm->live = false;
     vm->mapped = 0;
+    vm->guards = 0;
     for (unsigned i = 0; i < HTMLK_VM_MAX_PAGES; ++i) vm->phys[i] = 0;
     if (frames == 0 || pt == 0) return false;
     if (frames->base < HTMLK_PAGE_SIZE ||
@@ -68,7 +69,7 @@ bool htmlk_vm_map(struct htmlk_vm *vm, uint64_t phys, uint64_t *va_out) {
         if (vm->phys[i] == phys) return false; /* one frame, one window slot */
     }
     for (unsigned i = 0; i < HTMLK_VM_MAX_PAGES; ++i) {
-        if (vm->phys[i] != 0) continue;
+        if (vm->phys[i] != 0 || (vm->guards & (1U << i))) continue;
         const unsigned index = vm->first_index + i;
         if (vm->pt[index] != 0) return false; /* unexpected table content */
         vm->pt[index] = phys | HTMLK_VM_LEAF_FLAGS;
@@ -82,13 +83,41 @@ bool htmlk_vm_map(struct htmlk_vm *vm, uint64_t phys, uint64_t *va_out) {
     return false; /* window has no free slot */
 }
 
-bool htmlk_vm_unmap(struct htmlk_vm *vm, uint64_t va) {
+bool htmlk_vm_map_guarded(struct htmlk_vm *vm, uint64_t phys, uint64_t *va_out) {
+    if (!va_out || !htmlk_vm_validate(vm) || !phys ||
+        (phys & ~HTMLK_VM_PHYS_MASK) ||
+        !htmlk_frame_owned_by(vm->frames, HTMLK_FRAME_DATA, phys)) return false;
+    for (unsigned i = 0; i < HTMLK_VM_MAX_PAGES; ++i)
+        if (vm->phys[i] == phys) return false;
+    for (unsigned i = 0; i + 1 < HTMLK_VM_MAX_PAGES; ++i) {
+        const uint32_t pair = 3U << i;
+        if ((vm->guards & pair) || vm->phys[i] || vm->phys[i + 1]) continue;
+        /* Full validation established both free PTEs are zero. Publish only
+         * the upper page; never create a mapping for the lower guard. */
+        vm->guards |= 1U << i;
+        vm->phys[i + 1] = phys;
+        vm->pt[vm->first_index + i + 1] = phys | HTMLK_VM_LEAF_FLAGS;
+        ++vm->mapped;
+        const uint64_t va = window_slot_address(vm, i + 1);
+        if (vm->live) {
+            flush_page(va - HTMLK_PAGE_SIZE);
+            flush_page(va);
+        }
+        *va_out = va;
+        return true;
+    }
+    return false;
+}
+
+static bool unmap_page(struct htmlk_vm *vm, uint64_t va, bool guarded) {
     if (vm == 0 || vm->pt == 0 || vm->frames == 0) return false;
     if ((va & (HTMLK_PAGE_SIZE - 1)) != 0) return false;
     if (va < vm->base) return false;
     const uint64_t offset = va - vm->base;
     if (offset >= (uint64_t)HTMLK_VM_MAX_PAGES * HTMLK_PAGE_SIZE) return false;
     const unsigned slot = (unsigned)(offset / HTMLK_PAGE_SIZE);
+    const bool has_guard = slot != 0 && (vm->guards & (1U << (slot - 1))) != 0;
+    if (guarded != has_guard || (vm->guards & (1U << slot))) return false;
     const unsigned index = vm->first_index + slot;
     const uint64_t phys = vm->phys[slot];
     const uint64_t entry = vm->pt[index];
@@ -106,7 +135,15 @@ bool htmlk_vm_unmap(struct htmlk_vm *vm, uint64_t va) {
     if (vm->live) flush_page(va);
     vm->phys[slot] = 0;
     vm->mapped--;
+    if (guarded) vm->guards &= ~(1U << (slot - 1));
     return true;
+}
+
+bool htmlk_vm_unmap(struct htmlk_vm *vm, uint64_t va) {
+    return unmap_page(vm, va, false);
+}
+bool htmlk_vm_unmap_guarded(struct htmlk_vm *vm, uint64_t va) {
+    return htmlk_vm_validate(vm) && unmap_page(vm, va, true);
 }
 
 uint64_t htmlk_vm_translate(const struct htmlk_vm *vm, uint64_t va) {
@@ -131,7 +168,7 @@ uint64_t htmlk_vm_entry(const struct htmlk_vm *vm, uint64_t va) {
 
 bool htmlk_vm_idle(const struct htmlk_vm *vm) {
     if (vm == 0 || vm->pt == 0) return false;
-    return vm->mapped == 0;
+    return vm->mapped == 0 && vm->guards == 0;
 }
 
 bool htmlk_vm_validate(const struct htmlk_vm *vm) {
@@ -139,7 +176,14 @@ bool htmlk_vm_validate(const struct htmlk_vm *vm) {
     if (vm->mapped > HTMLK_VM_MAX_PAGES) return false;
     if ((vm->base & (HTMLK_PAGE_SIZE - 1)) != 0 ||
         !canonical_address(vm->base)) return false;
-    if (vm->first_index + HTMLK_VM_MAX_PAGES > 512U) return false;
+    if (vm->first_index > 512U - HTMLK_VM_MAX_PAGES ||
+        vm->first_index != ((vm->base >> 12) & 511U)) return false;
+    if (vm->guards & ~((1U << (HTMLK_VM_MAX_PAGES - 1U)) - 1U)) return false;
+    for (unsigned i = 0; i + 1 < HTMLK_VM_MAX_PAGES; ++i) {
+        if (!(vm->guards & (1U << i))) continue;
+        if (vm->phys[i] || vm->pt[vm->first_index + i] ||
+            !vm->phys[i + 1] || (vm->guards & (1U << (i + 1)))) return false;
+    }
     /* Entries outside the window are not ours to use. */
     for (unsigned i = 0; i < 512U; ++i) {
         if (i >= vm->first_index && i < vm->first_index + HTMLK_VM_MAX_PAGES) {

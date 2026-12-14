@@ -149,6 +149,41 @@ static bool allocate_worker_stacks(struct htmlk_heap *heap, unsigned capacity) {
     }
     return true;
 }
+#ifdef HTMLK_M3_HEAP_VM_PROBE
+static bool guarded_mode;
+__attribute__((noreturn))
+static void guarded_entry(void) {
+    volatile uint64_t token = UINT64_C(0x0123456789abcdef) ^ running;
+    const uintptr_t base = (uintptr_t)contexts[running].base;
+    if ((uintptr_t)&token < base + HTMLK_STACK_GUARD_WORDS * 8U ||
+        (uintptr_t)&token > base + HTMLK_PAGE_SIZE - sizeof(token))
+        fail("M3_GUARDED_STACK_ADDRESS\n");
+#ifdef HTMLK_M3_HEAP_VM_GUARD_FAULT
+    if (running == 0) {
+        /* An actual write by a running task into its non-present guard.
+         * Keep RSP in the mapped stack so the existing IDT can report #PF. */
+#ifdef HTMLK_M3_IST_STACK
+        /* Put RSP at the bottom of the stack and let PUSH cross into the
+         * guard. No compiler-generated code may use the changed RSP.
+         * The existing page-fault IST2 must receive the hardware exception. */
+        log_text("M3_GUARDED_STACK_FAULT_PUSH\n");
+        __asm__ volatile ("mov %0, %%rsp; pushq $1; ud2" : : "r"(base) : "memory");
+        __builtin_unreachable();
+#else
+        log_text("M3_GUARDED_STACK_FAULT_WRITE\n");
+        __asm__ volatile ("movq $1, (%0)" : : "r"(base - 8U) : "memory");
+        fail("M3_GUARDED_STACK_FAULT_MISSING\n");
+#endif
+    }
+#endif
+    for (unsigned i = 0; i < 2; ++i) {
+        yield_to_scheduler();
+        if (token != (UINT64_C(0x0123456789abcdef) ^ running))
+            fail("M3_GUARDED_STACK_TOKEN\n");
+    }
+    finish_task();
+}
+#endif
 static bool lifecycle_mode;
 static bool replacement_mode;
 static uint64_t identities[HTMLK_M4_MAX_TASKS];
@@ -259,6 +294,9 @@ static void job_worker_entry(void) {
 __attribute__((noreturn))
 static void task_entry(void) {
 #ifdef HTMLK_M3_JOB_WORKER
+#ifdef HTMLK_M3_HEAP_VM_PROBE
+    if (guarded_mode) guarded_entry();
+#endif
     if (lifecycle_mode) lifecycle_entry();
     if (active_jobs != 0) job_worker_entry();
 #endif
@@ -534,5 +572,110 @@ void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
     log_text("M3_JOB_STACK_GUARD_FREE_OK\n");
     log_text("M3_JOB_WORKER_OK\n");
     lifecycle_probe(heap);
+}
+#endif
+
+
+#ifdef HTMLK_M3_HEAP_VM_PROBE
+/* Release only on the scheduler stack, before dropping frame ownership. */
+static void free_guarded_stack(struct htmlk_vm *vm, unsigned id, uint64_t phys) {
+    const uint64_t va = (uint64_t)(uintptr_t)contexts[id].base;
+    volatile uint64_t *words = contexts[id].base;
+    for (unsigned j = 0; j < contexts[id].words; ++j) words[j] = 0;
+    if (!htmlk_vm_unmap_guarded(vm, va) || htmlk_vm_entry(vm, va) ||
+        htmlk_vm_entry(vm, va - HTMLK_PAGE_SIZE) ||
+        !htmlk_frame_release(vm->frames, HTMLK_FRAME_DATA, phys))
+        fail("M3_GUARDED_STACK_UNMAP\n");
+    contexts[id] = (struct htmlk_task_stack){0};
+}
+static bool allocate_guarded_stacks(struct htmlk_vm *vm, uint64_t *frames) {
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id)
+        if (contexts[id].base || saved_sp[id] || frames[id])
+            fail("M3_GUARDED_STACK_BUSY\n");
+    unsigned id = 0;
+    for (; id < HTMLK_M4_MAX_TASKS; ++id) {
+        uint64_t va = 0;
+        if (!htmlk_frame_claim(vm->frames, HTMLK_FRAME_DATA, &frames[id])) break;
+        if (!htmlk_vm_map_guarded(vm, frames[id], &va)) {
+            if (!htmlk_frame_release(vm->frames, HTMLK_FRAME_DATA, frames[id]))
+                fail("M3_GUARDED_STACK_CLAIM_ROLLBACK\n");
+            frames[id] = 0;
+            break;
+        }
+        contexts[id] = (struct htmlk_task_stack){
+            (uint64_t *)(uintptr_t)va, HTMLK_PAGE_SIZE / sizeof(uint64_t)
+        };
+    }
+    if (id == HTMLK_M4_MAX_TASKS) return true;
+    while (id > 0) {
+        --id;
+        free_guarded_stack(vm, id, frames[id]);
+        frames[id] = 0;
+    }
+    return false;
+}
+/* Independent of the heap: dedicate entire DATA frames to stack pages.
+ * Caller has drained the heap and owns the active window exclusively. */
+void htmlk_m3_guarded_stack_probe(struct htmlk_vm *vm) {
+    if (!htmlk_vm_validate(vm) || !htmlk_vm_idle(vm) || !vm->live)
+        fail("M3_GUARDED_STACK_VM_BUSY\n");
+    const unsigned baseline = vm->frames->live;
+    uint64_t frames[HTMLK_M4_MAX_TASKS] = {0};
+    uint64_t pressure[HTMLK_POOL_PAGES];
+    if (baseline > HTMLK_POOL_PAGES - HTMLK_M4_MAX_TASKS)
+        fail("M3_GUARDED_STACK_CAPACITY\n");
+    const unsigned count = HTMLK_POOL_PAGES - baseline - 3U;
+    for (unsigned i = 0; i < count; ++i)
+        if (!htmlk_frame_claim(vm->frames, HTMLK_FRAME_DATA, &pressure[i]))
+            fail("M3_GUARDED_STACK_PRESSURE\n");
+    if (allocate_guarded_stacks(vm, frames) || !htmlk_vm_idle(vm) ||
+        !htmlk_vm_validate(vm) || vm->frames->live != baseline + count)
+        fail("M3_GUARDED_STACK_ROLLBACK\n");
+    for (unsigned i = 0; i < count; ++i)
+        if (!htmlk_frame_release(vm->frames, HTMLK_FRAME_DATA, pressure[i]))
+            fail("M3_GUARDED_STACK_PRESSURE_FREE\n");
+    if (!allocate_guarded_stacks(vm, frames) ||
+        !htmlk_task_model_init_capacity(&tasks, HTMLK_M4_MAX_TASKS))
+        fail("M3_GUARDED_STACK_MODEL\n");
+    log_text("M3_GUARDED_STACKS_ROLLBACK_OK\n");
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+        const uint64_t va = (uint64_t)(uintptr_t)contexts[id].base;
+        if (htmlk_vm_translate(vm, va) != frames[id] ||
+            htmlk_vm_entry(vm, va - HTMLK_PAGE_SIZE) != 0 ||
+            htmlk_vm_unmap(vm, va) || !htmlk_task_create(&tasks, id))
+            fail("M3_GUARDED_STACK_MAP\n");
+        init_stack(id);
+    }
+    if (!htmlk_vm_validate(vm) || vm->mapped != HTMLK_M4_MAX_TASKS ||
+        vm->guards != 0x55U || vm->frames->live != baseline + HTMLK_M4_MAX_TASKS)
+        fail("M3_GUARDED_STACK_LAYOUT\n");
+    /* While the pairs are live, normal allocations must skip guard slots. */
+    uint64_t extra = 0, extra_va = 0;
+    if (!htmlk_frame_claim(vm->frames, HTMLK_FRAME_DATA, &extra) ||
+        !htmlk_vm_map(vm, extra, &extra_va) ||
+        extra_va != vm->base + 8U * HTMLK_PAGE_SIZE ||
+        !htmlk_vm_unmap(vm, extra_va) ||
+        !htmlk_frame_release(vm->frames, HTMLK_FRAME_DATA, extra))
+        fail("M3_GUARDED_STACK_RESERVATION\n");
+    log_text("M3_GUARDED_STACKS_MAPPED\n");
+    guarded_mode = true;
+    unsigned dispatched = 0;
+    for (; dispatched < MAX_DISPATCH; ++dispatched) {
+        int next = htmlk_task_next(&tasks);
+        if (next < 0) break;
+        if (!dispatch((unsigned)next)) fail("M3_GUARDED_STACK_DISPATCH\n");
+    }
+    guarded_mode = false;
+    if (dispatched != 3U * HTMLK_M4_MAX_TASKS || !htmlk_task_all_done(&tasks))
+        fail("M3_GUARDED_STACK_STALLED\n");
+    log_text("M3_GUARDED_STACKS_EXECUTED\n");
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+        if (!htmlk_task_reap(&tasks, id)) fail("M3_GUARDED_STACK_REAP\n");
+        saved_sp[id] = 0;
+        free_guarded_stack(vm, id, frames[id]);
+    }
+    if (!htmlk_vm_validate(vm) || !htmlk_vm_idle(vm) ||
+        vm->frames->live != baseline) fail("M3_GUARDED_STACK_LEAK\n");
+    log_text("M3_GUARDED_STACKS_RECLAIMED\n");
 }
 #endif
