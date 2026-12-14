@@ -10,8 +10,8 @@ if __package__:
                            array_code, array_details, array_element, c_declaration,
                            element_code, expression, fail, nested_member_helpers,
                            parse, scatter_name, set_target, struct_code,
-                           struct_details, struct_member, struct_store,
-                           struct_target_type, validate_name)
+                           struct_details, struct_equality_helpers, struct_member,
+                           struct_store, struct_target_type, validate_name)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
@@ -19,8 +19,8 @@ else:
                           array_code, array_details, array_element, c_declaration,
                           element_code, expression, fail, nested_member_helpers,
                           parse, scatter_name, set_target, struct_code,
-                          struct_details, struct_member, struct_store,
-                          struct_target_type, validate_name)
+                          struct_details, struct_equality_helpers, struct_member,
+                          struct_store, struct_target_type, validate_name)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -208,6 +208,9 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         lines += [f"/* <struct name=\"{definition.name}\"> */",
                   f"struct htmlk_struct_{definition.name} {{ {slots} }};"]
     lines.extend(nested_member_helpers(structs))
+    # M2-UX26: one equality helper per declared struct, emitted beside the
+    # nested-member helpers so every C target compares values the same way.
+    lines.extend(struct_equality_helpers(structs))
     if contains_numeric_print and target != "user":
         lines += [
             "static void htmlk_print_u64(uint64_t value) {",

@@ -529,13 +529,16 @@ class StructParameterTests(unittest.TestCase):
                 self.assertRegex(str(caught_c.exception), fragment)
                 self.assertEqual(str(caught_c.exception), str(caught_ir.exception))
 
-    def test_a_struct_cannot_be_compared_yet(self) -> None:
+    def test_two_struct_values_compare_with_equality(self) -> None:
+        """M2-UX26 replaced this limit: == and != compare two struct values."""
         compared = kernel('<let name="p" type="Point"/><let name="q" type="Point"/>'
-                          '<if test="p == q"><print>same</print></if><halt/>')
-        with self.assertRaises(CompileError) as caught:
-            compile_html(compared)
-        self.assertIn("a whole struct Point value is not a number",
-                      str(caught.exception))
+                          '<if test="p == q"><print>same</print></if>'
+                          '<if test="p != q"><print>different</print></if><halt/>')
+        generated = compile_html(compared)
+        self.assertIn("htmlk_struct_eq_Point(htmlk_v_p, htmlk_v_q)", generated)
+        self.assertIn("(!htmlk_struct_eq_Point(htmlk_v_p, htmlk_v_q))", generated)
+        # The typed IR carries the same comparison as a slot-by-slot test.
+        lower(compared, target="kernel")
 
 
 # --------------------------------------------------------------------------

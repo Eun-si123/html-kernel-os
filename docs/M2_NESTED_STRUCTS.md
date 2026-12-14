@@ -227,5 +227,7 @@ example is the existing `scripts/build_boot.py --user-app-image` /
   backend lowers.
 - A whole struct value in general (M2-UX23) keeps the same split; see
   [target parity](TARGET_PARITY.md).
-- No struct literal, pointer, comparison or by-reference parameter; no `memcpy`
-  of a member and no measured human or model usability study.
+- `==` and `!=` compare two values of one declared struct type (M2-UX26); a
+  value struct still has no field order, literal, pointer or by-reference
+  parameter, and no `memcpy` of a member or measured human or model usability
+  study exists. See [struct equality](M2_STRUCT_EQUALITY.md).

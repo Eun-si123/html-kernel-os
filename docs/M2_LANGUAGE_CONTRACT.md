@@ -142,13 +142,16 @@ always ends at one integer field: a whole *nested* member (`r.tl` as a value) is
 refused with the repair in the message. See
 [M2 nested structs](M2_NESTED_STRUCTS.md).
 
-Structs are **values, not references**: there is no struct literal, comparison,
-pointer, alias or heap allocation. A struct crosses a function boundary by
+Structs are **values, not references**: there is no struct literal, ordering
+comparison, pointer, alias or heap allocation; `==` and `!=` compare two values
+of one declared struct type (M2-UX26). A struct crosses a function boundary by
 value — `params="p:Point"` copies one in, `returns="Point"` copies one out — and
 a whole value is copied with `<let name="q" type="Point" value="p"/>`,
 `<set name="q" value="p"/>` or `<set name="pts[i]" value="p"/>`, where the source
 is a struct variable, a struct array element, a call that returns that struct or
-a whole nested member of any of those (`r.tl`, `bx.lo.tl`). A declared struct
+a whole nested member of any of those (`r.tl`, `bx.lo.tl`). A struct-returning
+call is one value of that type wherever the generated C takes one, so
+`sum(make(...))` passes it straight into a struct parameter. A declared struct
 member is itself one value of its declared type: `r.tl` is copied out with
 `<let type="Point" value="r.tl"/>`, passed to a `Point` parameter or returned,
 and copied in with `<set name="r.tl" value="p"/>` or `<set name="pts[i].br"

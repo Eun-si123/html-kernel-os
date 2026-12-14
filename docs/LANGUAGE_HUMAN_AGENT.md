@@ -909,14 +909,18 @@ can be copied without touching its fields:
 A copy source is a struct variable, a struct array element or a call that
 returns that struct; the copy owns its own slots, so writing `b.x` afterwards
 never changes `a`. A field or a number is never copied implicitly, and a struct
-is still never a number: `p + 1`, `u64(p)`, `f(p)` for an integer parameter and a
-comparison are each one positioned refusal naming the rule. The generated C
+is still never a number: `p + 1`, `u64(p)`, `f(p)` for an integer parameter and
+an ordering test (`p &lt; q`) are each one positioned refusal naming the rule.
+Two values of one declared struct type compare with `==` and `!=` (M2-UX26), and
+a struct-returning call is one value of that type, so `f(make(...))` passes it
+straight into a struct parameter. The generated C
 copies the canonical aggregate (`struct htmlk_struct_Point`), so Linux, kernel
 and Ring3 generated C all carry it. The typed IR and the direct N2/N3/N4
 backends carry a struct's fields but not a whole value, and refuse such a
 program by name with `HK213_STRUCT_VALUE` — check the direct path with
 `htmlk check --native` before benchmarking, or build without `--native`.
 
+[Struct equality](M2_STRUCT_EQUALITY.md) ·
 [Implementation, limits and the one gap](M2_LANGUAGE_CONTRACT.md).
 
 ## M2-UX24 nested value structs (development branch)

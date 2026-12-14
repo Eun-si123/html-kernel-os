@@ -254,7 +254,10 @@ class GrammarNoteTests(unittest.TestCase):
         self.assertIn('returns="Point"', note)
         self.assertIn('<set name="q" value="p"/>', note)
         # The one thing that is still missing is stated, not implied.
-        self.assertIn("no struct literal, pointer or comparison yet", note)
+        self.assertIn("no struct literal, pointer or struct field order yet", note)
+        # M2-UX26 replaced the old "no comparison" limit by naming equality.
+        self.assertIn("== and != compare two values of one declared struct type",
+                      note)
 
     def test_the_parameter_note_documents_by_value_copies(self) -> None:
         parameter_notes = [note for note in self.notes()
