@@ -1833,3 +1833,219 @@ unchanged or inside this session's ±2 % band. Every timing above is one shared
 guest with no frequency control, one fixed function per row, and no claim of
 general language performance. Ring3 and kernel emission are unchanged by gate,
 so no browser, kernel or whole-system claim follows either.
+
+## 18. N2.14 — compact immediates and rel8 branches (2026-12-15)
+
+Linux only, on top of N2.5–N2.13 (`fca8054`). No IR, ABI, budget, workflow,
+site or LSP change, and no new file: the work is inside
+`compiler/native_x86.py`. All three encodings sit behind the existing
+`_optimize_operands` gate, so every accepted Ring3 `HKEX` image and every
+kernel object keep byte-identical output; the new assembler flags
+(`compact_immediates`, `relax_branches`) default to off, which is what the
+Ring3 and kernel paths use.
+
+This slice was chosen by measurement, not by intuition. After N2.13 the fixed
+kernels have **no measurable time headroom left**: ten of the eleven rows sit
+within 1.2 % of `gcc -O2`, `branch` and `compound` are 2.5× and 1.27× *faster*
+than GCC, and the only remaining gap (`local-cse`, 1.17× Rust, 0.99× GCC) was
+already answered in §17.4 as Rust's own rotated recurrence rather than a shape
+this emitter can copy. What is left is **size**, which
+[PERFORMANCE.md](PERFORMANCE.md) tracks separately because a kernel's image
+size is a product constraint, not a comfort: the fourteen fixed programs
+emit 17,195 bytes of `.text` against GCC's 15,979 and G++'s 9,918.
+
+A byte-budget pass over those 17,195 bytes said where they go:
+
+| encoding class | instructions | bytes | share |
+| --- | ---: | ---: | ---: |
+| memory operand with disp32 | 441 | 3,087 | 18.2 % |
+| `REX.W C7 /0` move of a value below 2³² | 274 | 1,918 | 11.3 % |
+| `JMP`/`Jcc` with a 3–4 byte displacement | 387 | 2,205 | 12.8 % |
+| `81 /digit` ALU with an imm32 below 128 | 155 | 1,085 | 6.3 % |
+
+Three of those four columns are the same mistake — carrying a 32-bit field for
+a value that fits in eight bits, or for a value whose upper half the
+architecture already defines. The disp32 row is not: those accesses sit beyond
+the −128…127 window of a frame that holds 64-element arrays, so they are the
+addressing form the program actually needs (N2.5's compact frame already takes
+the disp8 form wherever it is exact).
+
+### 18.1 Rule
+
+**1. A non-negative 64-bit immediate below 2³² moves through the 32-bit form.**
+`MOV r32, imm32` (`B8+rd`) writes its register's upper 32 bits as zero by
+architectural definition, so it produces the same 64-bit value as
+`REX.W C7 /0` in five bytes instead of seven (six against seven for R8–R15).
+Accepted only for `0 <= value < 2³²`: a negative value needs `C7`'s sign
+extension and an immediate of 2³² or more needs `MOVABS`, and both keep the
+form they had.
+
+**2. `CMP` and `ADD` take the sign-extended imm8 form when it is exact.**
+Group 1's `83 /digit` encodes an immediate of −128…127 in one byte instead of
+four, with identical semantics because it is sign-extended exactly like the
+`81 /digit` imm32 form. This covers a register operand (`cmp_ri32`,
+`add_ri32`) and a frame operand (`mem_cmp_imm`), which is where the bounds
+checks against an array length and the small step of an index expression live.
+The `add_ri32` zero case still emits nothing at all.
+
+**3. A `JMP`/`Jcc` becomes rel8 when it reaches.** Every branch is emitted in
+its long form and recorded; `_CodeGen.run()` calls `relax_branches()` once,
+after the whole body (entry, functions and helpers) exists, and only then is the
+image laid out, so the data offset and the ELF program headers are computed on
+the shrunk code. `JMP rel8` is two bytes against five and `Jcc rel8` two against
+six; `CALL` has no rel8 form and is untouched.
+
+The relaxation decision is a monotone fixpoint rather than a guess:
+
+* a branch is decided by the displacement it would have **in its own short
+  form**, computed on the layout with that shrink already applied. A forward
+  target moves with the branch's own shrink and a backward one does not, and
+  building the trial layout is what keeps both cases exact instead of
+  double-counting one of them;
+* shrinking any branch can only bring every *other* branch closer — a forward
+  target and the branch end both move earlier by the same amount, and for a
+  backward branch the end moves toward its target — so a branch that has been
+  shrunk cannot fall out of range later, and the loop terminates;
+* a branch outside −128…127 after all shrinks keeps its long form, its `rel32`
+  fixup and its exact previous bytes; labels, fixups and linker relocations are
+  remapped to the new offsets, and a shrunk branch drops the fixup it
+  contributed and carries its own one-byte displacement;
+* `relax_branches()` is idempotent and refuses any further branch emission, so
+  a half-relaxed body cannot be assembled by accident.
+
+Nothing here changes a check, an evaluation order, a register assignment or a
+fault path. Every decision is made from the emitted layout alone, and a shape
+that does not fit its exact range keeps the bytes it had.
+
+### 18.2 Where the bytes went
+
+The eleven fixed compute kernels, exact function bytes
+(`scripts/bench_disasm.py`), before (`fca8054`) and after:
+
+| Workload | instructions | function bytes | Jcc | jmp |
+| --- | ---: | ---: | ---: | ---: |
+| mix | 22 → 22 | 96 → 92 | 1 → 1 | 0 → 0 |
+| branch | 14 → 14 | 61 → 57 | 1 → 1 | 0 → 0 |
+| array | 29 → 29 | 105 → 98 | 1 → 1 | 0 → 0 |
+| calls | 34 → 34 | 116 → 109 | 1 → 1 | 0 → 0 |
+| compound | 22 → 22 | 96 → 92 | 1 → 1 | 0 → 0 |
+| phases | 73 → 73 | 289 → 257 | 8 → 8 | 0 → 0 |
+| dead-stores | 12 → 12 | 47 → 41 | 1 → 1 | 0 → 0 |
+| loop-constants | 22 → 22 | 84 → 75 | 1 → 1 | 0 → 0 |
+| invariant-prefix | 21 → 21 | 73 → 66 | 1 → 1 | 0 → 0 |
+| local-cse | 21 → 21 | 74 → 67 | 1 → 1 | 0 → 0 |
+| constant-branch | 10 → 10 | 37 → 33 | 1 → 1 | 0 → 0 |
+
+No kernel changes its instruction count or its branch count: every row is the
+same code in shorter fields, and the four to thirty-two bytes per function are
+the immediates and the loop edge. Across the eleven rows: **1,078 → 987 bytes
+(−8.4 %)**.
+
+The fourteen whole programs in `examples/algorithms/`, `.text` bytes measured
+from the image itself:
+
+| Program | before | after | change | `gcc -O2` | `g++ -O2` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fibonacci | 586 | 490 | −16.4 % | 842 | 409 |
+| rule30 | 1,759 | 1,574 | −10.5 % | 1,737 | 1,001 |
+| xoshiro256 | 2,434 | 2,263 | −7.0 % | 2,506 | 1,033 |
+| monte-carlo-pi | 1,325 | 1,215 | −8.3 % | 1,195 | 537 |
+| crc32 | 461 | 395 | −14.3 % | 664 | 393 |
+| sort-search | 1,062 | 905 | −14.8 % | 883 | 617 |
+| bitset-sieve | 794 | 666 | −16.1 % | 819 | 553 |
+| rle-roundtrip | 1,138 | 957 | −15.9 % | 1,011 | 761 |
+| tiny-cpu | 1,827 | 1,533 | −16.1 % | 1,267 | 857 |
+| graph-bfs | 966 | 818 | −15.3 % | 947 | 617 |
+| min-heap | 1,178 | 1,021 | −13.3 % | 819 | 633 |
+| hash-table | 1,300 | 1,125 | −13.5 % | 1,075 | 809 |
+| ring-buffer | 891 | 755 | −15.3 % | 883 | 665 |
+| memory-pool | 1,474 | 1,333 | −9.6 % | 1,331 | 1,033 |
+| **total** | **17,195** | **15,050** | **−12.5 %** | **15,979** | **9,918** |
+
+Every program shrank, the smallest by 7.0 % and the largest by 16.4 %, and the
+whole-file artifacts went 22,857 → 20,705 bytes (−9.4 %). For the first time
+the direct backend's whole-corpus `.text` is **smaller than `gcc -O2`'s**
+(15,050 against 15,979, 0.94×) while still being 1.52× G++'s — G++ remains the
+smallest emitter on this corpus and nothing here chases it.
+
+### 18.3 Evidence
+
+**Correctness.** Every accepted change is checked at four levels, cheapest
+first:
+
+* **Encoder bytes** (23 new cases in
+  [tests/test_native_branch_relaxation.py](../tests/test_native_branch_relaxation.py)):
+  the exact bytes of both forms, both ends of every range (−128/127 inside,
+  −129/128 outside), the `MOV` zero-extension boundary (0, 0xFFFFFFFF inside;
+  −1, −2³¹, 2³² outside), and the same encoders with the flags off, which must
+  reproduce the old bytes exactly.
+* **Relaxation structure**: a jump at exactly 127 payload bytes shrinks
+  (`EB 7F`) and one at 128 stays long with its real displacement; a branch whose
+  *long* form is out of range (130 bytes) still shrinks because its short form
+  reaches; a backward branch at −128 shrinks and at −129 keeps the long form;
+  labels and `call` fixups resolve to the same targets after the body moves; a
+  branch after relaxation is refused; the same source compiles to the same bytes
+  twice.
+* **Whole fixtures**: every one of the 427 branches in the 25 fixed fixtures
+  (14 corpus programs and 11 kernels, entry code included) is decoded from the
+  emitted bytes and its target must be a bound label; 342 of them are in the
+  rel8 form and the other 85 keep the long one.
+* **Execution**: the eleven kernels are validated against their independent
+  Python oracle on every one of the 16 trials × 4 backends × 3 passes below, the
+  corpus benchmark re-validates all 14 programs against their oracle on every
+  build, warm-up and timed launch (56 program/backend pairs), a checked array
+  read still exits 66 with `HTMLK_ARRAY_BOUNDS`, and the differential fuzz
+  (`scripts/test_native_fuzz.py`) compared **1,746** generated programs against
+  the unchanged C backend over two seeds with no mismatch. The full native suite
+  is 427 tests, all passing; the full repository suite has the same 521
+  environment-only failures with and without this change on this host (missing
+  `libubsan.so.1` and no system compiler image), so nothing here is hidden by a
+  green run.
+
+**Timing.** None, and it is worth being blunt about it: this slice removes
+bytes, not work. The same eleven kernels, 50,000 calls × 64 rounds, 16 trials,
+order alternating forward/reversed, `taskset` on CPU 2, three independent
+passes, median of the three per-pass medians, all four backends on the same host
+in the same session:
+
+| Workload | before (ms) | after (ms) | direct/gcc before | direct/gcc after |
+| --- | ---: | ---: | ---: | ---: |
+| mix | 11.339 | 11.370 | 0.999 | 0.999 |
+| branch | 2.626 | 2.651 | 0.397 | 0.398 |
+| array | 4.442 | 4.453 | 1.004 | 1.009 |
+| calls | 3.552 | 3.531 | 1.001 | 1.005 |
+| compound | 6.310 | 6.282 | 0.784 | 0.785 |
+| phases | 3.593 | 3.528 | 1.005 | 1.003 |
+| dead-stores | 3.535 | 3.556 | 1.002 | 1.004 |
+| loop-constants | 3.557 | 3.546 | 0.996 | 1.000 |
+| invariant-prefix | 2.668 | 2.666 | 0.996 | 1.001 |
+| local-cse | 4.385 | 4.413 | 0.998 | 1.009 |
+| constant-branch | 3.516 | 3.520 | 1.003 | 0.999 |
+
+Every row moved by less than 1.2 % and every ratio by at most 0.011, i.e. inside
+this host's run-to-run band; nothing here is reported as a speed change, in
+either direction. The whole-program launch medians are likewise unchanged inside
+a band this shared host cannot narrow: on this session they were bimodal
+(0.28–0.33 ms or 1.3–1.4 ms for a 1 KB static ELF, depending on which scheduler
+gap the launch landed in), so they are quoted as noise, not as a result.
+
+### 18.4 Not claimed
+
+Not a speed improvement, and not a general encoder optimiser. The imm8 forms
+are limited to group 1 (`CMP`/`ADD`; `TEST` has no imm8 form for a 64-bit
+register and a `MOV` store of a qword has none either, so both keep imm32), the
+32-bit `MOV` form is limited to values the architecture zero-extends correctly,
+and relaxation is limited to `JMP`/`Jcc` whose final layout fits rel8 — 302 of
+the 387 corpus branches do, the other 85 keep the long form and their exact
+previous bytes. Nothing is applied to the Ring3 `HKEX` image or the kernel
+object; adopting either there is a separate slice with its own byte and size
+budget evidence, because those images have their own caps
+(`HKE_MAX_CODE_BYTES`, `KERNEL_TEXT_MAX_BYTES`) and their own validated byte
+layout.
+
+The size claim is the per-program table above: −7.0 % to −16.4 %, −12.5 % over
+the corpus, −8.4 % over the eleven kernel functions, and whole-corpus `.text`
+now below `gcc -O2`'s. It is a property of these fixed 14 programs and 11
+kernels with this emitter and these flags; it is not a general statement about
+program size, and the comparison with GCC and G++ is same-host, same-session,
+same-fixtures only.

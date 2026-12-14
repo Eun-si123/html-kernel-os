@@ -244,6 +244,23 @@ class _BlobRelocation:
     blob: int
 
 
+@dataclass
+class _Branch:
+    """One ``JMP``/``Jcc`` emitted in its long form, shrinkable to rel8 (N2.14).
+
+    ``offset`` is where the opcode sits in the emitted (all-long) layout, so a
+    position is known before any shrink decision is made. ``fixup`` indexes the
+    ``rel32`` fixup this branch contributed; a branch that shrinks drops it and
+    writes its own one-byte displacement instead.
+    """
+
+    offset: int
+    long_opcode: bytes
+    short_opcode: bytes
+    label: int
+    fixup: int
+
+
 class _Assembler:
     """A small, explicit x86-64 encoder.
 
@@ -252,8 +269,16 @@ class _Assembler:
     local, reviewable mistake rather than a property of a third-party library.
     """
 
-    def __init__(self, *, compact_frame: bool = False) -> None:
+    def __init__(self, *, compact_frame: bool = False, compact_immediates: bool = False,
+                 relax_branches: bool = False) -> None:
         self._compact_frame = compact_frame
+        self._compact_immediates = compact_immediates
+        self._relax_branches = relax_branches
+        self._branches: list[_Branch] = []
+        self._relaxed = False
+        # Every JMP/Jcc emitted, in final offsets: (offset, "jcc" | "jmp").
+        # Recorded for tests and the disassembly report, never read by emission.
+        self.branches: list[tuple[int, str]] = []
         self.code = bytearray()
         self._labels: dict[int, int] = {}
         self._fixups: list[_Fixup] = []
@@ -319,12 +344,23 @@ class _Assembler:
                       + b"\x89" + self._modrm(3, src, dst))
 
     def mov_ri(self, reg: int, value: int, bits: int = 64) -> None:
-        """MOV r64/r32, immediate (shortest deterministic form)."""
+        """MOV r64/r32, immediate (shortest deterministic form).
+
+        A 64-bit move of a value in ``0 .. 2**32-1`` uses the 32-bit form,
+        whose architecturally defined zero-extension produces exactly the same
+        64-bit value in five bytes instead of the seven of ``REX.W C7 /0``
+        (N2.14). A negative value still needs ``C7``'s sign extension, so it
+        keeps that form.
+        """
         if bits == 32:
             if not -2 ** 31 <= value < 2 ** 32:
                 raise NativeBackendError(f"native backend: immediate {value} out of 32-bit range")
             self.code += (self._rex(0, 0, 0, reg)
                           + bytes([0xB8 | (reg & 7)]) + struct.pack("<I", value & 0xFFFFFFFF))
+            return
+        if 0 <= value < 2 ** 32 and self._compact_immediates:
+            self.code += (self._rex(0, 0, 0, reg) + bytes([0xB8 | (reg & 7)])
+                          + struct.pack("<I", value))
             return
         if -2 ** 31 <= value < 2 ** 31:
             self.code += (self._rex(1, 0, 0, reg) + b"\xC7"
@@ -486,13 +522,21 @@ class _Assembler:
                       + (struct.pack("<b", displacement) if short else self._i32(displacement)))
 
     def cmp_ri32(self, reg: int, value: int) -> None:
-        """CMP r/m64, imm32."""
+        """CMP r/m64, sign-extended immediate; imm8 when the value encodes"""
+        if self._compact_immediates and -128 <= value <= 127:
+            self.code += (self._rex(1, 0, 0, reg) + b"\x83"
+                          + self._modrm(3, 7, reg) + struct.pack("<b", value))
+            return
         self.code += (self._rex(1, 0, 0, reg) + b"\x81"
                       + self._modrm(3, 7, reg) + self._i32(value))
 
     def add_ri32(self, reg: int, value: int) -> None:
-        """ADD r/m64, imm32."""
+        """ADD r/m64, sign-extended immediate; imm8 when the value encodes."""
         if value == 0:
+            return
+        if self._compact_immediates and -128 <= value <= 127:
+            self.code += (self._rex(1, 0, 0, reg) + b"\x83"
+                          + self._modrm(3, 0, reg) + struct.pack("<b", value))
             return
         if -2 ** 31 <= value < 2 ** 31:
             self.code += (self._rex(1, 0, 0, reg) + b"\x81"
@@ -506,7 +550,11 @@ class _Assembler:
                       + self._modrm(3, 6, reg) + bytes([value & 0xFF]))
 
     def mem_cmp_imm(self, disp: int, value: int) -> None:
-        """CMP qword [rbp + disp32], imm32."""
+        """CMP qword [rbp + disp], sign-extended immediate (imm8 when it fits)."""
+        if self._compact_immediates and -128 <= value <= 127:
+            self.code += (self._rex(1, 0, 0, RBP) + b"\x83"
+                          + self._frame_operand(7, disp) + struct.pack("<b", value))
+            return
         self.code += (self._rex(1, 0, 0, RBP) + b"\x81"
                       + self._frame_operand(7, disp) + self._i32(value))
 
@@ -649,14 +697,143 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "rel32", label))
         self.code += b"\x00\x00\x00\x00"
 
+    def _branch(self, long_opcode: bytes, short_opcode: bytes, label: int,
+                kind: str) -> None:
+        """Emit a jump in its long form and remember it as a rel8 candidate.
+
+        The long form (``JMP rel32`` / ``Jcc rel32``) is what every other image
+        keeps, byte for byte. When ``relax_branches`` is on, the site is also
+        recorded so ``relax_branches()`` can shrink it to rel8 after the whole
+        body is emitted (N2.14).
+        """
+        if self._relaxed:  # pragma: no cover - internal invariant
+            raise AssertionError("branch emitted after branch relaxation")
+        self.code += long_opcode
+        self._fixups.append(_Fixup(len(self.code), "rel32", label))
+        self.code += b"\x00\x00\x00\x00"
+        offset = len(self.code) - len(long_opcode) - 4
+        self.branches.append((offset, kind))
+        if self._relax_branches:
+            self._branches.append(_Branch(offset, long_opcode, short_opcode, label,
+                                          len(self._fixups) - 1))
+
     def jmp(self, label: int) -> None:
-        self._rel32(b"\xE9", label)
+        self._branch(b"\xE9", b"\xEB", label, "jmp")
 
     def jcc(self, condition: int, label: int) -> None:
-        self._rel32(b"\x0F" + bytes([0x80 | condition]), label)
+        self._branch(b"\x0F" + bytes([0x80 | condition]), bytes([0x70 | condition]),
+                     label, "jcc")
 
     def call(self, label: int) -> None:
         self._rel32(b"\xE8", label)
+
+    def relax_branches(self) -> None:
+        """Rewrite every reachable jump as rel8, to a fixpoint (N2.14).
+
+        A rel32 ``Jcc`` is six bytes and a rel32 ``JMP`` five where rel8 needs
+        two each, and most branches this backend emits are loop edges and
+        ``<if>`` skips that fit easily. The decision is made after the whole
+        body exists, because a jump can only be shrunk once its target's final
+        position is known, and shrinking one jump moves every later byte.
+
+        The rule is a fixpoint over the emitted layout. A branch is tried by
+        building the layout with its own shrink applied and asking whether the
+        displacement it would then have still fits in ``-128 .. 127``; that
+        trial layout is what makes the forward case (the target moves with the
+        branch) and the backward case (only the branch's end moves) come out
+        right instead of double-counting one of them. Shrinking any branch can
+        only bring other branches closer, so the fixpoint is reached
+        monotonically and no branch can fall out of range after being shrunk.
+        A branch that does not fit keeps its long form, its ``rel32`` fixup and
+        its exact current bytes.
+
+        Labels, fixups and linker relocations are remapped to the new layout;
+        a shrunk branch drops the ``rel32`` fixup it contributed and carries
+        its one-byte displacement itself. Everything that follows -- data
+        blob addresses, Ring3 RIP-relative data, and the ELF layout computed
+        from ``size()`` -- is therefore computed on the shrunk code.
+        """
+        sites = self._branches
+        self._branches = []
+        self._relaxed = True
+        if not sites:
+            return
+        for site in sites:
+            if site.label not in self._labels:  # pragma: no cover - invariant
+                raise AssertionError(f"label {site.label} never bound")
+
+        def layout(chosen) -> list[tuple[int, int]]:
+            """(old end, cumulative shrink) for every shrunk branch, in order."""
+            edges: list[tuple[int, int]] = []
+            total = 0
+            for index in sorted(chosen, key=lambda position: sites[position].offset):
+                site = sites[index]
+                total += (len(site.long_opcode) + 4) - (len(site.short_opcode) + 1)
+                edges.append((site.offset + len(site.long_opcode) + 4, total))
+            return edges
+
+        @staticmethod
+        def shifted(offset: int, edges: list[tuple[int, int]]) -> int:
+            total = 0
+            for end, delta in edges:
+                if end <= offset:
+                    total = delta
+                else:
+                    break
+            return offset - total
+
+        shrunk: set[int] = set()
+        changed = True
+        while changed:
+            edges = layout(shrunk)
+            changed = False
+            for index, site in enumerate(sites):
+                if index in shrunk:
+                    continue
+                # The distance this branch would have if it already were
+                # short: the layout with its own shrink applied. ``shifted``
+                # moves a label past this branch's long end with it and leaves
+                # one before it alone, which is exactly the difference between
+                # the forward and backward cases.
+                trial = layout(shrunk | {index})
+                start = shifted(site.offset, trial)
+                target = shifted(self._labels[site.label], trial)
+                if -128 <= target - (start + len(site.short_opcode) + 1) <= 127:
+                    shrunk.add(index)
+                    changed = True
+        if not shrunk:
+            return
+
+        edges = layout(shrunk)
+        drops: set[int] = set()
+        compact = bytearray()
+        cursor = 0
+        for index in sorted(shrunk, key=lambda position: sites[position].offset):
+            site = sites[index]
+            compact += self.code[cursor:site.offset]
+            start = len(compact)
+            displacement = shifted(self._labels[site.label], edges) - (
+                start + len(site.short_opcode) + 1)
+            if not -128 <= displacement <= 127:  # pragma: no cover - decision rule
+                raise AssertionError("relaxed branch lost its rel8 range")
+            compact += site.short_opcode + struct.pack("<b", displacement)
+            cursor = site.offset + len(site.long_opcode) + 4
+            drops.add(site.fixup)
+        compact += self.code[cursor:]
+
+        self._labels = {label: shifted(offset, edges)
+                        for label, offset in self._labels.items()}
+        self.branches = [(shifted(offset, edges), kind) for offset, kind in self.branches]
+        kept = []
+        for index, fixup in enumerate(self._fixups):
+            if index in drops:
+                continue
+            fixup.offset = shifted(fixup.offset, edges)
+            kept.append(fixup)
+        self._fixups = kept
+        self.relocations = [_BlobRelocation(shifted(item.offset, edges), item.addend, item.blob)
+                            for item in self.relocations]
+        self.code = compact
 
     # -- patching --------------------------------------------------------
     def patch(self, base_address: int, data_addresses: list[int], *,
@@ -2548,7 +2725,9 @@ class _CodeGen:
                                                   for fn in program.functions))
             self.program = program
             self._unguarded = frozenset(proven)
-        self.asm = _Assembler(compact_frame=self._optimize_operands)
+        self.asm = _Assembler(compact_frame=self._optimize_operands,
+                              compact_immediates=self._optimize_operands,
+                              relax_branches=self._optimize_operands)
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
         self._parameters = {fn.name: fn.params for fn in program.functions}
@@ -2627,6 +2806,7 @@ class _CodeGen:
         for function in self.program.functions:
             self._emit_function(function)
         self._emit_helpers()
+        self.asm.relax_branches()
 
     # -- program and functions -------------------------------------------
     def _emit_entry(self) -> None:

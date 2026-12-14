@@ -20,7 +20,7 @@ def program(body, functions=""):
 
 
 def encoding(action):
-    asm = _Assembler(compact_frame=True)
+    asm = _Assembler(compact_frame=True, compact_immediates=True)
     action(asm)
     return bytes(asm.code)
 
