@@ -39,6 +39,7 @@ if str(ROOT) not in sys.path:
 
 from compiler import diagnostics, modules, native_x86  # noqa: E402
 from compiler.htmlk import compile_html  # noqa: E402
+from compiler.language import SCALAR_TYPES  # noqa: E402
 from scripts import ir_export  # noqa: E402
 
 STDLIB = ROOT / "examples/stdlib"
@@ -659,6 +660,11 @@ class DescribeDeclarationTests(unittest.TestCase):
     def test_the_agent_sheet_states_the_function_parameter_boundary(self):
         sheet = " ".join(diagnostics.describe()["notes"])
         self.assertIn("array is never a function parameter", sheet)
+        # The note names the compiler's own scalar table, so a new scalar type
+        # cannot leave the sheet stale (bool arrived in M2-UX27 while this note
+        # was being written, which is why it is derived rather than spelled out).
+        self.assertIn("/".join(sorted(SCALAR_TYPES)) + " or a declared struct",
+                      sheet)
 
 
 if __name__ == "__main__":
