@@ -116,12 +116,15 @@ class EligibilityTests(unittest.TestCase):
         self.assertIsInstance(condition, CompareIR)
         self.assertTrue(_select_branchless_test(condition))
 
-    def test_a_boolean_operator_or_a_call_condition_is_not(self):
-        for test in ('(v &amp; 1) == 0 and v != 0', 'not ((v &amp; 1) == 0 or v == 2)',
-                     'step(v) == 0'):
+    def test_a_boolean_operator_is_a_branchless_test_when_every_leaf_is_pure(self):
+        # N2.13 widened this: an and/or/not tree over pure comparisons now
+        # materialises as 0/1 bytes, so the select covers it. A leaf that can
+        # fault or call still disqualifies the whole condition.
+        def condition(test):
             source = ('<program><function name="step" params="a:u64" returns="u64">'
                       '<return value="a / 2"/></function>'
                       '<function name="mix" params="x:u64" returns="u64">'
+                      '<array name="q" type="u64" length="2"/>'
                       f'<let name="v" value="x"/><repeat times="4"><if test="{test}">'
                       '<set name="v" value="v + 1"/><else><set name="v" value="v - 1"/>'
                       '</else></if></repeat><return value="v"/></function>'
@@ -129,7 +132,15 @@ class EligibilityTests(unittest.TestCase):
             ir = lower(source, target="linux")
             loop = next(node for node in ir.functions[1].body
                         if type(node).__name__ == "RepeatIR")
-            self.assertFalse(_select_branchless_test(loop.body[0].test), test)
+            return loop.body[0].test
+
+        for test in ('(v &amp; 1) == 0 and v != 0',
+                     'not ((v &amp; 1) == 0 or v == 2)',
+                     '((v &amp; 1) == 0 and (v &amp; 6) != 0) or (v &amp; 8) == 0'):
+            self.assertTrue(_select_branchless_test(condition(test)), test)
+        for test in ('step(v) == 0', '(v &amp; 1) == 0 and step(v) != 0',
+                     '(v &amp; 1) == 0 or q[v] != 0'):
+            self.assertFalse(_select_branchless_test(condition(test)), test)
 
 
 class EncodingTests(unittest.TestCase):
@@ -153,11 +164,12 @@ class EncodingTests(unittest.TestCase):
         code = emitted(loop_function(self.BRANCH))
         # SHR by 1 (even arm) and the LEA of the odd arm both appear inside the
         # loop. N2.12 fuses ``(v * 3) + 1`` into one LEA with a displacement
-        # straight into the register that parks it (R8), so the ADD and the
-        # copy into RAX are gone; the arm is still computed, which is what this
-        # test is about.
-        self.assertIn(bytes([0x48, 0xC1, 0xE8, 0x01]), code)
-        self.assertIn(bytes([0x4F, 0x8D, 0x44, 0x49, 0x01]), code)   # LEA 1(r9,r9,2),r8
+        # straight into the register that parks it (R8), and N2.13 emits the
+        # shift-and-xor arm in place in the other parked register (RDX), so
+        # neither arm needs the copy into RAX; both are still computed, which
+        # is what this test is about.
+        self.assertIn(bytes([0x48, 0xC1, 0xEA, 0x01]), code)          # SHR RDX, 1
+        self.assertIn(bytes([0x4F, 0x8D, 0x44, 0x49, 0x01]), code)    # LEA 1(r9,r9,2),r8
         self.assertNotIn(bytes([0x48, 0x83, 0xC0, 0x01]), code)       # ADD RAX, 1
 
     def test_an_if_without_an_else_keeps_its_branch(self):
@@ -199,12 +211,29 @@ class EncodingTests(unittest.TestCase):
                   '<main><print value="mix(7)"/><halt/></main></program>')
         self.assertEqual(select_count(source), 0)
 
-    def test_a_compound_condition_keeps_its_branch(self):
+    def test_a_compound_condition_is_a_branchless_select(self):
+        # N2.13: the five conditional branches N2.11 left in the compound kernel
+        # become three `test`/`setcc` pairs folded with byte AND/OR and one
+        # CMOV, so the loop keeps only its own back edge.
         source = loop_function('<let name="v" value="x"/><repeat times="8">'
                                '<if test="((v &amp; 1) == 0 and (v &amp; 6) != 0) or (v &amp; 8) == 0">'
                                '<set name="v" value="v + 1"/><else><set name="v" value="v - 1"/>'
                                '</else></if></repeat>')
+        self.assertEqual(select_count(source), 1)
+        code = emitted(source)
+        self.assertEqual(jump_counts(code), (1, 0))
+        self.assertIn(bytes([0x0F, 0x94]), code)    # SETE: (v & 1) == 0
+        self.assertIn(bytes([0x0F, 0x95]), code)    # SETNE: (v & 6) != 0
+        self.assertIn(bytes([0x0F, 0x44]), code)    # CMOVE RDX, R8
+
+    def test_a_compound_condition_over_an_impure_leaf_keeps_its_branch(self):
+        source = loop_function('<let name="v" value="x"/><let name="z" value="0"/>'
+                               '<repeat times="4">'
+                               '<if test="(v &amp; 1) == 0 or (v / z) == 0">'
+                               '<set name="v" value="v + 1"/><else><set name="v" value="v - 1"/>'
+                               '</else></if></repeat>')
         self.assertEqual(select_count(source), 0)
+        self.assertGreaterEqual(jump_counts(emitted(source))[0], 2)
 
     def test_the_select_survives_being_the_last_statement_of_a_repeat(self):
         # A final if/else normally gets a duplicated count-down tail; the select
