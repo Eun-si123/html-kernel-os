@@ -1616,3 +1616,220 @@ before it means anything. Every timing above is one shared guest with no
 frequency control, one fixed function per row, and no claim of general language
 performance. Ring3 and kernel emission are unchanged by gate, so no browser,
 kernel or whole-system claim follows either.
+
+## 17. N2.13 — a branchless boolean tree, and shift-and-xor into the destination
+
+Linux only, on top of N2.5–N2.12 (`5e536dd`). No IR, ABI, budget, workflow,
+site or LSP change, and no new file: the work is inside
+`compiler/native_x86.py`. Both lowerings sit behind the existing
+`_optimize_operands` gate, so every accepted Ring3 `HKEX` image and every
+kernel object stays byte-identical.
+
+This slice takes the first two items §16 left open — "`compound` keeps its five
+conditional branches" and "`array` still copies each element value through
+RAX" — and closes the `compound` row with the one measured double-digit gain
+left in the fixed comparison.
+
+### 17.1 Rule
+
+**An `and`/`or`/`not` tree over pure comparisons becomes bytes, not branches.**
+N2.11 lowered a *single* comparison to `CMOV`; a compound condition fell back to
+the general path and kept one data-dependent jump per leaf. Now
+`_bool_bit_registers` measures the tree from its shape alone — a leaf comparison
+needs one byte register, a negation needs what its operand needs, and an
+`and`/`or` node needs one more than its widest operand *after the first*, because
+the first operand accumulates straight into the result byte and each later one
+is materialised in its own byte and folded in with a single `AND`/`OR`.
+`_test_plan` turns that into a decision before either arm is emitted:
+
+* `("flags", ())` — the N2.11 single comparison, already one `CMP`/`TEST` with
+  its result in the flags, unchanged;
+* `("bits", registers)` — the tree: every leaf is one `TEST`/`CMP` plus
+  `SETcc r8`, the tree is folded with byte `AND`/`OR` (and `XOR r8, 1` for a
+  negation), and one `TEST r8, r8` at the end puts the result back in the flags
+  for the same single `CMOV` the single-comparison path already used;
+* `None` — not a candidate: some leaf is not a pure comparison, or no byte
+  register is spare.
+
+The leaves are admitted by `_select_pure`, which is what makes evaluating *all*
+of them correct rather than merely faster: nothing in the tree can fault, call,
+or read a bounds-checked element, so the language's short-circuit `and`/`or` is
+a value-level property that a 0/1 `AND`/`OR` reproduces exactly. A tree with one
+impure leaf is refused whole and keeps the branchy lowering, byte for byte as
+before.
+
+**A condition never uses a register the frame holds a value in.** `_select_scratch`
+picks from the fixed order `SELECT_BYTE_SCRATCH = (R9, R10, R11, RSI, RDI, RBX,
+R12, R13, R14, R15)` after dropping every register in `_Frame.homes()` and the
+four the select path itself reserves: RAX and RCX (which a pure operand's own
+lowering writes freely) and RDX and R8 (which park the two arm values). The
+order is fixed and the frame is the only input, so the same source always
+compiles to the same bytes. If fewer spare registers remain than the tree needs,
+`_select_plan` returns `None` and the statement keeps its branches — the
+fallback is decided before a byte is emitted, so the arms cannot be half
+computed.
+
+**`X ^ (Y >> k)` is computed in the register that holds the result.**
+`_emit_shift_xor` emits `MOV dst, Y` / `SHR dst, k` / `XOR dst, X`, which is the
+exact three instructions GCC picks for `a[i] = a[j] ^ (a[k] >> n)`; the general
+lowering shifts in RAX and then copies into the destination, and the copy into
+the destination is the whole overhead. `_emit_destination_form` therefore tries
+the N2.12 address form and then this one, and the four call sites that already
+named their destination (a `<let>`'s home, a `<set>`'s home, a static element's
+home, and each parked select arm) gained it without a new analysis.
+
+Accepted only where the substitution is exact:
+
+* the expression is `XOR` at 64-bit type, so modular `^` needs no width
+  normalisation;
+* one side is `SHR` by a literal `1..63` (`0` and `>= 64` are the identity and
+  the language's overshift-to-zero, which the general path owns) at 64-bit type;
+* both operands are single loads — a literal, a scalar local, or a statically
+  proven element — so neither can fault or call, and either can be named by an
+  instruction instead of materialised in RAX;
+* the destination does not already hold `X`, because `X` is read *after* the
+  shift, so the shift has to be the copy of `Y` for the form to be exact.
+
+Nothing here drops a check or a fault path: the shapes are refused exactly
+where an operand could fault, and both fault statuses stay on the general path.
+
+### 17.2 Where the bytes went
+
+The eleven fixed compute kernels, exact function bytes this emitter produces,
+before (`5e536dd`) and after (`scripts/bench_disasm.py` counting, with
+`stack_operands` as that script defines it):
+
+| Workload | instructions | function bytes | stack operands | Jcc |
+| --- | ---: | ---: | ---: | ---: |
+| mix | 22 → 22 | 96 → 96 | 0 → 0 | 1 → 1 |
+| branch | 15 → 14 | 64 → 61 | 0 → 0 | 1 → 1 |
+| array | 31 → 29 | 111 → 105 | 6 → 6 | 1 → 1 |
+| calls | 34 → 34 | 116 → 116 | 7 → 7 | 1 → 1 |
+| compound | **19 → 22** | 97 → 96 | 0 → 0 | **5 → 1** |
+| phases | 73 → 73 | 289 → 289 | 0 → 0 | 8 → 8 |
+| dead-stores | 13 → 12 | 50 → 47 | 0 → 0 | 1 → 1 |
+| loop-constants | 22 → 22 | 84 → 84 | 8 → 8 | 1 → 1 |
+| invariant-prefix | 21 → 21 | 73 → 73 | 4 → 4 | 1 → 1 |
+| local-cse | 21 → 21 | 74 → 74 | 7 → 7 | 1 → 1 |
+| constant-branch | 10 → 10 | 37 → 37 | 0 → 0 | 1 → 1 |
+
+`calls` keeps its 7 conditional branches because its loop body calls, so its
+frames are not call-free and nothing in this slice applies; that row is the
+control. `compound` is the only kernel that gains instructions, and it is also
+the only one that loses branches — 22 instructions with one `Jcc` against 19 with
+five is the trade this slice is: on a data-dependent condition the jump costs
+far more than the four extra ALU instructions. `array` and `branch` lose two and
+one instruction respectively with no branch count change, entirely from the
+destination form; `dead-stores` loses one. The other seven are byte-identical.
+
+The fourteen whole programs in `examples/algorithms/` (identical sources, one
+session): `.text` **17,195 → 17,195 bytes**, unchanged — none of them carries a
+compound-condition select or a static `X ^ (Y >> k)` element update, so this
+slice is visible only where those shapes occur.
+
+### 17.3 Evidence
+
+**Paired same-process A/B.** Both arms are built from the *same* driver and the
+exact bytes this compiler emits — one from the module at `5e536dd`, one from the
+working tree — then timed alternately inside one process, 15 ABBA blocks of
+50,000 calls per arm, every block's checksum checked against the Python oracle,
+`taskset` on CPU 2:
+
+| Workload | before (ms) | after (ms) | ratio | bytes | attributable |
+| --- | ---: | ---: | ---: | --- | --- |
+| compound | 9.300 | 6.567 | **0.706** | 97 → 96 | yes, all of it |
+| array | 4.770 | 4.714 | 0.988 | 111 → 105 | at the edge |
+| dead-stores | 3.662 | 3.655 | 0.998 | 50 → 47 | no (inside the band) |
+| calls | 3.722 | 3.703 | 0.995 | 116 → 116 | noise control |
+| mix | 11.705 | 11.779 | 1.006 | 96 → 96 | noise control |
+| phases | 3.661 | 3.712 | 1.014 | 289 → 289 | noise control |
+| loop-constants | 3.664 | 3.665 | 1.000 | 84 → 84 | noise control |
+| invariant-prefix | 2.765 | 2.756 | 0.997 | 73 → 73 | noise control |
+| local-cse | 4.590 | 4.690 | 1.022 | 74 → 74 | noise control |
+| constant-branch | 3.766 | 3.762 | 0.999 | 37 → 37 | noise control |
+| branch | 2.634 | 2.640 | 1.003 | 64 → 61 | no (inside the band) |
+
+The seven rows whose bytes do not change measure between 0.995 and 1.022 with
+the arms interleaved, so that is this session's noise floor, and `compound`'s
+0.706 clears it by an order of magnitude. `array`'s 0.988 is at the edge and is
+recorded as such; `branch`'s three bytes are a size change with no time change.
+
+**Why the branchless arm wins inside the measurement, not just in theory.**
+`branch` already showed the size of the effect for one data-dependent jump
+(N2.11: 1.115× GCC → 0.396×). `compound` has three such jumps per iteration and
+paid 7.5–8 % for them. A hand-written probe of the exact branchless sequence this
+slice now emits measured 0.615× the previous emitted function *before* the
+compiler change existed, which is what the 0.706 pairing then delivered with the
+compiler's own register choices (RDX/R8 parked arms, R11/RSI or similar as the
+condition bytes) and its extra arm copy.
+
+**Direct against GCC, G++ and Rust on this host.** 50,000 calls × 64 rounds, 16
+trials, order alternating forward/reversed, `gcc`/`g++` 14.2.0 `-O2`, `rustc`
+1.100.1 `-C opt-level=2`, CPU 2, median of three independent passes, each pass a
+median of 16 interleaved trials:
+
+| Workload | direct | gcc | g++ | rustc | direct/gcc | direct/g++ | direct/rustc | N2.12 direct/gcc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 12.287 | 12.158 | 12.264 | 12.351 | 1.011 | 1.002 | 0.995 | 0.997 |
+| branch | 2.804 | 7.007 | 7.044 | 7.346 | **0.400** | **0.398** | **0.382** | 0.396 |
+| array | 4.680 | 4.644 | 4.633 | 4.651 | 1.008 | 1.010 | 1.006 | 1.030 |
+| calls | 3.849 | 3.817 | 3.813 | 3.863 | 1.008 | 1.010 | 0.996 | 1.002 |
+| compound | 6.946 | 8.801 | 8.851 | 9.321 | **0.789** | **0.785** | **0.745** | 1.078 |
+| phases | 3.813 | 3.777 | 3.780 | 3.799 | 1.009 | 1.009 | 1.003 | 1.001 |
+| dead-stores | 3.834 | 3.819 | 3.818 | 3.837 | 1.004 | 1.004 | 0.999 | 0.997 |
+| loop-constants | 3.736 | 3.702 | 3.693 | 3.719 | 1.009 | 1.012 | 1.005 | 1.015 |
+| invariant-prefix | 2.773 | 2.768 | 2.791 | 2.814 | 1.002 | 0.994 | 0.986 | 1.003 |
+| local-cse | 4.744 | 4.774 | 4.735 | 4.023 | 0.994 | 1.002 | 1.179 | 0.995 |
+| constant-branch | 3.781 | 3.775 | 3.776 | 3.778 | 1.001 | 1.001 | 1.001 | 0.999 |
+
+`compound` is the row this slice was aimed at, and it moved from 1.078× GCC to
+**0.789×** — from 7.8 % behind GCC to 21 % ahead of it, and 25 % ahead of Rust —
+because it now emits no data-dependent jump at all while GCC still emits three.
+`array` moved from 1.030× to 1.008×. Ten of eleven rows are within 1.2 % of GCC;
+the remaining gaps are `array`'s 0.8 % and the noise-level 0.4–1.1 % spreads on
+the byte-identical rows.
+
+### 17.4 `local-cse` (1.167× Rust) — what it actually is
+
+The last row with a visible gap is `local-cse` at 1.179× Rust and 0.994× GCC:
+our emitted loop and GCC's are equally fast, and Rust is 15–18 % faster than both.
+Five hand-written variants of the same kernel, timed in the same harness with the
+same driver, say why:
+
+| arm | shape | ratio to the emitted function |
+| --- | --- | ---: |
+| `nocopy` | the emitted loop with the redundant copy of the CSE'd `<let>` removed | 0.998 |
+| `inreg` | GCC's own shape: no memory round trip, `3x` then `6x+1` | 0.993 |
+| `unroll2` | the emitted loop unrolled twice | 0.996 |
+| `unroll4` | GCC's shape unrolled four times | 1.000 |
+| `rustc` | Rust's own emission | **0.844** |
+
+So neither the store/reload pair nor unrolling is the gap: removing either
+changes nothing measurable. What Rust does differently is the loop-carried
+value itself — it rotates the recurrence to carry `d = v ^ (v >> 7)`, doubles
+with a one-cycle `ADD`, and uses the evenness of `6d` to keep the `+1` off the
+shift's operand, so its loop-carried path is one cycle shorter than the two
+scaled `LEA`s (`base + index*scale`, two cycles each on this core) that both GCC
+and this backend emit. That is an instruction-selection artefact of Rust's
+backend on a deliberately folded kernel, not a property of either language, and
+the honest result is the one stated in [PERFORMANCE.md](PERFORMANCE.md)'s
+N2.13 section: this backend is level with GCC here and does not chase Rust's
+rotation.
+
+### 17.5 Not claimed
+
+Not a general if-conversion: only an `and`/`or`/`not` tree whose leaves are all
+pure comparisons, only when both arms are one assignment to the same scalar, and
+only when enough byte registers are spare. Not a general boolean optimiser: the
+tree is emitted in source order, leaf by leaf, with no constant folding inside
+it, no common-subexpression reuse between leaves, and no attempt to pick a
+shorter predicate than the one written. Not a general two-address isel: the
+destination form covers `LEA` shapes and `X ^ (Y >> k)` with single-load
+operands, and everything else keeps the general lowering.
+
+The speed claim is `compound` (0.706 paired, 0.789× GCC) and, at the edge of
+measurement, `array` (0.988 paired, 1.008× GCC). The other nine kernels are
+unchanged or inside this session's ±2 % band. Every timing above is one shared
+guest with no frequency control, one fixed function per row, and no claim of
+general language performance. Ring3 and kernel emission are unchanged by gate,
+so no browser, kernel or whole-system claim follows either.

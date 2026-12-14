@@ -519,6 +519,44 @@ class _Assembler:
         """SETcc AL (condition is the low nibble of the opcode)."""
         self.code += b"\x0F" + bytes([0x90 | condition]) + self._modrm(3, 0, RAX)
 
+    # -- N2.13: byte-granular boolean accumulation -----------------------
+    @staticmethod
+    def _byte_rex(r: int = 0, b: int = 0) -> bytes:
+        """REX for an 8-bit operand pair.
+
+        Registers 0-3 have a legacy byte encoding that needs no prefix;
+        SPL/BPL/SIL/DIL (4-7) and R8B-R15B (8-15) exist only with REX, so any
+        operand above 3 forces the prefix even when it carries no bit.
+        """
+        value = 0x40 | ((r >> 3) << 2) | (b >> 3)
+        if value == 0x40 and r < 4 and b < 4:
+            return b""
+        return bytes([value])
+
+    def setcc_byte(self, condition: int, reg: int) -> None:
+        """SETcc r8 (any byte register): 1 when the condition holds, else 0.
+
+        Only the low byte is written, so the rest of the register keeps whatever
+        a previous accumulation left there; the value is only ever consumed as
+        a byte by ``AND``/``OR``/``TEST``.
+        """
+        self.code += (self._byte_rex(0, reg) + b"\x0F"
+                      + bytes([0x90 | condition]) + self._modrm(3, 0, reg))
+
+    def alu8_rr(self, opcode: int, dst: int, src: int) -> None:
+        """ADD/OR/AND/SUB/XOR r/m8, r8 (opcode from ``_ALU``)."""
+        self.code += (self._byte_rex(src, dst) + bytes([opcode])
+                      + self._modrm(3, src, dst))
+
+    def test8_rr(self, reg: int) -> None:
+        """TEST r8, r8 — zero byte sets ZF without touching the register."""
+        self.code += self._byte_rex(reg, reg) + b"\x84" + self._modrm(3, reg, reg)
+
+    def xor8_imm1(self, reg: int) -> None:
+        """XOR r8, 1 — the boolean complement of a 0/1 byte."""
+        self.code += (self._byte_rex(0, reg) + b"\x80"
+                      + self._modrm(3, 6, reg) + b"\x01")
+
     def cmov_rr(self, condition: int, dst: int, src: int) -> None:
         """CMOVcc r64, r64 (0F 4x /r): src into dst when the condition holds."""
         self.code += (self._rex(1, dst, 0, src) + b"\x0F"
@@ -2435,11 +2473,39 @@ def _select_pure(expr: ExprIR) -> bool:
 
 def _select_branchless_test(expr: ExprIR) -> bool:
     """True for a condition this backend can leave in the flags, without a jump."""
+    return _bool_bit_registers(expr) is not None
+
+
+def _bool_bit_registers(expr: ExprIR) -> int | None:
+    """Byte registers a branchless boolean tree needs at once, or None (N2.13).
+
+    A leaf comparison needs one (its 0/1 result), a negation needs what its
+    operand needs, and an ``and``/``or`` node needs one more than its widest
+    operand after the first: the first operand is accumulated straight into the
+    result byte, every later one is materialised in its own byte and folded in
+    with a single ``AND``/``OR``. ``None`` means some leaf is not a pure
+    comparison, so the tree is not a candidate at all.
+    """
     if isinstance(expr, CompareIR):
-        return _select_pure(expr.left) and _select_pure(expr.right)
+        return 1 if (_select_pure(expr.left) and _select_pure(expr.right)) else None
     if isinstance(expr, NotIR):
-        return _select_branchless_test(expr.operand)
-    return False
+        return _bool_bit_registers(expr.operand)
+    if isinstance(expr, BoolOpIR) and expr.operands:
+        need = 0
+        for position, operand in enumerate(expr.operands):
+            width = _bool_bit_registers(operand)
+            if width is None:
+                return None
+            need = max(need, width + (0 if position == 0 else 1))
+        return need
+    return None
+
+
+# Byte registers a branchless boolean tree may accumulate in. RDX and R8 park
+# the two select arms and RAX/RCX are the emitter's own scratch, so a condition
+# needs a register none of those can be. The order is fixed, and
+# ``_select_scratch`` drops every register the frame already keeps a value in.
+SELECT_BYTE_SCRATCH = (R9, R10, R11, RSI, RDI, RBX, R12, R13, R14, R15)
 
 
 class _CodeGen:
@@ -2809,7 +2875,7 @@ class _CodeGen:
                 asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
         elif isinstance(node, LetIR):
             home = (frame.registers or {}).get(node.binding.id)
-            if home is not None and self._emit_lea(home, node.value, frame):
+            if home is not None and self._emit_destination_form(home, node.value, frame):
                 return
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
@@ -2999,7 +3065,7 @@ class _CodeGen:
             # The discarded literal index cannot fault. The value still must
             # be evaluated (and may fault) before any store takes place.
             kind, value = location
-            if kind == "home" and self._emit_lea(value, node.value, frame):
+            if kind == "home" and self._emit_destination_form(value, node.value, frame):
                 return
             self._emit_expr(node.value, frame)
             if kind == "home":
@@ -3050,6 +3116,8 @@ class _CodeGen:
             return None
         if not _select_branchless_test(node.test):
             return None
+        if self._test_plan(node.test, frame) is None:
+            return None
         if not _select_pure(taken.value) or not _select_pure(other.value):
             return None
         return taken, other
@@ -3082,10 +3150,10 @@ class _CodeGen:
         # and it is copied. RDX and R8 are never language homes here, and a
         # select body excludes R8 from the caller-saved pool, so both parked
         # values survive the second arm's lowering.
-        if not self._emit_lea(R8, other.value, frame):
+        if not self._emit_destination_form(R8, other.value, frame):
             self._emit_expr(other.value, frame)    # value when the test fails
             asm.mov_rr(R8, RAX)
-        if not self._emit_lea(RDX, taken.value, frame):
+        if not self._emit_destination_form(RDX, taken.value, frame):
             self._emit_expr(taken.value, frame)    # value when the test holds
             asm.mov_rr(RDX, RAX)
         condition = self._emit_test_flags(node.test, frame)
@@ -3101,14 +3169,86 @@ class _CodeGen:
 
     def _emit_test_flags(self, expr: ExprIR, frame: _Frame) -> str | None:
         """Leave a pure condition's truth in the flags; return its cc name."""
+        plan = self._test_plan(expr, frame)
+        if plan is None:
+            return None
+        kind, spare = plan
+        if kind == "bits":
+            self._emit_bool_bit(expr, spare[0], spare[1:], frame)
+            self.asm.test8_rr(spare[0])
+            return "ne"
         if isinstance(expr, CompareIR):
-            if not (_select_pure(expr.left) and _select_pure(expr.right)):
-                return None
             return self._emit_compare_operands(expr, frame)
+        inner = self._emit_test_flags(expr.operand, frame)
+        if inner is None:                  # pragma: no cover - plan-checked
+            raise AssertionError("a planned select lost its branchless test")
+        return _INVERSE_CONDITION[inner]
+
+    def _test_plan(self, expr: ExprIR,
+                   frame: _Frame) -> tuple[str, tuple[int, ...]] | None:
+        """How this condition can be lowered without a jump, or None (N2.13).
+
+        ``("flags", ())`` is the N2.11 single comparison, which is already one
+        ``CMP``/``TEST`` with its result in the flags. ``("bits", registers)``
+        is an ``and``/``or``/``not`` tree over pure comparisons: every leaf
+        becomes a 0/1 byte with ``SETcc``, the tree is folded with byte
+        ``AND``/``OR``, and one ``TEST`` at the end puts the result back in the
+        flags. Deciding it here, before either arm is emitted, is what keeps the
+        select plan honest: a tree with no spare register is refused whole.
+        """
+        if isinstance(expr, CompareIR):
+            if _select_pure(expr.left) and _select_pure(expr.right):
+                return ("flags", ())
+            return None
         if isinstance(expr, NotIR):
-            inner = self._emit_test_flags(expr.operand, frame)
-            return None if inner is None else _INVERSE_CONDITION[inner]
+            return self._test_plan(expr.operand, frame)
+        if isinstance(expr, BoolOpIR):
+            needed = _bool_bit_registers(expr)
+            if needed is None:
+                return None
+            spare = self._select_scratch(frame, needed)
+            return None if spare is None else ("bits", spare)
         return None
+
+    def _select_scratch(self, frame: _Frame, count: int) -> tuple[int, ...] | None:
+        """Byte registers a boolean tree may accumulate in, or None (N2.13).
+
+        A register is spare when the frame keeps no language value there and it
+        is none of the four the select path itself reserves: RAX and RCX (which
+        a pure operand's lowering writes freely), and RDX and R8 (which park the
+        two arm values). Picking from the fixed order in
+        ``SELECT_BYTE_SCRATCH`` keeps the emitted bytes a function of the frame
+        alone, so the same source compiles to the same code every time.
+        """
+        used = frame.homes()
+        spare = tuple(reg for reg in SELECT_BYTE_SCRATCH
+                      if reg not in used and reg not in (RAX, RCX, RDX, R8))
+        return spare if len(spare) >= count else None
+
+    def _emit_bool_bit(self, expr: ExprIR, dst: int, rest: tuple[int, ...],
+                       frame: _Frame) -> None:
+        """Leave the truth of a pure boolean tree as a 0/1 byte in ``dst``.
+
+        Every leaf is a pure comparison, so evaluating the whole tree is
+        unobservable: nothing here can fault, call, or read a checked element,
+        and the language's ``and``/``or`` short circuit is a value-level
+        property that a 0/1 ``AND``/``OR`` reproduces. The chain is built leaf
+        by leaf in source order, exactly as written.
+        """
+        asm = self.asm
+        if isinstance(expr, CompareIR):
+            asm.setcc_byte(SETCC[self._emit_compare_operands(expr, frame)], dst)
+        elif isinstance(expr, NotIR):
+            self._emit_bool_bit(expr.operand, dst, rest, frame)
+            asm.xor8_imm1(dst)
+        else:
+            if not isinstance(expr, BoolOpIR):        # pragma: no cover - plan-checked
+                raise AssertionError("a planned boolean tree contains an unknown node")
+            opcode = _ALU["and" if expr.op.value == "and" else "or"]
+            self._emit_bool_bit(expr.operands[0], dst, rest, frame)
+            for operand in expr.operands[1:]:
+                self._emit_bool_bit(operand, rest[0], rest[1:], frame)
+                asm.alu8_rr(opcode, dst, rest[0])
 
     def _emit_repeat(self, node: RepeatIR, frame: _Frame) -> None:
         asm = self.asm
@@ -3494,6 +3634,59 @@ class _CodeGen:
             asm.lea_scaled(dst, base_reg, index_reg, scale)
         return True
 
+    def _emit_destination_form(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Compute ``expr`` straight into ``dst`` in its own final form (N2.13).
+
+        Two shapes name the destination as the instruction's result, so neither
+        needs the ``MOV dst, RAX`` copy the general lowering leaves behind:
+        the N2.12 address form (one ``LEA``) and the shift-and-xor update
+        ``X ^ (Y >> k)`` (``MOV dst, Y`` / ``SHR dst, k`` / ``XOR dst, X``, the
+        exact three instructions GCC emits for ``a[i] = a[j] ^ (a[k] >> n)``).
+        """
+        return self._emit_lea(dst, expr, frame) or self._emit_shift_xor(dst, expr, frame)
+
+    def _emit_shift_xor(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Emit ``dst = X ^ (Y >> k)`` in place, or nothing when not exact.
+
+        Both operands must be single loads (a literal, a scalar local, or a
+        statically proven array element), so each can be named by the
+        instruction instead of being materialised in RAX first, and neither can
+        fault or call. ``SHR`` by a literal ``1..63`` on a 64-bit value is the
+        language's own shift for every count it accepts (an overshift would
+        yield zero, so those counts stay on the general path), and 64-bit
+        wrapping ``XOR`` needs no width normalisation. ``dst`` must not already
+        hold the value of ``X``: that value is read after the shift, so the
+        shift has to be the copy of ``Y`` for the form to be exact.
+        """
+        if not self._optimize_operands or not isinstance(expr, BinaryIR):
+            return False
+        if expr.op is not BinaryOp.XOR or expr.type not in (Type.U64, Type.I64):
+            return False
+        for shifted, other in ((expr.right, expr.left), (expr.left, expr.right)):
+            if (not isinstance(shifted, BinaryIR) or shifted.op is not BinaryOp.SHR
+                    or shifted.type not in (Type.U64, Type.I64)
+                    or not isinstance(shifted.right, LiteralIR)):
+                continue
+            count = shifted.right.value
+            if not 1 <= count < 64 or not self._is_leaf(shifted.left, frame):
+                continue
+            source = self._homed_operand(other, frame)
+            if source == dst:
+                continue
+            if source is None and not self._is_leaf(other, frame):
+                continue
+            asm = self.asm
+            if not self._emit_leaf(shifted.left, frame, dst):  # pragma: no cover
+                raise AssertionError("an operand checked as a leaf was not one")
+            asm.shift_imm(dst, left=False, count=count)
+            if source is None:
+                if not self._emit_leaf(other, frame, RCX):  # pragma: no cover
+                    raise AssertionError("an operand checked as a leaf was not one")
+                source = RCX
+            asm.alu_rr(_ALU["xor"], dst, source)
+            return True
+        return False
+
     def _emit_scalar_update(self, node: SetIR, frame: _Frame) -> bool:
         """Lower a fault-free 64-bit left chain into its own stable home.
 
@@ -3560,7 +3753,7 @@ class _CodeGen:
             # A single-shot address form (``x*3 + 1``) is still one LEA into
             # the home, which the general lowering would need two or three
             # instructions -- plus a copy into the home -- to produce.
-            return self._emit_lea(dst, node.value, frame)
+            return self._emit_destination_form(dst, node.value, frame)
         asm = self.asm
         # No RAX forwarding fact survives a store to this home.
         self._forward = None

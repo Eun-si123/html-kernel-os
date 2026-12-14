@@ -409,24 +409,30 @@ instruction count and 7.5–8 % slower for its five conditional branches, and th
 
 ### What the next round is, in measurement order (rewritten 2026-12-14)
 
-Items 1–3 of this list were delivered by N2.11 and N2.12; what remains is
-ordered by measured headroom, and no target percentage is set in advance.
+Items 1–3 of this list were delivered by N2.11 and N2.12, and items 1–2 and 4
+again by N2.13 (struck through where they are closed); what remains is ordered by
+measured headroom, and no target percentage is set in advance.
 
-1. **`compound` (1.075–1.081× GCC):** its five conditional branches remain
-   because N2.11's select needs a single comparison. A branchless condition
-   evaluation (compute each compare into a bit, combine with `AND`/`OR`, one
-   `CMOV`) is testable against the same harness — the `branch` result says this
-   is where the remaining double-digit headroom is.
-2. **`array` (1.018–1.030× GCC):** 31 instructions against 16. Its four element
+1. ~~**`compound` (1.075–1.081× GCC):** its five conditional branches remain
+   because N2.11's select needs a single comparison.~~ **Delivered by N2.13:**
+   the tree is now `SETcc` bytes folded with `AND`/`OR` and one `CMOV`, which
+   took `compound` to **0.789× GCC** with one `Jcc` per iteration instead of
+   five. See the N2.13 section below.
+2. ~~**`array` (1.018–1.030× GCC):** 31 instructions against 16. Its four element
    homes now cost no frame, so what is left is the two `XOR`-with-shift element
-   updates (4 instructions each) and the spilling of `x` once the pool is full.
-   Confirm with instruction counts and the LEA coverage count before changing
-   the allocator.
+   updates (4 instructions each) and the spilling of `x` once the pool is full.~~
+   **Partly delivered by N2.13:** both element updates now shift and xor in the
+   element's own home (31 → 29 instructions, 111 → 105 bytes) and the gap moved
+   from 1.030× to 1.008×. What is left is GCC's reuse of one register for a dead
+   element, which is a coalescing decision, not a copy this slice can remove.
 3. **`calls` (34 against GCC's 13 executed instructions, at parity in time):**
    the inlined `step` body is re-emitted after the loop as well; removing the
-   dead copy is a size win with no timing expectation.
-4. **`local-cse` (1.167× Rust):** a Rust artefact of the same kernel, not a
-   language property; leave it unless a C-side explanation appears.
+   dead copy is a size win with no timing expectation. Not started.
+4. **`local-cse` (1.167× Rust, 0.994× GCC):** answered by N2.13, which measured
+   it instead of guessing: removing the redundant store/reload pair (0.998) or
+   unrolling two or four times (0.996, 1.000) changes nothing, while Rust's own
+   emission is 0.844. The gap is Rust's rotated recurrence with a one-cycle
+   doubling, not a C-side shape to copy; this backend stays level with GCC.
 5. **Keep the whole-program gate honest**: the 14 independent C++/Rust programs
    are a per-program equality gate; do not convert the launch numbers into a
    speed claim while programs stay inside the 20,000-step budget.
@@ -530,3 +536,102 @@ revisions of `compiler/native_x86.py` and packages the emitted bytes into one
 object, so it measures the emitted code, not the compiler; the absolute times
 above move by up to ±6 % between sessions on this shared guest even though the
 within-session ratios reproduce to ±1 %.
+
+## N2.13 — a branchless compound condition and shift-and-xor into the destination (2026-12-14)
+
+Status: **the fixed-function comparison re-measured on the same host after
+N2.13**, not a language ranking. Method as in the sections above: 11 kernels,
+50,000 calls × 64 rounds per trial, 16 trials, seed 20261212, order alternating
+forward/reversed, `taskset` on CPU 2, three independent passes; the table below
+is the median of the three per-pass medians, and the before/after claim is a
+*paired* same-process A/B over the two revisions of
+`compiler/native_x86.py` (see [N2 backend §17](N2_NATIVE_BACKEND.md)).
+
+What changed, in one line each:
+
+* a compound `and`/`or`/`not` condition now becomes 0/1 bytes (`SETcc` per
+  comparison, byte `AND`/`OR` to fold, one `TEST`, one `CMOV`) instead of one
+  data-dependent jump per comparison;
+* `X ^ (Y >> k)` is emitted into the destination register (`MOV`/`SHR`/`XOR`)
+  instead of through RAX plus a copy.
+
+### Kernels against GCC, G++ and Rust
+
+| Workload | direct | gcc | g++ | rustc | direct/gcc | direct/g++ | direct/rustc | N2.12 direct/gcc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 12.287 | 12.158 | 12.264 | 12.351 | 1.011 | 1.002 | 0.995 | 0.997 |
+| branch | 2.804 | 7.007 | 7.044 | 7.346 | 0.400 | 0.398 | 0.382 | 0.396 |
+| array | 4.680 | 4.644 | 4.633 | 4.651 | 1.008 | 1.010 | 1.006 | 1.030 |
+| calls | 3.849 | 3.817 | 3.813 | 3.863 | 1.008 | 1.010 | 0.996 | 1.002 |
+| compound | 6.946 | 8.801 | 8.851 | 9.321 | **0.789** | **0.785** | **0.745** | 1.078 |
+| phases | 3.813 | 3.777 | 3.780 | 3.799 | 1.009 | 1.009 | 1.003 | 1.001 |
+| dead-stores | 3.834 | 3.819 | 3.818 | 3.837 | 1.004 | 1.004 | 0.999 | 0.997 |
+| loop-constants | 3.736 | 3.702 | 3.693 | 3.719 | 1.009 | 1.012 | 1.005 | 1.015 |
+| invariant-prefix | 2.773 | 2.768 | 2.791 | 2.814 | 1.002 | 0.994 | 0.986 | 1.003 |
+| local-cse | 4.744 | 4.774 | 4.735 | 4.023 | 0.994 | 1.002 | 1.179 | 0.995 |
+| constant-branch | 3.781 | 3.775 | 3.776 | 3.778 | 1.001 | 1.001 | 1.001 | 0.999 |
+
+Reading it honestly:
+
+- **`compound` was the last double-digit gap and is now the second-fastest
+  row.** 7.8 % behind GCC became 21 % ahead of it and 25 % ahead of Rust, because
+  the emitted loop has no data-dependent jump at all: one `TEST`/`SETcc` per
+  comparison, byte `AND`/`OR`, and a single `CMOV`, against GCC's three
+  conditional branches. It is the only kernel that now carries *more*
+  instructions than before (19 → 22) and is still 29 % faster.
+- **`array` closed from 3 % to 0.8 % behind GCC.** Both `XOR`-with-shift element
+  updates now shift in the element's own register instead of copying through RAX
+  (31 → 29 instructions, 111 → 105 bytes). The remaining 0.8 % is within this
+  host's noise for kernel rows, so it is not claimed as a further step.
+- **Ten of eleven are within 1.2 % of GCC**, and the remaining spread sits on
+  rows whose emitted bytes did not change at all — which is what makes it the
+  noise floor rather than a regression.
+- **`local-cse` is 1.179× Rust and 0.994× GCC**: our loop and GCC's are equally
+  fast; the Rust gap is Rust's own rotated recurrence (measured, see §17.4 of the
+  backend doc), not something this backend can copy without choosing a different
+  arithmetic decomposition for one kernel.
+
+### What the change itself was worth
+
+Paired A/B over the same 11 kernels, 15 ABBA blocks of 50,000 calls per arm in
+one process, every block's checksum checked against the Python oracle, both arms
+from the two revisions of `compiler/native_x86.py`. Seven of the eleven rows emit
+**identical bytes** in both arms, so they measure the noise floor directly:
+0.995–1.022 with the arms interleaved.
+
+| Workload | before (ms) | after (ms) | ratio | function bytes | instructions | Jcc | attributable? |
+| --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| compound | 9.300 | 6.567 | **0.706** | 97 → 96 | 19 → 22 | 5 → 1 | yes, all of it |
+| array | 4.770 | 4.714 | **0.988** | 111 → 105 | 31 → 29 | 1 → 1 | at the edge |
+| dead-stores | 3.662 | 3.655 | 0.998 | 50 → 47 | 13 → 12 | 1 → 1 | no (inside the band) |
+| branch | 2.634 | 2.640 | 1.003 | 64 → 61 | 15 → 14 | 1 → 1 | no (size only) |
+| mix | 11.705 | 11.779 | 1.006 | 96 → 96 | 22 → 22 | 1 → 1 | noise control |
+| calls | 3.722 | 3.703 | 0.995 | 116 → 116 | 34 → 34 | 1 → 1 | noise control |
+| phases | 3.661 | 3.712 | 1.014 | 289 → 289 | 73 → 73 | 8 → 8 | noise control |
+| loop-constants | 3.664 | 3.665 | 1.000 | 84 → 84 | 22 → 22 | 1 → 1 | noise control |
+| invariant-prefix | 2.765 | 2.756 | 0.997 | 73 → 73 | 21 → 21 | 1 → 1 | noise control |
+| local-cse | 4.590 | 4.690 | 1.022 | 74 → 74 | 21 → 21 | 1 → 1 | noise control |
+| constant-branch | 3.766 | 3.762 | 0.999 | 37 → 37 | 10 → 10 | 1 → 1 | noise control |
+
+The whole corpus (`examples/algorithms/`, 14 programs) is unchanged at 17,195
+bytes of `.text`: none of those programs carries the two shapes this slice
+targets, so the launch and size numbers are exactly as N2.12 left them.
+
+Reproduce:
+
+```sh
+taskset -c 2 python3 scripts/benchmark_compute.py --calls 50000 --trials 16 \
+    --workload compound --out /tmp/htmlk-n213-compound.json
+taskset -c 2 python3 scripts/benchmark_compute.py --calls 50000 --trials 16 \
+    --workload array --out /tmp/htmlk-n213-array.json
+python3 scripts/bench_disasm.py --out /tmp/htmlk-n213-disasm.json
+python3 scripts/test_native_fuzz.py --cases 800 --seed 20261214
+python3 -m unittest discover -s tests -p 'test_native*.py'
+```
+
+Same limitations as above, plus: the paired A/B builds both arms from the two
+revisions of `compiler/native_x86.py` and packages the emitted bytes into one
+object, so it measures the emitted code, not the compiler; the absolute times
+above move by up to ±6 % between sessions on this shared guest even though the
+within-session ratios reproduce to within a percent; and `local-cse`'s Rust gap
+is a property of one folded kernel, not of either language.

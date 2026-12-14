@@ -178,11 +178,16 @@ class Generator:
 
 
 def features(source: str) -> dict[str, int]:
-    """Which lowerings this program actually uses (N2.11 select, N2.12 LEA/homes)."""
+    """Which lowerings this program actually uses (N2.11 select, N2.12 LEA/homes,
+    N2.13 boolean-bit condition and shift-and-xor update)."""
     selected = 0
     lea_fused = 0
+    bits = 0
+    shift_xor = 0
     original = _CodeGen._emit_select
     original_lea = _CodeGen._emit_lea
+    original_bit = _CodeGen._emit_bool_bit
+    original_shift_xor = _CodeGen._emit_shift_xor
 
     def counting(self, node, frame):
         nonlocal selected
@@ -196,8 +201,21 @@ def features(source: str) -> dict[str, int]:
         lea_fused += bool(taken)
         return taken
 
+    def counting_bool_bit(self, expr, dst, rest, frame):
+        nonlocal bits
+        bits += 1
+        return original_bit(self, expr, dst, rest, frame)
+
+    def counting_shift_xor(self, dst, expr, frame):
+        nonlocal shift_xor
+        taken = original_shift_xor(self, dst, expr, frame)
+        shift_xor += bool(taken)
+        return taken
+
     _CodeGen._emit_select = counting
     _CodeGen._emit_lea = counting_lea
+    _CodeGen._emit_bool_bit = counting_bool_bit
+    _CodeGen._emit_shift_xor = counting_shift_xor
     try:
         ir = lower(source, target="linux")
         generator = _CodeGen(ir)
@@ -205,6 +223,8 @@ def features(source: str) -> dict[str, int]:
     finally:
         _CodeGen._emit_select = original
         _CodeGen._emit_lea = original_lea
+        _CodeGen._emit_bool_bit = original_bit
+        _CodeGen._emit_shift_xor = original_shift_xor
     framed = 0
     coalesced = 0
     caller_saved = 0
@@ -216,7 +236,8 @@ def features(source: str) -> dict[str, int]:
         coalesced += frame.coalesced is not None
         caller_saved += bool(set(frame.homes()) & set(CALLER_SAVED_HOMES))
     entry = _make_frame(generator.program.entry, register_locals=True)
-    return {"selected": selected, "lea": lea_fused, "caller_saved": caller_saved,
+    return {"selected": selected, "lea": lea_fused, "bits": bits, "shift_xor": shift_xor,
+            "caller_saved": caller_saved,
             "frameless": len(generator.program.functions) - framed,
             "coalesced": coalesced, "entry_frameless": int(entry.size == 0)}
 
@@ -256,8 +277,8 @@ def main() -> int:
     rng = random.Random(args.seed)
     generator = Generator(rng)
     compared = refused = 0
-    totals = {"selected": 0, "lea": 0, "caller_saved": 0, "frameless": 0,
-              "coalesced": 0, "entry_frameless": 0}
+    totals = {"selected": 0, "lea": 0, "bits": 0, "shift_xor": 0, "caller_saved": 0,
+              "frameless": 0, "coalesced": 0, "entry_frameless": 0}
     failures = []
     faults = 0
     with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-") as directory:
