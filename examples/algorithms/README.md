@@ -74,3 +74,50 @@ generated-C path printed 8. The identical example/test changes passed
 against PR #226 at 69430c7 (native register-reuse/control-flow corrections).
 The regression remains in the test suite rather than being hidden by a
 source-level workaround. PR #226 was merged at 0b646c9.
+
+## Bounded graph traversal and priority queue
+
+- [graph-bfs.html](graph-bfs.html) performs breadth-first search on a
+  directed graph of exactly eight vertices, represented by eight
+  unsigned adjacency bit masks. The start vertex is a trusted source
+  literal in 0..7, and each row's low eight bits define its edges.
+  The queue has eight slots; a vertex is marked visited before it is
+  enqueued, so each vertex occupies at most one slot. Output is the
+  reachable count, all eight shortest-path distances (8 means
+  unreachable), then visit order with neighbors considered in ascending
+  order. The default reaches seven vertices with distances
+  0, 1, 1, 2, 2, 3, 4, 8.
+- [min-heap.html](min-heap.html) inserts up to sixteen u64 keys into
+  a fixed-capacity binary minimum heap and extracts them in increasing
+  order. The four-step sift bound follows from the maximum heap depth
+  of four edges for sixteen nodes. It prints the initial heap size,
+  all extracted keys (including duplicates and u64 extremes), and
+  the final size zero. Empty input uses a dummy backing array and
+  logical length zero.
+
+These are fixed-size, source-input Linux examples, not a general
+container library, dynamic allocation API, or runtime input parser.
+No language or work-limit changes are required. Python deque-based
+BFS and heapq independently validate complete output.
+
+```sh
+python3 -m unittest tests.test_graph_heap_examples -v
+python3 scripts/htmlk.py run examples/algorithms/graph-bfs.html --native
+python3 scripts/htmlk.py run examples/algorithms/min-heap.html --native
+```
+
+The suite exercises all eight starts for fifteen graph shapes (120
+cases), and 43 heap inputs including every length 1..16, empty input,
+duplicates, ordered/reverse order and extreme unsigned values. Each
+runs through direct ELF and generated C/GCC with UBSan, comparing
+stdout, stderr and exit status. On the main baseline 6498222 all
+326 executions passed. No hardware boot or performance inference
+from these examples.
+
+The identical 326-execution suite also passed against the pending
+CSE/branch optimization candidate c9a21c0 (#244), using a separate
+checkout and the same new fixtures/test module. The existing N3
+Ring3 HKEX and N4 kernel BIOS-QEMU differential proof scripts
+passed on baseline 6498222 as separate regressions. These proofs
+exercise their own existing fixtures, not the two new examples;
+no non-Linux optimization or physical boot is implied.
