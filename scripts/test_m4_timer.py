@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from test_m4_tasks import MAILBOX
 
 from test_boot import ROOT, SUCCESS_EXIT
 
@@ -92,7 +93,7 @@ def main():
         expected_reuse = (PREFIX + "M4_TASK_NEGATIVE_REJECTED\n" + TASKS +
                           "M4_TASK_RESTART_REJECTED\nM4_TASK_REAP_READY\n" +
                           "".join(f"M4_TASK_A_{turn}\n" for turn in range(3)) +
-                          "M4_TASK_REUSE_OK\nM4_TASKS_DONE\nM4_TIMER_IRQ_PASS\n" + HTML)
+                          "M4_TASK_REUSE_OK\n" + MAILBOX + "M4_TASKS_DONE\nM4_TIMER_IRQ_PASS\n" + HTML)
         assert (result.returncode, decoded(result)) == (
             SUCCESS_EXIT, expected_reuse), (result.returncode, decoded(result))
         print("M4 REAL PIT IRQ0 PACES REAPED/REBUILT TASK PASS")

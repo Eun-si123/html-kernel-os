@@ -14,6 +14,7 @@
 #include "frame_owner.h"
 #include "kernel_heap.h"
 #include "kernel_heap_selftest.h"
+#include "task_runtime.h"
 #include "limine.h"
 #include "page_pool.h"
 
@@ -73,4 +74,5 @@ void htmlk_kernel_heap_probe(const struct limine_memmap_response *map,
     report("M3_HEAP_READY\n");
     const char *failure = htmlk_kernel_heap_selftest(&heap, report);
     if (failure != 0) failed(failure);
+    htmlk_m3_job_worker_probe(&heap);
 }

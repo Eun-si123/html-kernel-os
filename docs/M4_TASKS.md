@@ -4,7 +4,7 @@
 
 This bounded x86-64 slice introduces two distinct ring-0 task stacks and
 SysV AMD64 callee-saved register context switching. A fixed-state task model
-enforces EMPTY -> READY -> RUNNING -> READY or DONE. An eight-entry
+enforces EMPTY -> READY -> RUNNING -> READY, WAITING or DONE. An eight-entry
 bounded FIFO (with at most two task IDs) records READY tasks in order.
 Creation and yield append to the FIFO; dispatch removes its head and
 rejects a second RUNNING task. Every transition validates the queue/state
@@ -52,9 +52,30 @@ GDT/IDT syscall entry with TSS.RSP0, separate user mappings; D — negative
 read/write privilege fault controls and safe task cleanup.
 
 
-The task-ready queue shares the sequential FIFO primitive with the
-heap-backed work-value queue, but does not consume heap work values or
-allocate its two static stacks from the heap. Task IDs are scheduler
-internal, not generation-tagged external handles. Reaping is not
-cancellation of a running context. No new user API, IRQ-safe queue,
-preemption policy, dynamic task count or normal-boot change is implied.
+## Bounded kernel mailboxes and wakeup
+
+Each of the two task slots owns an eight-message u64 inbox. Only the
+running task can send to a different ready or waiting task. Full inboxes
+reject writes; receive removes the oldest value, and empty receives leave
+the output unchanged. Explicit wait is valid only with an empty inbox.
+Sending to a waiting receiver queues the value and appends the receiver
+to the ready FIFO exactly once. Completion discards unread messages;
+reaping and rebuilding a task cannot revive them. A waiting task is not
+runnable, and an all-waiting system is not mistaken for completion.
+
+The negative-task probe rebuilds both contexts, runs a real blocking
+receive on one stack, fills its mailbox from the other stack, rejects
+overflow, consumes all eight values in order, blocks again, exchanges an
+acknowledgement and retires both tasks. The full trace is checked with
+generated C, directly emitted HTMLK kernel code, and PIT IRQ pacing.
+The host model tests FIFO wraparound with 32 bidirectional exchanges,
+invalid endpoints/states, null outputs, unread-message cleanup, deadlock
+recognition and corrupt mailbox metadata at -O0 and -O3 with UBSan.
+
+The separate heap probe uses the same cooperative scheduler, with a
+producer and a worker consuming actual heap-backed work values (see
+[M3 kernel heap](M3_KERNEL_HEAP.md)). The stacks remain fixed static
+8KiB arrays, not heap allocations. These are trusted single-CPU kernel
+messages, not a user-mode IPC ABI, generation-tagged task identity,
+concurrent queue or asynchronous interrupt wakeup. No new preemption
+policy, task count, hardware stack guard or normal-boot change is implied.

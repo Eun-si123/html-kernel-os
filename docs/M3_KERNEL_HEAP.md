@@ -222,7 +222,28 @@ handle rejection, rejection on heap corruption without losing the
 pending head, repeated wraparound, exhaustion rollback (no consumed
 generation), recovery and complete frame drain. Both direct HHDM and
 kernel-window profiles use the same implementation. Existing fault
-probes retain their exact protection checks. This queue is not yet
-consumed by the cooperative scheduler: that scheduler uses the same
-FIFO primitive for its distinct task-ready queue. Neither path changes
-normal boot, adds syscalls, or proves interrupt/SMP safety.
+probes retain their exact protection checks.
+
+## Actual cooperative worker integration
+
+After the allocator selftest drains its heap, both heap probe profiles
+run two independent static kernel stacks through the M4 cooperative
+scheduler. The worker blocks on an empty mailbox. The producer submits
+eight real heap allocations, rejects an extra submission, cancels one
+entry, submits its replacement, and wakes the worker with a message.
+The producer then blocks awaiting the result. The worker consumes the
+eight work values in order (1, 2, 3, 5, 6, 7, 8, 99), releasing each
+payload through the owned heap, yields between items and returns the
+sum 131 via the producer's mailbox. The producer verifies it, both
+contexts terminate and are reaped on the scheduler stack, and the
+probe requires an idle heap and the exact original owned-frame count.
+
+The real debugcon trace is `M3_JOB_WORKER_WAIT`,
+`M3_JOB_WORKER_SUBMITTED`, `M3_JOB_WORKER_DRAINED`,
+`M3_JOB_WORKER_ACK`, `M3_JOB_WORKER_OK`. The existing QEMU gate checks
+the whole trace, source mutation, directly emitted HTMLK kernel bytes,
+and genuine revoked-page/NX exceptions. All work is sequential on one
+CPU with interrupts disabled. This is a bounded producer/consumer
+integration, not an arbitrary callback executor, general kernel task
+API, dynamic stack allocator, user IPC or SMP synchronization.
+Normal boot and the HTMLK language remain unchanged.
