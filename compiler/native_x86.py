@@ -507,6 +507,11 @@ class _Assembler:
         """SETcc AL (condition is the low nibble of the opcode)."""
         self.code += b"\x0F" + bytes([0x90 | condition]) + self._modrm(3, 0, RAX)
 
+    def cmov_rr(self, condition: int, dst: int, src: int) -> None:
+        """CMOVcc r64, r64 (0F 4x /r): src into dst when the condition holds."""
+        self.code += (self._rex(1, dst, 0, src) + b"\x0F"
+                      + bytes([0x40 | condition]) + self._modrm(3, dst, src))
+
     def movzx_eax_al(self) -> None:
         self.code += b"\x0F\xB6\xC0"
 
@@ -889,6 +894,10 @@ class _Frame:
     # Wide literals that repeat in this body, each in a callee-saved register
     # the prologue loads once: literal value -> register (N2.9).
     constants: dict[int, int] | None = None
+    # A leading ``<let>`` that takes a parameter's value straight from its ABI
+    # argument register: (parameter index, let binding id) (N2.11). The
+    # parameter then owns no slot at all.
+    coalesced: tuple[int, int] | None = None
 
     @property
     def size(self) -> int:
@@ -903,11 +912,15 @@ class _Frame:
 
     def store(self, asm: _Assembler, binding_id: int) -> None:
         """Write RAX back to a binding's home: its slot, or its register."""
+        self.store_from(asm, binding_id, RAX)
+
+    def store_from(self, asm: _Assembler, binding_id: int, src: int) -> None:
+        """Write ``src`` back to a binding's home: its slot, or its register."""
         reg = self.registers.get(binding_id) if self.registers is not None else None
         if reg is None:
-            asm.mov_store(self.slot(binding_id), RAX)
-        elif reg != RAX:
-            asm.mov_rr(reg, RAX)
+            asm.mov_store(self.slot(binding_id), src)
+        elif reg != src:
+            asm.mov_rr(reg, src)
 
     def stored_registers(self) -> tuple[int, ...]:
         """Callee-saved registers this frame uses, in push order."""
@@ -962,6 +975,78 @@ class _Frame:
         if not self.constants:
             return None
         return self.constants.get(value)
+
+
+def _variable_reads(statements: tuple) -> dict[int, int]:
+    """Count every ``VarIR`` read of every binding in this body.
+
+    A ``<set>`` writes its destination without reading it, so only expression
+    positions count. A shape this walk does not know is not an error: it simply
+    contributes no reads, and any analysis that needs completeness asks about
+    one binding whose single read is already known to be a plain ``VarIR``.
+    """
+    counts: dict[int, int] = {}
+
+    def note_expr(expr: ExprIR) -> None:
+        if isinstance(expr, VarIR):
+            counts[expr.binding.id] = counts.get(expr.binding.id, 0) + 1
+        for child in expr.children():
+            note_expr(child)
+
+    def note_statements(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
+                note_expr(node.value)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                note_expr(node.index)
+                note_expr(node.value)
+            elif isinstance(node, IfIR):
+                note_expr(node.test)
+                note_statements(node.body)
+                note_statements(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR):
+                    note_expr(node.test)
+                note_statements(node.body)
+
+    note_statements(statements)
+    return counts
+
+
+def _coalesced_parameter(statements: tuple, params: tuple,
+                         registers: dict[int, int] | None,
+                         ) -> tuple[int, int] | None:
+    """The leading ``<let>`` that can take a parameter from its ABI register.
+
+    ``<function params="x:u64" returns="u64"><let name="v" value="x"/>`` used
+    to store ``x`` into its frame slot in the prologue, load it back and copy it
+    into ``v``'s home -- a store, a load and a copy on every call, plus the slot
+    that keeps the whole function framed. When ``x`` is read exactly once, that
+    read is the entire value of the first statement, and ``v`` itself is
+    register-homed, the argument register still holds ``x`` when that statement
+    runs: only constant-home loads (into callee-saved registers) and the saved
+    register pushes precede it. So ``v``'s home can take the argument register
+    directly and ``x`` never needs storage at all.
+
+    Anything else keeps the parameter's slot: a second read, a nested or later
+    ``<let>``, a value that is more than the bare variable, a non-scalar type, or
+    a ``<let>`` whose own value does not qualify for a register home.
+    """
+    if not statements or registers is None:
+        return None
+    first = statements[0]
+    if not isinstance(first, LetIR) or not isinstance(first.value, VarIR):
+        return None
+    if not isinstance(first.binding.type, Type) or first.binding.id not in registers:
+        return None
+    source = first.value.binding.id
+    index = next((position for position, param in enumerate(params)
+                  if param.id == source), None)
+    if index is None or not isinstance(params[index].type, Type):
+        return None
+    if _variable_reads(statements).get(source, 0) != 1:
+        return None
+    return (index, first.binding.id)
 
 
 def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
@@ -1255,6 +1340,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                 inline_functions: dict | None = None) -> _Frame:
     """Reserve a slot per binding and per bounded loop, in source order."""
     registers = _register_locals(statements, params) if register_locals else None
+    coalesced = (_coalesced_parameter(statements, params, registers)
+                 if register_locals else None)
     elements = (_array_element_homes(statements, set(registers.values()))
                 if register_locals else None)
     taken = set(registers.values()) if registers is not None else set()
@@ -1302,6 +1389,8 @@ def _make_frame(statements: tuple, params: tuple = (),
     for binding in params:
         if registers is not None and binding.id in registers:
             continue
+        if coalesced is not None and params[coalesced[0]].id == binding.id:
+            continue
         top += 8 * _slot_count(binding.type)
         slots[binding.id] = -top
 
@@ -1326,7 +1415,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                 walk(node.body)
 
     walk(statements)
-    return _Frame(slots, temps, top, registers, elements, counters, constants)
+    return _Frame(slots, temps, top, registers, elements, counters, constants,
+                  coalesced)
 
 
 # --------------------------------------------------------------------------
@@ -2109,6 +2199,38 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
     return rewritten, frozenset(unguarded)
 
 
+def _select_pure(expr: ExprIR) -> bool:
+    """True for a scalar expression that cannot fault, call or branch.
+
+    Used by the N2.11 branchless select, which evaluates *both* arms of an
+    ``<if>``: that is only unobservable when neither arm can raise a fault, call
+    a function, or read memory whose bounds are checked at run time. Everything
+    admitted here lowers through RAX/RCX only, so the two parked values stay in
+    RDX/R8 untouched.
+    """
+    if isinstance(expr, LiteralIR):
+        return True
+    if isinstance(expr, VarIR):
+        return isinstance(expr.binding.type, Type)
+    if isinstance(expr, (ConvertIR, UnaryIR)):
+        return all(_select_pure(child) for child in expr.children())
+    if isinstance(expr, BinaryIR):
+        if expr.op in _BINARY_ALU or expr.op is BinaryOp.MUL:
+            return all(_select_pure(child) for child in expr.children())
+        if expr.op in (BinaryOp.SHL, BinaryOp.SHR):
+            return _select_pure(expr.left) and isinstance(expr.right, LiteralIR)
+    return False
+
+
+def _select_branchless_test(expr: ExprIR) -> bool:
+    """True for a condition this backend can leave in the flags, without a jump."""
+    if isinstance(expr, CompareIR):
+        return _select_pure(expr.left) and _select_pure(expr.right)
+    if isinstance(expr, NotIR):
+        return _select_branchless_test(expr.operand)
+    return False
+
+
 class _CodeGen:
     """Lower one typed program into x86-64 machine code.
 
@@ -2365,17 +2487,32 @@ class _CodeGen:
                 f"function {function.name!r} has more parameters than this backend supports")
         asm.bind(self._function_labels[function.name])
         saved = frame.stored_registers()
+        # A function whose every value lives in a register addresses no frame
+        # slot, so it needs neither RBP nor an RSP reservation: it saves the
+        # callee-saved homes it uses, runs, restores them and returns (N2.11).
+        # Ring3 and kernel keep the original frame byte for byte.
+        framed = frame.size > 0 or not self._optimize_operands
         # Saved in the caller's frame (above this frame's RBP) so the frame's
         # slots stay exactly where ``_make_frame`` put them; the epilogue pops
         # them in reverse after LEAVE restores RSP.
         for reg in saved:
             asm.push(reg)
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        if frame.size:
-            asm.add_ri32(RSP, -frame.size)
+        if framed:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            if frame.size:
+                asm.add_ri32(RSP, -frame.size)
         self._emit_constant_homes(frame)
+        # A coalesced leading <let> takes its parameter's value from the ABI
+        # argument register, before any other statement can consume it.
+        start = 0
+        if frame.coalesced is not None:
+            argument, binding_id = frame.coalesced
+            asm.mov_rr(frame.registers[binding_id], ARGUMENT_REGISTERS[argument])
+            start = 1
         for index, param in enumerate(function.params):
+            if frame.coalesced is not None and frame.coalesced[0] == index:
+                continue
             reg = frame.registers.get(param.id) if frame.registers is not None else None
             if isinstance(param.type, StructType):
                 # Use only RAX as scratch so later arguments are still intact,
@@ -2390,13 +2527,23 @@ class _CodeGen:
         outer_loops, outer_return = self._loops, self._return_label
         self._loops = []
         self._return_label = asm.label()
-        for statement in function.body:
+        body = function.body[start:]
+        # The canonical parser requires the body to end in a top-level
+        # <return>, so its own jump would land on the very next instruction:
+        # emit the value and let the epilogue fall through instead, which also
+        # retires the unreachable defensive zero after it (N2.11).
+        tail = bool(body) and isinstance(body[-1], ReturnIR) and self._optimize_operands
+        for statement in (body[:-1] if tail else body):
             self._emit_stmt(statement, frame)
-        # The canonical parser requires a final top-level <return>, so this
-        # defensive zero is unreachable for checked sources.
-        asm.mov_ri(RAX, 0, bits=32)
+        if tail:
+            self._emit_expr(body[-1].value, frame)
+        else:
+            # The canonical parser requires a final top-level <return>, so this
+            # defensive zero is unreachable for checked sources.
+            asm.mov_ri(RAX, 0, bits=32)
         asm.bind(self._return_label)
-        asm.leave()
+        if framed:
+            asm.leave()
         for reg in reversed(saved):
             asm.pop(reg)
         asm.ret()
@@ -2483,6 +2630,8 @@ class _CodeGen:
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
             self._emit_store(node, frame)
         elif isinstance(node, IfIR):
+            if self._emit_select(node, frame):
+                return
             alternate = asm.label()
             end = asm.label()
             if not self._branch_if_false(node.test, frame, alternate):
@@ -2656,6 +2805,81 @@ class _CodeGen:
         asm.pop(RCX)
         asm.mov_store_indexed(RCX, disp, RAX)
 
+    def _select_plan(self, node: IfIR, frame: _Frame) -> tuple[SetIR, SetIR] | None:
+        """The two assignments a branchless select can lower, or None (N2.11).
+
+        Both arms must be exactly one assignment to the same scalar binding,
+        the condition must materialise without a jump, and neither value may
+        fault, call or read a checked array element. That is the whole pattern
+        ``<if test="..."><set name="v" value="A"/><else><set name="v" value="B"/>``,
+        which is what a data-dependent update looks like in a loop.
+        """
+        if not self._optimize_operands:
+            return None
+        if (len(node.body) != 1 or len(node.alternative) != 1
+                or not isinstance(node.body[0], SetIR)
+                or not isinstance(node.alternative[0], SetIR)):
+            return None
+        taken, other = node.body[0], node.alternative[0]
+        if taken.binding.id != other.binding.id or not isinstance(taken.binding.type, Type):
+            return None
+        if id(taken) in self._dead_stores or id(other) in self._dead_stores:
+            return None
+        if not _select_branchless_test(node.test):
+            return None
+        if not _select_pure(taken.value) or not _select_pure(other.value):
+            return None
+        return taken, other
+
+    def _emit_select(self, node: IfIR, frame: _Frame) -> bool:
+        """Lower a one-assignment <if>/<else> into CMOV instead of a branch.
+
+        A data-dependent condition that feeds only a value is a jump the CPU
+        cannot predict: on the `branch` kernel the emitted `test`/`jne` pair
+        retires at one misprediction every two iterations, and GCC's equivalent
+        function measures the same wall clock for the same reason. Both arms
+        here are cheap, pure, fault-free scalars, so computing both and
+        selecting with `CMOVcc` turns the jump into a couple of extra ALU
+        instructions on a path that already had the latency to spare.
+
+        Semantics are unchanged: each arm still reads the value the binding had
+        before the statement, the single store writes exactly the arm the
+        condition selects, and each arm applies the binding's own width
+        normalisation. Both arm values are parked (RDX, R8) before the condition
+        runs and the condition itself is left in the flags, so its operand
+        lowering may use RAX and RCX freely.
+        """
+        plan = self._select_plan(node, frame)
+        if plan is None:
+            return False
+        taken, other = plan
+        asm = self.asm
+        self._emit_expr(other.value, frame)    # value when the test fails
+        asm.mov_rr(R8, RAX)
+        self._emit_expr(taken.value, frame)    # value when the test holds
+        asm.mov_rr(RDX, RAX)
+        condition = self._emit_test_flags(node.test, frame)
+        if condition is None:                  # pragma: no cover - plan-checked
+            raise AssertionError("a planned select lost its branchless test")
+        # Both arms are parked, so the condition's own operand lowering may
+        # freely use RAX and RCX. RDX keeps the taken arm unless the test fails.
+        asm.cmov_rr(CONDITIONS[_INVERSE_CONDITION[condition]], RDX, R8)
+        frame.store_from(asm, taken.binding.id, RDX)
+        # The selected value is in RDX, not RAX: no forwarding fact survives.
+        self._forward = None
+        return True
+
+    def _emit_test_flags(self, expr: ExprIR, frame: _Frame) -> str | None:
+        """Leave a pure condition's truth in the flags; return its cc name."""
+        if isinstance(expr, CompareIR):
+            if not (_select_pure(expr.left) and _select_pure(expr.right)):
+                return None
+            return self._emit_compare_operands(expr, frame)
+        if isinstance(expr, NotIR):
+            inner = self._emit_test_flags(expr.operand, frame)
+            return None if inner is None else _INVERSE_CONDITION[inner]
+        return None
+
     def _emit_repeat(self, node: RepeatIR, frame: _Frame) -> None:
         asm = self.asm
         if not 0 <= node.count <= 64:  # pragma: no cover - parser bound
@@ -2678,7 +2902,8 @@ class _CodeGen:
             # a taken jump to the shared tail on the first arm. Explicit
             # continue still reaches the shared advance label exactly once.
             last = node.body[-1] if node.body else None
-            if home is not None and isinstance(last, IfIR) and last.alternative:
+            if (home is not None and isinstance(last, IfIR) and last.alternative
+                    and self._select_plan(last, frame) is None):
                 self._emit_stmts(node.body[:-1], frame)
                 alternate = asm.label()
                 if not self._branch_if_false(last.test, frame, alternate):
