@@ -94,7 +94,7 @@ the unmap-after-release ordering.
 
 | Image | Required result |
 | --- | --- |
-| `--heap-vm-probe` | exit 33 and exactly `M3_VM_ACTIVE`, the eight heap phase markers (including `M3_HEAP_HANDLES_OK`), `M3_VM_WINDOW_OK`, `M3_HEAP_NO_LEAK`, `M3_VM_HHDM_ALIAS_OK`, `M3_VM_REMAP_OK`, `M3_VM_TABLE_FRAMES_RECLAIMED`, `M3_VM_NO_FRAME_LEAK`, then the unchanged HTML-derived kernel output |
+| `--heap-vm-probe` | exit 33 and exactly `M3_VM_ACTIVE`, the nine heap phase markers (including `M3_HEAP_HANDLES_OK` and `M3_HEAP_JOBS_OK`), `M3_VM_WINDOW_OK`, `M3_HEAP_NO_LEAK`, `M3_VM_HHDM_ALIAS_OK`, `M3_VM_REMAP_OK`, `M3_VM_TABLE_FRAMES_RECLAIMED`, `M3_VM_NO_FRAME_LEAK`, then the unchanged HTML-derived kernel output |
 | same source, one HTML line changed | the altered kernel text prints after the same markers and the ISO bytes differ (source provenance) |
 | `--heap-vm-probe --exception-idt --heap-vm-revoke-fault` | one genuine CPU `#PF`: `V=0E`, error `0x0`, `CR2=0xFFFFC00000003000` (window slot 3, drained), exit 45 |
 | `--heap-vm-probe --exception-idt --heap-vm-nx-fault` | `M3_VM_NX_CONTROL_EXECUTED` first (the same `RET` byte executes once the test-only control clears NX), then one genuine CPU `#PF`: error `0x11` (present, instruction fetch), `RIP == CR2` at the heap payload in window slot 0, exit 45 |

@@ -37,6 +37,7 @@ MARKERS = ("M3_HEAP_READY\n"
            "M3_HEAP_NEGATIVE_OK\n"
            "M3_HEAP_OOM_HANDLED\n"
            "M3_HEAP_HANDLES_OK\n"
+           "M3_HEAP_JOBS_OK\n"
            "M3_HEAP_NO_LEAK\n")
 # Same scenario, now every payload address is a kernel window address.
 MARKERS_VM = ("M3_VM_ACTIVE\n"
@@ -48,6 +49,7 @@ MARKERS_VM = ("M3_VM_ACTIVE\n"
               "M3_HEAP_NEGATIVE_OK\n"
               "M3_HEAP_OOM_HANDLED\n"
               "M3_HEAP_HANDLES_OK\n"
+              "M3_HEAP_JOBS_OK\n"
               "M3_VM_WINDOW_OK\n"
               "M3_HEAP_NO_LEAK\n"
               "M3_VM_HHDM_ALIAS_OK\n"
@@ -67,9 +69,9 @@ PANIC = re.compile(r"M3_EXCEPTION V=0E\nM3_RIP=0x([0-9A-F]{16})\n"
                    r"M3_ERROR=0x([0-9A-F]{16})\nM3_CR2=0x([0-9A-F]{16})\n")
 SOURCES = ("boot/page_pool.c", "boot/frame_owner.c", "boot/kernel_vm.c",
            "boot/kernel_heap.c",
-           "boot/kernel_handle_pool.c", "boot/kernel_heap_selftest.c", "tests/native/test_kernel_heap.c")
+           "boot/kernel_handle_pool.c", "boot/kernel_job_queue.c", "boot/kernel_heap_selftest.c", "tests/native/test_kernel_heap.c")
 VM_SOURCES = ("boot/page_pool.c", "boot/frame_owner.c", "boot/kernel_vm.c",
-              "boot/kernel_heap.c", "boot/kernel_handle_pool.c", "boot/kernel_heap_selftest.c",
+              "boot/kernel_heap.c", "boot/kernel_handle_pool.c", "boot/kernel_job_queue.c", "boot/kernel_heap_selftest.c",
               "tests/native/test_kernel_heap_vm.c")
 
 
