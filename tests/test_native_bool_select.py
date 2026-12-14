@@ -451,6 +451,37 @@ class DifferentialTests(unittest.TestCase):
             a[1] = (a[2] ^ (a[0] >> 11)) & MASK
         self.assertEqual(self.both(source).stdout, f"{(a[0] ^ a[1]) & MASK}\n".encode())
 
+    def test_a_self_referencing_element_update_matches_the_c_backend(self):
+        # ``a[1] = a[2] ^ (a[1] >> 7)`` reads the destination element's own
+        # value: the form is exact only because the shift's copy is that read.
+        source = ('<program><function name="mix" params="x:u64" returns="u64">'
+                  '<array name="a" type="u64" length="3"/>'
+                  '<store name="a" index="0" value="x"/>'
+                  '<store name="a" index="1" value="7"/>'
+                  '<repeat times="8">'
+                  '<store name="a" index="1" value="a[2] ^ (a[1] &gt;&gt; 7)"/>'
+                  '<store name="a" index="2" value="a[0] ^ (a[2] &gt;&gt; 3)"/>'
+                  '<store name="a" index="0" value="a[1] ^ (a[0] &gt;&gt; 11)"/>'
+                  '</repeat><return value="a[0] + a[1] + a[2]"/></function>'
+                  '<main><print value="mix(99)"/><halt/></main></program>')
+        a = [99, 7, 0]
+        for _ in range(8):
+            a[1] = (a[2] ^ (a[1] >> 7)) & MASK
+            a[2] = (a[0] ^ (a[2] >> 3)) & MASK
+            a[0] = (a[1] ^ (a[0] >> 11)) & MASK
+        self.assertEqual(self.both(source).stdout, f"{sum(a) & MASK}\n".encode())
+
+    def test_the_first_and_last_accepted_shift_counts(self):
+        for count in (1, 63):
+            source = ('<program><function name="mix" params="x:u64" returns="u64">'
+                      '<let name="v" value="x"/><let name="w" value="3"/>'
+                      f'<repeat times="4"><set name="v" value="w ^ (v &gt;&gt; {count})"/>'
+                      '<set name="v" value="v ^ (x &gt;&gt; 1)"/></repeat>'
+                      '<return value="v"/></function>'
+                      '<main><print value="mix(18446744073709551615)"/><halt/></main></program>')
+            self.assertGreaterEqual(shift_xor_count(source), 1, count)
+            self.assertEqual(self.both(source).returncode, 0, count)
+
     def test_the_rejected_shapes_still_produce_the_right_value(self):
         for expression in ("v ^ (v &gt;&gt; 3)", "v ^ (v &gt;&gt; 0)", "v ^ (v &gt;&gt; 64)",
                            "v ^ ((v * 3) &gt;&gt; 5)", "w ^ (v &gt;&gt; 3)"):
