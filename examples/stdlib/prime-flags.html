@@ -1,0 +1,30 @@
+<!-- The standard library in use: a 128-flag sieve, which is twice what one u64
+     word holds, so every access goes through the word index and the bit mask
+     that examples/stdlib/bits.html names once.
+     python3 scripts/htmlk.py run examples/stdlib/prime-flags.html --native
+     prints 31, 1, 2, 10, 15, 128 and "stdlib ok". -->
+<program>
+  <import path="./bits.html"/>
+  <import path="./numeric.html"/>
+  <main>
+    <array name="composite" type="u64" length="2"/>
+    <store name="composite" index="0" value="3"/>
+    <for name="p" from="2" to="11">
+      <if test="bit_test(composite[bit_word(p)], p) == 0">
+        <let name="m" value="p * p"/>
+        <while test="m &lt;= 127" max="64">
+          <store name="composite" index="bit_word(m)" value="bit_set(composite[bit_word(m)], m)"/>
+          <set name="m" value="m + p"/>
+        </while>
+      </if>
+    </for>
+    <print value="bitset_flags(2) - popcount(composite[0]) - popcount(composite[1])"/>
+    <print value="bit_test(composite[bit_word(100)], 100)"/>
+    <print value="rotl(1, 65)"/>
+    <print value="clamp_u(99, 0, 10)"/>
+    <print value="div_ceil(100, 7)"/>
+    <print value="next_pow2(100)"/>
+    <print>stdlib ok</print>
+    <halt/>
+  </main>
+</program>

@@ -759,9 +759,15 @@ Rules an agent can rely on without reading the resolver:
 - **One declaration shape.** `<import path="./lib/math.html"/>` is self-closing,
   on one line, and a direct child of the `<kernel>`/`<program>` root. `path` is
   the only attribute. Anywhere else is `HK230_IMPORT`.
-- **One module shape.** A module file is the same function fragment
-  `htmlk bundle --library` takes: `<function>` exports plus its own `<import>`
-  declarations, and nothing else — no root, no entrypoint, no statement.
+- **One module shape.** A module file is a function fragment: `<function>`
+  exports plus its own `<import>` declarations, and nothing else — no root, no
+  entrypoint, no statement, no `<struct>` and no constant, so a module exports
+  scalar functions only. That is the fragment shape `htmlk bundle --library`
+  takes, except that a bundled library may not declare `<import>` (bundle
+  answers `HK230_IMPORT`): a bundle is already the one file an import would
+  compose. An array is never a function parameter, so array work (search, sort,
+  a bitset's words) stays in the program that declares the array and a module
+  wraps the per-element arithmetic.
 - **Bounded, deterministic resolution.** Imports expand in document order, each
   module at most once (a diamond import is fine), nesting at most 4 levels, at
   most 16 module files, composed source within the 128 KiB limit. A cycle is
@@ -785,6 +791,44 @@ Rules an agent can rely on without reading the resolver:
 `python3 -m unittest tests.test_modules -q` is the contract as tests: nested,
 repeated and diamond imports, generated C and native code identical to the
 single-file program, a diagnostic inside a module, and every refusal above.
+
+### Standard library: `examples/stdlib/`
+
+`examples/stdlib/bits.html` (u64 word bit operations: `bit_word`, `bit_mask`,
+`bit_test`, `bit_set`, `bit_clear`, `bit_flip`, `popcount`, `bitset_flags`,
+`rotl`, `rotr`) and `examples/stdlib/numeric.html` (`min_u`, `max_u`, `min_i`,
+`max_i`, `abs_i`, `clamp_u`, `clamp_i`, `div_ceil`, `is_pow2`, `next_pow2`,
+`log2_u`, `sat_add_u`, `sat_sub_u`) are ordinary modules, not a second language.
+They name once what the language forces on every caller instead of repeating it:
+there is no `u8` and no bit-array type, so a bitset wider than 64 flags is an
+array of u64 words and `bit_word(n)`/`bit_mask(n)` carry the `/ 64` and `% 64`
+pair; there is no `min`, `max` or `~`-style clamp operator, so `clamp_u`,
+`min_u` and `max_u` do; and `popcount` replaces a 64-step loop that every caller
+would otherwise write. `examples/stdlib/prime-flags.html` uses both modules for a
+128-flag sieve — two words instead of the one word that holds only 64 flags.
+
+```sh
+python3 scripts/htmlk.py run   examples/stdlib/prime-flags.html --native  # 31 1 2 10 15 128 "stdlib ok"
+python3 scripts/htmlk.py check examples/stdlib/prime-flags.html --json     # ok + the two resolved modules
+python3 scripts/htmlk.py bundle examples/stdlib/library-app.html \
+  --library examples/stdlib/bits.html --target user --out build/library-app.html
+python3 scripts/htmlk.py run   build/library-app.html --native             # 64 1 2 100 "library ok"
+```
+
+`examples/stdlib/library-app.html` is the same library with no import, because it
+is the app a bundle needs; the bundle is 3072 bytes at this revision, under the
+`/live/` editor's 4096-byte input, so that document also compiles in the browser
+workbench.
+
+Where a library can live follows from path confinement: a module path must stay
+inside the program's own directory tree, so `examples/stdlib/*.html` is
+importable by `examples/*.html` and by programs under `examples/stdlib/`, but
+not by a program in `examples/algorithms/` (`..` escapes are refused). Those
+programs, and the browser workbench (one in-memory document, no file system),
+use `bundle --library` instead — see the `library_bundle` row of
+[TARGET_PARITY.md](TARGET_PARITY.md). `python3 -m unittest tests.test_stdlib -q`
+runs every exported function on the direct Linux ELF and as a Ring3 HKEX on the
+kernel's page layout, comparing each value with an independently derived one.
 
 ## M2-UX20 flat branch chains (development branch)
 

@@ -209,10 +209,16 @@ python3 scripts/htmlk.py check examples/modules/app.html --json   # lists the re
 python3 scripts/htmlk.py fmt --check examples/modules/app.html    # imports are preserved, never expanded
 ~~~
 
-- **A module is a function fragment**, the same shape `htmlk bundle --library`
-  already accepts: `<function>` exports and its own `<import>` declarations, no
-  root element and no entrypoint. Every export is a plain typed function; the
-  language has no constants or type declarations to export yet.
+- **A module is a function fragment**: `<function>` exports plus its own
+  `<import>` declarations, no root element and no entrypoint. It is the same
+  fragment shape `htmlk bundle --library` takes, with one difference that the
+  CLI enforces by name: a *bundled library* may not declare `<import>` (bundle
+  answers `HK230_IMPORT` — "a bundled library must not declare `<import>`; use
+  the module system for dependencies"), because a bundle is already the one
+  self-contained file an import would otherwise compose. Every export is a plain
+  typed function; the language has no constants or type declarations to export
+  yet, so a `<struct>`, a top-level `<let>` or a root element inside a module is
+  refused with `HK230_IMPORT`.
 - **Placement:** `<import>` is a self-closing, single-line direct child of the
   `<kernel>`/`<program>` root (or a top-level declaration of a module file). It
   cannot appear inside `<onboot>`, `<main>`, a function or a loop.

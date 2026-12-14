@@ -1,0 +1,107 @@
+<!-- HTMLK standard-library module: clamping and integer helpers the language
+     does not spell inline (there is no u8, no min/max operator and no
+     pointer, so these are pure u64/i64 functions). -->
+<function name="min_u" params="a:u64,b:u64" returns="u64">
+  <if test="a &lt; b">
+    <return value="a"/>
+  </if>
+  <return value="b"/>
+</function>
+<function name="max_u" params="a:u64,b:u64" returns="u64">
+  <if test="a &gt; b">
+    <return value="a"/>
+  </if>
+  <return value="b"/>
+</function>
+<function name="min_i" params="a:i64,b:i64" returns="i64">
+  <if test="a &lt; b">
+    <return value="a"/>
+  </if>
+  <return value="b"/>
+</function>
+<function name="max_i" params="a:i64,b:i64" returns="i64">
+  <if test="a &gt; b">
+    <return value="a"/>
+  </if>
+  <return value="b"/>
+</function>
+<function name="abs_i" params="x:i64" returns="i64">
+  <!-- The magnitude of x; i64(-9223372036854775808) wraps to itself. -->
+  <if test="x &lt; i64(0)">
+    <return value="i64(0) - x"/>
+  </if>
+  <return value="x"/>
+</function>
+<function name="clamp_u" params="x:u64,lo:u64,hi:u64" returns="u64">
+  <!-- x held inside lo..hi; lo above hi is refused, not guessed. -->
+  <if test="lo &gt; hi">
+    <return value="hi"/>
+  </if>
+  <if test="x &lt; lo">
+    <return value="lo"/>
+  </if>
+  <if test="x &gt; hi">
+    <return value="hi"/>
+  </if>
+  <return value="x"/>
+</function>
+<function name="clamp_i" params="x:i64,lo:i64,hi:i64" returns="i64">
+  <if test="lo &gt; hi">
+    <return value="hi"/>
+  </if>
+  <if test="x &lt; lo">
+    <return value="lo"/>
+  </if>
+  <if test="x &gt; hi">
+    <return value="hi"/>
+  </if>
+  <return value="x"/>
+</function>
+<function name="div_ceil" params="a:u64,b:u64" returns="u64">
+  <!-- a / b rounded up. b must not be 0: the language traps a zero divisor. -->
+  <let name="q" value="a / b"/>
+  <if test="a % b != 0">
+    <return value="q + 1"/>
+  </if>
+  <return value="q"/>
+</function>
+<function name="is_pow2" params="x:u64" returns="u64">
+  <if test="x == 0">
+    <return value="0"/>
+  </if>
+  <if test="(x &amp; (x - 1)) == 0">
+    <return value="1"/>
+  </if>
+  <return value="0"/>
+</function>
+<function name="next_pow2" params="x:u64" returns="u64">
+  <!-- Smallest power of two at least x, for x at most 9223372036854775808. -->
+  <let name="p" value="1"/>
+  <while test="p &lt; x" max="64">
+    <set name="p" value="p * 2"/>
+  </while>
+  <return value="p"/>
+</function>
+<function name="log2_u" params="x:u64" returns="u64">
+  <!-- Floor of log2 x; log2_u(0) is 0. -->
+  <let name="rest" value="x"/>
+  <let name="k" value="0"/>
+  <while test="rest &gt;= 2" max="64">
+    <set name="rest" value="rest / 2"/>
+    <set name="k" value="k + 1"/>
+  </while>
+  <return value="k"/>
+</function>
+<function name="sat_add_u" params="a:u64,b:u64" returns="u64">
+  <!-- a + b held at the largest u64 instead of wrapping to a small number. -->
+  <if test="a &gt; 18446744073709551615 - b">
+    <return value="18446744073709551615"/>
+  </if>
+  <return value="a + b"/>
+</function>
+<function name="sat_sub_u" params="a:u64,b:u64" returns="u64">
+  <if test="a &lt; b">
+    <return value="0"/>
+  </if>
+  <return value="a - b"/>
+</function>
