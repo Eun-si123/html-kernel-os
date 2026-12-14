@@ -106,10 +106,57 @@ CASE_VALUE_ERROR = ("<case> value {text!r} must be an integer literal "
                     "(decimal or 0x hexadecimal)")
 SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]{1,20})\Z")
 STRUCT_VALUE_BACKEND_ONLY = (
-    "whole struct values (a struct return, a whole-struct copy or a whole "
-    "nested member such as r.tl) are generated-C only: the typed IR and the "
+    "whole struct values (a struct return, a whole-struct copy, a whole "
+    "nested member such as r.tl, or a struct array element or call result "
+    "compared with ==) are generated-C only: the typed IR and the "
     "direct machine-code backends do not carry them yet; build this program "
     "without --native, or read and write one field (p.field) instead")
+
+#: The one comparison spelling table both front halves share.
+COMPARISON_SYMBOLS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
+                      ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+
+
+def comparison_symbol(operator) -> str | None:
+    """The source spelling of one comparison operator, or None."""
+    return COMPARISON_SYMBOLS.get(type(operator))
+
+
+def described_kind(kind: str) -> str:
+    """One comparison operand as the user meets it in a diagnostic."""
+    if kind in {"literal", "negative_literal"}:
+        return "a number"
+    if kind == "boolean":
+        return "a comparison"
+    struct_name = struct_details(kind)
+    return f"struct {struct_name}" if struct_name else kind
+
+
+def struct_comparison(node: Node, left_kind: str, right_kind: str,
+                      symbol: str | None) -> bool | None:
+    """Decide one comparison whose operands may be declared structs.
+
+    True for ``==`` / ``!=`` between two values of one declared struct type,
+    None when neither operand is a struct, and one positioned refusal
+    otherwise. Both front halves call it, so the same mistake reads the same
+    way whichever artifact is built; a value struct has no field order, so
+    ``<`` is refused by name.
+    """
+    left_struct = struct_details(left_kind)
+    right_struct = struct_details(right_kind)
+    if left_struct is None and right_struct is None:
+        return None
+    if left_struct != right_struct:
+        wanted = left_struct or right_struct
+        fail(node, f"cannot compare {described_kind(left_kind)} with "
+                   f"{described_kind(right_kind)}: struct equality compares two "
+                   f"values of one declared struct type, so read one field "
+                   f"(p.x) or compare another {wanted} value")
+    if symbol not in ("==", "!="):
+        fail(node, f"struct {left_struct} values are compared with == and != "
+                   f"only: a value struct has no field order, so {symbol} is "
+                   f"undefined; compare one field (p.x) instead")
+    return True
 
 
 def struct_value_as_number(name: str) -> str:
@@ -419,6 +466,32 @@ def nested_member_helpers(structs: dict[str, "StructDef"]) -> list[str]:
                 lines.append(f"  target->{struct_member(f'{path}.{suffix}')} = "
                              f"value.{struct_member(suffix)};")
             lines.append("}")
+    return lines
+
+
+def struct_eq_name(struct_name: str) -> str:
+    """The generated C helper that compares two values of one declared struct."""
+    return f"htmlk_struct_eq_{struct_name}"
+
+
+def struct_equality_helpers(structs: dict[str, "StructDef"]) -> list[str]:
+    """The generated C helpers that compare two whole struct values.
+
+    Every write stores one canonical 64-bit slot form, so two values are equal
+    exactly when every slot is bit-identical. One comparison is one call with
+    two by-value arguments, as a struct parameter already is: each operand is
+    built once and no aggregate ABI is implied.
+    """
+    lines: list[str] = []
+    for definition in structs.values():
+        lines.append(f"/* M2-UX26: equality of one {definition.name} value, "
+                     f"slot by slot. */")
+        lines.append(f"static inline int {struct_eq_name(definition.name)}"
+                     f"(struct htmlk_struct_{definition.name} left, "
+                     f"struct htmlk_struct_{definition.name} right) {{")
+        tests = [f"(left.{struct_member(path)} == right.{struct_member(path)})"
+                 for path, _typ in definition.leaves]
+        lines += ["  return " + "\n         && ".join(tests) + ";", "}"]
     return lines
 
 
@@ -1481,6 +1554,17 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                            f"{struct_details(actual) or actual}, not a whole "
                            f"{required} value")
             return
+        if isinstance(arg, ast.Call):
+            # A call that returns the struct is one value of that type, exactly
+            # as it is for <let value="make()"/>, so it is passed by value here
+            # instead of needing a named copy first (M2-UX26).
+            actual = kind(arg)
+            if struct_details(actual) != required:
+                fail(node, f"function {name!r} parameter {param!r} requires "
+                           f"struct {required}; that call returns "
+                           f"{described_kind(actual)}, not a whole {required} "
+                           f"value")
+            return
         if not isinstance(arg, ast.Name):
             fail(node, f"function {name!r} parameter {param!r} takes a struct "
                        f"{required} value; pass a {required} variable")
@@ -1619,7 +1703,13 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                     fail(node, "bitwise operations require unsigned integers; cast using u32(...) or u64(...)")
             return result
         if isinstance(item, ast.Compare) and len(item.ops) == 1:
-            require_pair(kind(item.left), kind(item.comparators[0]), "comparison")
+            left_kind, right_kind = kind(item.left), kind(item.comparators[0])
+            # A whole struct value is legal in exactly one comparison: == / !=
+            # between two values of one declared struct type (M2-UX26).
+            if struct_comparison(node, left_kind, right_kind,
+                                 comparison_symbol(item.ops[0])):
+                return "boolean"
+            require_pair(left_kind, right_kind, "comparison")
             if type(item.ops[0]) not in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE,
                                          ast.Gt, ast.GtE):
                 fail(node, "comparison operator is not supported")
@@ -1849,8 +1939,16 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             helper = "shl" if operator == ast.LShift else "shr"
             return f"htmlk_{helper}_{resolved}({left}, {right})"
         if isinstance(item, ast.Compare):
-            inferred_operand = require_pair(kind(item.left),
-                                            kind(item.comparators[0]), "comparison")
+            left_kind, right_kind = kind(item.left), kind(item.comparators[0])
+            symbol = comparison_symbol(item.ops[0])
+            if struct_comparison(node, left_kind, right_kind, symbol):
+                # One call, two by-value arguments: each operand is built once,
+                # so `make(...)` or `r.tl` copies its slots exactly once.
+                struct_name = struct_details(left_kind)
+                call = (f"{struct_eq_name(struct_name)}"
+                        f"({emit(item.left)}, {emit(item.comparators[0])})")
+                return call if symbol == "==" else f"(!{call})"
+            inferred_operand = require_pair(left_kind, right_kind, "comparison")
             operand_type = inferred_operand if inferred_operand not in literals else (
                 "i64" if inferred_operand == "negative_literal" else "u64"
             )

@@ -50,8 +50,10 @@ if __package__:
     from .language import (
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
-        MAX_STRUCT_DEPTH, UINT64_MAX, estimate_bounds, fail, parse, set_target,
-        leaf_not_struct_error, struct_details, struct_path_error,
+        MAX_STRUCT_DEPTH, UINT64_MAX, comparison_symbol, estimate_bounds, fail,
+        parse, set_target,
+        leaf_not_struct_error, struct_code, struct_comparison, struct_details,
+        struct_path_error,
         STRUCT_VALUE_BACKEND_ONLY,
         struct_value_as_number, validate_name,
     )
@@ -60,8 +62,10 @@ else:
     from language import (
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
-        MAX_STRUCT_DEPTH, UINT64_MAX, estimate_bounds, fail, parse, set_target,
-        leaf_not_struct_error, struct_details, struct_path_error,
+        MAX_STRUCT_DEPTH, UINT64_MAX, comparison_symbol, estimate_bounds, fail,
+        parse, set_target,
+        leaf_not_struct_error, struct_code, struct_comparison, struct_details,
+        struct_path_error,
         STRUCT_VALUE_BACKEND_ONLY,
         struct_value_as_number, validate_name,
     )
@@ -759,6 +763,16 @@ class _Lowerer:
         field or an array element is refused rather than copied implicitly.
         """
         if not isinstance(argument, ast.Name):
+            if isinstance(argument, ast.Call):
+                # A call that returns the struct is one struct value for the
+                # generated C, which passes it by value; this IR has no
+                # aggregate result to copy from, so it names that gap instead.
+                actual = self._kind(argument, node)
+                if struct_details(actual) is not None:
+                    fail(node, STRUCT_VALUE_BACKEND_ONLY)
+                fail(node, f"function {name!r} parameter {param!r} requires "
+                           f"struct {required}; that call returns {actual}, "
+                           f"not a whole {required} value")
             if isinstance(argument, ast.Attribute):
                 # One member path: an integer field is refused by name exactly
                 # as the generated-C path refuses it, and a whole nested member
@@ -1143,6 +1157,96 @@ class _Lowerer:
         return (BoundsRule.STATIC_IN_RANGE if self._constant(index) is not None
                 else BoundsRule.RUNTIME_CHECKED)
 
+    def _comparison_struct_name(self, item: ast.AST, node: Node) -> str | None:
+        """The declared struct type of one comparison operand, if it is one whole.
+
+        Only the shapes this IR can address slot by slot answer here: a struct
+        variable. A whole nested member is refused by ``_field_info`` itself
+        (``HK213_STRUCT_VALUE``), and a struct array element or a
+        struct-returning call names the same gap in ``_struct_operand`` when the
+        comparison is lowered; both are whole struct values this bounded IR
+        does not carry, never a quietly different comparison.
+        """
+        if isinstance(item, ast.Name):
+            binding = self._lookup(item.id)
+            if binding is not None and isinstance(binding.type, StructType):
+                return binding.type.name
+            return None
+        if isinstance(item, ast.Subscript):
+            if not isinstance(item.value, ast.Name):
+                return None
+            binding = self._lookup(item.value.id)
+            if (binding is not None and isinstance(binding.type, ArrayType)
+                    and isinstance(binding.type.element, StructType)):
+                return binding.type.element.name
+            return None
+        if isinstance(item, ast.Attribute):
+            field_type = self._field_info(item, node)[2]
+            return field_type.name if isinstance(field_type, StructType) else None
+        if isinstance(item, ast.Call):
+            name = item.func.id if isinstance(item.func, ast.Name) else None
+            definition = self.functions.get(name) if name is not None else None
+            if definition is None or item.keywords:
+                return None
+            return struct_details(definition.return_type)
+        return None
+
+    def _comparison_kind(self, item: ast.AST, node: Node) -> str:
+        """One comparison operand as a symbolic kind, struct or scalar."""
+        struct_name = self._comparison_struct_name(item, node)
+        return struct_code(struct_name) if struct_name else self._kind(item, node)
+
+    def _struct_operand(self, item: ast.AST, node: Node, required: str):
+        """One struct-equality operand as a slot reader (field, slot, type) -> IR.
+
+        The reader is built once, so a struct variable contributes one binding
+        and every slot of the comparison reads that same binding.
+        """
+        if isinstance(item, ast.Name):
+            binding = self._lookup(item.id)
+            if binding is None:
+                fail(node, f"undefined variable {item.id!r}")
+            if (not isinstance(binding.type, StructType)
+                    or binding.type.name != required):
+                fail(node, f"variable {item.id!r} is not a {required} value")
+            return lambda field, slot, type_: FieldIR(type_, _pos(node), binding,
+                                                      field, slot)
+        if isinstance(item, ast.Call):
+            # Validate the call itself first, so a wrong argument count or an
+            # undefined function is still reported as that, not as the gap.
+            self._kind(item, node)
+            fail(node, STRUCT_VALUE_BACKEND_ONLY)
+        if isinstance(item, (ast.Attribute, ast.Subscript)):
+            # A whole nested member or one struct array element is a whole
+            # struct value this IR does not carry; the same named gap covers
+            # every whole-value shape.
+            fail(node, STRUCT_VALUE_BACKEND_ONLY)
+        fail(node, f"struct equality compares two {required} variables")
+
+    def _struct_equality(self, item: ast.Compare, node: Node, struct_name: str,
+                         equal: bool) -> ExprIR:
+        """Lower one == / != between two struct variables, slot by slot.
+
+        A value struct *is* its flattened slot table, so equality is exactly the
+        conjunction of the per-slot comparisons (and != is their disjunction).
+        No new IR node and no aggregate channel: the direct machine-code
+        backends and the browser already compare integers, so they compare
+        structs with no change of their own.
+        """
+        left = self._struct_operand(item.left, node, struct_name)
+        right = self._struct_operand(item.comparators[0], node, struct_name)
+        pos = _pos(node)
+        op = CompareOp.EQ if equal else CompareOp.NE
+        slots = tuple(CompareIR(Type.BOOL, pos, op,
+                                left(field, slot, type_),
+                                right(field, slot, type_), type_)
+                      for slot, (field, type_) in
+                      enumerate(self.structs[struct_name].fields))
+        if len(slots) == 1:
+            return slots[0]
+        return BoolOpIR(Type.BOOL, pos,
+                        BoolOpKind.AND if equal else BoolOpKind.OR, slots, True)
+
     def _kind(self, item: ast.AST, node: Node) -> str:
         """Type-or-literal classification, mirroring the canonical checker."""
         if isinstance(item, ast.Attribute):
@@ -1238,8 +1342,12 @@ class _Lowerer:
                                "cast using u32(...) or u64(...)")
             return result
         if isinstance(item, ast.Compare) and len(item.ops) == 1:
-            self._require_pair(self._kind(item.left, node),
-                               self._kind(item.comparators[0], node), node, "comparison")
+            left_kind = self._comparison_kind(item.left, node)
+            right_kind = self._comparison_kind(item.comparators[0], node)
+            if struct_comparison(node, left_kind, right_kind,
+                                 comparison_symbol(item.ops[0])):
+                return "boolean"
+            self._require_pair(left_kind, right_kind, node, "comparison")
             if type(item.ops[0]) not in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE,
                                          ast.Gt, ast.GtE):
                 fail(node, "comparison operator is not supported")
@@ -1394,9 +1502,15 @@ class _Lowerer:
             return BinaryIR(type_, pos, op, left, right, overflow, fault, shift)
 
         if isinstance(item, ast.Compare):
-            operand_kind = self._require_pair(self._kind(item.left, node),
-                                              self._kind(item.comparators[0], node),
-                                              node, "comparison")
+            symbol = comparison_symbol(item.ops[0])
+            left_kind = self._comparison_kind(item.left, node)
+            right_kind = self._comparison_kind(item.comparators[0], node)
+            if struct_comparison(node, left_kind, right_kind, symbol):
+                return self._struct_equality(item, node,
+                                            struct_details(left_kind),
+                                            symbol == "==")
+            operand_kind = self._require_pair(left_kind, right_kind, node,
+                                             "comparison")
             operand_type = (Type(operand_kind) if operand_kind not in LITERAL_KINDS
                             else Type.I64 if operand_kind == "negative_literal"
                             else Type.U64)

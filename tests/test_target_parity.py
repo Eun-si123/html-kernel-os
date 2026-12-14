@@ -60,7 +60,11 @@ MATRIX = {
     'functions': dict.fromkeys(TARGETS, 'full'),
     # M2-UX22 closed the last real language gap: the browser IR schema and
     # site/live/x86.mjs now carry struct declarations, field reads and writes.
+    # M2-UX26 closed the last struct gap: == / != compare two values of one
+    # declared struct type, and the IR lowers them to per-slot comparisons, so
+    # the browser backend carries them with no new node.
     'structs': dict.fromkeys(TARGETS, 'full'),
+    'struct_equality': dict.fromkeys(TARGETS, 'full'),
     # A module import is a pre-parse resolution step over real files. The
     # browser editor compiles one in-memory document and has no file system to
     # resolve, so it refuses the declaration instead of guessing (HK230_IMPORT).
@@ -79,6 +83,8 @@ MATRIX = {
 DECLARATIONS = {
     'functions': ('<function name="twice" params="x:u64" returns="u64">'
                   '<return value="x * 2"/></function>'),
+    'struct_equality': ('<struct name="Point"><field name="x" type="i64"/>'
+                        '<field name="y" type="i64"/></struct>'),
     'structs': ('<struct name="Point"><field name="x" type="i64"/>'
                 '<field name="y" type="i64"/></struct>'
                 '<function name="norm1" params="v:i64" returns="i64">'
@@ -125,6 +131,14 @@ BODIES = {
     'structs': ('<let name="p" type="Point"/><set name="p.x" value="i64(-7)"/>'
                 '<set name="p.y" value="i64(3)"/>'
                 '<print value="p.x * p.y"/><print value="norm1(i64(-5))"/>'),
+    # The browser IR carries struct *variables* only (a struct parameter
+    # argument is a whole struct value), so this cell compares two variables.
+    'struct_equality': ('<let name="a" type="Point"/><let name="b" type="Point"/>'
+                        '<let name="flag" type="u64" value="0"/>'
+                        '<if test="a == b"><set name="flag" value="1"/></if>'
+                        '<set name="b.x" value="i64(4)"/>'
+                        '<if test="a != b"><set name="flag" value="2"/></if>'
+                        '<print value="flag"/>'),
     'text_output': '<print>bounded ascii text</print>',
     'numeric_report': '<print value="4294967296"/>',
 }
