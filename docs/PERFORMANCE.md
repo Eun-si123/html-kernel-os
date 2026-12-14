@@ -269,7 +269,7 @@ Aggregate: HTMLK direct emits **18,796 bytes** of code for the corpus, GCC
 **15,979**, G++ **9,918**, Rust **3.40 MB** (Rust statically links its runtime;
 its `.text` figure is dominated by `std`, not by the program). G++'s own
 generated code is smaller than the direct emitter on every one of the fourteen
-programs (0.35×–0.84×, median 0.56×); GCC's is smaller on eleven, equal on one
+programs (0.38×–0.71×, median 0.56×); GCC's is smaller on eleven, equal on one
 (`bitset-sieve`, 819 B) and larger on two (`fibonacci`, `crc32`).
 
 Whole-process launch (median of 40 timed launches, ms) and child CPU time
@@ -355,8 +355,8 @@ Concrete causes visible in the emitted code:
    `mov $0,%eax` path; GCC returns from the loop directly and has no jump.
 4. **Prologue/epilogue push-pop of callee-saved registers** (3–5 pushes) that the
    compilers avoid entirely in these leaf functions.
-5. **Code size consequences**: the same computation is 1.4×–2.8× more
-   instructions and 1.3×–2.1× more bytes than GCC (`array` 45 vs 16
+5. **Code size consequences**: the same computation is 1.5×–2.8× more
+   instructions and 1.3×–2.3× more bytes than GCC (`array` 45 vs 16
    instructions and 144 vs 67 bytes; `phases` 369 vs 278 bytes for GCC and 56 for
    G++).
 
