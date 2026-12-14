@@ -12,10 +12,11 @@ Two images are proven here, both over owned 4KiB frames:
 
 The window image also proves the hardware half in real BIOS QEMU: writes through
 the window are visible through the HHDM alias of the same frame, a reused window
-slot follows its new frame, and two fault-injection images provoke exactly one
+slot follows its new frame, and the fault-injection images each provoke exactly one
 genuine CPU #PF - a read of a revoked window address (error 0) and an instruction
 fetch from a live writable NX heap page (error 0x11) whose same byte executes
-successfully once the test-only control clears NX.
+successfully once the test-only control clears NX. Dedicated guarded stacks
+also prove a guard write and a boundary PUSH fault on independent IST2.
 """
 from __future__ import annotations
 
@@ -56,6 +57,10 @@ MARKERS = ("M3_HEAP_READY\n"
            "M3_HEAP_JOBS_OK\n"
            "M3_HEAP_NO_LEAK\n" + WORKER)
 # Same scenario, now every payload address is a kernel window address.
+GUARDED = ("M3_GUARDED_STACKS_ROLLBACK_OK\n"
+           "M3_GUARDED_STACKS_MAPPED\n"
+           "M3_GUARDED_STACKS_EXECUTED\n"
+           "M3_GUARDED_STACKS_RECLAIMED\n")
 MARKERS_VM = ("M3_VM_ACTIVE\n"
               "M3_HEAP_ALLOC_OK\n"
               "M3_HEAP_ALIGN_OK\n"
@@ -67,7 +72,7 @@ MARKERS_VM = ("M3_VM_ACTIVE\n"
               "M3_HEAP_HANDLES_OK\n"
               "M3_HEAP_JOBS_OK\n"
               "M3_VM_WINDOW_OK\n"
-              "M3_HEAP_NO_LEAK\n" + WORKER +
+              "M3_HEAP_NO_LEAK\n" + WORKER + GUARDED +
               "M3_VM_HHDM_ALIAS_OK\n"
               "M3_VM_REMAP_OK\n"
               "M3_VM_TABLE_FRAMES_RECLAIMED\n"
@@ -299,6 +304,38 @@ def main() -> None:
         if int(panics.group(3), 16) & 0xFFF != 0x40:
             raise AssertionError(f"NX fault is not at a heap payload: {output!r}")
         print("M3 QEMU NX HEAP PAGE FETCH DENIAL (error 0x11) + RWX CONTROL PASS")
+
+        guard_iso = work / "heap-vm-guard.iso"
+        build_vm(source, guard_iso, opts.cache_dir, opts.work_dir,
+                 ("--exception-idt", "--heap-vm-guard-fault"))
+        code, output = boot(guard_iso, timeout=30)
+        if code != FAULT_EXIT:
+            raise AssertionError(f"stack guard did not fault: {code}, {output!r}")
+        expect_panic(output, error=2, cr2=WINDOW_BASE + 4096 - 8,
+                     rip_matches_cr2=False,
+                     prefix="M3_IDT_READY\n" +
+                     MARKERS_VM[:MARKERS_VM.index("M3_GUARDED_STACKS_EXECUTED")] +
+                     "M3_GUARDED_STACK_FAULT_WRITE\n")
+        print("M3 REAL QEMU ACTIVE TASK STACK GUARD WRITE #PF (error 2) PASS")
+        overflow_iso = work / "heap-vm-guard-overflow.iso"
+        build_vm(source, overflow_iso, opts.cache_dir, opts.work_dir,
+                 ("--exception-idt", "--tss-ist", "--heap-vm-guard-fault"))
+        code, output = boot(overflow_iso, timeout=30)
+        if code != FAULT_EXIT:
+            raise AssertionError(f"stack push overflow did not fault: {code}, {output!r}")
+        expect_panic(output, error=2, cr2=WINDOW_BASE + 4096 - 8,
+                     rip_matches_cr2=False,
+                     prefix="M3_TSS_IST_READY\nM3_IDT_READY\n" +
+                     MARKERS_VM[:MARKERS_VM.index("M3_GUARDED_STACKS_EXECUTED")] +
+                     "M3_GUARDED_STACK_FAULT_PUSH\nM3_IST_PF_STACK_OK\n")
+        print("M3 REAL QEMU STACK PUSH OVERFLOW #PF ON INDEPENDENT IST2 PASS")
+        expect_rejected(work / "guard-no-idt.iso", ["--heap-vm-probe"],
+                        ["--heap-vm-guard-fault"], opts.cache_dir, opts.work_dir)
+        expect_rejected(work / "guard-no-vm.iso", ["--exception-idt"],
+                        ["--heap-vm-guard-fault"], opts.cache_dir, opts.work_dir)
+        expect_rejected(work / "guard-conflict.iso",
+                        ["--heap-vm-probe", "--exception-idt", "--heap-vm-nx-fault"],
+                        ["--heap-vm-guard-fault"], opts.cache_dir, opts.work_dir)
 
         expect_rejected(work / "conflict1.iso", ["--heap-probe"],
                         ["--heap-vm-probe"], opts.cache_dir, opts.work_dir)

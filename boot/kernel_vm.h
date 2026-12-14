@@ -64,6 +64,7 @@ struct htmlk_vm {
     unsigned first_index; /* leaf index of window slot 0 inside pt */
     bool live;          /* PT is reachable from the active CR3: flush TLBs */
     uint32_t mapped;
+    uint32_t guards; /* bit i: slot i reserved unmapped, i+1 is its stack */
     uint64_t phys[HTMLK_VM_MAX_PAGES]; /* 0 == slot free */
 };
 
@@ -82,6 +83,12 @@ bool htmlk_vm_init(struct htmlk_vm *vm, struct htmlk_frame_registry *frames,
  * mapped (no aliasing), a slot whose PTE was not left zero (table drift) and a
  * window with no free slot. */
 bool htmlk_vm_map(struct htmlk_vm *vm, uint64_t phys, uint64_t *va_out);
+
+/* Map one owned DATA frame with a reserved, non-present page directly below
+ * it. Ordinary map/unmap cannot consume either half of the pair.
+ * Caller owns the backing frame and must unmap before releasing it. */
+bool htmlk_vm_map_guarded(struct htmlk_vm *vm, uint64_t phys, uint64_t *va_out);
+bool htmlk_vm_unmap_guarded(struct htmlk_vm *vm, uint64_t va);
 
 /* Unmaps exactly one live window slot: the address must be slot-aligned inside
  * this window, the leaf must be present, the mapped frame must match the entry

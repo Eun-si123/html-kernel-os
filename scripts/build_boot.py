@@ -100,7 +100,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
           heap_probe: bool = False,
           heap_vm_probe: bool = False,
           heap_vm_revoke_fault: bool = False,
-          heap_vm_nx_fault: bool = False) -> None:
+          heap_vm_nx_fault: bool = False,
+          heap_vm_guard_fault: bool = False) -> None:
     if kernel_native and (video_console or video_test):
         raise ValueError("--kernel-native emits the serial/debugcon channel only; "
                          "the mapped RGB framebuffer console is not implemented (N4 limit)")
@@ -122,16 +123,16 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             user_fault_recover, user_timeout, user_timeout_mask)):
         raise ValueError("the M3 kernel heap probe runs alone; memory, paging, "
                          "IDT/TSS, ROMFS and Ring3 proof images are separate")
-    if heap_vm_revoke_fault and heap_vm_nx_fault:
-        raise ValueError("kernel-window revoked-page and NX fault images are "
+    if sum((heap_vm_revoke_fault, heap_vm_nx_fault, heap_vm_guard_fault)) > 1:
+        raise ValueError("kernel-window revoked-page, NX and guard fault images are "
                          "mutually exclusive")
-    if (heap_vm_revoke_fault or heap_vm_nx_fault) and not exception_idt:
-        raise ValueError("a kernel-window fault image requires --exception-idt")
+    if (heap_vm_revoke_fault or heap_vm_nx_fault or heap_vm_guard_fault) and not (exception_idt and heap_vm_probe):
+        raise ValueError("a kernel-window fault image requires --heap-vm-probe and --exception-idt")
     if heap_vm_probe and (heap_probe or any((
             memory_probe, memory_probe_badmap, video_console, video_test,
             fault_test is not None, paging_probe, paging_fault_test,
-            paging_recover_test, owned_frame_test, tss_ist, double_fault_test,
-            multi_page_test, multi_page_fault_test, task_probe,
+            paging_recover_test, owned_frame_test, (tss_ist and not heap_vm_guard_fault),
+            double_fault_test, multi_page_test, multi_page_fault_test, task_probe,
             task_negative_test, timer_probe, timer_mask_test, preempt_probe,
             preempt_timer_mask, preempt_bad_frame, user_probe, user_bad_syscall,
             user_privileged_io, user_read_kernel, user_write_code,
@@ -486,6 +487,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             define.append("-DHTMLK_M3_HEAP_VM_REVOKE_FAULT")
         if heap_vm_nx_fault:
             define.append("-DHTMLK_M3_HEAP_VM_NX_FAULT")
+        if heap_vm_guard_fault:
+            define.append("-DHTMLK_M3_HEAP_VM_GUARD_FAULT")
         if video_test and not video_console:
             raise ValueError("framebuffer pixel oracle requires --video-console")
         if video_console:
@@ -692,6 +695,8 @@ def main() -> None:
                         help="Real #PF on a revoked kernel-window page; needs --heap-vm-probe and --exception-idt")
     parser.add_argument("--heap-vm-nx-fault", action="store_true",
                         help="Real #PF when executing a live NX heap page; needs --heap-vm-probe and --exception-idt")
+    parser.add_argument("--heap-vm-guard-fault", action="store_true",
+                        help="Real #PF from a task writing to its stack guard; requires --heap-vm-probe and --exception-idt")
     parser.add_argument("--video-console", action="store_true",
                         help="Opt-in M3 native Limine RGB framebuffer text output")
     parser.add_argument("--video-test", action="store_true",
@@ -1000,18 +1005,18 @@ def main() -> None:
             a.user_timeout_mask)):
         parser.error("--heap-probe runs alone (memory, paging, IDT/TSS, ROMFS and "
                      "Ring3 proofs are separate images)")
-    if a.heap_vm_revoke_fault and a.heap_vm_nx_fault:
-        parser.error("--heap-vm-revoke-fault and --heap-vm-nx-fault are mutually exclusive")
-    if (a.heap_vm_revoke_fault or a.heap_vm_nx_fault) and not a.heap_vm_probe:
-        parser.error("--heap-vm-revoke-fault/--heap-vm-nx-fault require --heap-vm-probe")
-    if (a.heap_vm_revoke_fault or a.heap_vm_nx_fault) and not a.exception_idt:
-        parser.error("a kernel-window fault image requires --exception-idt")
+    if sum((a.heap_vm_revoke_fault, a.heap_vm_nx_fault, a.heap_vm_guard_fault)) > 1:
+        parser.error("kernel-window fault probes are mutually exclusive")
+    if (a.heap_vm_revoke_fault or a.heap_vm_nx_fault or a.heap_vm_guard_fault) and not a.heap_vm_probe:
+        parser.error("kernel-window fault probes require --heap-vm-probe")
+    if (a.heap_vm_revoke_fault or a.heap_vm_nx_fault or a.heap_vm_guard_fault) and not a.exception_idt:
+        parser.error("a kernel-window fault image requires --heap-vm-probe and --exception-idt")
     if a.heap_vm_probe and (a.heap_probe or any((
             a.memory_probe, a.memory_probe_badmap, a.video_console,
             a.video_test, a.fault_test is not None, a.paging_probe,
             a.paging_fault_test, a.paging_recover_test, a.owned_frame_test,
-            a.tss_ist, a.double_fault_test, a.multi_page_test,
-            a.multi_page_fault_test, a.task_probe, a.task_negative_test,
+            (a.tss_ist and not a.heap_vm_guard_fault), a.double_fault_test,
+            a.multi_page_test, a.multi_page_fault_test, a.task_probe, a.task_negative_test,
             a.timer_probe, a.timer_mask_test, a.preempt_probe,
             a.preempt_timer_mask, a.preempt_bad_frame, a.user_probe,
             a.user_bad_syscall, a.user_privileged_io, a.user_read_kernel,
@@ -1056,7 +1061,8 @@ def main() -> None:
           a.user_app_tcc_proof, a.user_app_tcc_path,
           a.user_app_js_proof, a.user_app_js_node,
           a.user_app_native_proof, a.kernel_native, a.heap_probe,
-          a.heap_vm_probe, a.heap_vm_revoke_fault, a.heap_vm_nx_fault)
+          a.heap_vm_probe, a.heap_vm_revoke_fault, a.heap_vm_nx_fault,
+          a.heap_vm_guard_fault)
 
 
 if __name__ == "__main__":

@@ -126,3 +126,14 @@ generation and rebuilt stack. Both heap profiles require exact
 frame reclamation. The probe deliberately chooses a known victim;
 there is no automatic arbitrary deadlock victim selection, general
 process cancellation, user IPC, SMP or dynamically unbounded task count.
+
+
+The separate VM-only guarded stack scenario uses the same dispatcher
+with four dedicated 4KiB stack frames and unmapped lower guard pages.
+It proves allocation rollback, real stack switches, token preservation,
+scrubbing and frame return. The explicit guard-write and boundary-PUSH
+fault images require a genuine CPU #PF; the PUSH image uses the existing
+independent IST2 exception stack. This is fail-stop protection, not
+kernel fault recovery. See [M3 VM heap](M3_KERNEL_HEAP_VM.md) for the
+exact proof contract. Existing heap-backed and static tasks retain
+their software boundary checks.

@@ -25,12 +25,12 @@
 #include "limine.h"
 #include "page_pool.h"
 
-#if defined(HTMLK_M3_HEAP_VM_REVOKE_FAULT) || defined(HTMLK_M3_HEAP_VM_NX_FAULT)
+#if defined(HTMLK_M3_HEAP_VM_REVOKE_FAULT) || defined(HTMLK_M3_HEAP_VM_NX_FAULT) || defined(HTMLK_M3_HEAP_VM_GUARD_FAULT)
 #ifndef HTMLK_M3_EXCEPTION_IDT
 #error "a kernel-window fault image requires the installed M3 exception IDT"
 #endif
 #endif
-#if defined(HTMLK_M3_HEAP_VM_REVOKE_FAULT) && defined(HTMLK_M3_HEAP_VM_NX_FAULT)
+#if (defined(HTMLK_M3_HEAP_VM_REVOKE_FAULT) + defined(HTMLK_M3_HEAP_VM_NX_FAULT) + defined(HTMLK_M3_HEAP_VM_GUARD_FAULT)) > 1
 #error "revoked-page and NX-fetch fault images are mutually exclusive"
 #endif
 
@@ -249,6 +249,10 @@ void htmlk_kernel_heap_vm_probe(const struct limine_memmap_response *map,
     const char *failure = htmlk_kernel_heap_selftest(&vm_heap, report);
     if (failure != 0) failed(failure);
     htmlk_m3_job_worker_probe(&vm_heap);
+    if (!htmlk_heap_idle(&vm_heap)) failed("M3_GUARDED_HEAP_BUSY\n");
+    htmlk_m3_guarded_stack_probe(&vm_window);
+    if (!htmlk_heap_idle(&vm_heap) || !htmlk_heap_validate(&vm_heap))
+        failed("M3_GUARDED_HEAP_RESTORE\n");
 
     if (!alias_round_trip(hhdm_base)) failed("M3_VM_HHDM_ALIAS_FAILED\n");
     report("M3_VM_HHDM_ALIAS_OK\n");

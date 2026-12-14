@@ -21,7 +21,7 @@ mapping is torn down before the frame returns to the registry.
 | `boot/kernel_heap_selftest.c` | The same scenario now also runs when a window is attached, plus a window phase (leaf flags, frame identity, aliasing, unmap-before-release, slot residue). Frame capacity is derived from the registry instead of hard-coded, so a window-backed heap drains 12 DATA frames and the HHDM heap drains 16. |
 | `boot/kernel_vm_probe.c` | Guest probe: claims the four TABLE frames, copies the active PML4, wires the window, switches CR3, runs the scenario, compares the window against the HHDM alias of the same frame, proves a reused slot follows its new frame, restores CR3 and returns every table frame. |
 | `boot/frame_owner.c` | Read-only `htmlk_frame_owned_by()` so the window can refuse to map or unmap a frame whose owner already changed. |
-| `scripts/build_boot.py` | `--heap-vm-probe`, `--heap-vm-revoke-fault`, `--heap-vm-nx-fault` with the same fail-closed exclusivity checks as the other proof images. |
+| `scripts/build_boot.py` | `--heap-vm-probe`, `--heap-vm-revoke-fault`, `--heap-vm-nx-fault`, `--heap-vm-guard-fault` with the same fail-closed exclusivity checks as the other proof images. |
 
 Window geometry: PML4 slot 384 → base `0xffffc00000000000`, leaves 0..15 →
 64 KiB of supervisor read/write **non-executable** data. Slot 256 is Limine's
@@ -109,7 +109,7 @@ failure, 67 window probe failure.
 
 `--heap-probe` + `--heap-vm-probe`, `--heap-vm-probe` + `--memory-probe`,
 `--heap-vm-probe` + `--paging-probe`, a window fault image without
-`--exception-idt`, and both fault images at once are refused before an ISO is
+`--exception-idt`, and combinations of fault images are refused before an ISO is
 written.
 
 ## Limitations (deliberate, and what would have to change)
@@ -161,3 +161,58 @@ written.
 - EDK2 `X64/VirtualMemory.c` — the XD bit is only valid after `EFER.NXE` is set.
 - OSDev TLB article — `invlpg` for small mapping changes; a missing flush leaves
   the old translation live.
+
+
+## Dedicated guarded kernel stacks
+
+After the heap worker and lifecycle probes return the heap to its
+baseline, the virtual window is used exclusively for a separate
+guarded stack scenario. The VM reservation bitmap identifies a
+non-present leaf immediately below each stack mapping.
+`htmlk_vm_map_guarded` requires a live owned DATA frame and two
+adjacent free virtual slots, publishes only the upper 4KiB page
+(supervisor RW, NX), and reserves the lower slot. Ordinary map skips
+reserved leaves, ordinary unmap refuses the upper member, and
+`htmlk_vm_unmap_guarded` removes the upper translation and flushes
+it before dropping the reservation. The validator rejects an occupied
+guard, absent backing stack, overlapping pairs and out-of-range
+reservation bits. At most eight pairs fit the sixteen-slot window.
+The caller retains frame ownership until after unmap; the window is
+not a concurrent allocator and must not be used by the heap while
+dedicated stack mappings are live.
+
+The guest first claims enough pressure frames that only three of four
+stack allocations can succeed. It requires all three mapped stacks
+and guards to be rolled back, then releases pressure and allocates four
+full-page stacks. Each has its own unmapped lower 4KiB guard and existing
+software boundary sentinel. The real cooperative dispatcher runs all
+four contexts, two yields and one exit each, verifies local addresses
+and preserved stack tokens, and rejects ordinary allocations into the
+reserved guards. After retiring each context on the scheduler stack,
+it clears the mapped stack, unmaps it and releases its frame.
+The entire VM and frame registry must return to baseline before
+resuming the original heap-window checks.
+
+New normal trace markers: `M3_GUARDED_STACKS_ROLLBACK_OK`,
+`M3_GUARDED_STACKS_MAPPED`, `M3_GUARDED_STACKS_EXECUTED`,
+`M3_GUARDED_STACKS_RECLAIMED`.
+
+Two fault images independently verify real CPU enforcement:
+
+| Flags in addition to `--heap-vm-probe --exception-idt` | Required result |
+| --- | --- |
+| `--heap-vm-guard-fault` | Running task explicitly writes into its lower guard; #PF error 2, CR2 = 0xFFFFC00000000FF8, exit 45. |
+| `--heap-vm-guard-fault --tss-ist` | Running task deliberately sets RSP at the lower stack boundary and executes PUSH. Same exact #PF and CR2, plus `M3_IST_PF_STACK_OK` from the independent page-fault IST2. |
+
+These tests halt on the intentional kernel fault, rather than attempt
+to resume a damaged context. The ordinary two-stack and four-stack
+heap-backed scenarios still use their original software guards.
+Guard pages protect this virtual boundary, not arbitrary wild pointers,
+the HHDM alias of the physical stack frame, or stack jumps across a
+guard page. No user ABI, SMP protection, recoverable kernel stack
+overflow or physical-hardware proof is implied. Normal boot is unchanged.
+
+Host ASan/UBSan checks at -O0/-O3 fill all eight guard pairs, reject
+overlap and corruption, reuse a released pair, and restore the idle
+window. `python3 scripts/test_m3_heap.py` runs the complete BIOS QEMU
+proof, including both fault images and the directly emitted HTMLK kernel.
