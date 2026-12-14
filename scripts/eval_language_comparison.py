@@ -109,6 +109,7 @@ Fix it and reply with the complete corrected program in one fenced code block.""
 FEEDBACK_LIMIT = 1200
 RUN_TIMEOUT = 10
 BUILD_TIMEOUT = 120
+STATIC_TIMEOUT = 60
 BLOCK = re.compile(r"```[a-zA-Z0-9_+-]*\s*\n(?P<body>.*?)```", re.S)
 
 
@@ -172,6 +173,35 @@ def _htmlk_build(source: Path, output: Path) -> tuple[bool, str]:
                      timeout=BUILD_TIMEOUT, build=True, compiler_root=ROOT)
     return (built.returncode == 0 and output.is_file() and not output.is_symlink(),
             (built.stdout + built.stderr).strip())
+
+
+def static_check(source: str, workdir: Path) -> Outcome:
+    """Run only `htmlk check --json` on a candidate; never build or run it.
+
+    This exists for hosts without bubblewrap: it answers "does the compiler
+    accept this text" and nothing else. No candidate binary is produced, no
+    candidate process is started, and no exit status or output is observed.
+    The caller must label such a run `static-check-only`: it is not an isolated
+    run and it is not a functional-correctness result.
+    """
+    workdir.mkdir(parents=True, exist_ok=True)
+    if len(source.encode("utf-8")) > 128 * 1024:
+        return Outcome(False, build_output="source exceeds 128 KiB")
+    path = workdir / "program.html"
+    path.write_text(source, encoding="utf-8")
+    command = [sys.executable, "-B", str(ROOT / "scripts" / "htmlk.py"),
+               "check", str(path), "--target", "linux", "--json"]
+    try:
+        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=STATIC_TIMEOUT, cwd=str(workdir))
+    except subprocess.TimeoutExpired:
+        return Outcome(False, build_output=f"static check timed out after {STATIC_TIMEOUT}s")
+    text = "\n".join(part for part in (done.stdout.strip(), done.stderr.strip()) if part)
+    try:
+        report = json.loads(done.stdout)
+    except json.JSONDecodeError:
+        return Outcome(False, build_output=text or "check produced no JSON")
+    return Outcome(bool(report.get("ok")) and done.returncode == 0, build_output=text)
 
 
 def _python_build(source: Path, output: Path) -> tuple[bool, str]:
@@ -549,7 +579,8 @@ def repair_compile_feedback(outcome: Outcome, *, targeted: bool = False, preserv
 
 
 def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
-             adapter, attempts: int, max_tokens: int, *, targeted_repair: bool = False, preserve_values: bool = False) -> list[dict[str, Any]]:
+             adapter, attempts: int, max_tokens: int, *, targeted_repair: bool = False,
+             preserve_values: bool = False, static_only: bool = False) -> list[dict[str, Any]]:
     """Attempts for one (language, task) cell; never raises on model or toolchain error."""
     messages = [
         {"role": "system", "content": SYSTEM},
@@ -569,18 +600,25 @@ def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
                             "error": f"{type(error).__name__}: {error}"})
             break
         source = extract_block(reply["text"])
-        try:
+        if static_only:
             with _tempdir() as directory:
-                outcome = run_once(language, source, Path(directory) / "cell")
-        except SandboxError as error:
-            records.append({"attempt": attempt, "status": "sandbox_error", "error": str(error)})
-            break
+                outcome = static_check(source, Path(directory) / "cell")
+        else:
+            try:
+                with _tempdir() as directory:
+                    outcome = run_once(language, source, Path(directory) / "cell")
+            except SandboxError as error:
+                records.append({"attempt": attempt, "status": "sandbox_error", "error": str(error)})
+                break
         elapsed = round(time.time() - started, 2)
-        correct = is_correct(outcome, task)
+        correct = False if static_only else is_correct(outcome, task)
         records.append({
             "attempt": attempt,
             "source": source,
-            "compiled": outcome.ok,
+            # In static mode nothing was built, so "compiled" stays unknown and
+            # the only verdict recorded is the static check itself.
+            "compiled": None if static_only else outcome.ok,
+            "static_ok": outcome.ok if static_only else None,
             "build_output": outcome.build_output[:FEEDBACK_LIMIT * 2],
             "stdout": outcome.stdout[:FEEDBACK_LIMIT],
             "stderr": outcome.stderr[:FEEDBACK_LIMIT],
@@ -593,8 +631,9 @@ def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
             "seconds": elapsed,
             "raw_reply_tail": reply["text"][-200:],
             "finish_reason": reply.get("finish_reason"),
+            "grammar_sha256": reply.get("grammar_sha256"),
         })
-        if correct:
+        if correct or (static_only and outcome.ok):
             break
         messages = messages + [{"role": "assistant", "content": reply["text"]}]
         if attempt == attempts:
@@ -665,6 +704,44 @@ def summarise(cells: list[dict[str, Any]], languages: tuple[Language, ...]) -> d
     return {"per_language": per_language}
 
 
+def summarise_static(cells: list[dict[str, Any]], languages: tuple[Language, ...]) -> dict[str, Any]:
+    """Summarise static-check-only cells without pretending they were run.
+
+    The only measured outcome is whether `htmlk check --json` accepted the
+    candidate. `functional`, exit status and program output are absent from the
+    result on purpose: no candidate process was started.
+    """
+    per_language: dict[str, dict[str, Any]] = {}
+    for language in languages:
+        own = [cell for cell in cells if cell["language"] == language.ident]
+        if not own:
+            continue
+        records = [record for cell in own for record in cell["attempts"]]
+        first = sum(1 for cell in own if cell["attempts"] and cell["attempts"][0].get("static_ok"))
+        final = sum(1 for cell in own if cell["attempts"] and cell["attempts"][-1].get("static_ok"))
+        def total(key: str) -> int | None:
+            counts = [record.get(key) for record in records]
+            if not counts or any(type(n) is not int or n < 0 for n in counts):
+                return None
+            return sum(counts)
+        per_language[language.ident] = {
+            "mode": "static-check-only",
+            "cells": len(own),
+            "first_attempt_static_pass": first,
+            "first_attempt_static_rate": round(first / len(own), 3),
+            "final_static_pass": final,
+            "final_static_rate": round(final / len(own), 3),
+            "attempts": len(records),
+            "infrastructure_error_cells": sum(
+                any(r.get("status") in ("provider_error", "sandbox_error") for r in cell["attempts"])
+                for cell in own),
+            "prompt_tokens": total("prompt_tokens"),
+            "completion_tokens": total("completion_tokens"),
+            "seconds": round(sum(record.get("seconds") or 0 for record in records), 2),
+        }
+    return {"mode": "static-check-only", "per_language": per_language}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -681,6 +758,11 @@ def main() -> int:
                         help="Restrict to one language; repeatable")
     parser.add_argument("--task", action="append", help="Restrict to one task id; repeatable")
     parser.add_argument("--out", help="New directory for manifest/attempts/summary JSON")
+    parser.add_argument("--grammar-file",
+                        help="GBNF file handed to the adapter (grammar-constrained generation)")
+    parser.add_argument("--static-check-only", action="store_true",
+                        help="HTMLK only: run `htmlk check --json` and nothing else "
+                             "(no candidate build, no candidate process); needs no sandbox")
     repairs = parser.add_mutually_exclusive_group()
     repairs.add_argument("--targeted-repair", action="store_true",
                         help="Experimental HTMLK syntax hints for compile failures only")
@@ -695,6 +777,16 @@ def main() -> int:
                                if not args.task or task["id"] in args.task]}
     languages = tuple(language for language in LANGUAGES
                       if not args.language or language.ident in args.language)
+
+    if args.grammar_file and not args.adapter:
+        parser.error("--grammar-file is an adapter option; it needs --adapter")
+    if args.grammar_file and not Path(args.grammar_file).is_file():
+        parser.error(f"--grammar-file not found: {args.grammar_file}")
+    if args.static_check_only:
+        if [language.ident for language in languages] != ["htmlk"]:
+            parser.error("--static-check-only is HTMLK-only: pass --language htmlk")
+        if not args.adapter:
+            parser.error("--static-check-only needs --adapter (it is a model run)")
 
     if args.verify_references:
         try:
@@ -723,13 +815,20 @@ def main() -> int:
     if out.exists():
         parser.error(f"{out} already exists; a new directory keeps runs separate")
 
-    try:
-        probe()
-    except (SandboxError, subprocess.TimeoutExpired) as exc:
-        parser.error(str(exc))
+    if not args.static_check_only:
+        try:
+            probe()
+        except (SandboxError, subprocess.TimeoutExpired) as exc:
+            parser.error(str(exc))
 
     if args.adapter:
         adapter = load_adapter(args.adapter)
+        if args.grammar_file:
+            configure = getattr(adapter, "configure_grammar", None)
+            if configure is None:
+                parser.error(
+                    "this adapter has no configure_grammar(); --grammar-file cannot be applied")
+            configure(args.grammar_file)
         model_label = f"adapter:{args.adapter}"
     else:
         if not args.model:
@@ -748,11 +847,16 @@ def main() -> int:
         "attempts_per_cell": args.attempts,
         "max_new_tokens": args.max_tokens,
         "temperature": 0,
-        "execution_isolation": "bubblewrap-required",
+        "execution_isolation": ("none-static-check-only" if args.static_check_only
+                                else "bubblewrap-required"),
+        "mode": "static-check-only" if args.static_check_only else "isolated-run",
+        "grammar_file": args.grammar_file,
+        "grammar_sha256": (hashlib.sha256(Path(args.grammar_file).read_bytes()).hexdigest()
+                           if args.grammar_file else None),
         "targeted_repair": args.targeted_repair,
         "preserve_values_repair": args.preserve_values_repair,
         "signature": signature(),
-        "languages": {language.ident: {"available": language.available(),
+        "languages": {language.ident: {"available": language.available() or args.static_check_only,
                                        "toolchain": " ".join(language.command() or []),
                                        "reference_words": len(language.reference.split())}
                       for language in languages},
@@ -762,9 +866,14 @@ def main() -> int:
             "The language reference in each prompt differs in wording and length; the "
             "reference word count is recorded but not equalised.",
             "HTMLK diagnostics carry hints by design; control-language compilers do not.",
-            "Build and execution use separate bubblewrap namespaces with resource limits; "
-            "system toolchains remain trusted dependencies, not a hardened VM.",
+            ("HTMLK static check only: no compiler build and no candidate process." if args.static_check_only
+             else "Build and execution use separate bubblewrap namespaces with resource limits; "
+                  "system toolchains remain trusted dependencies, not a hardened VM."),
             "Fixed stdout tasks measure output reproduction, not general algorithm correctness.",
+            ("Static-check-only: only `htmlk check --json` ran. No candidate was built or "
+             "executed, so there is no functional-correctness or isolation result."
+             if args.static_check_only else
+             "Build and execution use bubblewrap namespaces; see execution_isolation."),
         ],
     }
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2),
@@ -772,7 +881,9 @@ def main() -> int:
     attempts_file = (out / "attempts.jsonl").open("w", encoding="utf-8")
     cells: list[dict[str, Any]] = []
     for language in languages:
-        if not language.available():
+        # A static check needs the repository's own compiler and the interpreter
+        # that already runs this script, not the sandboxed /usr/bin toolchain.
+        if not args.static_check_only and not language.available():
             cells.append({"language": language.ident, "task": "*", "status": "unavailable",
                           "attempts": [], "solved": False})
             continue
@@ -780,7 +891,8 @@ def main() -> int:
             record = {"language": language.ident, "task": task["id"]}
             attempts = run_cell(language, task, tasks, adapter, args.attempts, args.max_tokens,
                                 targeted_repair=args.targeted_repair,
-                                preserve_values=args.preserve_values_repair)
+                                preserve_values=args.preserve_values_repair,
+                                static_only=args.static_check_only)
             record["attempts"] = attempts
             record["solved"] = bool(attempts and attempts[-1].get("functional"))
             record["repairs"] = max(len(attempts) - 1, 0) if attempts else 0
@@ -788,8 +900,13 @@ def main() -> int:
             attempts_file.write(json.dumps(record, ensure_ascii=False) + "\n")
             attempts_file.flush()
     attempts_file.close()
-    summary = {"schema_version": SCHEMA_VERSION, "model": model_label,
-               "cells": cells, **summarise(cells, languages)}
+    if args.static_check_only:
+        summary = {"schema_version": SCHEMA_VERSION, "model": model_label,
+                   "mode": "static-check-only", "grammar_file": args.grammar_file,
+                   "cells": cells, **summarise_static(cells, languages)}
+    else:
+        summary = {"schema_version": SCHEMA_VERSION, "model": model_label,
+                   "cells": cells, **summarise(cells, languages)}
     (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2),
                                       encoding="utf-8")
     print(json.dumps(summary["per_language"], ensure_ascii=False, indent=2))

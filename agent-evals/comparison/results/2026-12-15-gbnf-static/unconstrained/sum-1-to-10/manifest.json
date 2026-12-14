@@ -1,0 +1,41 @@
+{
+  "schema_version": 2,
+  "created": "2026-12-14T20:16:43Z",
+  "model": "adapter:agent-evals/adapters/local_llama_gguf.py",
+  "adapter_sha256": "bb67900c8768fb9c0eb481e572b9909ffb5516d3ea36a287160e88199b14952c",
+  "attempts_per_cell": 2,
+  "max_new_tokens": 300,
+  "temperature": 0,
+  "execution_isolation": "none-static-check-only",
+  "mode": "static-check-only",
+  "grammar_file": null,
+  "grammar_sha256": null,
+  "targeted_repair": false,
+  "preserve_values_repair": false,
+  "signature": {
+    "harness_sha256": "83671e095d0e040b7b3c45da123acae08d66393e36393871ed44abc917ba8707",
+    "tasks_sha256": "52540fffd287d03565be048a931cf2d035cc94aa7bd9acf3a754d292a6227044",
+    "sandbox_sha256": "80f749d842e1cb3bd18a178d8c66b4b30aabaa089d5d827116e8b18653524745",
+    "transport_sha256": "b306ed5a08ad424d5a1e80340023ec28ad237014c1e0442ec586e77700360937",
+    "python": "3.12.16",
+    "platform": "Linux-6.12.118-guest-1.2-x86_64-with-glibc2.41"
+  },
+  "languages": {
+    "htmlk": {
+      "available": true,
+      "toolchain": "",
+      "reference_words": 196
+    }
+  },
+  "tasks": [
+    "sum-1-to-10"
+  ],
+  "limitations": [
+    "One model, one trial per cell, 1 tasks: a pilot, not a benchmark.",
+    "The language reference in each prompt differs in wording and length; the reference word count is recorded but not equalised.",
+    "HTMLK diagnostics carry hints by design; control-language compilers do not.",
+    "HTMLK static check only: no compiler build and no candidate process.",
+    "Fixed stdout tasks measure output reproduction, not general algorithm correctness.",
+    "Static-check-only: only `htmlk check --json` ran. No candidate was built or executed, so there is no functional-correctness or isolation result."
+  ]
+}

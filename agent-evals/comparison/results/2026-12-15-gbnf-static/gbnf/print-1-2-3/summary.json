@@ -1,0 +1,50 @@
+{
+  "schema_version": 2,
+  "model": "adapter:agent-evals/adapters/local_llama_gguf.py",
+  "mode": "static-check-only",
+  "grammar_file": "agent-evals/comparison/htmlk.gbnf",
+  "cells": [
+    {
+      "language": "htmlk",
+      "task": "print-1-2-3",
+      "attempts": [
+        {
+          "attempt": 1,
+          "source": "<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n    </main>\n</program>\n",
+          "compiled": true,
+          "static_ok": true,
+          "build_output": "{\"diagnostics\": [], \"file\": \"/tmp/htmlk-comparison-h4y9r08f/cell/program.html\", \"generated_c_sha256\": \"05d3d2a46ca37b84f7ab62d4ce05bc246759d2cacf45ee78c90168437d90b3f1\", \"ok\": true, \"schema_version\": 1, \"source_sha256\": \"e7793d8ed77ad67c36a188c07dd1ce71f268a8c0d120c988600bbd163be7f80c\", \"target\": \"linux\"}",
+          "stdout": "",
+          "stderr": "",
+          "exit_code": null,
+          "run_error": null,
+          "functional": false,
+          "prompt_tokens": 563,
+          "completion_tokens": 40,
+          "model": "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
+          "seconds": 35.82,
+          "raw_reply_tail": "```html\n<program>\n    <main>\n        <print value=\"1\"/>\n        <print value=\"2\"/>\n        <print value=\"3\"/>\n    </main>\n</program>\n``` [end of text]\n\n\n",
+          "finish_reason": null,
+          "grammar_sha256": "2124ab665a958934670c8c239c763968bb25dcf5efa7f5ff7865d2a9e97943af"
+        }
+      ],
+      "solved": false,
+      "repairs": 0
+    }
+  ],
+  "per_language": {
+    "htmlk": {
+      "mode": "static-check-only",
+      "cells": 1,
+      "first_attempt_static_pass": 1,
+      "first_attempt_static_rate": 1.0,
+      "final_static_pass": 1,
+      "final_static_rate": 1.0,
+      "attempts": 1,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 563,
+      "completion_tokens": 40,
+      "seconds": 35.82
+    }
+  }
+}
