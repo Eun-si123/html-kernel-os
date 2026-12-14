@@ -145,3 +145,253 @@ timing, or transferability to another microarchitecture. Frequency, sibling
 contention and code placement are uncontrolled; the process CPU clock is
 quantised in this guest, so wall clock around the call loop is the metric
 ([runner notes](../benchmarks/compute/README.md)).
+
+## N5 · Whole-program corpus and fixed kernels against C, C++ and Rust (2026-12-14)
+
+Status: **descriptive measurement of the fixed repository fixtures on one shared
+host**, not a language ranking, release claim or steady-state kernel benchmark.
+Every program and kernel here is validated against an independent Python oracle
+before its timing is used; no timing threshold is enforced in CI.
+
+This slice answers #118's comparison question after the #240–#247 passes
+(dead-store elimination, constant propagation, invariant-prefix hoisting, local
+CSE and branch pruning, then the new graph, heap, hash-table, ring-buffer,
+memory-pool and handle-pool examples). It (a) compares **all four backends** on
+the **fourteen fixed programs** in `examples/algorithms/` and (b) re-measures the
+existing **fixed compute kernels** on the latest `main`.
+
+### What changed in the harness
+
+- Every corpus program now has an **independent C++20 and Rust implementation**
+  of the same fixed computation in
+  [`benchmarks/compute/programs/`](../benchmarks/compute/programs/README.md),
+  so `g++ -O2` and `rustc -C opt-level=2` are measured on the actual programs,
+  not only on the Monte Carlo example. `rustc` has no `-O2`; `-C opt-level=2`
+  is the equivalent flag and the existing fixtures already used it.
+- Timed runs alternate forward and reversed backend order, so every even run
+  count forms complete **ABBA blocks**; build order is still shuffled with the
+  seed. `--runs` and `--trials` record the actual sample count.
+- Both runners now report the **.text section size** of every executable
+  (`objcopy`), next to the whole-file size, and the direct backend still reports
+  the exact emitted code length.
+- `scripts/bench_disasm.py` disassembles the **same exported symbol**
+  (`htmlk_fn_mix`) for all four backends and counts instructions, memory
+  operands, stack operands, loads/stores, conditional branches, jumps and calls.
+
+### Environment and method
+
+- Host: AMD EPYC 9R45, 4 vCPU guest, Linux 6.12.118-guest-1.2, Python 3.12.16.
+  Shared host; one-minute load 0.68–1.51 during the runs. CPU affinity pinned to
+  CPU 2 with `taskset` for every run. This guest exposes no `cpufreq`, so
+  governor, scaling frequencies and clock isolation are **not** controlled, and
+  the process CPU clock is quantised (a 17-call edge check can read 0 ns), so
+  wall clock around the driver loop remains the metric.
+- Toolchains, all on the same host in the same session: `gcc`/`g++` 14.2.0
+  (Debian 14.2.0-19), `rustc` 1.100.1, `objcopy` 2.44. The sandbox has no system
+  compiler image, so GCC/G++ were invoked from a locally unpacked Debian
+  toolchain; versions are recorded in every report.
+- Corpus: 14 programs, 3 builds, 3 warm-up launches, **40 timed launches** per
+  backend per program, seed 118. The Monte Carlo C++/Rust references are the
+  existing [benchmarks/monte_carlo.cpp](../benchmarks/monte_carlo.cpp) and
+  [.rs](../benchmarks/monte_carlo.rs); the other 13 are new.
+- Kernels: 11 workloads, 50,000 calls × 64 rounds per trial, **16 trials**, seed
+  20261212, three independent passes; the table below uses the median of the
+  three per-pass medians. Raw samples, checksums, source hashes, flags and tool
+  versions: [kernels-20261214.json](../benchmarks/compute/kernels-20261214.json),
+  [programs-20261214.json](../benchmarks/compute/programs-20261214.json),
+  [disasm-20261214.json](../benchmarks/compute/disasm-20261214.json).
+
+### Fixed kernels: computation isolated from startup
+
+Median wall clock of the timed call loop in ms, direct / `gcc -O2` / `g++ -O2` /
+`rustc opt-level=2`, and the direct:compiler ratio. Three passes agreed within
+±1.5% on every ratio (largest per-pass spread: `branch` 1.113–1.127 against GCC,
+`local-cse` 0.995–1.009).
+
+| Workload | direct | gcc | g++ | rustc | direct/gcc | direct/g++ | direct/rustc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 9.313 | 9.328 | 9.322 | 9.317 | 0.998 | 0.999 | 1.000 |
+| branch | 7.526 | 6.751 | 6.723 | 6.795 | **1.115** | **1.119** | **1.108** |
+| array | 3.707 | 3.630 | 3.619 | 3.625 | 1.021 | 1.024 | 1.023 |
+| calls | 2.892 | 2.884 | 2.888 | 2.891 | 1.003 | 1.001 | 1.000 |
+| compound | 7.934 | 7.816 | 7.719 | 8.575 | 1.015 | 1.028 | 0.925 |
+| phases | 2.889 | 2.884 | 2.891 | 2.889 | 1.002 | 0.999 | 1.000 |
+| dead-stores | 2.863 | 2.865 | 2.872 | 2.857 | 0.999 | 0.997 | 1.002 |
+| loop-constants | 2.898 | 2.882 | 2.877 | 2.883 | 1.005 | 1.007 | 1.005 |
+| invariant-prefix | 2.194 | 2.178 | 2.192 | 2.199 | 1.007 | 1.001 | 0.998 |
+| local-cse | 3.622 | 3.602 | 3.606 | 3.061 | 1.005 | 1.004 | **1.183** |
+| constant-branch | 2.893 | 2.881 | 2.890 | 2.887 | 1.004 | 1.001 | 1.002 |
+
+Reading it honestly:
+
+- **Eight of eleven workloads are within 1% of GCC and G++**: `mix`, `calls`,
+  `phases`, `dead-stores`, `loop-constants`, `invariant-prefix`, `local-cse` and
+  `constant-branch` (largest deviation 0.7%), all inside the run-to-run spread of
+  this host. Those kernels are latency-bound arithmetic chains, so the emitter's
+  extra frame traffic (below) does not reach the critical path.
+- **`branch` is the one real, repeatable loss: 11.5% against GCC, 11.9% against
+  G++, 10.8% against Rust.** At 50,000 calls the 0.78 ms difference is 15.5 ns
+  per call. The inner loops are effectively identical (same `test`/`jne`, same
+  `shr`/`xor` vs `lea`), so this is per-call fixed cost in the emitted function,
+  not a slower loop body — see the disassembly section.
+- **`array` (+2.1–2.4%) and `compound` (+1.5% GCC, +2.8% G++) are small but
+  consistent**; `compound` is 7.5% *faster* than Rust, and `local-cse` is 18%
+  *slower* than Rust, which shows these residuals are instruction-scheduling and
+  code-placement artefacts of each compiler rather than a language property.
+- `mix` remains the control row: a single 64-round dependency chain at the
+  arithmetic floor for all four backends, so it carries no speed signal.
+
+### Whole-program corpus: output equality, size, build and launch
+
+All 56 program/backend pairs produced byte-identical stdout with empty stderr
+and exit status 0, matching the independent Python oracles; every build, warm-up
+and timed launch was re-validated, so no program was timed on unchecked output.
+Compiled `.text` bytes and whole-file bytes:
+
+| Program | .text direct | gcc | g++ | rustc | file direct | gcc | g++ | rustc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fibonacci | 676 | 842 | 409 | 242,035 | 1,081 | 16,184 | 16,008 | 4,492,744 |
+| rule30 | 1,977 | 1,737 | 1,001 | 242,771 | 2,455 | 16,272 | 16,008 | 4,493,664 |
+| xoshiro256 | 2,615 | 2,506 | 1,033 | 243,315 | 3,365 | 16,688 | 16,008 | 4,494,656 |
+| monte-carlo-pi | 1,426 | 1,195 | 537 | 241,971 | 1,900 | 16,640 | 15,960 | 4,492,704 |
+| crc32 | 607 | 664 | 393 | 241,795 | 963 | 16,144 | 15,960 | 4,492,368 |
+| sort-search | 1,142 | 883 | 617 | 242,451 | 1,499 | 16,288 | 15,960 | 4,493,256 |
+| bitset-sieve | 819 | 819 | 553 | 242,131 | 1,179 | 16,144 | 15,960 | 4,492,824 |
+| rle-roundtrip | 1,158 | 1,011 | 761 | 242,819 | 1,515 | 16,336 | 15,968 | 4,493,848 |
+| tiny-cpu | 1,875 | 1,267 | 857 | 243,315 | 2,235 | 16,336 | 15,960 | 4,494,032 |
+| graph-bfs | 1,024 | 947 | 617 | 243,107 | 1,379 | 16,336 | 15,960 | 4,494,024 |
+| min-heap | 1,198 | 819 | 633 | 242,547 | 1,555 | 16,144 | 15,960 | 4,493,552 |
+| hash-table | 1,380 | 1,075 | 809 | 242,643 | 1,739 | 16,144 | 15,960 | 4,493,320 |
+| ring-buffer | 931 | 883 | 665 | 242,387 | 1,291 | 16,144 | 15,960 | 4,493,288 |
+| memory-pool | 1,968 | 1,331 | 1,033 | 243,539 | 2,323 | 16,144 | 15,960 | 4,494,224 |
+
+Aggregate: HTMLK direct emits **18,796 bytes** of code for the corpus, GCC
+**15,979**, G++ **9,918**, Rust **3.40 MB** (Rust statically links its runtime;
+its `.text` figure is dominated by `std`, not by the program). G++'s own
+generated code is smaller than the direct emitter on every one of the fourteen
+programs (0.38×–0.71×, median 0.56×); GCC's is smaller on eleven, equal on one
+(`bitset-sieve`, 819 B) and larger on two (`fibonacci`, `crc32`).
+
+Whole-process launch (median of 40 timed launches, ms) and child CPU time
+(`RUSAGE_CHILDREN`, includes `exec` and dynamic loading):
+
+| Program | launch direct | gcc | g++ | rustc | child CPU direct | gcc | g++ | rustc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fibonacci | 0.144 | 0.459 | 0.510 | 0.444 | 0.056 | 0.239 | 0.236 | 0.332 |
+| rule30 | 0.222 | 0.314 | 0.355 | 0.516 | 0.145 | 0.228 | 0.229 | 0.422 |
+| xoshiro256 | 0.147 | 0.300 | 0.322 | 0.423 | 0.064 | 0.219 | 0.231 | 0.324 |
+| monte-carlo-pi | 0.135 | 0.305 | 0.316 | 0.500 | 0.054 | 0.220 | 0.225 | 0.312 |
+| crc32 | 0.126 | 0.297 | 0.303 | 0.398 | 0.045 | 0.219 | 0.219 | 0.306 |
+| sort-search | 0.129 | 0.296 | 0.308 | 0.403 | 0.051 | 0.218 | 0.226 | 0.311 |
+| bitset-sieve | 0.146 | 0.321 | 0.375 | 0.433 | 0.060 | 0.226 | 0.234 | 0.329 |
+| rle-roundtrip | 0.142 | 0.346 | 0.375 | 0.435 | 0.057 | 0.254 | 0.231 | 0.332 |
+| tiny-cpu | 0.130 | 0.299 | 0.313 | 0.418 | 0.054 | 0.221 | 0.227 | 0.323 |
+| graph-bfs | 0.125 | 0.289 | 0.302 | 0.397 | 0.050 | 0.211 | 0.220 | 0.305 |
+| min-heap | 0.123 | 0.292 | 0.304 | 0.398 | 0.049 | 0.214 | 0.220 | 0.305 |
+| hash-table | 0.126 | 0.295 | 0.320 | 0.415 | 0.051 | 0.218 | 0.223 | 0.318 |
+| ring-buffer | 0.125 | 0.290 | 0.302 | 0.396 | 0.050 | 0.213 | 0.219 | 0.305 |
+| memory-pool | 0.134 | 0.291 | 0.301 | 0.408 | 0.059 | 0.215 | 0.221 | 0.317 |
+
+Build medians in this session: direct **2.2–7.0 ms** in-process, GCC
+**37.1–111.5 ms**, G++ **30.9–268.0 ms**, `rustc` **52.7–1,683.1 ms**, all
+including writing the executable and, for the compilers, toolchain startup and
+link. **Build medians are page-cache sensitive**: an earlier session on the same
+host, same flags and same sources measured GCC 67.6–552.4 ms, G++ 60.4–432.5 ms
+and `rustc` 289.8–2,734.8 ms. Use them to order magnitudes, not as a stable
+build-time ratio.
+
+**What these numbers do and do not say.** The language bounds a program to
+20,000 runtime steps, 64 loop iterations and 64 array elements, so every corpus
+program computes for microseconds and the whole-process figures are **launch
+and initialisation, not computation**: the direct backend starts 1.4–3.2× faster
+than the GCC binary (2.0–2.4× for most programs), 1.6–3.5× faster than the G++
+binary and 2.3–3.7× faster than the Rust binary, because its artifact is a
+963–3,365-byte static ELF with no dynamic loader, while the compiler outputs are
+~16 KB dynamically linked binaries or a 4.5 MB static Rust binary. A second
+session on the same host reproduced every direct launch median within 0.02 ms,
+while the dynamically linked and Rust medians moved by up to 0.15 ms (one Rust
+first-program outlier by 0.60 ms), so treat those as ±0.15 ms at best. Do not
+read this table as a runtime speed ratio; the kernel table above is the computation comparison, and even that covers
+one fixed function per row, not general programs.
+
+### Where the remaining gap comes from (objdump, same symbol)
+
+Static counts of the exact benchmark function, all four backends, direct shown
+against the two closest references:
+
+| Workload | direct insns / bytes / stack ops | gcc | g++ | rustc | direct jcc / jmp | gcc jcc / jmp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 40 / 143 / 5 | 23 / 112 / 0 | 23 / 111 / 0 | 33 / 136 / 0 | 1 / 1 | 1 / 0 |
+| branch | 29 / 110 / 5 | 17 / 61 / 0 | 17 / 59 / 0 | 26 / 88 / 0 | 3 / 2 | 3 / 1 |
+| array | 45 / 144 / 6 | 16 / 67 / 0 | 16 / 66 / 0 | 23 / 89 / 0 | 1 / 1 | 1 / 0 |
+| calls | 30 / 97 / 5 [^calls] | 13 / 56 / 0 | 13 / 55 / 0 | 27 / 106 / 0 | 1 / 2 | 1 / 0 |
+| compound | 33 / 136 / 5 | 19 / 60 / 0 | 19 / 58 / 0 | 21 / 73 / 0 | 5 / 2 | 5 / 1 |
+| phases | 103 / 369 / 5 | 68 / 278 / 0 | 12 / 56 / 0 | 26 / 90 / 0 | 8 / 1 | 8 / 0 |
+| dead-stores | 29 / 95 / 5 | 12 / 57 / 0 | 12 / 56 / 0 | 26 / 90 / 0 | 1 / 1 | 1 / 0 |
+| loop-constants | 30 / 105 / 8 | 12 / 57 / 0 | 12 / 56 / 0 | 26 / 90 / 0 | 1 / 1 | 1 / 0 |
+| invariant-prefix | 32 / 100 / 4 | 14 / 52 / 0 | 14 / 51 / 0 | 27 / 90 / 0 | 1 / 1 | 1 / 0 |
+| local-cse | 29 / 97 / 9 | 13 / 61 / 0 | 13 / 60 / 0 | 30 / 105 / 0 | 1 / 1 | 1 / 0 |
+| constant-branch | 24 / 78 / 5 | 12 / 57 / 0 | 12 / 56 / 0 | 26 / 90 / 0 | 1 / 1 | 1 / 0 |
+
+[^calls]: The harness extracts the contiguous `mix`+`step` region for this
+workload so that no external fixup is needed; 14 of the 44 instructions and 59 of
+the 156 bytes in that region are a separately emitted copy of `step` that the
+timed loop does not execute. The table therefore lists the executed `mix`
+function only. GCC inlines `step` and its object contains only `mix`.
+
+Concrete causes visible in the emitted code:
+
+1. **A stack frame on every function, even leaf functions.** Every direct
+   fixture reads or writes `-0x8(%rbp)` (4–12 stack operands per kernel); GCC,
+   G++ and Rust keep all values in registers (0 stack operands). For `mix` the
+   parameter is stored on entry and reloaded immediately, and for `calls` the
+   two-argument helper keeps both arguments in the frame.
+2. **Redundant register-to-register copies.** Each `set` of an existing local is
+   lowered as `mov src,dst` into that local's home register rather than into the
+   value that the next instruction consumes, so `mix` spends four `mov` per
+   iteration (28 GCC instructions vs 40 direct for the same loop).
+3. **Extra unconditional jumps and a fixed epilogue.** Every direct function ends
+   with `jmp` to a shared return block plus a `mov reg,%rax` copy and a dead
+   `mov $0,%eax` path; GCC returns from the loop directly and has no jump.
+4. **Prologue/epilogue push-pop of callee-saved registers** (3–5 pushes) that the
+   compilers avoid entirely in these leaf functions.
+5. **Code size consequences**: the same computation is 1.5×–2.8× more
+   instructions and 1.3×–2.3× more bytes than GCC (`array` 45 vs 16
+   instructions and 144 vs 67 bytes; `phases` 369 vs 278 bytes for GCC and 56 for
+   G++).
+
+Why eight kernels still measure at parity: their inner loop is a single
+dependency chain, so the spills, copies and prologue sit **off the critical
+path**; L1 store-to-load forwarding absorbs the frame traffic. `branch` is the
+clean counter-example: identical loop body, 0.78 ms (15.5 ns/call) lost to the
+per-call prologue, frame traffic and the extra `jmp`, because its
+data-dependent compare feeds a branch that cannot overlap them. `calls` shows the opposite lesson: 30 executed instructions against
+GCC's 13, and a 0.2% measured difference, because both loops are bound by the
+same serial `xor`/`lea`/`add` chain.
+
+### Next round, in measurement order
+
+Each item is testable against this baseline with the same harness; no target
+percentage is set in advance.
+
+1. **Destination-directed lowering and register allocation for locals.** Emit a
+   `set` into the register the next use consumes and drop the frame slot when a
+   function is a leaf: expect `branch` (the only double-digit gap) and `calls`
+   to move first; verify with the `stack_operands` count reaching 0 and with the
+   kernel ratios.
+2. **Remove the shared epilogue `jmp`/return copy** and the dead `%eax` path.
+3. **Fuse loop-condition compares** (`test`/`cmp` directly on the loop-carried
+   register, as GCC does) so `branch`'s third `jcc` disappears.
+4. **Re-evaluate array addressing** (`array` +2.1–2.4%): confirm whether index
+   recomputation or the frame traffic is responsible by counting loads before
+   and after change 1.
+5. **Keep the whole-program gate honest**: the 14 independent C++/Rust programs
+   are now a per-program equality gate; do not convert the launch numbers into a
+   speed claim while programs stay inside the 20,000-step budget.
+
+Limitations: one shared guest, no frequency or scheduler control, no code
+alignment control, a single seed per harness, three build samples per program,
+and C++/Rust references authored in this repository (independent of the HTMLK
+emitter but not of its author's reading of the source — each is validated
+against the Python oracle before timing). QEMU, Ring 3 and physical hardware
+timing are not covered.

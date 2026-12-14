@@ -1,0 +1,629 @@
+{
+  "scope": "static instruction counts of the exact benchmark function; not timing",
+  "head": "56c02ef235a1278614c45e512b009ebb63a4d6d3",
+  "host": {
+    "cpu": "AMD EPYC 9R45 96-Core Processor",
+    "kernel": "6.12.118-guest-1.2"
+  },
+  "tools": {
+    "gcc": "gcc-14 (Debian 14.2.0-19) 14.2.0",
+    "g++": "g++-14 (Debian 14.2.0-19) 14.2.0",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  "flags": {
+    "gcc": [
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto",
+      "-Dmain=htmlk_fixture_main"
+    ],
+    "g++": [
+      "-std=c++20",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto"
+    ],
+    "rustc": [
+      "--edition=2021",
+      "--crate-type=lib",
+      "--emit=obj",
+      "-C",
+      "opt-level=2",
+      "-C",
+      "panic=abort",
+      "-D",
+      "warnings"
+    ]
+  },
+  "workloads": {
+    "mix": {
+      "native_function_bytes": 143,
+      "backends": {
+        "direct": {
+          "instructions": 40,
+          "memory_operands": 2,
+          "stack_operands": 5,
+          "stores": 1,
+          "loads": 1,
+          "conditional_branches": 1,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 2,
+          "function_bytes": 143
+        },
+        "gcc": {
+          "instructions": 23,
+          "memory_operands": 3,
+          "stack_operands": 0,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 2,
+          "function_bytes": 112
+        },
+        "g++": {
+          "instructions": 23,
+          "memory_operands": 3,
+          "stack_operands": 0,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 2,
+          "function_bytes": 111
+        },
+        "rustc": {
+          "instructions": 33,
+          "memory_operands": 1,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 1,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 4,
+          "function_bytes": 136
+        }
+      }
+    },
+    "branch": {
+      "native_function_bytes": 110,
+      "backends": {
+        "direct": {
+          "instructions": 29,
+          "memory_operands": 3,
+          "stack_operands": 5,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 3,
+          "jumps": 2,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 110
+        },
+        "gcc": {
+          "instructions": 17,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 2,
+          "conditional_branches": 3,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 61
+        },
+        "g++": {
+          "instructions": 17,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 2,
+          "conditional_branches": 3,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 59
+        },
+        "rustc": {
+          "instructions": 26,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 5,
+          "jumps": 2,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 88
+        }
+      }
+    },
+    "array": {
+      "native_function_bytes": 144,
+      "backends": {
+        "direct": {
+          "instructions": 45,
+          "memory_operands": 4,
+          "stack_operands": 6,
+          "stores": 1,
+          "loads": 3,
+          "conditional_branches": 1,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 144
+        },
+        "gcc": {
+          "instructions": 16,
+          "memory_operands": 3,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 3,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 67
+        },
+        "g++": {
+          "instructions": 16,
+          "memory_operands": 3,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 3,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 66
+        },
+        "rustc": {
+          "instructions": 23,
+          "memory_operands": 3,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 3,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 89
+        }
+      }
+    },
+    "calls": {
+      "native_function_bytes": 156,
+      "backends": {
+        "direct": {
+          "instructions": 44,
+          "memory_operands": 8,
+          "stack_operands": 12,
+          "stores": 3,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 2,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 156
+        },
+        "gcc": {
+          "instructions": 13,
+          "memory_operands": 3,
+          "stack_operands": 0,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 56
+        },
+        "g++": {
+          "instructions": 13,
+          "memory_operands": 3,
+          "stack_operands": 0,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 55
+        },
+        "rustc": {
+          "instructions": 27,
+          "memory_operands": 5,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 106
+        }
+      },
+      "region_note": "the direct region contains the separately emitted step copy (14 instructions, 59 bytes) that the timed loop does not execute"
+    },
+    "compound": {
+      "native_function_bytes": 136,
+      "backends": {
+        "direct": {
+          "instructions": 33,
+          "memory_operands": 3,
+          "stack_operands": 5,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 5,
+          "jumps": 2,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 136
+        },
+        "gcc": {
+          "instructions": 19,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 1,
+          "loads": 1,
+          "conditional_branches": 5,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 60
+        },
+        "g++": {
+          "instructions": 19,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 1,
+          "loads": 1,
+          "conditional_branches": 5,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 58
+        },
+        "rustc": {
+          "instructions": 21,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 2,
+          "conditional_branches": 4,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 73
+        }
+      }
+    },
+    "phases": {
+      "native_function_bytes": 369,
+      "backends": {
+        "direct": {
+          "instructions": 103,
+          "memory_operands": 10,
+          "stack_operands": 5,
+          "stores": 1,
+          "loads": 9,
+          "conditional_branches": 8,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 369
+        },
+        "gcc": {
+          "instructions": 68,
+          "memory_operands": 17,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 17,
+          "conditional_branches": 8,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 278
+        },
+        "g++": {
+          "instructions": 12,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 56
+        },
+        "rustc": {
+          "instructions": 26,
+          "memory_operands": 5,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 90
+        }
+      }
+    },
+    "dead-stores": {
+      "native_function_bytes": 95,
+      "backends": {
+        "direct": {
+          "instructions": 29,
+          "memory_operands": 3,
+          "stack_operands": 5,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 95
+        },
+        "gcc": {
+          "instructions": 12,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 57
+        },
+        "g++": {
+          "instructions": 12,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 56
+        },
+        "rustc": {
+          "instructions": 26,
+          "memory_operands": 5,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 90
+        }
+      }
+    },
+    "loop-constants": {
+      "native_function_bytes": 105,
+      "backends": {
+        "direct": {
+          "instructions": 30,
+          "memory_operands": 6,
+          "stack_operands": 8,
+          "stores": 4,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 105
+        },
+        "gcc": {
+          "instructions": 12,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 57
+        },
+        "g++": {
+          "instructions": 12,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 56
+        },
+        "rustc": {
+          "instructions": 26,
+          "memory_operands": 5,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 90
+        }
+      }
+    },
+    "invariant-prefix": {
+      "native_function_bytes": 100,
+      "backends": {
+        "direct": {
+          "instructions": 32,
+          "memory_operands": 2,
+          "stack_operands": 4,
+          "stores": 1,
+          "loads": 1,
+          "conditional_branches": 1,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 100
+        },
+        "gcc": {
+          "instructions": 14,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 52
+        },
+        "g++": {
+          "instructions": 14,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 51
+        },
+        "rustc": {
+          "instructions": 27,
+          "memory_operands": 2,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 90
+        }
+      }
+    },
+    "local-cse": {
+      "native_function_bytes": 97,
+      "backends": {
+        "direct": {
+          "instructions": 29,
+          "memory_operands": 7,
+          "stack_operands": 9,
+          "stores": 3,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 97
+        },
+        "gcc": {
+          "instructions": 13,
+          "memory_operands": 5,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 61
+        },
+        "g++": {
+          "instructions": 13,
+          "memory_operands": 5,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 60
+        },
+        "rustc": {
+          "instructions": 30,
+          "memory_operands": 8,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 8,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 105
+        }
+      }
+    },
+    "constant-branch": {
+      "native_function_bytes": 78,
+      "backends": {
+        "direct": {
+          "instructions": 24,
+          "memory_operands": 3,
+          "stack_operands": 5,
+          "stores": 1,
+          "loads": 2,
+          "conditional_branches": 1,
+          "jumps": 1,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 78
+        },
+        "gcc": {
+          "instructions": 12,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 57
+        },
+        "g++": {
+          "instructions": 12,
+          "memory_operands": 4,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 4,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 56
+        },
+        "rustc": {
+          "instructions": 26,
+          "memory_operands": 5,
+          "stack_operands": 0,
+          "stores": 0,
+          "loads": 5,
+          "conditional_branches": 1,
+          "jumps": 0,
+          "calls": 0,
+          "imul": 0,
+          "function_bytes": 90
+        }
+      }
+    }
+  }
+}
