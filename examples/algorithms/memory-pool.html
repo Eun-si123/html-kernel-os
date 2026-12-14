@@ -1,0 +1,66 @@
+<program>
+  <main>
+    <!-- Eight fixed slots; a handle contains generation * 8 + slot. -->
+    <array name="ops" values="1, 1, 3, 2, 2, 1, 3, 3, 4, 3"/>
+    <array name="args" values="0, 0, 8, 8, 8, 0, 8, 16, 16, 16"/>
+    <array name="values" values="11, 22, 0, 0, 0, 33, 0, 0, 44, 0"/>
+    <let name="length" value="10"/>
+    <array name="live" type="u64" length="8"/>
+    <array name="generation" type="u64" length="8"/>
+    <array name="data" type="u64" length="8"/>
+    <let name="size" value="0"/>
+    <let name="p" value="0"/>
+    <while test="p &lt; length" max="32">
+      <let name="op" value="ops[p]"/>
+      <let name="arg" value="args[p]"/>
+      <let name="status" value="3"/>
+      <let name="result" value="0"/>
+      <if test="op == 1">
+        <set name="status" value="2"/>
+        <for name="i" from="0" to="7">
+          <if test="live[i] == 0 and generation[i] &lt; 2305843009213693951">
+            <store name="generation" index="i" value="generation[i] + 1"/>
+            <store name="live" index="i" value="1"/>
+            <store name="data" index="i" value="values[p]"/>
+            <set name="result" value="generation[i] * 8 + i"/>
+            <set name="size" value="size + 1"/>
+            <set name="status" value="0"/>
+            <break/>
+          </if>
+        </for>
+        <else>
+          <if test="op == 2 or op == 3 or op == 4">
+            <let name="slot" value="arg &amp; 7"/>
+            <set name="status" value="1"/>
+            <if test="live[slot] == 1 and generation[slot] == arg / 8">
+              <switch expr="op">
+                <case value="2">
+                  <store name="live" index="slot" value="0"/>
+                  <store name="data" index="slot" value="0"/>
+                  <set name="size" value="size - 1"/>
+                </case>
+                <case value="3">
+                  <set name="result" value="data[slot]"/>
+                </case>
+                <case value="4">
+                  <store name="data" index="slot" value="values[p]"/>
+                </case>
+              </switch>
+              <set name="status" value="0"/>
+            </if>
+          </if>
+        </else>
+      </if>
+      <print value="status"/>
+      <print value="result"/>
+      <set name="p" value="p + 1"/>
+    </while>
+    <print value="size"/>
+    <for name="i" from="0" to="7">
+      <print value="live[i]"/>
+      <print value="generation[i]"/>
+      <print value="data[i]"/>
+    </for>
+    <halt/>
+  </main>
+</program>

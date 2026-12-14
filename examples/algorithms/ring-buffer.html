@@ -1,0 +1,51 @@
+<program>
+  <main>
+    <!-- Non-overwriting FIFO; all eight slots usable. -->
+    <array name="ops" values="1, 1, 2, 1, 2, 2, 2"/>
+    <array name="values" values="10, 20, 0, 30, 0, 0, 0"/>
+    <let name="length" value="7"/>
+    <array name="buffer" type="u64" length="8"/>
+    <let name="head" value="0"/>
+    <let name="tail" value="0"/>
+    <let name="size" value="0"/>
+    <let name="p" value="0"/>
+    <while test="p &lt; length" max="64">
+      <let name="status" value="3"/>
+      <let name="result" value="0"/>
+      <switch expr="ops[p]">
+        <case value="1">
+          <if test="size == 8">
+            <set name="status" value="2"/>
+            <else>
+              <store name="buffer" index="tail" value="values[p]"/>
+              <set name="tail" value="(tail + 1) &amp; 7"/>
+              <set name="size" value="size + 1"/>
+              <set name="status" value="0"/>
+            </else>
+          </if>
+        </case>
+        <case value="2">
+          <if test="size == 0">
+            <set name="status" value="1"/>
+            <else>
+              <set name="result" value="buffer[head]"/>
+              <set name="head" value="(head + 1) &amp; 7"/>
+              <set name="size" value="size - 1"/>
+              <set name="status" value="0"/>
+            </else>
+          </if>
+        </case>
+      </switch>
+      <print value="status"/>
+      <print value="result"/>
+      <set name="p" value="p + 1"/>
+    </while>
+    <print value="size"/>
+    <while test="size &gt; 0" max="8">
+      <print value="buffer[head]"/>
+      <set name="head" value="(head + 1) &amp; 7"/>
+      <set name="size" value="size - 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>
