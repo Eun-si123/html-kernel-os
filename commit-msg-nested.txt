@@ -1,0 +1,31 @@
+feat(language): nest value structs by value with one flattened slot table
+
+A <struct> may now declare another declared <struct> as a <field> type, so a
+value type composes: Rect { tl: Point, br: Point }. Access writes the whole
+member path (r.tl.x, pts[i].tl.x, <set name="r.tl.x" .../>) and always ends at
+one integer field, which keeps every existing safety rule unchanged.
+
+The document pass flattens the nesting once, to one 8-byte slot per integer
+field named by its dotted path, and hands that one table to every consumer:
+generated C (htmlk_f_tl__x), the typed IR StructType, the direct N2/N3/N4
+machine code (which always laid out one slot per field) and the browser
+/live/ backend (which now accepts a dotted field name). No backend grows a
+second aggregate shape and no limit moved: 8 slots after expansion, 4 nesting
+levels, 16 structs.
+
+Refused by name, with the same positioned message in both front halves: a
+member of an undeclared struct, a struct that contains itself (the chain is in
+the message), a path that walks through an integer field, more than eight
+slots after expansion, and two member paths that flatten to one slot name. A
+whole nested member value (r.tl) keeps the documented gap - generated C only,
+from a variable, an array element or a call - and the typed IR refuses it with
+HK213_STRUCT_VALUE.
+
+Evidence: examples/nested-structs-kernel.html prints the same seven lines from
+host gcc -Werror and from the direct Linux ELF; the browser-built HKEX reports
+the same three values on Unicorn with the kernel's two-page layout;
+tests/test_nested_structs.py adds 19 tests and examples/user-programs/
+html-nested-struct-report.html joins the Ring3 corpus. BIOS QEMU, CPL3 and
+physical hardware NOT RUN for the new examples.
+
+Co-authored-by: Pickle Agent <ai-assisted@users.noreply.github.com>

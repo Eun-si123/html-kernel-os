@@ -6,11 +6,19 @@ import argparse
 from pathlib import Path
 
 if __package__:
-    from .language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, array_code, array_details, array_element, c_declaration, element_code, expression, fail, parse, set_target, struct_code, struct_details, struct_member, struct_store, validate_name)
+    from .language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node,
+                           array_code, array_details, array_element, c_declaration,
+                           element_code, expression, fail, parse, set_target,
+                           struct_code, struct_details, struct_field_target,
+                           struct_member, struct_store, validate_name)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
-    from language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node, array_code, array_details, array_element, c_declaration, element_code, expression, fail, parse, set_target, struct_code, struct_details, struct_member, struct_store, validate_name)
+    from language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node,
+                          array_code, array_details, array_element, c_declaration,
+                          element_code, expression, fail, parse, set_target,
+                          struct_code, struct_details, struct_field_target,
+                          struct_member, struct_store, validate_name)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -435,10 +443,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         value = checked(node.attrs["value"], struct_expected=element)
                         lines.append(f"{pad}{location} = {value};")
                         continue
-                    fields = structs[struct_name].field_types
-                    if field not in fields:
-                        fail(node, f"struct {struct_name} has no field {field!r}")
-                    field_type = fields[field]
+                    field_type = struct_field_target(node, structs[struct_name],
+                                                     field, f"{base}[index]")
                     value = checked(node.attrs["value"], expected_type=field_type)
                     lines.append(f"{pad}{location}.{struct_member(field)} = "
                                  f"{struct_store(field_type, value)};")
@@ -463,10 +469,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     if struct_name is None:
                         fail(node, f"variable {base!r} is not a struct; field access "
                                    f'needs <let name="{base}" type="StructName"/>')
-                    fields = structs[struct_name].field_types
-                    if field not in fields:
-                        fail(node, f"struct {struct_name} has no field {field!r}")
-                    field_type = fields[field]
+                    field_type = struct_field_target(node, structs[struct_name],
+                                                     field, base)
                     value = checked(node.attrs["value"], expected_type=field_type)
                     lines.append(f"{pad}{symbols[base]}.{struct_member(field)} = "
                                  f"{struct_store(field_type, value)};")

@@ -55,6 +55,7 @@ PROGRAMS = (
     "kernel.html",
     "m2-exercises-kernel.html",
     "math-kernel.html",
+    "nested-structs-kernel.html",
     "scoped-functions-kernel.html",
     "signed-bits-kernel.html",
     "structs-kernel.html",

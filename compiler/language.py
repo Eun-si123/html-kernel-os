@@ -31,6 +31,10 @@ MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
 MAX_STRUCTS = 16
 MAX_STRUCT_FIELDS = 8
+# A value struct nests by value: a declared <struct> may be a <field> type, and
+# the flattened leaf table (the slots every backend lays out) is what the field
+# and depth limits bound.
+MAX_STRUCT_DEPTH = 4
 # One <switch> lowers to one <if> per <case>, so the case count also bounds the
 # depth of the statement tree the parser builds (and every backend walks).
 MAX_SWITCH_CASES = 64
@@ -115,14 +119,16 @@ def struct_value_as_number(name: str) -> str:
     same mistake reads the same way whichever artifact the user builds.
     """
     return (f"a whole struct {name} value is not a number: read one field "
-            f"(p.field or p[index].field), or use it where a {name} value "
-            f'belongs: <let type="{name}" value="...">, <set name="name" '
-            f'value="...">, <set name="name[index]" value="..."> or <return> in a '
-            f"function that returns {name}")
+            f"(p.field, p.inner.field, p[index].field), or use it where a "
+            f"{name} value belongs: <let type=\"{name}\" value=\"...\">, "
+            f"<set name=\"name\" value=\"...\">, <set name=\"name[index]\" "
+            f"value=\"...\"> or <return> in a function that returns {name}")
 
 
-FIELD_ACCESS_ERROR = ("only a struct variable field (name.field) or a struct "
-                      "array element field (name[index].field) can be accessed")
+FIELD_ACCESS_ERROR = ("only a struct variable field (name.field or "
+                      "name.inner.field) or a struct array element field "
+                      "(name[index].field or name[index].inner.field) can be "
+                      "accessed")
 
 
 def case_literal(text: str) -> int | None:
@@ -190,11 +196,28 @@ class FunctionDef:
 
 @dataclass
 class StructDef:
-    """One top-level value type: a name plus ordered, unique integer fields."""
+    """One top-level value type: a name plus ordered, unique members.
+
+    A member is one integer field **or** another declared value struct, so a
+    value struct nests by value (M2-UX24). ``members`` is what the source
+    declares; ``leaves`` is the flattened slot table every backend lays out —
+    one 8-byte slot per integer field, reached by its dotted path
+    (``inner.x``). ``paths`` maps every member path, intermediate or leaf, to
+    its declared type text, so one lookup answers ``p.inner`` (a struct) and
+    ``p.inner.x`` (an integer) the same way.
+    """
 
     name: str
-    fields: tuple[tuple[str, str], ...]
+    members: tuple[tuple[str, str], ...]
     source_node: Node
+    # Filled in by the document pass, once every <struct> is known.
+    leaves: tuple[tuple[str, str], ...] = ()
+    paths: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def fields(self) -> tuple[tuple[str, str], ...]:
+        """The flattened leaves: (dotted path, integer type), in slot order."""
+        return self.leaves or self.members
 
     @property
     def field_types(self) -> dict[str, str]:
@@ -205,6 +228,14 @@ class StructDef:
             if field == name:
                 return index
         raise KeyError(name)
+
+    def member_type(self, path: str) -> str | None:
+        """The declared type text of one member path, or None if it is absent."""
+        table = self.paths or self.field_types
+        return table.get(path)
+
+    def leaf_paths(self) -> tuple[str, ...]:
+        return tuple(field for field, _typ in self.fields)
 
 
 @dataclass
@@ -251,13 +282,83 @@ def struct_details(kind: str) -> str | None:
 
 
 def struct_member(field: str) -> str:
-    """The generated C member name of one field.
+    """The generated C member name of one field slot.
 
     User field names never become C identifiers directly: a field called
     ``int`` or ``__x`` would otherwise be a keyword or a reserved identifier in
-    the generated C while the direct machine-code backend accepted it.
+    the generated C while the direct machine-code backend accepted it. A nested
+    field keeps its whole dotted path, joined with ``__``, so one struct stays
+    a flat record of 8-byte slots and a slot never depends on a C aggregate.
     """
-    return f"htmlk_f_{field}"
+    return "htmlk_f_" + field.replace(".", "__")
+
+
+def struct_path_error(definition: "StructDef", path: str) -> str:
+    """The one message for a member path a declared struct does not have."""
+    known = ", ".join(definition.leaf_paths())
+    return (f"struct {definition.name} has no field {path!r}; it declares "
+            f"{known}")
+
+
+def leaf_not_struct_error(struct_name: str, path: str, leaf_type: str,
+                         base: str) -> str:
+    """The one message for a member path that walks through an integer field.
+
+    Both front halves quote this text, so ``p.x.y`` reads the same way in the
+    generated-C and the typed-IR path.
+    """
+    return (f"field {path!r} of struct {struct_name} is {leaf_type}, not a "
+            f"struct; {base}.{path} has no fields")
+
+
+def struct_field_target(node: Node, definition: "StructDef", path: str,
+                        *symbol_text: str) -> str:
+    """Resolve one ``<set>`` member path to its integer field type, or fail.
+
+    ``symbol_text`` is how the target reads in the diagnostic, because a nested
+    path is reported as the user wrote it (``p.inner.x``).
+    """
+    base = symbol_text[0] if symbol_text else path.split(".")[0]
+    current = ""
+    parts = path.split(".")
+    for depth, part in enumerate(parts):
+        current = part if not current else f"{current}.{part}"
+        member_type = definition.member_type(current)
+        if member_type is None:
+            fail(node, struct_path_error(definition, current))
+        if member_type in INT_TYPES:
+            if depth != len(parts) - 1:
+                fail(node, leaf_not_struct_error(definition.name, current,
+                                                 member_type, base))
+            return member_type
+        if depth == len(parts) - 1:
+            # A whole nested struct value is not one field, and this subset
+            # copies a whole value only from a variable, an array element or a
+            # call.
+            fail(node, nested_struct_value_error(f"{base}.{current}",
+                                                 member_type))
+    raise AssertionError("empty member path")  # pragma: no cover
+
+
+def nested_struct_value_error(path: str, type_name: str) -> str:
+    """A nested struct member used where one value is required.
+
+    A value struct nests by value, and only one integer field is ever read or
+    written; supporting ``p.inner`` as a whole copy would give the generated C
+    an aggregate shape the other backends cannot reproduce, so every backend
+    gives this same answer instead.
+    """
+    return (f"{path} is a whole struct {type_name} member, not one field: "
+            f"read or write its fields ({path}.field), or copy a {type_name} "
+            f"variable, a {type_name} array element or a {type_name} call")
+
+
+def struct_cycle_error(chain: tuple[str, ...]) -> str:
+    """A value struct that contains itself has no finite slot table."""
+    return ("a struct type cannot contain itself by value: "
+            + " -> ".join(chain)
+            + "; a value struct nests as its fields' slots, so give one of "
+              "these structs integer fields instead")
 
 
 def struct_store(typ: str, value: str) -> str:
@@ -320,7 +421,8 @@ def set_target(node: Node) -> tuple[str, str | None, str | None]:
 
 
 SET_NAME_ERROR = ("invalid variable name {name!r}; use a name, a struct field "
-                  "name.field, or an array element name[index].field")
+                  "name.field (nested: name.inner.field), or an array element "
+                  "name[index].field")
 
 
 def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
@@ -335,7 +437,10 @@ def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
             if depth < 0:
                 return None
         elif character == "." and depth == 0:
+            # Split at the first top-level dot: the head is the base (name or
+            # name[index]) and the field is the whole dotted member path.
             field_at = position
+            break
     if depth != 0:
         return None
     head = text if field_at < 0 else text[:field_at]
@@ -351,8 +456,14 @@ def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
         return None
     if not NAME.fullmatch(head) or keyword.iskeyword(head):
         return None
-    if field is not None and (not NAME.fullmatch(field) or keyword.iskeyword(field)):
-        return None
+    if field is not None:
+        # One dotted path of member names: p.x, p.inner.x, pts[i].inner.x. Each
+        # component is one declared member, so the split itself adds no grammar.
+        parts = field.split(".")
+        if (len(parts) > MAX_STRUCT_DEPTH
+                or not all(NAME.fullmatch(part) and not keyword.iskeyword(part)
+                           for part in parts)):
+            return None
     if index is not None and not index.strip():
         return None
     return head, index, field
@@ -490,7 +601,13 @@ class KernelParser(HTMLParser):
         elif tag == "field":
             validate_name(node)
             if pairs["type"] not in INT_TYPES:
-                fail(node, "field type must be u32/u64/i32/i64")
+                # A struct field type is resolved in finish(), because a
+                # <struct> may be declared after the struct that nests it.
+                declared = pairs["type"]
+                if (re.fullmatch(r"[ui][0-9]{1,3}", declared)
+                        or not NAME.fullmatch(declared) or keyword.iskeyword(declared)):
+                    fail(node, "field type must be u32/u64/i32/i64 or a declared "
+                               "<struct> name")
         elif tag == "let":
             validate_name(node)
             declared = pairs.get("type")
@@ -878,6 +995,7 @@ class KernelParser(HTMLParser):
                 tuple((field.attrs["name"], field.attrs["type"])
                       for field in declaration.children),
                 declaration)
+        flatten_structs(structs)
         funcs: dict[str, FunctionDef] = {}
         for fn in self.functions:
             name = validate_name(fn)
@@ -1055,6 +1173,82 @@ def function_costs(functions: dict[str, FunctionDef],
     return {name: steps for name, (steps, _) in costs.items()}
 
 
+def flatten_structs(structs: dict[str, StructDef]) -> None:
+    """Give every declared struct its flattened leaf slot table (M2-UX24).
+
+    A value struct nests by value: one struct's slot table is its members'
+    tables in declaration order, where an integer member is one slot and a
+    struct member contributes that struct's leaves under its own name. This is
+    the only place nesting is expanded; both front halves and every backend
+    then read one flat table of 8-byte slots, so a nested field costs exactly
+    what a flat field costs and no backend grows a second aggregate shape.
+
+    Refused here, before any code generation: a member of an undeclared struct
+    type, a struct that contains itself by value (no finite slot table), a leaf
+    deeper than ``MAX_STRUCT_DEPTH``, more than ``MAX_STRUCT_FIELDS`` leaves, and
+    two member paths whose generated slot names would collide.
+    """
+    state: dict[str, int] = {}  # 1 = being built, 2 = finished
+
+    def build(name: str, chain: tuple[str, ...]) -> None:
+        if state.get(name) == 2:
+            return
+        definition = structs[name]
+        if state.get(name) == 1:
+            cycle = chain[chain.index(name):] + (name,)
+            fail(definition.source_node, struct_cycle_error(cycle))
+        state[name] = 1
+        paths: dict[str, str] = {}
+        leaves: list[tuple[str, str]] = []
+        for member, text in definition.members:
+            if text in INT_TYPES:
+                paths[member] = text
+                leaves.append((member, text))
+                continue
+            inner = structs.get(text)
+            if inner is None:
+                fail(definition.source_node,
+                     f"unknown struct type {text!r} in field {member!r} of "
+                     f"struct {name!r}; field type must be u32/u64/i32/i64 "
+                     f"or a declared <struct name=\"{text}\">")
+            if state.get(text) != 2:
+                build(text, (*chain, name))
+            # Every intermediate member of the nested struct is reachable under
+            # this member name too (c.b is a B inside a C inside a D).
+            for inner_path, inner_type in structs[text].paths.items():
+                paths[f"{member}.{inner_path}"] = inner_type
+            paths[member] = text
+            for path, leaf_type in structs[text].leaves:
+                nested = f"{member}.{path}"
+                if nested.count(".") + 1 > MAX_STRUCT_DEPTH:
+                    fail(definition.source_node,
+                         f"field {nested!r} of struct {name!r} nests "
+                         f"{nested.count('.') + 1} structs deep; a value struct "
+                         f"may nest at most {MAX_STRUCT_DEPTH} levels")
+                paths[nested] = leaf_type
+                leaves.append((nested, leaf_type))
+        if len(leaves) > MAX_STRUCT_FIELDS:
+            fail(definition.source_node,
+                 f"struct {name!r} has {len(leaves)} field slots once nested "
+                 f"structs are expanded; a value struct may hold at most "
+                 f"{MAX_STRUCT_FIELDS} integer fields in total")
+        slots: dict[str, str] = {}
+        for path, _leaf_type in leaves:
+            slot = struct_member(path)
+            if slot in slots:
+                fail(definition.source_node,
+                     f"fields {slots[slot]!r} and {path!r} of struct {name!r} "
+                     f"would share the generated slot name {slot!r}; rename one "
+                     f"so every flattened field stays distinguishable")
+            slots[slot] = path
+        definition.leaves = tuple(leaves)
+        definition.paths = paths
+        state[name] = 2
+
+    for struct_name in structs:
+        build(struct_name, ())
+
+
 def parse(source: str) -> Program:
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise source_size_error()
@@ -1104,17 +1298,25 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
     signed = {"i32", "i64"}
     unsigned = {"u32", "u64"}
 
-    def field_info(item: ast.Attribute) -> tuple[str, str, str, ast.AST | None]:
-        """Resolve ``name.field`` or ``name[index].field``.
+    def field_info(item: ast.Attribute) -> tuple[str, str, str, str, ast.AST | None]:
+        """Resolve ``name.field``, ``name.inner.field`` or ``name[index].field``.
 
-        Returns (base, struct name, field type, index expression or None). A
-        struct array element field is one checked access: the index is checked
-        by the same rules and guard as a scalar array element.
+        Returns (base, struct name, dotted member path, field type, index
+        expression or None). One dotted path is walked member by member through
+        the declared table, so ``p.inner.x`` is one read of one 8-byte slot and
+        a struct array element field is still one checked access: the index is
+        checked by the same rules and guard as a scalar array element.
         """
-        if isinstance(item.value, ast.Name):
-            base, index = item.value.id, None
-        elif isinstance(item.value, ast.Subscript):
-            subscript = item.value
+        parts: list[str] = []
+        head: ast.AST = item
+        while isinstance(head, ast.Attribute):
+            parts.append(head.attr)
+            head = head.value
+        parts.reverse()
+        if isinstance(head, ast.Name):
+            base, index = head.id, None
+        elif isinstance(head, ast.Subscript):
+            subscript = head
             if not isinstance(subscript.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
             base, index = subscript.value.id, subscript.slice
@@ -1139,10 +1341,30 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         definition = struct_table.get(struct_name)
         if definition is None:  # pragma: no cover - the parser fills this table
             fail(node, f"unknown struct type {struct_name!r}")
-        fields = definition.field_types
-        if item.attr not in fields:
-            fail(node, f"struct {struct_name} has no field {item.attr!r}")
-        return base, struct_name, fields[item.attr], index
+        if len(parts) > MAX_STRUCT_DEPTH:
+            fail(node, f"{base}.{'.'.join(parts)} nests deeper than "
+                       f"{MAX_STRUCT_DEPTH} struct levels")
+        shown = base if index is None else f"{base}[index]"
+        path = ""
+        member_type = ""
+        for depth, part in enumerate(parts):
+            path = part if not path else f"{path}.{part}"
+            resolved = definition.member_type(path)
+            if resolved is None:
+                fail(node, struct_path_error(definition, path))
+            member_type = resolved
+            if member_type in INT_TYPES:
+                if depth != len(parts) - 1:
+                    fail(node, leaf_not_struct_error(definition.name, path,
+                                                     member_type, shown))
+                break
+            if depth == len(parts) - 1:
+                # A nested struct member is a value, never one field, and this
+                # subset copies a whole value only from a variable, an array
+                # element or a call.
+                fail(node, nested_struct_value_error(f"{shown}.{path}",
+                                                     member_type))
+        return base, struct_name, path, member_type, index
 
     def struct_argument(arg: ast.AST, name: str, param: str,
                         required: str) -> str:
@@ -1192,7 +1414,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     def kind(item: ast.AST) -> str:
         if isinstance(item, ast.Attribute):
-            return field_info(item)[2]
+            return field_info(item)[3]
         if isinstance(item, ast.Subscript):
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
@@ -1420,9 +1642,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if inferred not in literals | {"boolean"} and preferred not in (None, inferred):
             fail(node, f"expected {preferred} expression but got {inferred}; use explicit {preferred}(...) conversion")
         if isinstance(item, ast.Attribute):
-            base, _struct_name, field_type, index_item = field_info(item)
+            base, _struct_name, _path, field_type, index_item = field_info(item)
             symbol = variables[base] if isinstance(variables, dict) else "htmlk_" + base
-            member = struct_member(item.attr)
+            member = struct_member(_path)
             if index_item is None:
                 return struct_load(field_type, f"{symbol}.{member}")
             _, length = array_details(types[base])

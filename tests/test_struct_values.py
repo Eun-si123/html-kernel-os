@@ -244,7 +244,10 @@ class GrammarNoteTests(unittest.TestCase):
                 self.assertNotIn("no struct literal, whole-struct", note)
 
     def test_the_value_struct_note_names_what_is_implemented(self) -> None:
-        value_notes = [note for note in self.notes() if "value struct" in note]
+        # M2-UX24 adds a second value-struct note (nesting); this one stays the
+        # declaration/copy note it was written for.
+        value_notes = [note for note in self.notes()
+                       if note.startswith("A value struct is declared")]
         self.assertEqual(len(value_notes), 1, value_notes)
         note = value_notes[0]
         self.assertIn('params="p:Point"', note)

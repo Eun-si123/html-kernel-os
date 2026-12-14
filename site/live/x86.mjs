@@ -327,6 +327,12 @@ function statementSummary(stmt) {
 
 const INT_TYPES = new Set(['u32', 'u64', 'i32', 'i64']);
 const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+/* M2-UX24: a value struct may nest another value struct by value. The front end
+ * flattens that to one 8-byte slot per integer field and names the slot by its
+ * dotted member path (inner.x), so a struct field name is 1..4 identifier
+ * components. Nothing else in this backend changes: the slot, its index and its
+ * type are the same values a flat field carries. */
+const STRUCT_FIELD_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_]{0,63}){0,3}$/;
 const SLOT_BYTES = 8;
 const isSignedType = type => type === 'i32' || type === 'i64';
 const bitsOf = type => {
@@ -356,7 +362,8 @@ function checkTypeRef(type) {
     const names = new Set();
     const fields = [];
     for (const field of type.fields) {
-      require(field && typeof field.name === 'string' && NAME_PATTERN.test(field.name),
+      require(field && typeof field.name === 'string' &&
+              STRUCT_FIELD_PATTERN.test(field.name),
               'HKX_TYPE', 'bad struct field name');
       require(!names.has(field.name), 'HKX_TYPE', 'duplicate struct field');
       names.add(field.name);
@@ -409,7 +416,8 @@ function validateExpr(expr, depth = 0) {
       return;
     case 'struct_field':
       require(Number.isInteger(expr.binding), 'HKX_IR', 'bad struct reference');
-      require(typeof expr.field === 'string' && NAME_PATTERN.test(expr.field),
+      require(typeof expr.field === 'string' &&
+              STRUCT_FIELD_PATTERN.test(expr.field),
               'HKX_IR', 'bad struct field name');
       require(Number.isInteger(expr.index) && expr.index >= 0 &&
               expr.index < MAX_STRUCT_FIELDS, 'HKX_IR', 'struct field index out of range');
@@ -470,7 +478,8 @@ function validateStmt(stmt, depth = 0) {
       return;
     case 'set_field':
       require(Number.isInteger(stmt.binding), 'HKX_IR', 'bad struct target');
-      require(typeof stmt.field === 'string' && NAME_PATTERN.test(stmt.field),
+      require(typeof stmt.field === 'string' &&
+              STRUCT_FIELD_PATTERN.test(stmt.field),
               'HKX_IR', 'bad struct field name');
       require(Number.isInteger(stmt.index) && stmt.index >= 0 &&
               stmt.index < MAX_STRUCT_FIELDS, 'HKX_IR', 'struct field index out of range');
