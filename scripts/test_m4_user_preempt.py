@@ -12,7 +12,7 @@ PREFIX = "M3_TSS_IST_READY\nM3_IDT_READY\nM4_D1_TWO_CPL3_CR3_READY\n"
 START = PREFIX + "M4_D1_TIMER_READY\n"
 PROGRESS = "".join(f"M4_D1_USER_{t}_{i}\n"
                    for i in range(3) for t in "AB")
-FINISH = "M4_D1_CPL3_PREEMPT_PASS\nM4_D1_ALL_FRAMES_RECLAIMED\n"
+FINISH = "M4_D1_CPL3_PREEMPT_PASS\nM4_D1_SPACE_ROLLBACK_REUSE_OK\nM4_D1_ALL_FRAMES_RECLAIMED\n"
 HTML = "Hello from HTML Kernel!\nNative code, not a browser.\n"
 ALTERED = "D1 PREEMPT HTML SOURCE CHANGED!\nNative code, not a browser.\n"
 

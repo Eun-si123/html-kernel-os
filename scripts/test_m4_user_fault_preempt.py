@@ -15,7 +15,7 @@ FAULT = ("M3_IST_PF_STACK_OK\nM4_D2_A_PF_ERROR_5\n"
          "M4_D2_A_RECLAIMED\n")
 SURVIVE = ("M4_D1_USER_B_2\nM4_D1_USER_B_3\nM4_D1_USER_B_4\n"
            "M4_D2_CPL3_FAULT_SURVIVOR_PASS\n"
-           "M4_D1_ALL_FRAMES_RECLAIMED\n")
+           "M4_D1_SPACE_ROLLBACK_REUSE_OK\nM4_D1_ALL_FRAMES_RECLAIMED\n")
 ALTERED = "D2 SURVIVOR HTML SOURCE CHANGED!\nNative code, not a browser.\n"
 
 def build(source: Path, iso: Path, work: Path, flags=()):
