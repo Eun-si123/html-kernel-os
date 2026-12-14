@@ -106,10 +106,10 @@ CASE_VALUE_ERROR = ("<case> value {text!r} must be an integer literal "
                     "(decimal or 0x hexadecimal)")
 SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]{1,20})\Z")
 STRUCT_VALUE_BACKEND_ONLY = (
-    "whole struct values (a struct return or a whole-struct copy) are generated-C "
-    "only: the typed IR and the direct machine-code backends do not carry them "
-    "yet; build this program without --native, or read and write one field "
-    "(p.field) instead")
+    "whole struct values (a struct return, a whole-struct copy or a whole "
+    "nested member such as r.tl) are generated-C only: the typed IR and the "
+    "direct machine-code backends do not carry them yet; build this program "
+    "without --native, or read and write one field (p.field) instead")
 
 
 def struct_value_as_number(name: str) -> str:
@@ -122,7 +122,8 @@ def struct_value_as_number(name: str) -> str:
             f"(p.field, p.inner.field, p[index].field), or use it where a "
             f"{name} value belongs: <let type=\"{name}\" value=\"...\">, "
             f"<set name=\"name\" value=\"...\">, <set name=\"name[index]\" "
-            f"value=\"...\"> or <return> in a function that returns {name}")
+            f"value=\"...\">, a parameter or <return> of a function that takes "
+            f"or returns {name}")
 
 
 FIELD_ACCESS_ERROR = ("only a struct variable field (name.field or "
@@ -311,9 +312,15 @@ def leaf_not_struct_error(struct_name: str, path: str, leaf_type: str,
             f"struct; {base}.{path} has no fields")
 
 
-def struct_field_target(node: Node, definition: "StructDef", path: str,
-                        *symbol_text: str) -> str:
-    """Resolve one ``<set>`` member path to its integer field type, or fail.
+def struct_target_type(node: Node, definition: "StructDef", path: str,
+                       *symbol_text: str) -> str:
+    """Resolve one member path to an integer field type or a struct member.
+
+    An integer field is written into its one slot. A path that ends at a member
+    whose type is another declared struct is a whole nested value: it is
+    gathered from, or scattered to, every slot under that path (M2-UX25). Both
+    answers name a type from the same flattened table, so the caller decides
+    which copy shape to emit.
 
     ``symbol_text`` is how the target reads in the diagnostic, because a nested
     path is reported as the user wrote it (``p.inner.x``).
@@ -326,31 +333,93 @@ def struct_field_target(node: Node, definition: "StructDef", path: str,
         member_type = definition.member_type(current)
         if member_type is None:
             fail(node, struct_path_error(definition, current))
-        if member_type in INT_TYPES:
-            if depth != len(parts) - 1:
-                fail(node, leaf_not_struct_error(definition.name, current,
-                                                 member_type, base))
-            return member_type
-        if depth == len(parts) - 1:
-            # A whole nested struct value is not one field, and this subset
-            # copies a whole value only from a variable, an array element or a
-            # call.
-            fail(node, nested_struct_value_error(f"{base}.{current}",
-                                                 member_type))
-    raise AssertionError("empty member path")  # pragma: no cover
+        if member_type in INT_TYPES and depth != len(parts) - 1:
+            fail(node, leaf_not_struct_error(definition.name, current,
+                                             member_type, base))
+    return member_type
 
 
-def nested_struct_value_error(path: str, type_name: str) -> str:
-    """A nested struct member used where one value is required.
+def nested_member_leaves(definition: "StructDef", path: str
+                         ) -> tuple[tuple[str, str], ...]:
+    """Every integer slot under one whole nested member, in declaration order.
 
-    A value struct nests by value, and only one integer field is ever read or
-    written; supporting ``p.inner`` as a whole copy would give the generated C
-    an aggregate shape the other backends cannot reproduce, so every backend
-    gives this same answer instead.
+    ``r.tl`` on a four-slot ``Rect`` is its first two slots; the tuple keeps
+    each slot's own path fragment (``x``) with its integer type so generated C
+    copies the exact leaves, never a guessed C sub-object.
     """
-    return (f"{path} is a whole struct {type_name} member, not one field: "
-            f"read or write its fields ({path}.field), or copy a {type_name} "
-            f"variable, a {type_name} array element or a {type_name} call")
+    prefix = path + "."
+    return tuple((leaf_path[len(prefix):], leaf_type)
+                 for leaf_path, leaf_type in definition.leaves
+                 if leaf_path.startswith(prefix))
+
+
+def nested_member_suffix(path: str) -> str:
+    """One C identifier fragment for a whole nested member path (r.tl -> tl)."""
+    return path.replace(".", "__")
+
+
+def gather_name(struct_name: str, path: str) -> str:
+    """The generated C helper that reads one whole nested member by value."""
+    return f"htmlk_gather_{struct_name}_{nested_member_suffix(path)}"
+
+
+def scatter_name(struct_name: str, path: str) -> str:
+    """The generated C helper that writes one whole nested member by value."""
+    return f"htmlk_scatter_{struct_name}_{nested_member_suffix(path)}"
+
+
+def nested_member_source(struct_name: str, path: str, parent: str) -> str:
+    """One whole nested member as a C value, read from its parent object.
+
+    ``parent`` is the lvalue that holds the struct (a variable or one checked
+    array element), so the index is evaluated exactly once here and the helper
+    copies each leaf slot by name. No C sub-object is assumed, so this works
+    for a member nested any number of levels deep.
+    """
+    return f"{gather_name(struct_name, path)}(&({parent}))"
+
+
+def nested_member_helpers(structs: dict[str, "StructDef"]) -> list[str]:
+    """The generated C helpers that carry one whole nested member as a value.
+
+    A value struct is a flat record of 8-byte slots, so ``r.tl`` is not a C
+    sub-object and C's own aggregate assignment cannot move it. Two helpers per
+    nested member do it by name instead: ``htmlk_gather_Rect_tl`` reads the
+    member's slots into ``struct htmlk_struct_Point`` and
+    ``htmlk_scatter_Rect_tl`` writes a value back into those same slots. Both
+    walk the flattened table the front end already built, so the copy never
+    guesses a layout, holds at any nesting depth and keeps value semantics.
+
+    They are ``static inline``, which also keeps a member nobody copies from
+    producing an unused-function warning under ``-Werror``.
+    """
+    lines: list[str] = []
+    for definition in structs.values():
+        for path, member_type in definition.paths.items():
+            if member_type in INT_TYPES or member_type not in structs:
+                continue
+            leaves = nested_member_leaves(definition, path)
+            if not leaves:  # pragma: no cover - flatten_structs guarantees slots
+                continue
+            lines.append(f"/* M2-UX25: {definition.name}.{path} as one "
+                         f"{member_type} value. */")
+            lines.append(f"static inline struct htmlk_struct_{member_type} "
+                         f"{gather_name(definition.name, path)}"
+                         f"(const struct htmlk_struct_{definition.name} *source) {{")
+            lines.append(f"  struct htmlk_struct_{member_type} value;")
+            for suffix, _leaf_type in leaves:
+                lines.append(f"  value.{struct_member(suffix)} = "
+                             f"source->{struct_member(f'{path}.{suffix}')};")
+            lines += ["  return value;", "}"]
+            lines.append(f"static inline void "
+                         f"{scatter_name(definition.name, path)}"
+                         f"(struct htmlk_struct_{definition.name} *target, "
+                         f"struct htmlk_struct_{member_type} value) {{")
+            for suffix, _leaf_type in leaves:
+                lines.append(f"  target->{struct_member(f'{path}.{suffix}')} = "
+                             f"value.{struct_member(suffix)};")
+            lines.append("}")
+    return lines
 
 
 def struct_cycle_error(chain: tuple[str, ...]) -> str:
@@ -1247,6 +1316,33 @@ def flatten_structs(structs: dict[str, StructDef]) -> None:
 
     for struct_name in structs:
         build(struct_name, ())
+    check_nested_helper_names(structs)
+
+
+def check_nested_helper_names(structs: dict[str, StructDef]) -> None:
+    """Refuse two nested members whose generated C helper names would collide.
+
+    A whole nested member is copied by ``htmlk_gather_<Struct>_<path>`` (M2-UX25),
+    where the path joins its parts with ``__``. Struct and field names may
+    themselves contain underscores, so ``A.b__c`` and ``A_b.c`` would otherwise
+    name one helper twice and fail inside the generated C, far from the source.
+    The declaration is refused here instead, next to the struct that completed
+    the collision.
+    """
+    used: dict[str, tuple[str, str]] = {}
+    for definition in structs.values():
+        for path, member_type in definition.paths.items():
+            if member_type in INT_TYPES or member_type not in structs:
+                continue
+            name = gather_name(definition.name, path)
+            first = used.get(name)
+            if first is not None:
+                fail(definition.source_node,
+                     f"nested members {first[0]}.{first[1]} and "
+                     f"{definition.name}.{path} would share the generated "
+                     f"helper name {name!r}; rename one struct or field so "
+                     f"every whole nested member stays distinguishable")
+            used[name] = (definition.name, path)
 
 
 def parse(source: str) -> Program:
@@ -1359,22 +1455,32 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                                                      member_type, shown))
                 break
             if depth == len(parts) - 1:
-                # A nested struct member is a value, never one field, and this
-                # subset copies a whole value only from a variable, an array
-                # element or a call.
-                fail(node, nested_struct_value_error(f"{shown}.{path}",
-                                                     member_type))
+                # A whole nested member is a value of its declared struct type,
+                # exactly like a struct variable: legal where a value of that
+                # type belongs and not a number anywhere else (M2-UX25).
+                break
         return base, struct_name, path, member_type, index
 
     def struct_argument(arg: ast.AST, name: str, param: str,
-                        required: str) -> str:
-        """Check one by-value struct argument and return its variable name.
+                        required: str) -> None:
+        """Check one by-value struct argument and its value semantics.
 
         A value struct is copied into the parameter exactly as C copies a
         struct argument: the callee may read and write its own fields and the
-        caller's value never changes. Only a whole declared variable is
-        accepted, so a copy is never implied from a field or an element.
+        caller's value never changes. A whole variable is the short spelling; a
+        whole *nested* member (``r.tl``) is accepted too, because it is one
+        value of that declared struct type, and it is gathered slot by slot so
+        no C sub-object is implied. A field or a number is never copied into a
+        struct parameter implicitly.
         """
+        if isinstance(arg, ast.Attribute):
+            actual = kind(arg)
+            if struct_details(actual) != required:
+                fail(node, f"function {name!r} parameter {param!r} requires "
+                           f"struct {required}; that member is "
+                           f"{struct_details(actual) or actual}, not a whole "
+                           f"{required} value")
+            return
         if not isinstance(arg, ast.Name):
             fail(node, f"function {name!r} parameter {param!r} takes a struct "
                        f"{required} value; pass a {required} variable")
@@ -1385,7 +1491,6 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if actual != required:
             fail(node, f"function {name!r} parameter {param!r} requires struct "
                        f"{required}; pass a {required} variable")
-        return base
 
     def require_pair(a: str, b: str, operation: str) -> str:
         for operand in (a, b):
@@ -1414,7 +1519,11 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     def kind(item: ast.AST) -> str:
         if isinstance(item, ast.Attribute):
-            return field_info(item)[3]
+            member_type = field_info(item)[3]
+            # A whole nested member (r.tl) is one value of its declared struct
+            # type, so a struct context accepts it and a number context refuses
+            # it with the same message a whole struct variable gets.
+            return member_type if member_type in INT_TYPES else struct_code(member_type)
         if isinstance(item, ast.Subscript):
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
@@ -1547,8 +1656,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 expected_struct = struct_details(struct_expected)
                 fail(node, f"expected a whole {expected_struct} value but got "
                            f"{root_kind}; copy a {expected_struct} variable, a call "
-                           f"that returns {expected_struct}, or a {expected_struct} "
-                           f"array element")
+                           f"that returns {expected_struct}, a {expected_struct} "
+                           f"array element or a whole {expected_struct} member "
+                           f"(r.tl)")
             actual_type = (root_kind if root_kind not in literals
                            else expected_type or ("i64" if root_kind == "negative_literal" else "u64"))
             if boolean:
@@ -1642,14 +1752,19 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if inferred not in literals | {"boolean"} and preferred not in (None, inferred):
             fail(node, f"expected {preferred} expression but got {inferred}; use explicit {preferred}(...) conversion")
         if isinstance(item, ast.Attribute):
-            base, _struct_name, _path, field_type, index_item = field_info(item)
+            base, struct_name, _path, field_type, index_item = field_info(item)
             symbol = variables[base] if isinstance(variables, dict) else "htmlk_" + base
-            member = struct_member(_path)
             if index_item is None:
-                return struct_load(field_type, f"{symbol}.{member}")
-            _, length = array_details(types[base])
-            element = array_element(symbol, checked_index(index_item, length), length)
-            return struct_load(field_type, f"{element}.{member}")
+                parent = symbol
+            else:
+                _, length = array_details(types[base])
+                parent = array_element(symbol, checked_index(index_item, length), length)
+            if field_type not in INT_TYPES:
+                # A whole nested member is one value gathered from every slot
+                # under its path; the parent lvalue (and so its one checked
+                # index) is written once.
+                return nested_member_source(struct_name, _path, parent)
+            return struct_load(field_type, f"{parent}.{struct_member(_path)}")
         if isinstance(item, ast.Constant) and type(item.value) is int:
             resolved = preferred or "u64"
             limit = (1 << (width(resolved) - (1 if resolved in signed else 0))) - 1
@@ -1703,9 +1818,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 required = func.param_types.get(param, "u64")
                 required_struct = struct_details(required)
                 if required_struct is not None:
-                    base = struct_argument(arg, name, param, required_struct)
-                    arguments.append(variables[base] if isinstance(variables, dict)
-                                     else "htmlk_" + base)
+                    struct_argument(arg, name, param, required_struct)
+                    arguments.append(emit(arg))
                     continue
                 arguments.append(emit(arg, required))
             if calls is not None:

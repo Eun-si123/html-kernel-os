@@ -950,10 +950,8 @@ A declared `<struct>` can be a `<field>` type, so a value type composes by value
   deep, 16 structs.
 - A member of an undeclared struct, a struct that contains itself, a path that
   walks through an integer field and two paths that flatten to one slot name are
-  positioned compile errors. A whole **nested** member value (`r.tl`) is
-  refused with the repair in the message, because only the generated-C path
-  carries a whole struct value and only from a variable, an array element or a
-  call.
+  positioned compile errors. A whole **nested** member value (`r.tl`) is one
+  more value form — see M2-UX25 below.
 
 ```sh
 python3 scripts/htmlk.py run examples/nested-structs-kernel.html          # generated C
@@ -961,6 +959,36 @@ python3 scripts/htmlk.py run examples/nested-structs-kernel.html --native # dire
 ```
 
 [Implementation, refusals and evidence](M2_NESTED_STRUCTS.md).
+
+## M2-UX25 a whole nested member is one value (development branch)
+
+A nested member named by its path is a value of its declared struct type, so a
+part of a composed value can be read, passed, returned and written whole:
+
+```html
+<let name="p" type="Point" value="r.tl"/>   <!-- read one member as a value -->
+<print value="sum(r.br)"/>                  <!-- pass one to a struct parameter -->
+<set name="r.tl" value="r.br"/>             <!-- write one member whole -->
+<set name="rects[i].br" value="p"/>         <!-- one checked index, one copy -->
+<return value="r.tl"/>                      <!-- return one by value -->
+```
+
+- A source is a struct variable, a struct array element, a call that returns the
+  struct, or another whole nested member, at any accepted depth (`bx.lo.tl`).
+- Generated C carries it with one `static inline` gather helper (member slots →
+  value) and one scatter helper (value → member slots) per nested member, built
+  from the same flattened slot table every backend reads. A member is never a C
+  sub-object, the copy names its parent lvalue once (so one bounds guard), and
+  value semantics hold in both directions.
+- The typed IR, the direct N2/N3/N4 machine code and the browser still refuse a
+  whole nested value by name with `HK213_STRUCT_VALUE`, exactly like every other
+  whole struct value: build without `--native`, or read and write one field.
+
+```sh
+python3 -m unittest tests.test_nested_struct_values -v
+```
+
+[Forms, lowering, refusals and evidence](M2_NESTED_STRUCTS.md#m2-ux25--a-whole-nested-member-is-one-value).
 
 ## M2-UX22 pre-flight brief and near-limit hints (Issue #104, #209, #210)
 

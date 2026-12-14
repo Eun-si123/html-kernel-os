@@ -829,13 +829,15 @@ CATALOG: tuple[Entry, ...] = (
         category="target",
         meaning=(
             "One language, two lowerings: the generated-C path copies a whole "
-            "struct value (a struct return, or a copy of a struct variable or "
-            "array element), while the bounded typed IR and the direct "
-            "machine-code backends carry only a struct's fields. A program that "
-            "needs an aggregate value is refused by name on that second path "
-            "instead of being lowered with a guessed ABI."),
+            "struct value (a struct return, a copy of a struct variable or "
+            "array element, or a whole nested member such as r.tl), while the "
+            "bounded typed IR and the direct machine-code backends carry only a "
+            "struct's fields. A program that needs an aggregate value is "
+            "refused by name on that second path instead of being lowered with "
+            "a guessed ABI."),
         causes=("a function declared with returns=\"Point\" checked with --native",
                 "a <let type=\"Point\" value=\"source\"/> or <set name=\"a\" value=\"b\"/> run with --native",
+                "a whole nested member (r.tl, <set name=\"r.tl\" value=\"p\"/>) run with --native",
                 "the browser /live/ compiler, which lowers the same typed IR"),
         fix=("Build or run the program without --native, so the generated C is "
              "used; or keep the direct backend and read and write one field at "

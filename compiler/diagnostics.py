@@ -101,11 +101,11 @@ def hint_for(message: str) -> tuple[str, str | None]:
         return "HK212_NATIVE_SCOPE", (
             'Reduce generated instructions or printed text to fit the HKEX code '
             'page. Recheck with htmlk check --native --target user.')
-    if message.startswith("whole struct values (a struct return or a whole-struct copy)"):
+    if message.startswith("whole struct values"):
         return "HK213_STRUCT_VALUE", (
             'A whole struct value is carried by the generated-C path: build or run '
             'without --native (htmlk build/run), or read and write one field '
-            '(p.field, p[index].field) which every backend lowers.')
+            '(p.field, p[index].field, p.member.x) which every backend lowers.')
     if "cannot contain itself by value" in message:
         return "HK202_TYPE", (
             'Write the inner members as integer fields (type="i64") instead of the '
@@ -125,16 +125,16 @@ def hint_for(message: str) -> tuple[str, str | None]:
         return "HK202_TYPE", (
             'Rename one of the fields: the flattened layout joins a nested path with '
             '"__", so a literal field named like a nested path would address the same slot.')
+    if "would share the generated helper name" in message:
+        return "HK202_TYPE", (
+            'Rename one struct or field: a whole nested member is copied by a helper '
+            'named after its struct and dotted path, so a struct name ending in "_" and '
+            'a field starting with "_" can name one helper twice.')
     if "has no field" in message:
         return "HK202_TYPE", (
             'Read or write one member path that starts at the variable and ends at an '
             'integer field: p.x, p.inner.x or p[index].inner.x. The message lists every '
             'field the flattened struct declares.')
-    if "is a whole struct" in message and "member, not one field" in message:
-        return "HK202_TYPE", (
-            'Write the leaf fields instead (r.tl.x = ...); a whole nested struct value '
-            'is copied only from a variable, an array element or a call that returns '
-            'that struct type.')
     if "not a struct;" in message and "has no fields" in message:
         return "HK202_TYPE", (
             'Stop the path at the integer field: only a member whose type is another '
@@ -424,11 +424,11 @@ def describe() -> dict[str, Any]:
             "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
             "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields, at most 16 structs). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: a struct is passed by value (params=\"p:Point\", the argument is a struct variable), returned by value (returns=\"Point\") and copied whole (<let name=\"q\" type=\"Point\" value=\"p\"/>, <set name=\"q\" value=\"p\"/>, <set name=\"pts[i]\" value=\"p\"/>); there is no struct literal, pointer or comparison yet.",
-            "A value struct nests by value: a <field type=\"Point\"> may name another declared <struct>, and the compiler flattens the nesting to one 8-byte slot per integer field, in declaration order. Read and write the whole member path - r.tl.x, pts[i].tl.x, <set name=\"r.tl.x\" value=\"...\"/> - so a nested field costs exactly what a flat field costs. Because that flattened table is the only layout, every backend reads the same slots: generated C, the typed IR, the direct machine code and the browser. A struct holds at most 8 slots after expansion and nests at most 4 levels deep, and a struct that contains itself (a cycle) is refused because it has no finite slot table.",
+            "A value struct nests by value: a <field type=\"Point\"> may name another declared <struct>, and the compiler flattens the nesting to one 8-byte slot per integer field, in declaration order. Read and write the whole member path - r.tl.x, pts[i].tl.x, <set name=\"r.tl.x\" value=\"...\"/> - so a nested field costs exactly what a flat field costs, and a whole nested member is one value: read it with <let name=\"q\" type=\"Point\" value=\"r.tl\"/>, write it with <set name=\"r.tl\" value=\"p\"/>, or pass, return and copy it wherever a Point value belongs (generated C gathers or scatters its slots by name). Because that flattened table is the only layout, every backend reads the same slots: generated C, the typed IR, the direct machine code and the browser. A struct holds at most 8 slots after expansion and nests at most 4 levels deep, and a struct that contains itself (a cycle) is refused because it has no finite slot table.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
             "A flat branch chain writes <if>...</if> then <elseif test=\"...\">...</elseif> (alias <elif>) at the same level and at most one final <else>; it lowers to the same nested tree as <else><if>, so chains cost no nesting depth.",
             "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
-            "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element or a call that returns Point. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
+            "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",

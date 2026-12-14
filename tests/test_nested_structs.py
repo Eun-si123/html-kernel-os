@@ -16,9 +16,10 @@ What this proves
   prints the recorded bytes. The direct Linux ELF prints the same bytes, and the
   browser-built HKEX executed on a real x86-64 CPU core reports the same values.
 * Every misuse is one positioned diagnostic, and the generated-C and typed-IR
-  paths agree on it — except the documented ``HK213_STRUCT_VALUE`` gap, where a
-  *whole* nested struct value (``r.tl``) is generated-C-only and the IR refuses
-  it by name.
+  paths agree on it — except the documented ``HK213_STRUCT_VALUE`` gap: a
+  *whole* struct value (a struct return, a whole-struct copy or a whole nested
+  member such as ``r.tl``) is carried by generated C and refused by name on the
+  typed-IR/machine-code path.
 
 What this does NOT prove
 ------------------------
@@ -26,7 +27,8 @@ What this does NOT prove
   and browser evidence here is the HKEX image plus an independent CPU-core run,
   and the QEMU/Ring3 harnesses are the existing ``scripts/test_native_*.py`` path.
 * No struct literal, pointer, comparison or by-reference parameter; a whole
-  nested struct value is still not one field, so it keeps its named refusal.
+  nested member is copied only where a value of its declared struct type
+  belongs, and never as a number.
 * No measured human or model usability study.
 """
 from __future__ import annotations
@@ -150,23 +152,26 @@ INVALID = [
      r"struct Rect has no field 'br.z'"),
 ]
 
-#: Sources the generated-C path refuses as a whole nested struct value and the
-#: typed IR refuses by name instead (HK213_STRUCT_VALUE). Both are positioned
-#: refusals; the two messages intentionally differ and both are asserted.
+#: Whole nested member values (M2-UX25): the generated-C path carries each one
+#: as a value, and the typed IR refuses it by name instead (HK213_STRUCT_VALUE).
+#: Both are positioned refusals on the IR side; the C side compiles the copy.
 WHOLE_VALUE_GAP = {
-    "a nested member read as a number":
-        ('<let name="r" type="Rect"/><print value="r.tl"/>', RECT_FIRST),
+    "a nested member copied into a variable":
+        ('<let name="r" type="Rect"/><let name="p" type="Point" value="r.tl"/>'
+         '<print value="p.x"/>', RECT_FIRST),
     "a whole nested member written from a struct":
         ('<let name="r" type="Rect"/><let name="p" type="Point"/>'
          '<set name="r.tl" value="p"/><print value="r.tl.x"/>', RECT_FIRST),
     "a whole nested array element written from a struct":
         ('<array name="rs" type="Rect" length="2"/><let name="p" type="Point"/>'
          '<set name="rs[0].br" value="p"/><print value="rs[0].br.x"/>', RECT_FIRST),
+    "a whole nested member passed as a struct argument":
+        ('<let name="r" type="Rect"/><print value="first(r.tl)"/>', RECT_FIRST),
 }
 
 
-def kernel(body: str, declarations: str = "") -> str:
-    return ('<kernel arch="x86_64">' + declarations + '<onboot>' + body +
+def kernel(body: str, declarations: str = "", functions: str = "") -> str:
+    return ('<kernel arch="x86_64">' + declarations + functions + '<onboot>' + body +
             '</onboot></kernel>')
 
 
@@ -383,15 +388,30 @@ class NestedRejectionTests(unittest.TestCase):
                 self.assertEqual(typed, checked)
                 self.assertRegex(typed, fragment)
 
-    def test_a_whole_nested_struct_value_keeps_its_named_gap(self) -> None:
+    def test_a_whole_nested_value_is_carried_by_generated_c_and_named_by_the_ir(self) -> None:
         for label, (body, declarations) in WHOLE_VALUE_GAP.items():
             with self.subTest(label=label):
-                source = kernel(body, declarations)
-                checked = self.message(lambda: compile_html(source))
+                source = kernel(body, declarations,
+                                '<function name="first" params="p:Point" returns="i64">'
+                                '<return value="p.x"/></function>')
+                generated = compile_html(source)
+                # One gather helper per nested member plus one scatter helper:
+                # the generated C copies the member slot by slot, never as a
+                # C sub-object.
+                self.assertIn("static inline struct htmlk_struct_Point "
+                              "htmlk_gather_Rect_tl(", generated)
+                self.assertIn("static inline void htmlk_scatter_Rect_tl(", generated)
                 typed = self.message(lambda: lower(source, target="kernel"))
-                self.assertRegex(checked, r"is a whole struct \w+ member, not one field")
                 self.assertIn("whole struct values", typed)
                 self.assertRegex(typed, r"^line \d+, column \d+: ")
+
+    def test_a_whole_nested_member_is_still_not_a_number(self) -> None:
+        """A nested value is a value, not a number, in every number context."""
+        source = kernel('<let name="r" type="Rect"/><print value="r.tl"/>',
+                        RECT_FIRST)
+        message = self.message(lambda: compile_html(source))
+        self.assertRegex(message, r"a whole struct Point value is not a number")
+        self.assertIn("<let type=\"Point\" value=\"...\">", message)
 
     def test_a_single_field_still_works_where_a_whole_value_is_refused(self) -> None:
         """The refusal points at the repair, and the repair compiles."""

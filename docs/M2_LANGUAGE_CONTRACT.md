@@ -147,15 +147,21 @@ pointer, alias or heap allocation. A struct crosses a function boundary by
 value — `params="p:Point"` copies one in, `returns="Point"` copies one out — and
 a whole value is copied with `<let name="q" type="Point" value="p"/>`,
 `<set name="q" value="p"/>` or `<set name="pts[i]" value="p"/>`, where the source
-is a struct variable, a struct array element or a call that returns that struct.
-A field or a number is never copied into a struct parameter or a whole-struct
-assignment implicitly. Struct locals are stack storage; an out-of-scope struct
-name fails at compile time like any other local. The `kernel`, `linux` and
-`user` targets accept all of this on the generated-C path. The typed IR and the
-direct N2/N3/N4 machine-code backends carry a struct's fields but not a whole
-struct value, so a program that needs one is refused there by name
-(`HK213_STRUCT_VALUE`) instead of being lowered with a guessed aggregate ABI;
-the browser x86-64 IR schema refuses it for the same reason.
+is a struct variable, a struct array element, a call that returns that struct or
+a whole nested member of any of those (`r.tl`, `bx.lo.tl`). A declared struct
+member is itself one value of its declared type: `r.tl` is copied out with
+`<let type="Point" value="r.tl"/>`, passed to a `Point` parameter or returned,
+and copied in with `<set name="r.tl" value="p"/>` or `<set name="pts[i].br"
+value="p"/>`. A field or a number is never copied into a struct parameter or a
+whole-struct assignment implicitly. Struct locals are stack storage; an
+out-of-scope struct name fails at compile time like any other local. The
+`kernel`, `linux` and `user` targets accept all of this on the generated-C path.
+The typed IR and the direct N2/N3/N4 machine-code backends carry a struct's
+fields but not a whole struct value, so a program that needs one is refused
+there by name (`HK213_STRUCT_VALUE`) instead of being lowered with a guessed
+aggregate ABI; the browser x86-64 IR schema refuses it for the same reason.
+[M2-UX25](M2_NESTED_STRUCTS.md#m2-ux25--a-whole-nested-member-is-one-value) documents the
+nested-member copy shape.
 
 ## Five representative constant-input learner exercises
 
