@@ -110,7 +110,7 @@ python3 scripts/build_browser_hkex.py \
     --source examples/user-programs/html-nested-struct-report.html --out /tmp/nested.hke
 ```
 
-`tests/test_nested_structs.py` (18 tests) checks:
+`tests/test_nested_structs.py` (19 tests) checks:
 
 - the declaration side: `members`/`leaves`/`paths`, slot order, the IR
   `StructType` and `SetFieldIR`/`ArrayFieldIR` slots, the generated C struct and
