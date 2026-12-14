@@ -28,10 +28,13 @@ import tempfile
 
 from test_boot import ROOT, SUCCESS_EXIT, boot
 
-WORKER = ("M3_JOB_WORKER_WAIT\n"
+WORKER = ("M3_JOB_STACK_ALLOC_OK\n"
+          "M3_JOB_STACK_DISPATCH_REJECT_OK\n"
+          "M3_JOB_WORKER_WAIT\n"
           "M3_JOB_WORKER_SUBMITTED\n"
           "M3_JOB_WORKER_DRAINED\n"
           "M3_JOB_WORKER_ACK\n"
+          "M3_JOB_STACK_GUARD_FREE_OK\n"
           "M3_JOB_WORKER_OK\n")
 MARKERS = ("M3_HEAP_READY\n"
            "M3_HEAP_ALLOC_OK\n"
