@@ -669,7 +669,8 @@ The harness therefore refuses to build or run any candidate, exactly as section
 candidate binary is produced, no candidate process is started, no stdout, exit
 status or sandbox is observed. The manifest records
 `execution_isolation: none-static-check-only` and `mode: static-check-only`, and
-the summary has no correctness field at all.
+the summary has no correctness field at all, and an attempt's `compiled` is
+`null` because nothing was built — the static verdict is `static_ok`.
 
 | Condition | Value |
 | --- | --- |
