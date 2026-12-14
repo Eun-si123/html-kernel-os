@@ -104,10 +104,17 @@ def main() -> None:
             (b"x"*96+b"\r", b"M5_ERR_INVALID_LINE"),
             (b"run /apps/hello.hke\r", APP_TRACE),
             (b"run /apps/hello.hke\r", APP_TRACE),
+            (b"inspect 1\r", b"M5_INSPECT id=1 result=ok exit=0 reports=1 frames_reclaimed=6 verified_irq_ticks=- path=/apps/hello.hke\n"),
+            (b"inspect 2\r", b"M5_INSPECT id=2 result=ok exit=0 reports=1 frames_reclaimed=6 verified_irq_ticks=- path=/apps/hello.hke\n"),
+            (b"inspect 3\r", b"M5_ERR_RUN_NOT_RETAINED\n"),
+            (b"inspect 18446744073709551616\r", b"M5_ERR_INVALID_RUN_ID\n"),
             (b"unknown\r", b"M5_ERR_UNKNOWN_COMMAND"),
             (b"exit\r", b"M5_CONSOLE_EXIT\n"+HTML),
         ]
         output, echo = exercise(original, commands, HTML)
+        for command, expected in commands:
+            if command.startswith(b"inspect "):
+                assert output.count(expected) == echo.count(expected) == 1, (command, output, echo)
         assert output.count(APP_TRACE) == 2, output
         assert echo.count(b"M5_C_USER_VALUE=2026") == 2, "user output missing from real UART TX"
         assert output.count(b"M5_C_USER_FRAMES_RECLAIMED") == 2

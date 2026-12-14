@@ -43,6 +43,7 @@ int main(void) {
     assert(htmlk_console_parse(0).kind == HTMLK_CONSOLE_UNKNOWN);
     assert(htmlk_console_parse("status").kind == HTMLK_CONSOLE_UNKNOWN);
     assert(htmlk_console_parse("history").kind == HTMLK_CONSOLE_UNKNOWN);
+    assert(htmlk_console_parse("inspect 1").kind == HTMLK_CONSOLE_UNKNOWN);
 
     htmlk_console_line_clear(&line);
     for (const char *text = "helxp"; *text; ++text)

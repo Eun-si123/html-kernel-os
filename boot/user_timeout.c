@@ -80,6 +80,10 @@ void htmlk_m5_timeout_stop(void) {
     write_msr(APIC_INIT,0U);
     timer_active=false;
 }
+unsigned htmlk_m5_timeout_ticks(void) {
+    if (timer_active) fail("M5_E2_TIMER_STILL_ACTIVE\n");
+    return ticks;
+}
 struct htmlk_m4_d1_irq_frame *htmlk_m4_d1_on_irq(
     struct htmlk_m4_d1_irq_frame *frame) {
     if (!timer_active) fail("M5_E2_UNTRUSTED_RING3_IRQ_CONTEXT\n");

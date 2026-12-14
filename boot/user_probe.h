@@ -7,9 +7,11 @@
 void htmlk_m4_user_probe(const struct limine_memmap_response *map,
                          const struct limine_hhdm_response *hhdm);
 #ifdef HTMLK_M5_INTERACTIVE_RUN
+#include "user_run_usage.h"
 void htmlk_m5_user_run(const char *path,
                        const struct limine_memmap_response *map,
                        const struct limine_hhdm_response *hhdm);
+bool htmlk_m5_user_last_usage(struct htmlk_user_run_usage *out);
 void htmlk_m5_console_byte(uint8_t byte);
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
 bool htmlk_m5_user_last_faulted(void);
