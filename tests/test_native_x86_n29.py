@@ -17,7 +17,7 @@ from unittest import mock
 from compiler.ir import lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
-    RAX, RCX, R12, R13,
+    CALLER_SAVED_HOMES, RAX, RBP, RCX, R12, R13,
     CALLEE_SAVED_HOMES, _ALU, _Assembler, _CodeGen, _constant_pool_homes,
     _loop_counter_homes, _make_frame, compile_kernel_source, compile_source,
     compile_user_source,
@@ -266,7 +266,14 @@ class ConstantPoolEncodingTests(unittest.TestCase):
                              f'<repeat times="4"><set name="v" value="(v ^ (v >> 3)) * {WIDE}"/>'
                              '</repeat><return value="v"/>')
         image = compile_source(source)
-        home = R13
+        body = lower(source, target="linux").functions[0].body
+        # The home comes from whatever pool the frame allocates (N2.12 makes it
+        # caller-saved for this call-free function), so read it from the frame
+        # the emitter built rather than from a fixed register number.
+        frame = _make_frame(body, lower(source, target="linux").functions[0].params,
+                            register_locals=True, call_free=True)
+        home = frame.constant(WIDE)
+        self.assertIsNotNone(home)
         self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_ri(home, WIDE))), 1)
         self.assertIn(encoding(lambda asm: asm.imul_rr(RAX, home)), image.text)
         # The ten-byte movabs into RCX that every use used to carry is gone.
@@ -337,9 +344,25 @@ class RegisterOperandTests(unittest.TestCase):
         frame = _make_frame(entry, register_locals=True)
         array = [statement for statement in entry
                  if statement.__class__.__name__ == "ArrayDeclIR"][0]
+        destination = frame.element_home(array.binding.id, 0)
         home = frame.element_home(array.binding.id, 1)
         self.assertIsNotNone(home)
-        self.assertIn(encoding(lambda asm: asm.alu_rr(_ALU["add"], RAX, home)), image.text)
+        # N2.12 turns ``a[0] = a[0] + a[1]`` into one LEA from the element's
+        # home straight into the destination's home: no RAX copy, no separate
+        # ADD. The old form (MOV into RAX, then ADD from the home) must not
+        # appear, because the operand is consumed by the address form itself.
+        def lea(dst, base, index, scale):
+            asm = _Assembler(compact_frame=True)
+            if (base & 7) == (RBP & 7):
+                asm.lea_scaled_disp(dst, base, index, scale, 0)
+            else:
+                asm.lea_scaled(dst, base, index, scale)
+            return bytes(asm.code)
+
+        self.assertIn(lea(destination, home, destination, 1), image.text)
+        # The element's home is copied into RAX once -- for the <print> -- and
+        # no longer for the addition, which LEA now performs in place.
+        self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_rr(RAX, destination))), 1)
 
     def test_a_slot_bound_operand_still_goes_through_rcx(self):
         source = program('<let name="a" type="u64" value="7"/>'

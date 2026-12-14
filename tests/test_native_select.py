@@ -151,9 +151,14 @@ class EncodingTests(unittest.TestCase):
 
     def test_both_arms_are_still_computed(self):
         code = emitted(loop_function(self.BRANCH))
-        # SHR by 1 (even arm) and LEA (odd arm) both appear inside the loop.
+        # SHR by 1 (even arm) and the LEA of the odd arm both appear inside the
+        # loop. N2.12 fuses ``(v * 3) + 1`` into one LEA with a displacement
+        # straight into the register that parks it (R8), so the ADD and the
+        # copy into RAX are gone; the arm is still computed, which is what this
+        # test is about.
         self.assertIn(bytes([0x48, 0xC1, 0xE8, 0x01]), code)
-        self.assertIn(bytes([0x48, 0x8D, 0x04, 0x40]), code)
+        self.assertIn(bytes([0x4F, 0x8D, 0x44, 0x49, 0x01]), code)   # LEA 1(r9,r9,2),r8
+        self.assertNotIn(bytes([0x48, 0x83, 0xC0, 0x01]), code)       # ADD RAX, 1
 
     def test_an_if_without_an_else_keeps_its_branch(self):
         source = loop_function('<let name="v" value="x"/><repeat times="64">'
