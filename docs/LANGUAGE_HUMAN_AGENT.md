@@ -555,7 +555,7 @@ one mistake, so the message can only be about that mistake.
 | --- | --- |
 | input | `HK002_UTF8`, `HK003_FILE` |
 | language | `HK100_COMPILE`, `HK101_TAG`, `HK102_ATTRS`, `HK103_NESTING`, `HK104_ARCH`, `HK105_TEXT`, `HK106_DOCUMENT`, `HK107_COMMENT`, `HK108_CHAIN`, `HK201_EXPR`, `HK202_TYPE`, `HK301_BOUNDS` |
-| target | `HK210_USER_TARGET`, `HK211_TARGET` |
+| target | `HK210_USER_TARGET`, `HK211_TARGET`, `HK212_NATIVE_SCOPE`, `HK213_STRUCT_VALUE` |
 | tooling | `HK004_TEMPLATE`, `HK005_EXPLAIN`, `HK006_DEST`, `HK007_FMT`, `HK008_FMT_EQUIV`, `HK009_FMT_WRITE`, `HK310_TOOLCHAIN` |
 | editor | `HK900_PROTOCOL` |
 
@@ -885,6 +885,39 @@ bytes. `HK212_NATIVE_SCOPE` identifies a code or stack page overflow.
 The browser exporter still accepts only local structs.
 
 [Implementation, lowering and limits](M2_SWITCH_STRUCTS.md).
+
+## M2-UX23 whole struct values: return and copy (development branch)
+
+A function can build a struct and hand the value back, and a whole struct value
+can be copied without touching its fields:
+
+```html
+<function name="make" params="x:i64,y:i64" returns="Point">
+  <let name="p" type="Point"/>
+  <set name="p.x" value="x"/>
+  <set name="p.y" value="y"/>
+  <return value="p"/>
+</function>
+<let name="a" type="Point" value="make(i64(3), i64(4))"/>
+<let name="b" type="Point" value="a"/>
+<set name="c" value="b"/>
+<array name="pts" type="Point" length="2"/>
+<set name="pts[0]" value="a"/>
+<let name="t" type="Point" value="pts[0]"/>
+```
+
+A copy source is a struct variable, a struct array element or a call that
+returns that struct; the copy owns its own slots, so writing `b.x` afterwards
+never changes `a`. A field or a number is never copied implicitly, and a struct
+is still never a number: `p + 1`, `u64(p)`, `f(p)` for an integer parameter and a
+comparison are each one positioned refusal naming the rule. The generated C
+copies the canonical aggregate (`struct htmlk_struct_Point`), so Linux, kernel
+and Ring3 generated C all carry it. The typed IR and the direct N2/N3/N4
+backends carry a struct's fields but not a whole value, and refuse such a
+program by name with `HK213_STRUCT_VALUE` — check the direct path with
+`htmlk check --native` before benchmarking, or build without `--native`.
+
+[Implementation, limits and the one gap](M2_LANGUAGE_CONTRACT.md).
 
 ## M2-UX22 pre-flight brief and near-limit hints (Issue #104, #209, #210)
 

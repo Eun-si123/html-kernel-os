@@ -51,7 +51,7 @@ if __package__:
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
         UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
-        validate_name,
+        STRUCT_VALUE_BACKEND_ONLY, struct_value_as_number, validate_name,
     )
     from .numeric_types import INTEGER_TYPE_SET
 else:
@@ -59,7 +59,7 @@ else:
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
         UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
-        validate_name,
+        STRUCT_VALUE_BACKEND_ONLY, struct_value_as_number, validate_name,
     )
     from numeric_types import INTEGER_TYPE_SET
 
@@ -774,6 +774,11 @@ class _Lowerer:
 
     def _function_ir(self, name: str, definition: FunctionDef) -> FunctionIR:
         self._push_scope()
+        if struct_details(definition.return_type) is not None:
+            # The bounded IR and the direct machine-code backends have no
+            # aggregate return channel; refusing here keeps one named gap
+            # instead of a silently different ABI on those targets.
+            fail(definition.source_node, STRUCT_VALUE_BACKEND_ONLY)
         self._return_type = Type(definition.return_type)
         try:
             params = tuple(
@@ -820,6 +825,8 @@ class _Lowerer:
                     fail(node, f"unknown struct type {declared!r}; "
                                f'declare <struct name="{declared}"> first')
                 binding = self._declare(node, name, struct_type, "local")
+                if "value" in node.attrs:
+                    fail(node, STRUCT_VALUE_BACKEND_ONLY)
                 return StructDeclIR(pos, scope, weight, binding)
             value = self._lower_expr(node.attrs["value"], node, expected=declared)
             binding = self._declare(node, name, value.type, "local")
@@ -860,9 +867,7 @@ class _Lowerer:
                     fail(node, f"array {base!r} holds {element.value} elements and "
                                f"no struct fields; store a value with <store>")
                 if field is None:
-                    fail(node, f"array {base!r} holds struct {element.name} "
-                               f"elements; write one field with "
-                               f'<set name="{base}[index].field">')
+                    fail(node, STRUCT_VALUE_BACKEND_ONLY)
                 fields = element.field_types
                 if field not in fields:
                     fail(node, f"struct {element.name} has no field {field!r}")
@@ -895,8 +900,7 @@ class _Lowerer:
             if isinstance(binding.type, ArrayType):
                 fail(node, f"array {name!r} requires an indexed element; use <store>")
             if isinstance(binding.type, StructType):
-                fail(node, f"struct value {name!r} requires a field; "
-                           f'use <set name="{name}.field">')
+                fail(node, STRUCT_VALUE_BACKEND_ONLY)
             value = self._lower_expr(node.attrs["value"], node,
                                      expected=binding.type)
             return SetIR(pos, scope, weight, binding, value)
@@ -1071,8 +1075,7 @@ class _Lowerer:
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
             element = binding.type.element
             if isinstance(element, StructType):
-                fail(node, f"array {item.value.id!r} holds struct {element.name} "
-                           f"elements; read {item.value.id}[index].field")
+                fail(node, struct_value_as_number(element.name))
             return element.value
         if isinstance(item, ast.Constant) and type(item.value) is int:
             if not 0 <= item.value <= UINT64_MAX:
@@ -1086,8 +1089,7 @@ class _Lowerer:
                 fail(node, f"array {item.id!r} requires an indexed element; "
                            f"use {item.id}[index]")
             if isinstance(binding.type, StructType):
-                fail(node, f"struct value {item.id!r} requires a field; "
-                           f"read {item.id}.field")
+                fail(node, struct_value_as_number(binding.type.name))
             return binding.type.value
         if isinstance(item, ast.Call):
             if not isinstance(item.func, ast.Name) or item.keywords:

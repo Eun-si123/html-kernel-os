@@ -128,13 +128,20 @@ signed sign-extended). The generated C declares the matching C struct, and the
 direct x86-64 backend uses the same slot layout, so both paths address `p.x`
 identically.
 
-Structs are **values, not references**: there is no struct literal, whole-struct
-assignment, comparison, pointer, alias or heap allocation, and a struct cannot
-be passed to or returned from a function yet (parameters and `returns` accept
-only the four integer types). Struct locals are stack storage; an out-of-scope
-struct name fails at compile time like any other local. The `kernel`, `linux`
-and `user` targets all accept structs; the browser x86-64 IR schema does not
-encode them yet and refuses such a program instead of guessing.
+Structs are **values, not references**: there is no struct literal, comparison,
+pointer, alias or heap allocation. A struct crosses a function boundary by
+value — `params="p:Point"` copies one in, `returns="Point"` copies one out — and
+a whole value is copied with `<let name="q" type="Point" value="p"/>`,
+`<set name="q" value="p"/>` or `<set name="pts[i]" value="p"/>`, where the source
+is a struct variable, a struct array element or a call that returns that struct.
+A field or a number is never copied into a struct parameter or a whole-struct
+assignment implicitly. Struct locals are stack storage; an out-of-scope struct
+name fails at compile time like any other local. The `kernel`, `linux` and
+`user` targets accept all of this on the generated-C path. The typed IR and the
+direct N2/N3/N4 machine-code backends carry a struct's fields but not a whole
+struct value, so a program that needs one is refused there by name
+(`HK213_STRUCT_VALUE`) instead of being lowered with a guessed aggregate ABI;
+the browser x86-64 IR schema refuses it for the same reason.
 
 ## Five representative constant-input learner exercises
 

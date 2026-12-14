@@ -25,6 +25,18 @@ else:
     from numeric_types import c_type
 
 
+def _result_type(kind: str) -> str:
+    """The generated C return type of one function.
+
+    A scalar keeps its fixed-width type; a declared struct uses the one
+    canonical aggregate type every backend lays out slot by slot.
+    """
+    struct_name = struct_details(kind)
+    if struct_name is not None:
+        return f"struct htmlk_struct_{struct_name}"
+    return c_type(kind)
+
+
 def compile_functions(functions: dict[str, FunctionDef],
                       structs: dict[str, StructDef] | None = None
                       ) -> tuple[list[str], dict[str, int]]:
@@ -37,7 +49,10 @@ def compile_functions(functions: dict[str, FunctionDef],
             c_declaration(fn.param_types.get(arg, "u64"), f"htmlk_v_{arg}")
             for arg in fn.params
         ) or "void"
-        result_type = c_type(fn.return_type)
+        # A struct-returning function declares and defines the canonical
+        # ``struct htmlk_struct_Name`` result type, so the generated C copies
+        # the returned slots by value exactly as it copies a struct argument.
+        result_type = _result_type(fn.return_type)
         lines.append(f"{result_type} htmlk_fn_{fn.name}({params});")
 
     for fn in functions.values():
@@ -45,7 +60,7 @@ def compile_functions(functions: dict[str, FunctionDef],
             c_declaration(fn.param_types.get(arg, "u64"), f"htmlk_v_{arg}")
             for arg in fn.params
         ) or "void"
-        result_type = c_type(fn.return_type)
+        result_type = _result_type(fn.return_type)
         code = [f"{result_type} htmlk_fn_{fn.name}({params}) {{"]
         # Unused parameters are legal, even when GCC uses -Wextra -Werror.
         for param in fn.params:
@@ -83,13 +98,14 @@ def compile_functions(functions: dict[str, FunctionDef],
 
                 def checked(expr: str, *, boolean: bool = False,
                             expected_type: str | None = None,
+                            struct_expected: str | None = None,
                             type_out: list[str] | None = None) -> str:
                     called: list[str] = []
                     value = expression(expr, node, resolve(), boolean=boolean,
                                        functions=functions, calls=called,
                                        variable_types=resolve_types(),
                                        expected_type=expected_type, type_out=type_out,
-                                       structs=structs)
+                                       structs=structs, struct_expected=struct_expected)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return value
 
@@ -116,6 +132,15 @@ def compile_functions(functions: dict[str, FunctionDef],
                         bindings += 1
                         scopes[-1][name] = symbol
                         type_scopes[-1][name] = struct_code(declared)
+                        if "value" in node.attrs:
+                            # One aggregate copy at the declaration, the same
+                            # copy C performs for a struct initialiser.
+                            value = checked(node.attrs["value"],
+                                            struct_expected=struct_code(declared))
+                            code.append(f"{pad}struct htmlk_struct_{declared} "
+                                        f"{symbol} = {value};")
+                            code.append(f"{pad}(void){symbol};")
+                            continue
                         code.append(f"{pad}struct htmlk_struct_{declared} {symbol};")
                         for field, _typ in definition.fields:
                             code.append(f"{pad}{symbol}.{struct_member(field)} = 0;")
@@ -186,17 +211,19 @@ def compile_functions(functions: dict[str, FunctionDef],
                         if struct_name is None:
                             fail(node, f"array {base!r} holds {element} elements and "
                                        f"no struct fields; store a value with <store>")
+                        index_c = checked_index(index, length)
+                        location = array_element(variables[base], index_c, length)
                         if field is None:
-                            fail(node, f"array {base!r} holds struct {struct_name} "
-                                       f"elements; write one field with "
-                                       f'<set name="{base}[index].field">')
+                            # One whole struct element: a checked copy of a value
+                            # of the same declared struct type.
+                            value = checked(node.attrs["value"], struct_expected=element)
+                            code.append(f"{pad}{location} = {value};")
+                            continue
                         fields = structs[struct_name].field_types
                         if field not in fields:
                             fail(node, f"struct {struct_name} has no field {field!r}")
                         field_type = fields[field]
-                        index_c = checked_index(index, length)
                         value = checked(node.attrs["value"], expected_type=field_type)
-                        location = array_element(variables[base], index_c, length)
                         code.append(f"{pad}{location}.{struct_member(field)} = "
                                     f"{struct_store(field_type, value)};")
                     elif field is None:
@@ -209,8 +236,10 @@ def compile_functions(functions: dict[str, FunctionDef],
                             fail(node, f"array {base!r} requires an indexed element; use <store>")
                         struct_name = struct_details(resolve_types()[base])
                         if struct_name is not None:
-                            fail(node, f"struct value {base!r} requires a field; "
-                                       f'use <set name="{base}.field">')
+                            value = checked(node.attrs["value"],
+                                            struct_expected=resolve_types()[base])
+                            code.append(f"{pad}{variables[base]} = {value};")
+                            continue
                         code.append(f"{pad}{variables[base]} = "
                                     f"{checked(node.attrs['value'], expected_type=resolve_types()[base])};")
                     else:
@@ -288,8 +317,12 @@ def compile_functions(functions: dict[str, FunctionDef],
                     type_scopes.pop()
                     code.append(f"{pad}}}")
                 elif node.tag == "return":
-                    code.append(f"{pad}return "
-                                f"{checked(node.attrs['value'], expected_type=fn.return_type)};")
+                    if struct_details(fn.return_type) is None:
+                        value = checked(node.attrs["value"], expected_type=fn.return_type)
+                    else:
+                        value = checked(node.attrs["value"],
+                                        struct_expected=fn.return_type)
+                    code.append(f"{pad}return {value};")
                 elif node.tag == "break":
                     code.append(f"{pad}break;")
                 elif node.tag == "continue":

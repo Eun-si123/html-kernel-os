@@ -22,8 +22,9 @@ What this does NOT prove
   ELF is executed as a host process, and the kernel object / HKEX packagers
   are only checked to encode the same program.
 * Structs are stack-resident values, not an allocator, pointer or by-reference
-  type. They cannot be passed to, returned from or compared with a function
-  yet, and a struct is never a number.
+  type. A struct can be passed to and returned from a function by value, and a
+  whole value is copied explicitly (M2-UX23, `tests/test_struct_values.py`);
+  a struct is still never a number and never compared.
 """
 from __future__ import annotations
 
@@ -299,10 +300,9 @@ class StructNativeExecutionTests(unittest.TestCase):
 INVALID: list[tuple[str, str, str]] = [
     ("unknown struct type", kernel('<let name="p" type="Missing"/><print value="p.x"/>'),
      r"unknown struct type 'Missing'; declare <struct name=\"Missing\"> first"),
-    ("struct let with a value",
+    ("struct let with a number value",
      kernel('<let name="p" type="Point" value="1"/><print value="p.x"/>'),
-     r"<let> of struct type 'Point' cannot have value=; declare it, then assign "
-     r"fields with <set name=\"name.field\">"),
+     r"expected a whole Point value but got literal"),
     ("let without value or struct type", kernel('<let name="p"/><print>x</print>'),
      r"<let> requires value= or a struct type="),
     ("empty struct",
@@ -342,11 +342,11 @@ INVALID: list[tuple[str, str, str]] = [
      r"<let name=\"n\" type=\"StructName\"/>"),
     ("struct used as a number",
      kernel('<let name="p" type="Point"/><print value="p + 1"/>'),
-     r"struct value 'p' requires a field; read p.field"),
-    ("whole-struct assignment",
+     r"a whole struct Point value is not a number: read one field \(p\.field"),
+    ("whole-struct assignment of a number",
      kernel('<let name="p" type="Point"/><set name="p" value="1"/>'
             '<print value="p.x"/>'),
-     r"struct value 'p' requires a field; use <set name=\"p.field\">"),
+     r"expected a whole Point value but got literal"),
     ("nested field access",
      kernel('<let name="p" type="Point"/><print value="p.x.y"/>'),
      r"only a struct variable field \(name\.field\) or a struct array element field"),
@@ -391,21 +391,21 @@ INVALID: list[tuple[str, str, str]] = [
      r"variable"),
     ("whole struct array element read",
      kernel('<array name="pts" type="Point" length="2"/><print value="pts[0]"/>'),
-     r"array 'pts' holds struct Point elements; read pts\[index\]\.field"),
+     r"a whole struct Point value is not a number"),
     ("whole struct array element store",
      kernel('<array name="pts" type="Point" length="2"/>'
             '<store name="pts" index="0" value="1"/><print>x</print>'),
      r"array 'pts' holds struct Point elements; write one field with "
      r"<set name=\"pts\[index\]\.field\">"),
-    ("struct array element write without a field",
+    ("struct array element write of a number",
      kernel('<array name="pts" type="Point" length="2"/>'
             '<set name="pts[0]" value="1"/><print>x</print>'),
-     r"array 'pts' holds struct Point elements; write one field with"),
+     r"expected a whole Point value but got literal"),
     ("struct array element behind a scalar array",
      kernel('<array name="a" type="u64" length="2"/><print value="a[0].x"/>'),
      r"array 'a' holds u64 elements and no struct fields; read a\[index\]"),
-    ("struct return type",
-     '<kernel>' + POINT + '<function name="f" params="" returns="Point">'
+    ("unknown-width return type",
+     '<kernel>' + POINT + '<function name="f" params="" returns="u16">'
      '<return value="1"/></function><onboot><print value="f()"/>'
      '</onboot></kernel>',
      r"only returns=u32/u64/i32/i64 is implemented"),
@@ -444,6 +444,13 @@ INVALID: list[tuple[str, str, str]] = [
 
 
 class StructRejectionTests(unittest.TestCase):
+    #: Sources refused by the typed IR only because a whole struct value is not
+    #: carried by the direct backends (HK213_STRUCT_VALUE); the generated-C path
+    #: rejects the same source at the value's own type instead.
+    STRUCT_VALUE_GAP = {"whole-struct assignment of a number",
+                        "struct array element write of a number",
+                        "struct let with a number value"}
+
     def message(self, callable_) -> str:
         with self.assertRaises(CompileError) as caught:
             callable_()
@@ -457,11 +464,20 @@ class StructRejectionTests(unittest.TestCase):
                 self.assertRegex(message, fragment)
 
     def test_the_direct_backend_rejects_exactly_the_same_sources(self) -> None:
-        """Differential diagnostics: one front end, one message, no drift."""
+        """Differential diagnostics: one front end, one message, no drift.
+
+        A whole struct value is the one documented subset the typed IR refuses
+        by name (HK213_STRUCT_VALUE); there the two messages intentionally
+        differ, and the IR message must still be a real positioned refusal.
+        """
         for label, source, fragment in INVALID:
             with self.subTest(label=label):
                 checked = self.message(lambda: compile_html(source))
                 typed = self.message(lambda: lower(source, target="kernel"))
+                if label in self.STRUCT_VALUE_GAP:
+                    self.assertIn("whole struct values", typed)
+                    self.assertRegex(checked, fragment)
+                    continue
                 self.assertEqual(typed, checked)
                 self.assertRegex(typed, fragment)
 

@@ -20,16 +20,20 @@ What this proves
   length ``<array>``, whose element fields are read as ``p[i].x`` and written as
   ``<set name="p[i].x" value="..."/>`` through the same index rule and runtime
   bound guard as a scalar array.
-* The generated-C path and the typed IR agree on every accepted and rejected
-  source. Linux execution compares direct x86-64 output and faults with GCC
+* The generated-C path and the typed IR agree on every source of this subset.
+  Linux execution compares direct x86-64 output and faults with GCC
   and independent expected results, including struct parameters and arrays.
+  (A whole struct value, added later, is the one form the typed IR refuses by
+  name; that is recorded in `tests/test_struct_values.py`.)
 
 What this does NOT prove
 ------------------------
 * No QEMU boot, no Ring3 execution and no physical hardware. Host GCC execution
   runs only in the differential tests (skipped where no ``gcc`` exists).
-* Struct parameters are copies; there is no pointer, reference, struct return or
-  whole-struct assignment in this subset.
+* Struct parameters are copies; there is no pointer or reference in this
+  subset. A struct return and a whole-struct copy were added later (M2-UX23,
+  `tests/test_struct_values.py`) on the generated-C path only, and the typed IR
+  refuses them by name.
 """
 from __future__ import annotations
 
@@ -525,19 +529,13 @@ class StructParameterTests(unittest.TestCase):
                 self.assertRegex(str(caught_c.exception), fragment)
                 self.assertEqual(str(caught_c.exception), str(caught_ir.exception))
 
-    def test_a_struct_cannot_be_returned_or_compared_yet(self) -> None:
-        returned = ('<kernel>' + POINT +
-                    '<function name="f" params="" returns="Point">'
-                    '<return value="1"/></function>'
-                    '<onboot><print>a</print></onboot></kernel>')
-        with self.assertRaises(CompileError) as caught:
-            compile_html(returned)
-        self.assertIn("only returns=u32/u64/i32/i64 is implemented",
-                      str(caught.exception))
+    def test_a_struct_cannot_be_compared_yet(self) -> None:
         compared = kernel('<let name="p" type="Point"/><let name="q" type="Point"/>'
                           '<if test="p == q"><print>same</print></if><halt/>')
-        with self.assertRaises(CompileError):
+        with self.assertRaises(CompileError) as caught:
             compile_html(compared)
+        self.assertIn("a whole struct Point value is not a number",
+                      str(caught.exception))
 
 
 # --------------------------------------------------------------------------
@@ -624,11 +622,11 @@ class StructArrayTests(unittest.TestCase):
             ("a whole element read",
              kernel('<array name="pts" type="Point" length="2"/>'
                     '<print value="pts[0]"/>'),
-             r"array 'pts' holds struct Point elements; read pts\[index\]\.field"),
-            ("an element write without a field",
+             r"a whole struct Point value is not a number"),
+            ("an element write of a number",
              kernel('<array name="pts" type="Point" length="2"/>'
                     '<set name="pts[0]" value="1"/><print>x</print>'),
-             r"array 'pts' holds struct Point elements; write one field with"),
+             r"expected a whole Point value but got literal"),
             ("a field of a scalar array",
              kernel('<array name="a" type="u64" length="2"/>'
                     '<print value="a[0].x"/>'),
@@ -665,6 +663,11 @@ class StructArrayTests(unittest.TestCase):
                 with self.assertRaises(CompileError) as caught_ir:
                     lower(source, target="kernel")
                 self.assertRegex(str(caught_c.exception), fragment)
+                if label == "an element write of a number":
+                    # A whole struct value in an element is the one subset the
+                    # typed IR refuses by name (HK213_STRUCT_VALUE).
+                    self.assertIn("whole struct values", str(caught_ir.exception))
+                    continue
                 self.assertEqual(str(caught_c.exception), str(caught_ir.exception))
 
 
