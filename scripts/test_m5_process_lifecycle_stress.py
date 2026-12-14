@@ -56,7 +56,9 @@ def main() -> None:
         build(ROOT/'examples/kernel.html',iso,work,cache,
               '--romfs-root',str(romfs))
         cmds=[
-            (b'help\r', b'M5_HELP help ls cat /path run /path exit'),
+            (b'help\r', b'M5_HELP help ls cat /path run /path exit status history'),
+            (b'status\r', b'M5_STATUS completed=0 ok=0 nonzero=0 fault=0 syscall=0 timeout=0\n'),
+            (b'history\r', b'M5_HISTORY_BEGIN count=0\nM5_HISTORY_END\n'),
             (b'run /apps/hello.hke\r',GOOD_TRACE),
             (b'run /bad-id.hke\r',b'M5_ERR_USER_SYSCALL'),
             (b'run /apps/hello.hke\r',GOOD_TRACE),
@@ -83,11 +85,27 @@ def main() -> None:
             (b'run /apps/hello.hke\r',GOOD_TRACE),
             (b'cat /welcome.txt\r',b'M5_CAT_END'),
             (b'run /wrong.hke\r',b'M5_ERR_NOT_FOUND'),
+            (b'run /welcome.txt\r',b'M5_ERR_BAD_EXEC'),
+            (b'status\r', b'M5_STATUS completed=24 ok=10 nonzero=0 fault=10 syscall=2 timeout=2\n'),
+            (b'history\r', b'M5_HISTORY_BEGIN count=8\n'
+             b'M5_HISTORY id=17 result=fault exit=- path=/apps/fault-bp.hke\n'
+             b'M5_HISTORY id=18 result=fault exit=- path=/mf.hke\n'
+             b'M5_HISTORY id=19 result=ok exit=0 path=/apps/hello.hke\n'
+             b'M5_HISTORY id=20 result=fault exit=- path=/mf-null.hke\n'
+             b'M5_HISTORY id=21 result=ok exit=0 path=/apps/hello.hke\n'
+             b'M5_HISTORY id=22 result=fault exit=- path=/sp-push.hke\n'
+             b'M5_HISTORY id=23 result=ok exit=0 path=/apps/hello.hke\n'
+             b'M5_HISTORY id=24 result=ok exit=0 path=/apps/hello.hke\n'
+             b'M5_HISTORY_END\n'),
             (b'exit\r',b'M5_CONSOLE_EXIT\n'+HTML),
         ]
         for boot in range(3):
             transcript,uart=exercise(iso,cmds,HTML,cpu=CPU)
             assert transcript.startswith(BASE) and transcript.endswith(b'M5_CONSOLE_EXIT\n'+HTML)
+            for command, expected in cmds:
+                if command in (b'status\r', b'history\r'):
+                    assert transcript.count(expected) == 1, (boot, expected, transcript)
+                    assert uart.count(expected) == 1, (boot, expected, uart)
             assert transcript.count(GOOD_TRACE)==10,(boot,transcript)
             assert transcript.count(SPIN_TRACE)==2,(boot,transcript)
             assert transcript.count(b'M5_E2_REAL_USER_IRQ_LIMIT')==2,(boot,transcript)

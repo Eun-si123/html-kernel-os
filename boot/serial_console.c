@@ -2,6 +2,7 @@
 #include "serial_command.h"
 #include "romfs.h"
 #ifdef HTMLK_M5_INTERACTIVE_RUN
+#include "console_history.h"
 #include "user_image.h"
 #include "user_probe.h"
 #endif
@@ -110,6 +111,49 @@ static void cat(const char *path) {
 void htmlk_m5_serial_console(void);
 static const struct limine_memmap_response *program_map;
 static const struct limine_hhdm_response *program_hhdm;
+static struct htmlk_run_history run_history;
+static void send_u64(uint64_t value) {
+    uint8_t digits[20];
+    unsigned length = 0;
+    do {
+        digits[length++] = (uint8_t)('0' + value % 10U);
+        value /= 10U;
+    } while (value);
+    while (length) send(digits[--length]);
+}
+static const char *result_name(enum htmlk_run_result result) {
+    switch (result) {
+    case HTMLK_RUN_OK: return "ok";
+    case HTMLK_RUN_NONZERO: return "nonzero";
+    case HTMLK_RUN_FAULT: return "fault";
+    case HTMLK_RUN_SYSCALL: return "syscall";
+    case HTMLK_RUN_TIMEOUT: return "timeout";
+    default: serial_fatal();
+    }
+}
+static void show_status(void) {
+    send_text("M5_STATUS completed="); send_u64(run_history.total);
+    for (unsigned i = 0; i < HTMLK_RUN_RESULT_COUNT; ++i) {
+        send(' '); send_text(result_name((enum htmlk_run_result)i)); send('=');
+        send_u64(run_history.counts[i]);
+    }
+    send_text("\n");
+}
+static void show_history(void) {
+    const unsigned count = htmlk_run_history_count(&run_history);
+    send_text("M5_HISTORY_BEGIN count="); send_u64(count); send('\n');
+    for (unsigned i = 0; i < count; ++i) {
+        const struct htmlk_run_record *r = htmlk_run_history_at(&run_history, i);
+        send_text("M5_HISTORY id="); send_u64(r->sequence);
+        send_text(" result="); send_text(result_name(r->result));
+        send_text(" exit=");
+        if (r->result == HTMLK_RUN_OK || r->result == HTMLK_RUN_NONZERO)
+            send_u64(r->exit_code);
+        else send_text("-");
+        send_text(" path="); send_text(r->path); send('\n');
+    }
+    send_text("M5_HISTORY_END\n");
+}
 static void run_program(const char *path) {
     uint8_t image[4096];
     size_t length = 0;
@@ -123,25 +167,46 @@ static void run_program(const char *path) {
         send_text("M5_ERR_BAD_EXEC\n");
         return;
     }
+    if (!htmlk_run_can_start(&run_history)) {
+        send_text("M5_ERR_RUN_LIMIT\n");
+        return;
+    }
     send_text("M5_RUN_START "); send_text(path); send_text("\n");
     htmlk_m5_user_run(path, program_map, program_hhdm);
+    /* The loader returns only after restoring CR3 and releasing all owned
+     * frames. Do not record rejected images or fail-stop kernel faults. */
+    enum htmlk_run_result result = HTMLK_RUN_OK;
+    uint8_t exit_code = 0;
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
 #ifdef HTMLK_M5_USER_TIMEOUT
-    if (htmlk_m5_user_last_timed_out())
-        send_text("M5_ERR_USER_TIMEOUT\n");
+    if (htmlk_m5_user_last_timed_out()) result = HTMLK_RUN_TIMEOUT;
     else
 #endif
-    if (htmlk_m5_user_last_faulted())
-        send_text("M5_ERR_USER_FAULT\n");
-    else if (htmlk_m5_user_last_bad_syscall())
-        send_text("M5_ERR_USER_SYSCALL\n");
-    else
+    if (htmlk_m5_user_last_faulted()) result = HTMLK_RUN_FAULT;
+    else if (htmlk_m5_user_last_bad_syscall()) result = HTMLK_RUN_SYSCALL;
 #endif
 #ifdef HTMLK_M5_USER_EXIT_STATUS
-        send_exit_status(htmlk_m5_user_last_exit_status());
+    if (result == HTMLK_RUN_OK) {
+        exit_code = htmlk_m5_user_last_exit_status();
+        if (exit_code != 0) result = HTMLK_RUN_NONZERO;
+    }
+#endif
+    if (!htmlk_run_record_append(&run_history, path, result, exit_code))
+        serial_fatal();
+    switch (result) {
+    case HTMLK_RUN_TIMEOUT: send_text("M5_ERR_USER_TIMEOUT\n"); break;
+    case HTMLK_RUN_FAULT: send_text("M5_ERR_USER_FAULT\n"); break;
+    case HTMLK_RUN_SYSCALL: send_text("M5_ERR_USER_SYSCALL\n"); break;
+    case HTMLK_RUN_OK:
+    case HTMLK_RUN_NONZERO:
+#ifdef HTMLK_M5_USER_EXIT_STATUS
+        send_exit_status(exit_code);
 #else
         send_text("M5_RUN_DONE\n");
 #endif
+        break;
+    default: serial_fatal();
+    }
 }
 void htmlk_m5_serial_console_run(const struct limine_memmap_response *map,
                                   const struct limine_hhdm_response *hhdm) {
@@ -181,7 +246,7 @@ void htmlk_m5_serial_console(void) {
             switch (command.kind) {
                 case HTMLK_CONSOLE_HELP:
 #ifdef HTMLK_M5_INTERACTIVE_RUN
-                    send_text("M5_HELP help ls cat /path run /path exit\n");
+                    send_text("M5_HELP help ls cat /path run /path exit status history\n");
 #else
                     send_text("M5_HELP help ls cat /path exit\n");
 #endif
@@ -196,6 +261,8 @@ void htmlk_m5_serial_console(void) {
                 case HTMLK_CONSOLE_CAT: cat(command.path); break;
 #ifdef HTMLK_M5_INTERACTIVE_RUN
                 case HTMLK_CONSOLE_RUN: run_program(command.path); break;
+                case HTMLK_CONSOLE_STATUS: show_status(); break;
+                case HTMLK_CONSOLE_HISTORY: show_history(); break;
 #endif
                 case HTMLK_CONSOLE_BAD_PATH:
                     send_text("M5_ERR_INVALID_PATH\n"); break;
