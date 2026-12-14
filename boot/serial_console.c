@@ -132,12 +132,18 @@ static const char *result_name(enum htmlk_run_result result) {
     case HTMLK_RUN_FAULT: return "fault";
     case HTMLK_RUN_SYSCALL: return "syscall";
     case HTMLK_RUN_TIMEOUT: return "timeout";
+    case HTMLK_RUN_CANCELLED: return "cancelled";
     default: serial_fatal();
     }
 }
 static void show_status(void) {
     send_text("M5_STATUS completed="); send_u64(run_history.total);
-    for (unsigned i = 0; i < HTMLK_RUN_RESULT_COUNT; ++i) {
+#ifdef HTMLK_M5_DUAL_CONSOLE
+    const unsigned count=HTMLK_RUN_RESULT_COUNT;
+#else
+    const unsigned count=HTMLK_RUN_CANCELLED; /* legacy output unchanged */
+#endif
+    for (unsigned i = 0; i < count; ++i) {
         send(' '); send_text(result_name((enum htmlk_run_result)i)); send('=');
         send_u64(run_history.counts[i]);
     }
@@ -180,20 +186,22 @@ static void inspect_run(const char *arg) {
 static void run_batch(const char *first,const char *second) {
     const char *paths[2]={first,second};
     const unsigned count=second?2U:1U;
-    if (run_history.total>UINT64_MAX-count) {
+    if (run_history.total>UINT64_MAX-HTMLK_DUAL_BATCH_LIMIT) {
         send_text("M5_ERR_RUN_LIMIT\n");return;
     }
-    struct htmlk_dual_completion records[2];
-    if (!htmlk_m5_dual_run(program_map,program_hhdm,paths,count,records)) {
+    struct htmlk_dual_completion records[HTMLK_DUAL_BATCH_LIMIT];
+    unsigned completed=0;
+    if (!htmlk_m5_dual_run(program_map,program_hhdm,paths,count,records,&completed)) {
         send_text("M5_ERR_BATCH_REJECTED\n");return;
     }
-    unsigned seen=0;
-    for(unsigned i=0;i<count;++i) {
+    if (completed<count || completed>HTMLK_DUAL_BATCH_LIMIT) serial_fatal();
+    for(unsigned i=0;i<completed;++i) {
         const struct htmlk_dual_completion *r=&records[i];
-        if (r->slot>=count || (seen&(1U<<r->slot)) ||
-            !htmlk_run_record_append(&run_history,paths[r->slot],r->result,r->exit_code,r->usage))
+        for(unsigned j=0;j<i;++j)
+            if (records[j].handle==r->handle) serial_fatal();
+        if (!r->handle ||
+            !htmlk_run_record_append(&run_history,r->path,r->result,r->exit_code,r->usage))
             serial_fatal();
-        seen|=1U<<r->slot;
     }
     send_text("M5_BATCH_DONE\n");
 }
@@ -300,7 +308,7 @@ void htmlk_m5_serial_console(void) {
                 case HTMLK_CONSOLE_HELP:
 #if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
 #ifdef HTMLK_M5_DUAL_CONSOLE
-                    send_text("M5_HELP help ls cat /path run /path runpair /a /b exit status history inspect ID\n");
+                    send_text("M5_HELP help ls cat /path run /path runpair /a /b catalog exit status history inspect ID\n");
 #else
                     send_text("M5_HELP help ls cat /path run /path exit status history inspect ID\n");
 #endif
@@ -320,6 +328,12 @@ void htmlk_m5_serial_console(void) {
                 case HTMLK_CONSOLE_RUN: run_program(command.path); break;
 #ifdef HTMLK_M5_DUAL_CONSOLE
                 case HTMLK_CONSOLE_RUNPAIR: run_pair(command.path); break;
+                case HTMLK_CONSOLE_CATALOG:
+                    for (size_t i=0;i<htmlk_romfs_image.count;++i) {
+                        send_text("M5_APP_INDEX ");send_u64(i);send(' ');
+                        send_text(htmlk_romfs_image.files[i].path);send('\n');
+                    }
+                    break;
 #endif
                 case HTMLK_CONSOLE_STATUS: show_status(); break;
                 case HTMLK_CONSOLE_HISTORY: show_history(); break;

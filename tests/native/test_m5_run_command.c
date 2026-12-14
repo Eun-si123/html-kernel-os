@@ -29,7 +29,7 @@ static void history_contract(void) {
     }
     path[4] = 'x';
     assert(h.total == 25 && htmlk_run_history_count(&h) == 8);
-    for (unsigned i = 0; i < HTMLK_RUN_RESULT_COUNT; ++i) assert(h.counts[i] == 5);
+    for (unsigned i = 0; i < HTMLK_RUN_RESULT_COUNT; ++i) assert(h.counts[i] == (i==HTMLK_RUN_CANCELLED?0U:5U));
     for (unsigned i = 0; i < 8; ++i) {
         const struct htmlk_run_record *r = htmlk_run_history_at(&h, i);
         assert(r && r->sequence == 18 + i && r->result == (enum htmlk_run_result)((17 + i) % 5));
@@ -84,6 +84,7 @@ int main(void) {
     pair[63]='a';
     assert(!htmlk_console_parse_pair(pair,first,second));
 #ifdef HTMLK_M5_DUAL_CONSOLE
+    check("catalog",HTMLK_CONSOLE_CATALOG,0);
     check("runpair /a /b",HTMLK_CONSOLE_RUNPAIR,"/a /b");
     check("runpair /a /a",HTMLK_CONSOLE_RUNPAIR,"/a /a");
     check("runpair",HTMLK_CONSOLE_BAD_PATH,0);
@@ -99,6 +100,7 @@ int main(void) {
     assert(htmlk_console_line_feed(&line,'\r')==HTMLK_CONSOLE_READY);
     assert(htmlk_console_parse(line.bytes).kind==HTMLK_CONSOLE_RUNPAIR);
 #else
+    check("catalog",HTMLK_CONSOLE_UNKNOWN,0);
     check("runpair /a /b",HTMLK_CONSOLE_UNKNOWN,0);
 #endif
 

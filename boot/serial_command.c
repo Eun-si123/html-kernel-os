@@ -81,6 +81,7 @@ struct htmlk_console_command htmlk_console_parse(const char *line) {
     }
 #if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
 #ifdef HTMLK_M5_DUAL_CONSOLE
+    if (equal(line,"catalog")) return (struct htmlk_console_command){HTMLK_CONSOLE_CATALOG,0};
     if (equal(line,"runpair")) return (struct htmlk_console_command){HTMLK_CONSOLE_BAD_PATH,0};
     if (line && line[0]=='r' && line[1]=='u' && line[2]=='n' &&
         line[3]=='p' && line[4]=='a' && line[5]=='i' && line[6]=='r' && line[7]==' ') {

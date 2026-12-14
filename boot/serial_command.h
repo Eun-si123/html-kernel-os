@@ -15,7 +15,7 @@ enum htmlk_console_command_kind { HTMLK_CONSOLE_HELP, HTMLK_CONSOLE_LS,
                                   HTMLK_CONSOLE_CAT, HTMLK_CONSOLE_EXIT, HTMLK_CONSOLE_RUN,
                                   HTMLK_CONSOLE_UNKNOWN, HTMLK_CONSOLE_BAD_PATH,
                                   HTMLK_CONSOLE_STATUS, HTMLK_CONSOLE_HISTORY,
-                                  HTMLK_CONSOLE_INSPECT, HTMLK_CONSOLE_BAD_ID, HTMLK_CONSOLE_RUNPAIR };
+                                  HTMLK_CONSOLE_INSPECT, HTMLK_CONSOLE_BAD_ID, HTMLK_CONSOLE_RUNPAIR, HTMLK_CONSOLE_CATALOG };
 struct htmlk_console_line {
     char bytes[HTMLK_CONSOLE_LINE_CAP];
     size_t length;

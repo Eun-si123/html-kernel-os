@@ -11,8 +11,8 @@ using the existing relocation-free HKEX format (at most 4,064 code bytes).
 The guest validates both immutable files before reserving either address
 space or starting the timer. Missing or corrupted files reject the pair,
 then return to the existing HTML kernel body without a user dispatch.
-The two filenames are selected by the build-time ROMFS input, not a new
-interactive shell command.
+The fixed-probe filenames are selected by the build-time ROMFS input;
+the later dual-console profile also permits interactive selection.
 
 ```sh
 python3 scripts/build_boot.py --exception-idt --tss-ist --test-exit \
@@ -52,9 +52,8 @@ control verifies that boundary. CR0 and EFER are restored and checked. As in the
 preemption probe, the APIC/PIC configuration is not fully restored;
 the timer is stopped and the remaining kernel body runs with IRQs disabled.
 This is deliberately an integer-only trusted-image experiment. Full
-FPU/XSAVE, FS/GS, signals, arbitrary CPU fault coverage, process creation
-at runtime, interactive selection and scheduler/console integration
-remain open.
+FPU/XSAVE, FS/GS, signals, arbitrary CPU fault coverage, general process creation, asynchronous interactive control and broader
+scheduler integration remain open (see later bounded runtime sections).
 
 Design references: [xv6 scheduling](https://mit-pdos.github.io/xv6-riscv-book/sched.html),
 [xv6 traps](https://mit-pdos.github.io/xv6-riscv-book/trap.html), and
@@ -117,7 +116,7 @@ short one-shot timer with IF=0, waiting for the IRR bit, and stopping
 the timer before the unmodified drain decision. All 15 batch entries
 drained the real vector exactly once and all 27 completion records
 still matched. That instrumentation is not included in the runtime or CI. APIC/PIC configuration is still not
-fully restored. No new background shell, kill or wait command is implied.
+fully restored. No background shell, shell kill or shell wait command is implied.
 
 Example build (use trusted, prebuilt numeric HKEX files in the ROMFS):
 
@@ -131,3 +130,90 @@ execution, history eviction and matching COM1/debugcon records. An idle
 boot proves the mode does not auto-dispatch. The existing M4-D1 CI gate
 invokes it without changing the workflow. Host O0/O3 UBSan parser checks
 exercise both legacy and dual modes including maximum-length path pairs.
+
+
+## Runtime process lifecycle and numeric IPC
+
+The dual runtime now permits user-mode process creation after the initial
+dispatch. There remain at most two resident spaces and 12 of 16 owned
+physical pages in use. A synchronous batch may start at most eight
+processes in total (including initial launches); once all eight have been
+started, further spawn requests fail. The ROMFS catalog is immutable.
+The new console `catalog` command lists its zero-based indices and paths
+(including non-executable files). A process selects an index, never passes
+a raw user pointer or arbitrary machine-code buffer. A prospective child
+must be a valid HKEX and its slot must be free before allocation.
+A replacement gets a fresh generation handle; retired memory is scrubbed
+before release and the reused kernel stack and inbox are cleared.
+
+The following experimental INT80 ABI is declared in
+`boot/user_runtime_abi.h`. All calls require the original successful enter
+call and a valid resumable user frame. These selectors are not yet exposed
+through HTMLK source-language syntax. RAX selects the call; inputs are
+registers only. Successful receives set RDX, and successful waits set RDX
+and RSI. Other register contents are preserved.
+
+| RAX | Operation | Arguments | Result |
+| --- | --- | --- | --- |
+| 16 | self | none | RAX = own nonzero generation handle |
+| 17 | peer | none | RAX = live peer handle, or 0 |
+| 18 | spawn | RDI = ROMFS index | RAX = child handle, or 0 on rejection |
+| 19 | send | RDI = live peer handle, RSI = u64 payload | RAX = 0 success, 1 invalid peer, 2 full |
+| 20 | receive | none | RAX = 0 success (RDX payload), 2 empty |
+| 21 | yield | none | RAX = 0; switch if peer runnable |
+| 22 | wait child | RDI = child handle | RAX = 0 collected, 1 invalid/already collected, 2 would stall |
+| 23 | cancel child | RDI = live child handle | RAX = 0 success, 1 invalid/not own child |
+| 24 | receive wait | none | RAX = 0 message, 1 peer absent/closed, 2 would stall |
+
+Wait returns outcome in RDX (0 normal zero exit, 1 nonzero exit,
+2 fault, 3 invalid syscall, 4 timeout, 5 cancelled) and exit code
+in RSI (zero for non-normal terminations). An already completed child
+can be collected once, even after its physical slot is reused. A live
+child can be waited on only if runnable. Waiting switches directly to
+the child's saved user context, without consuming the waiting parent's
+IRQ budget. Child retirement wakes a waiting parent. A parent may
+cancel its own live but inactive child, including a blocked child;
+it cannot cancel an unrelated peer, itself or a stale handle.
+Cancellation scrubs and releases the child's pages before publishing
+a completion. A parent that exits does not implicitly cancel its
+child; uncollected results remain available for console accounting
+until the batch finishes.
+
+Each live slot owns an eight-u64 FIFO. Send either queues a value or
+delivers directly to a waiting receiver's saved RDX and wakes it.
+Receive pops in order, and receive-wait blocks only if a runnable peer
+exists. A dying peer wakes a receiver with status 1; if a call would
+leave both tasks blocked it returns status 2. These are deliberately
+bounded progress rules for two slots, not general deadlock detection
+or POSIX IPC. The messages have no authenticated sender metadata or
+access-control domain beyond the live peer and trusted batch.
+
+Completion records contain the original immutable ROMFS path and
+generation handle rather than a mutable slot identity. The console
+reserves eight completion IDs before launch, then records every
+completion (including dynamically created children and cancellations)
+in actual retirement order. The dual-mode status line adds
+`cancelled=N`; the legacy single-run console keeps its old status
+format. Existing eight-record retention remains unchanged. The shell
+still waits for the entire batch, including orphaned children, before
+accepting another command. There is no shell background job control,
+POSIX fork/exec, signals, global PID namespace, arbitrary user memory
+sharing, or FPU/SIMD/FS/GS support.
+
+References: [Linux wait(2)](https://man7.org/linux/man-pages/man2/waitpid.2.html)
+and [mq_send(3)](https://man7.org/linux/man-pages/man3/mq_send.3.html).
+The design borrows separation of completion and resource lifetime and
+the explicit full/empty outcome, not Linux syscall numbers or semantics.
+
+The real UART/QEMU gate `python3 scripts/test_m5_runtime_lifecycle.py`
+runs seven independent boots. Three execute two batches each with one
+parent and seven dynamically created children, verifying actual
+full-width IPC, queue-full rejection, blocked parent/receiver wakeup,
+wrong-parent and stale-handle rejection, cancellation, batch cap,
+completion order and history wrap. Four additional boots check
+retained child results across reuse, timeout wakeup, two-sided receive
+wait without a runnable deadlock, peer closure, orphan/descendant
+execution, FIFO payload ordering and repeated queue use. Every
+completion asserts six successfully reclaimed frames and exact
+COM1/debugcon outcome records. The gate is wired into the existing
+M4-D1 CI script.

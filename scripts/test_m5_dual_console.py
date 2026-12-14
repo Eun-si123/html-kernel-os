@@ -21,7 +21,7 @@ def main():
         build(ROOT/"examples/kernel.html",iso,work,
               ("--dual-hkex","--dual-console","--romfs-root",str(root),"--kernel-native"))
         assert exercise(iso,[],HTML,idle=True,cpu="qemu64,+x2apic")[0]==BASE
-        summary=b"M5_STATUS completed=9 ok=1 nonzero=3 fault=1 syscall=0 timeout=4\n"
+        summary=b"M5_STATUS completed=9 ok=1 nonzero=3 fault=1 syscall=0 timeout=4 cancelled=0\n"
         history=(b"M5_HISTORY_BEGIN count=8\n"
                  b"M5_HISTORY id=2 result=timeout exit=- path=/dual-a.hke\n"
                  b"M5_HISTORY id=3 result=ok exit=0 path=/ok.hke\n"
@@ -34,8 +34,8 @@ def main():
                  b"M5_HISTORY_END\n")
         detail=b"M5_INSPECT id=9 result=timeout exit=- reports=1 frames_reclaimed=6 verified_irq_ticks=4 path=/dual-a.hke\n"
         commands=[
-          (b"help\r",b"M5_HELP help ls cat /path run /path runpair /a /b exit status history inspect ID\n"),
-          (b"status\r",b"M5_STATUS completed=0 ok=0 nonzero=0 fault=0 syscall=0 timeout=0\n"),
+          (b"help\r",b"M5_HELP help ls cat /path run /path runpair /a /b catalog exit status history inspect ID\n"),
+          (b"status\r",b"M5_STATUS completed=0 ok=0 nonzero=0 fault=0 syscall=0 timeout=0 cancelled=0\n"),
           (b"runpair /dual-a.hke /missing.hke\r",b"M5_ERR_BATCH_REJECTED\nM5_PROMPT> "),
           (b"runpair /dual-a.hke /bad.hke\r",b"M5_ERR_BATCH_REJECTED\nM5_PROMPT> "),
           (b"runpair /dual-a.hke /../bad.hke\r",b"M5_ERR_INVALID_PATH\nM5_PROMPT> "),
