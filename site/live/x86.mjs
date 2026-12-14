@@ -326,6 +326,13 @@ function statementSummary(stmt) {
 /* ------------------------------------------------------------------ */
 
 const INT_TYPES = new Set(['u32', 'u64', 'i32', 'i64']);
+/* A bool is a condition, not a number, but its canonical form is one 8-byte
+ * slot holding 1 (true) or 0 (false) — the same slot the C and native backends
+ * use — so the browser carries it as a value of its own kind and never as an
+ * integer that happens to be 0/1. */
+const BOOL_TYPE = 'bool';
+const boolInfo = () => ({ kind: 'int', bits: 64, signed: false, bool: true,
+                          element: BOOL_TYPE });
 const NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 /* M2-UX24: a value struct may nest another value struct by value. The front end
  * flattens that to one 8-byte slot per integer field and names the slot by its
@@ -337,7 +344,7 @@ const SLOT_BYTES = 8;
 const isSignedType = type => type === 'i32' || type === 'i64';
 const bitsOf = type => {
   if (type === 'u32' || type === 'i32') return 32;
-  if (type === 'u64' || type === 'i64') return 64;
+  if (type === 'u64' || type === 'i64' || type === BOOL_TYPE) return 64;
   return fail('HKX_TYPE', 'unsupported IR value type: ' + String(type));
 };
 
@@ -348,6 +355,7 @@ function checkIntType(type) {
 
 function checkTypeRef(type) {
   require(type && typeof type === 'object', 'HKX_TYPE', 'missing type reference');
+  if (type.kind === 'bool') return boolInfo();
   if (type.kind === 'int') return checkIntType(type.name);
   if (type.kind === 'struct') {
     /* M2-UX22: a value struct crosses into the browser as its declared field
@@ -367,9 +375,12 @@ function checkTypeRef(type) {
               'HKX_TYPE', 'bad struct field name');
       require(!names.has(field.name), 'HKX_TYPE', 'duplicate struct field');
       names.add(field.name);
-      const info = checkIntType(field.type && field.type.name);
+      /* A bool field keeps the same 8-byte slot and is read as a 0/1 value;
+       * every other field is one of the four integer types. */
+      const info = field.type && field.type.kind === 'bool' ? boolInfo()
+        : checkIntType(field.type && field.type.name);
       fields.push({name: field.name, bits: info.bits, signed: info.signed,
-                   type: field.type.name});
+                   type: info.element});
     }
     return {kind: 'struct', name: type.name, fields, size: SLOT_BYTES * fields.length};
   }
@@ -395,7 +406,8 @@ function validateExpr(expr, depth = 0) {
   require(expr && typeof expr === 'object', 'HKX_IR', 'missing expression');
   const booleanResult = expr.kind === 'compare' || expr.kind === 'bool_op' || expr.kind === 'not';
   if (booleanResult) require(expr.type === 'bool', 'HKX_TYPE', 'boolean operator must produce a bool');
-  else checkIntType(expr.type);
+  /* A stored bool is a value of the bool type, read from its 0/1 slot. */
+  else if (expr.type !== BOOL_TYPE) checkIntType(expr.type);
   switch (expr.kind) {
     case 'literal': {
       require(typeof expr.value === 'string' && /^-?[0-9]{1,20}$/.test(expr.value),
@@ -535,7 +547,7 @@ function validateIr(ir) {
     require(Array.isArray(fn.params) && fn.params.length <= MAX_PARAMS,
             'HKX_IR', 'functions are limited to four parameters');
     fn.params.forEach(param => validateBinding(param, 'param'));
-    checkIntType(fn.return_type);
+    if (fn.return_type !== BOOL_TYPE) checkIntType(fn.return_type);
     require(Array.isArray(fn.body), 'HKX_IR', 'missing function body');
     fn.body.forEach(node => validateStmt(node));
   }

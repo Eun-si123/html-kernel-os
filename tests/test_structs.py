@@ -324,7 +324,7 @@ INVALID: list[tuple[str, str, str]] = [
     ("struct name is an integer type",
      kernel('<let name="p" type="Point"/><print value="p.x"/>',
             '<struct name="u64"><field name="x" type="i64"/></struct>'),
-     r"integer type names are reserved numeric conversion functions"),
+     r"type names are reserved: u32/u64/i32/i64/bool cannot name"),
     ("unknown field", kernel('<let name="p" type="Point"/><print value="p.z"/>'),
      r"struct Point has no field 'z'"),
     ("field write on an unknown field",
@@ -408,7 +408,7 @@ INVALID: list[tuple[str, str, str]] = [
      '<kernel>' + POINT + '<function name="f" params="" returns="u16">'
      '<return value="1"/></function><onboot><print value="f()"/>'
      '</onboot></kernel>',
-     r"only returns=u32/u64/i32/i64 is implemented"),
+     r"only returns=u32/u64/i32/i64/bool is implemented"),
     ("function name equals a struct name",
      '<kernel>' + POINT + '<function name="Point" params="" returns="u64">'
      '<return value="1"/></function><onboot><print value="Point()"/>'

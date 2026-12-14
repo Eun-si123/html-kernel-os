@@ -207,7 +207,7 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
     ("value and text together", kernel('<print value="1">text</print>'),
      "kernel", r'<print value="\.\.\."/> cannot contain text', True),
     ("unknown type", kernel('<let name="x" type="i16" value="1"/><print value="x"/>'),
-     "kernel", r"only type=u32/u64/i32/i64 is implemented", True),
+     "kernel", r"only type=u32/u64/i32/i64/bool is implemented", True),
     ("array values and length together",
      kernel('<array name="a" values="1, 2" length="2"/><print value="a[0]"/>'),
      "kernel", r"array values and length are mutually exclusive", True),

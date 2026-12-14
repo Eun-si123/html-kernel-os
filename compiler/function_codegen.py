@@ -9,7 +9,7 @@ from collections import Counter
 
 if __package__:
     from .language import (
-        FunctionDef, INT_TYPES, MAX_RUNTIME_STEPS, StructDef,
+        FunctionDef, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
         c_declaration, element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
@@ -17,7 +17,7 @@ if __package__:
     from .numeric_types import c_type
 else:
     from language import (
-        FunctionDef, INT_TYPES, MAX_RUNTIME_STEPS, StructDef,
+        FunctionDef, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
         c_declaration, element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
@@ -123,7 +123,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                     if name in scopes[-1]:
                         fail(node, f"variable {name!r} already declared in this scope")
                     declared = node.attrs.get("type")
-                    if declared is not None and declared not in INT_TYPES:
+                    if declared is not None and declared not in SCALAR_TYPES:
                         definition = structs.get(declared)
                         if definition is None:
                             fail(node, f"unknown struct type {declared!r}; "
@@ -221,7 +221,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                             continue
                         field_type = struct_target_type(node, structs[struct_name],
                                                         field, f"{base}[index]")
-                        if field_type not in INT_TYPES:
+                        if field_type not in SCALAR_TYPES:
                             # A whole nested member: one value written into
                             # every slot under its path (M2-UX25).
                             value = checked(node.attrs["value"],
@@ -255,7 +255,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                                        f'needs <let name="{base}" type="StructName"/>')
                         field_type = struct_target_type(node, structs[struct_name],
                                                         field, base)
-                        if field_type not in INT_TYPES:
+                        if field_type not in SCALAR_TYPES:
                             value = checked(node.attrs["value"],
                                             struct_expected=struct_code(field_type))
                             code.append(f"{pad}{scatter_name(struct_name, field)}"

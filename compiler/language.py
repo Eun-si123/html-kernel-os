@@ -10,18 +10,36 @@ import re
 
 if __package__:
     from .numeric_types import (
-        INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
+        BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
         width, c_type, literal_macro,
     )
 else:
     from numeric_types import (
-        INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
+        BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
         width, c_type, literal_macro,
     )
 
 UINT64_MAX = (1 << 64) - 1
 UINT32_MAX = (1 << 32) - 1
 INT_TYPES = INTEGER_TYPE_SET
+#: The value types a <let>, <field>, parameter or returns= may declare: the
+#: four integers plus bool. A bool is a condition, not a number: it may be
+#: stored, assigned, passed, returned and read, and never used in arithmetic,
+#: a <print value="..."> or a numeric conversion (each refusal is named).
+BOOL_TYPE = BOOLEAN_TYPE
+SCALAR_TYPES = INT_TYPES | {BOOL_TYPE}
+#: Expression kinds that *are* a condition: a comparison/logical expression
+#: ("boolean") or a stored bool value (BOOL_TYPE). test=... accepts both.
+CONDITIONS = frozenset({"boolean", BOOL_TYPE})
+BOOL_LITERALS = {"true": 1, "false": 0}
+#: One message per bool misuse, so the C front half and the typed IR quote the
+#: same text and diagnostics.py can key one hint on each.
+BOOL_NOT_NUMBER = ("expected number expression, got bool: a stored bool is a "
+                   "condition, not a number")
+NUMBER_NOT_BOOL = ("expected bool expression, got number: a bool needs a "
+                   "condition, not a number")
+BOOL_ORDER_ERROR = ("bool values are compared with == and != only: < and > "
+                    "have no meaning for a condition")
 MAX_SOURCE_BYTES = 131072
 MAX_NODES = 1024
 MAX_OUTPUT_BYTES = 16384
@@ -228,6 +246,9 @@ def validate_name(node: Node) -> str:
     name = node.attrs["name"]
     if not NAME.fullmatch(name) or keyword.iskeyword(name):
         fail(node, f"invalid variable name {name!r}; use ASCII letters, digits, underscore")
+    if name in BOOL_LITERALS:
+        fail(node, f"{name!r} is a bool literal, not a name; rename it, e.g. "
+                   f"is_{name}")
     return name
 
 
@@ -380,7 +401,7 @@ def struct_target_type(node: Node, definition: "StructDef", path: str,
         member_type = definition.member_type(current)
         if member_type is None:
             fail(node, struct_path_error(definition, current))
-        if member_type in INT_TYPES and depth != len(parts) - 1:
+        if member_type in SCALAR_TYPES and depth != len(parts) - 1:
             fail(node, leaf_not_struct_error(definition.name, current,
                                              member_type, base))
     return member_type
@@ -507,9 +528,9 @@ def struct_store(typ: str, value: str) -> str:
     """Store a checked value into a struct field's canonical 64-bit slot.
 
     Every field keeps one 8-byte slot holding the value's canonical form:
-    unsigned values zero-extended, signed values sign-extended. Both the C
-    path and the direct machine-code path use that one layout, so a field
-    read/write pair is identical on every target.
+    unsigned values zero-extended, signed values sign-extended, bool 1 or 0.
+    Both the C path and the direct machine-code path use that one layout, so a
+    field read/write pair is identical on every target.
     """
     if typ in SIGNED_TYPES:
         return f"(uint64_t)(int64_t)({value})"
@@ -721,47 +742,49 @@ class KernelParser(HTMLParser):
                 fail(node, "only one <onboot> is allowed")
             self.boot_seen = True
         elif tag == "function":
-            if validate_name(node) in INT_TYPES:
-                fail(node, "integer type names are reserved numeric conversion functions")
+            if validate_name(node) in SCALAR_TYPES:
+                fail(node, "type names are reserved: u32/u64/i32/i64/bool cannot "
+                           "name a <function> or <struct>")
             returned = pairs["returns"]
-            if returned not in INT_TYPES:
+            if returned not in SCALAR_TYPES:
                 # A struct return type is resolved in finish(), because a
                 # <struct> may be declared after the function that returns it.
                 if re.fullmatch(r"[ui][0-9]{1,3}", returned):
-                    fail(node, "only returns=u32/u64/i32/i64 is implemented; "
+                    fail(node, "only returns=u32/u64/i32/i64/bool is implemented; "
                                "other widths need an explicit conversion")
                 if not NAME.fullmatch(returned) or keyword.iskeyword(returned):
-                    fail(node, "returns= takes u32/u64/i32/i64 or a declared "
+                    fail(node, "returns= takes u32/u64/i32/i64, bool or a declared "
                                "<struct> name")
         elif tag == "struct":
             name = validate_name(node)
-            if name in INT_TYPES:
-                fail(node, "integer type names are reserved numeric conversion functions")
+            if name in SCALAR_TYPES:
+                fail(node, "type names are reserved: u32/u64/i32/i64/bool cannot "
+                           "name a <function> or <struct>")
             self.struct_declarations += 1
             if self.struct_declarations > MAX_STRUCTS:
                 fail(node, f"at most {MAX_STRUCTS} <struct> definitions are supported")
         elif tag == "field":
             validate_name(node)
-            if pairs["type"] not in INT_TYPES:
+            if pairs["type"] not in SCALAR_TYPES:
                 # A struct field type is resolved in finish(), because a
                 # <struct> may be declared after the struct that nests it.
                 declared = pairs["type"]
                 if (re.fullmatch(r"[ui][0-9]{1,3}", declared)
                         or not NAME.fullmatch(declared) or keyword.iskeyword(declared)):
-                    fail(node, "field type must be u32/u64/i32/i64 or a declared "
-                               "<struct> name")
+                    fail(node, "field type must be u32/u64/i32/i64, bool or a "
+                               "declared <struct> name")
         elif tag == "let":
             validate_name(node)
             declared = pairs.get("type")
-            if declared is not None and declared not in INT_TYPES:
+            if declared is not None and declared not in SCALAR_TYPES:
                 if re.fullmatch(r"[ui][0-9]{1,3}", declared):
-                    fail(node, "only type=u32/u64/i32/i64 is implemented")
+                    fail(node, "only type=u32/u64/i32/i64/bool is implemented")
                 if not NAME.fullmatch(declared) or keyword.iskeyword(declared):
-                    fail(node, f"invalid type {declared!r}; use u32/u64/i32/i64 "
-                               "or a declared <struct> name")
+                    fail(node, f"invalid type {declared!r}; use u32/u64/i32/i64, "
+                               "bool or a declared <struct> name")
             if declared is None and "value" not in pairs:
                 fail(node, "<let> requires value= or a struct type=")
-            if declared in INT_TYPES and "value" not in pairs:
+            if declared in SCALAR_TYPES and "value" not in pairs:
                 fail(node, f"<let> of scalar type {declared!r} requires value=; "
                            "only a declared struct type is zero-initialised")
         elif tag == "array":
@@ -784,6 +807,12 @@ class KernelParser(HTMLParser):
                 pairs["values"] = ",".join(str(int(v)) for v in values)
             elif not {"type", "length"} <= pairs.keys():
                 fail(node, "array requires type and length, or values with optional type")
+            if pairs["type"] == BOOL_TYPE:
+                # A bool has no numeric literal list and no element width: keep
+                # one named gap instead of inventing a second slot layout.
+                fail(node, "bool is not an array element type; keep one <let "
+                           'type="bool"> per flag, or store 0/1 in <array '
+                           'type="u64"> and compare a[i] with 1')
             if pairs["type"] not in INT_TYPES:
                 # A struct element type is a declared <struct> name. The name is
                 # resolved after the whole document is read, because a <struct>
@@ -1154,11 +1183,11 @@ class KernelParser(HTMLParser):
             for part in parts:
                 bits = [bit.strip() for bit in part.split(":")]
                 entered = (f"bad typed parameter {part!r}; expected "
-                           "name:u32/u64/i32/i64 or name:StructName")
+                           "name:u32/u64/i32/i64, name:bool or name:StructName")
                 if len(bits) != 2 or not NAME.fullmatch(bits[0]) or keyword.iskeyword(bits[0]):
                     fail(fn, entered)
                 declared = bits[1]
-                if declared in INT_TYPES:
+                if declared in SCALAR_TYPES:
                     param_type = declared
                 elif declared in structs:
                     # A value struct parameter is passed by value: the callee
@@ -1192,7 +1221,7 @@ class KernelParser(HTMLParser):
                     check_return_order(nodes[-1].children)
             check_return_order(fn.children)
             returned = fn.attrs["returns"]
-            if returned in INT_TYPES:
+            if returned in SCALAR_TYPES:
                 return_type = returned
             elif returned in structs:
                 # A struct return value is built by the callee and copied out of
@@ -1221,7 +1250,7 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
     for node in nodes:
         if node.tag == "let":
             declared = node.attrs.get("type")
-            if declared is not None and declared not in INT_TYPES:
+            if declared is not None and declared not in SCALAR_TYPES:
                 if declared not in structs:
                     fail(node, f"unknown struct type {declared!r}; "
                                f'declare <struct name="{declared}"> first')
@@ -1343,7 +1372,7 @@ def flatten_structs(structs: dict[str, StructDef]) -> None:
         paths: dict[str, str] = {}
         leaves: list[tuple[str, str]] = []
         for member, text in definition.members:
-            if text in INT_TYPES:
+            if text in SCALAR_TYPES:
                 paths[member] = text
                 leaves.append((member, text))
                 continue
@@ -1458,7 +1487,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         fail(node, f"invalid expression {source!r}: {exc.msg}")
     if sum(1 for _ in ast.walk(tree)) > 64:
         fail(node, "expression too complex (over 64 AST nodes)")
-    if expected_type is not None and expected_type not in INT_TYPES:
+    if expected_type is not None and expected_type not in SCALAR_TYPES:
         fail(node, f"unsupported expression type {expected_type!r}")
     types = variable_types or {}
     funcs = functions or {}
@@ -1522,7 +1551,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             if resolved is None:
                 fail(node, struct_path_error(definition, path))
             member_type = resolved
-            if member_type in INT_TYPES:
+            if member_type in SCALAR_TYPES:
                 if depth != len(parts) - 1:
                     fail(node, leaf_not_struct_error(definition.name, path,
                                                      member_type, shown))
@@ -1581,7 +1610,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             struct_name = struct_details(operand)
             if struct_name is not None:
                 fail(node, struct_value_as_number(struct_name))
-        if a == "boolean" or b == "boolean":
+        if a in CONDITIONS or b in CONDITIONS:
             fail(node, f"{operation} operands must be integers, not boolean")
         if a not in literals and b not in literals and a != b:
             fail(node, f"cannot mix {a} and {b} without an explicit conversion")
@@ -1607,7 +1636,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             # A whole nested member (r.tl) is one value of its declared struct
             # type, so a struct context accepts it and a number context refuses
             # it with the same message a whole struct variable gets.
-            return member_type if member_type in INT_TYPES else struct_code(member_type)
+            return member_type if member_type in SCALAR_TYPES else struct_code(member_type)
         if isinstance(item, ast.Subscript):
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
@@ -1627,6 +1656,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 fail(node, "integer literal outside u64 range")
             return "literal"
         if isinstance(item, ast.Name):
+            if item.id in BOOL_LITERALS:
+                return BOOL_TYPE
             if item.id not in variables:
                 fail(node, f"undefined variable {item.id!r}")
             item_type = types.get(item.id, "u64")
@@ -1643,8 +1674,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 if len(item.args) != 1:
                     fail(node, f"{name}(...) conversion expects exactly 1 argument")
                 inner = kind(item.args[0])
-                if inner == "boolean":
-                    fail(node, f"{name}(...) conversion requires an integer")
+                if inner in CONDITIONS:
+                    fail(node, f"{name}(...) conversion requires an integer; a "
+                               f"bool is a condition, not a number, so act on it "
+                               f'with <if test="flag"> instead')
                 struct_name = struct_details(inner)
                 if struct_name is not None:
                     fail(node, f"{name}(...) conversion requires an integer; a whole "
@@ -1663,7 +1696,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                     struct_argument(arg, name, param, required_struct)
                     continue
                 actual = kind(arg)
-                if actual == "boolean":
+                if required == BOOL_TYPE:
+                    if actual not in CONDITIONS:
+                        fail(node, NUMBER_NOT_BOOL)
+                elif actual in CONDITIONS:
                     fail(node, f"function arguments must be {required}")
                 if struct_details(actual) is not None:
                     fail(node, f"function {name!r} parameter {param!r} requires "
@@ -1682,7 +1718,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             fail(node, "unary minus requires a signed i32/i64 value or literal")
         if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.UAdd):
             inner = kind(item.operand)
-            if inner == "boolean":
+            if inner in CONDITIONS:
                 fail(node, "unary plus requires an integer")
             return inner
         if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Invert):
@@ -1709,17 +1745,22 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             if struct_comparison(node, left_kind, right_kind,
                                  comparison_symbol(item.ops[0])):
                 return "boolean"
+            # Two conditions compare with == and != only: a flag has no order.
+            if left_kind in CONDITIONS and right_kind in CONDITIONS:
+                if type(item.ops[0]) not in (ast.Eq, ast.NotEq):
+                    fail(node, BOOL_ORDER_ERROR)
+                return "boolean"
             require_pair(left_kind, right_kind, "comparison")
             if type(item.ops[0]) not in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE,
                                          ast.Gt, ast.GtE):
                 fail(node, "comparison operator is not supported")
             return "boolean"
         if isinstance(item, ast.BoolOp) and type(item.op) in (ast.And, ast.Or):
-            if any(kind(value) != "boolean" for value in item.values):
+            if any(kind(value) not in CONDITIONS for value in item.values):
                 fail(node, "boolean operators require comparisons")
             return "boolean"
         if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Not):
-            if kind(item.operand) != "boolean":
+            if kind(item.operand) not in CONDITIONS:
                 fail(node, "'not' requires a comparison")
             return "boolean"
         fail(node, f"unsupported expression syntax: {type(item).__name__}")
@@ -1751,11 +1792,21 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                            f"(r.tl)")
             actual_type = (root_kind if root_kind not in literals
                            else expected_type or ("i64" if root_kind == "negative_literal" else "u64"))
+            if root_kind in CONDITIONS:
+                # A stored bool and a comparison are the same kind of value: a
+                # condition. It is typed bool so a <let>/<set>/<return> of it
+                # declares one bool, never an integer that looks like 0/1.
+                actual_type = BOOL_TYPE
             if boolean:
-                if root_kind != "boolean":
+                if root_kind not in CONDITIONS:
                     fail(node, "expected boolean expression, got number")
+            elif expected_type == BOOL_TYPE:
+                if root_kind not in CONDITIONS:
+                    fail(node, NUMBER_NOT_BOOL)
             elif root_kind == "boolean":
                 fail(node, "expected number expression, got boolean")
+            elif root_kind == BOOL_TYPE:
+                fail(node, BOOL_NOT_NUMBER)
             elif expected_type is not None and root_kind not in literals and root_kind != expected_type:
                 fail(node, f"expected {expected_type} expression but got {root_kind}; use explicit {expected_type}(...) conversion")
 
@@ -1767,7 +1818,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         division or unbounded shift semantics.
         """
         inferred = kind(item)
-        if inferred == "boolean" or struct_details(inferred) is not None:
+        if inferred in CONDITIONS or struct_details(inferred) is not None:
             return None
         typ = inferred if inferred not in literals else (
             preferred or ("i64" if inferred == "negative_literal" else "u64"))
@@ -1839,7 +1890,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     def emit(item: ast.AST, preferred: str | None = None) -> str:
         inferred = kind(item)
-        if inferred not in literals | {"boolean"} and preferred not in (None, inferred):
+        if inferred not in literals | CONDITIONS and preferred not in (None, inferred):
             fail(node, f"expected {preferred} expression but got {inferred}; use explicit {preferred}(...) conversion")
         if isinstance(item, ast.Attribute):
             base, struct_name, _path, field_type, index_item = field_info(item)
@@ -1849,7 +1900,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             else:
                 _, length = array_details(types[base])
                 parent = array_element(symbol, checked_index(index_item, length), length)
-            if field_type not in INT_TYPES:
+            if field_type not in SCALAR_TYPES:
                 # A whole nested member is one value gathered from every slot
                 # under its path; the parent lvalue (and so its one checked
                 # index) is written once.
@@ -1867,6 +1918,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             symbol = variables[name] if isinstance(variables, dict) else "htmlk_" + name
             return array_element(symbol, checked_index(item.slice, length), length)
         if isinstance(item, ast.Name):
+            if item.id in BOOL_LITERALS:
+                return f"UINT64_C({BOOL_LITERALS[item.id]})"
             return variables[item.id] if isinstance(variables, dict) else "htmlk_" + item.id
         if isinstance(item, ast.UnaryOp):
             if isinstance(item.op, ast.USub):
@@ -1948,6 +2001,11 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 call = (f"{struct_eq_name(struct_name)}"
                         f"({emit(item.left)}, {emit(item.comparators[0])})")
                 return call if symbol == "==" else f"(!{call})"
+            if left_kind in CONDITIONS and right_kind in CONDITIONS:
+                # Both operands are canonical 1/0 slots, so the integer compare
+                # the C front half always emits is exactly equality of flags.
+                operator = "==" if symbol == "==" else "!="
+                return f"({emit(item.left)} {operator} {emit(item.comparators[0])})"
             inferred_operand = require_pair(left_kind, right_kind, "comparison")
             operand_type = inferred_operand if inferred_operand not in literals else (
                 "i64" if inferred_operand == "negative_literal" else "u64"

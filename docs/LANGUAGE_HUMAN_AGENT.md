@@ -1038,6 +1038,45 @@ python3 -m unittest tests.test_nested_struct_values -v
 
 [Forms, lowering, refusals and evidence](M2_NESTED_STRUCTS.md#m2-ux25--a-whole-nested-member-is-one-value).
 
+## M2-UX27 a real `bool` type (development branch)
+
+A comparison already produced a condition; it can now be *stored*, passed,
+returned and read as one value of its own declared type instead of being
+rewritten as a 0/1 number by hand:
+
+```html
+<let name="n" value="7"/>
+<let name="big" type="bool" value="n &gt; 3"/>   <!-- a comparison is one bool -->
+<set name="big" value="false"/>                 <!-- assign a literal or a condition -->
+<if test="big"><print value="1"/></if>          <!-- read it as a condition -->
+<while test="not big" max="4">...</while>       <!-- and/or/not, == and != work too -->
+```
+
+- The declaration surfaces are the ones the integer types already use:
+  `<let type="bool">`, `<set>`, `params="ok:bool"`, `returns="bool"` and
+  `<field type="bool">` (read `p.ok`, write `<set name="p.ok" value="..."/>`, a
+  struct array element included). The literals are `true` and `false`, and both
+  are reserved words, so they can no longer name a binding.
+- Two flags compare with `==` and `!=` only (a condition has no order), and a
+  comparison result and a stored flag are the same kind of value, so
+  `<let name="b" type="bool" value="a == c"/>` and `test="b"` agree.
+- A bool is a condition, **not a number**, and every numeric use is refused by
+  name with `HK202_TYPE` and a repair hint rather than converted quietly:
+  `print value="flag"`, arithmetic/bitwise operators, ordering (`<`), a numeric
+  conversion (`u64(flag)`), a number where a bool belongs, and a bool array
+  element type. `<let name="flag" value="a == b"/>` (no declared type) still
+  refuses, and its hint now names `type="bool"` before the 0/1 recipe.
+- One representation on every backend: a bool is one canonical 8-byte slot
+  holding 1 (true) or 0 (false) — the slot a struct field already uses — so the
+  generated C prints `uint64_t`/`UINT64_C(1)`, the typed IR carries `Type.BOOL`,
+  the direct x86-64 backend and the browser HKEX lower the very same IR. The
+  same source prints the same bytes through generated C, the direct ELF and the
+  browser-built HKEX, and `compiler/native_x86.py` needed no change.
+
+```sh
+python3 -m unittest tests.test_bool_type -v
+```
+
 ## M2-UX22 pre-flight brief and near-limit hints (Issue #104, #209, #210)
 
 The error catalog explains a code *after* a refusal. The recorded agent failures in
@@ -1053,15 +1092,17 @@ python3 scripts/htmlk.py describe --brief --json # the same sheet as version-1 J
 
 - The sheet states the compiler's own constants (64-element arrays, 16 arrays,
   64-iteration loops, 20 000 estimated steps, 16 384 output bytes, the four integer
-  types), the condition/not-a-number boundary, the three entrypoints and three patterns
-  that `tests/test_agent_diagnostics.py` compiles **and runs**.
+  types plus `bool`), the condition/not-a-number boundary, the three entrypoints and
+  three patterns that `tests/test_agent_diagnostics.py` compiles **and runs**.
 - Near-limit refusals now name the request against the limit
   (`array length must be a decimal integer between 1 and 64 (got '101')`,
   `for … at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)`) and carry
   `HK301_BOUNDS` with the headroom and a concrete alternative (two u64 words for 128
   flags, two bounded loops for a longer range).
-- A comparison stored or printed is `HK202_TYPE` with the `<let flag 0>` / `<if><set
-  flag 1>` recipe instead of `HK100_COMPILE` with no hint.
+- A comparison stored or printed is `HK202_TYPE` whose hint offers both repairs:
+  `<let name="flag" type="bool" value="x > 3"/>` (one stored condition, M2-UX27) and
+  the `<let flag 0>` / `<if><set flag 1>` recipe — instead of `HK100_COMPILE` with no
+  hint.
 
 What it is **not**: the brief is a summary of constants the compiler already enforces,
 not a relaxed grammar; it cannot prove a program correct, and the five-language pilot in

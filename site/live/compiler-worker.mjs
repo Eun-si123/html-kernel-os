@@ -15,7 +15,10 @@ const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
 const MAX_EDITOR_BYTES = 4096;
 const MAX_OUTPUT_BYTES = 131072;
 const MAX_IR_BYTES = 262144;
-const MAX_COMPILER_FILE_BYTES = 100000;
+/* Mirrors scripts/build_public_browser_compiler.py's MAX_COMPILER_FILE: one
+ * published compiler module is bounded by the 128 KiB source bound
+ * (language.MAX_SOURCE_BYTES), not by an unrelated round number. */
+const MAX_COMPILER_FILE_BYTES = 131072;
 const SCHEMA_VERSION = 2;
 /* M2-UX22: this list must equal scripts/build_public_browser_compiler.py's
  * COMPILER_FILES. `compiler.diagnostics` imports `compiler.modules` (M2-UX19),

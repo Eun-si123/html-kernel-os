@@ -179,7 +179,7 @@ class U32Tests(unittest.TestCase):
                       'only a struct variable field')
         functions = fun("u32", "x:u32", "u32", '<return value="x"/>')
         self.rejected('<print>ok</print>',
-                      'reserved numeric conversion functions', functions)
+                      'type names are reserved', functions)
 
     def test_old_u64_codegen_spelling_and_function_remains_compatible(self):
         original = program(

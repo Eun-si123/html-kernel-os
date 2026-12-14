@@ -707,12 +707,16 @@ CATALOG: tuple[Entry, ...] = (
         category="language",
         meaning=(
             "Names are ASCII letters, digits and underscores and may not be "
-            "language keywords, and declared types are limited to u32, u64, i32 "
-            "and i64. Both refusals name the offending declaration."),
-        causes=("type=\"float\", \"bool\" or \"string\"",
-                ("a name that starts with a digit, such as name=\"1st\"")),
-        fix=("Declare one of the four integer types, or omit type on <let> to "
-             "infer it from the initializer, and use a plain ASCII name."),
+            "language keywords, and declared types are limited to u32, u64, i32, "
+            "i64 and bool. A bool is a condition, not a number: printing it, "
+            "arithmetic, ordering and numeric conversions are refused by name. "
+            "Every refusal names the offending declaration."),
+        causes=("type=\"float\" or type=\"string\"",
+                ("a name that starts with a digit, such as name=\"1st\"",
+                 "a bool used where a number belongs, such as <print value=\"flag\"/>")),
+        fix=("Declare one of the four integer types or bool (type=\"bool\" for a "
+             "condition), or omit type on <let> to infer a number from the "
+             "initializer, and use a plain ASCII name."),
         failing=Example(
             kind="source",
             description="<let> declares a type the language does not have.",
