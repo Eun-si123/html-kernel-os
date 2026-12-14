@@ -615,7 +615,9 @@ def run_cell(language: Language, task: dict[str, Any], tasks: dict[str, Any],
         records.append({
             "attempt": attempt,
             "source": source,
-            "compiled": outcome.ok,
+            # In static mode nothing was built, so "compiled" stays unknown and
+            # the only verdict recorded is the static check itself.
+            "compiled": None if static_only else outcome.ok,
             "static_ok": outcome.ok if static_only else None,
             "build_output": outcome.build_output[:FEEDBACK_LIMIT * 2],
             "stdout": outcome.stdout[:FEEDBACK_LIMIT],
