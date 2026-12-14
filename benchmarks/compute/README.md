@@ -283,3 +283,37 @@ These are observed instruction sequences, not hardware-counter proof
 of causation. Prioritize narrowly verified destination-directed scalar
 updates and inline-argument placement; neither optimization is part
 of this comparison-only change.
+
+## Whole-program corpus with independent C++ and Rust references (2026-12-14)
+
+The whole-program runner (`scripts/benchmark_native.py`) now measures the
+fourteen fixed programs in `examples/algorithms/` against **four** backends:
+direct emission, generated C through GCC, and independent C++20 and Rust
+implementations of the same computation in
+[programs/](programs/README.md). Every backend must reproduce the independent
+Python oracle's stdout byte for byte with empty stderr and exit status 0 on
+every build, warm-up and timed launch, or the run aborts.
+
+```sh
+# All fourteen programs, four backends, ABBA-ordered timed runs.
+taskset -c 2 python3 scripts/benchmark_native.py --builds 5 --runs 40 --out /tmp/programs.json
+# Kernels, four backends, ABBA-ordered trials.
+taskset -c 2 python3 scripts/benchmark_compute.py --workload branch --calls 50000 --trials 16 --out /tmp/branch.json
+# Static instruction counts of the exported benchmark function.
+python3 scripts/bench_disasm.py --out /tmp/disasm.json
+```
+
+- Successive timed runs (and successive kernel trials) alternate forward and
+  reversed backend order, so an **even** run/trial count forms complete ABBA
+  blocks; build order is shuffled with the seed. The report records the actual
+  count and the ordering rule.
+- Reports now carry `text_bytes` (the `.text` section size of each executable,
+  measured with `objcopy`) next to the whole-file `artifact_bytes`, and the
+  direct backend still records the exact emitted code length.
+- Temporary artifacts are deleted after each program, so peak temporary usage is
+  one program's binaries rather than the whole corpus (a Rust binary is ~4.5 MB).
+- The whole-process numbers are launch-dominated: HTMLK bounds a program to
+  20,000 runtime steps, so process startup is most of every corpus measurement.
+  The kernel section above is the computation comparison; see
+  [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md#n5--whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14)
+  for the 2026-12-14 results and limits.

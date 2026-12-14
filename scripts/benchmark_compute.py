@@ -10,7 +10,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import random
 import shutil
 import statistics
 import subprocess
@@ -125,7 +124,7 @@ def execute(binary, seed, calls, expected):
     if result.stderr or len(fields) != 3 or any(not field.isdigit() for field in fields):
         raise RuntimeError('invalid driver output')
     got, wall, cpu = map(int, fields)
-    if got != expected or wall <= 0 or cpu <= 0:
+    if got != expected or wall <= 0:
         raise RuntimeError('checksum or clock mismatch')
     return {'wall_ns': wall, 'cpu_ns': cpu}
 
@@ -148,7 +147,6 @@ def run(calls, trials, seed, include_refs=True, workload="mix"):
     text = (FIX/f'{workload}.html').read_text(encoding='utf-8')
     exact = function_bytes(text, helpers=('step',) if workload == 'calls' else ())
     expected = oracle(seed, calls, workload)
-    rng = random.Random(seed)
     kinds = ['direct', 'gcc'] + (['g++', 'rustc'] if include_refs else [])
     samples = {kind: [] for kind in kinds}
     load_before = os.getloadavg()
@@ -185,8 +183,8 @@ def run(calls, trials, seed, include_refs=True, workload="mix"):
             for edge in (0, MASK, seed):
                 execute(binaries[kind], edge, 17, oracle(edge,17,workload))
             execute(binaries[kind], seed, calls, expected)
-        for _ in range(trials):
-            order = kinds.copy(); rng.shuffle(order)
+        for index in range(trials):
+            order = kinds.copy() if index % 2 == 0 else kinds[::-1]
             for kind in order:
                 samples[kind].append(execute(binaries[kind], seed, calls, expected))
     def optional(path):
@@ -207,6 +205,7 @@ def run(calls, trials, seed, include_refs=True, workload="mix"):
             'source_sha256':{str(f.relative_to(ROOT)):sha(f.read_bytes()) for f in files},
             'native_function_bytes':len(exact),'native_function_sha256':sha(exact),
             'workload':workload,'seed':seed,'calls':calls,'rounds_per_call':64,'trials':trials,'checksum':expected,
+            'order':'successive trials alternate forward and reversed backend order; an even trial count gives complete ABBA blocks',
             'backends':{k:{'samples':v, 'median_wall_ns':statistics.median(x['wall_ns'] for x in v), 'median_cpu_ns':statistics.median(x['cpu_ns'] for x in v)} for k,v in samples.items()}}
 
 

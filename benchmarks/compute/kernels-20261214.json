@@ -1,0 +1,992 @@
+{
+  "schema": 2,
+  "scope": "same native driver, timed function calls only; no process startup or printing",
+  "note": "three independent ABBA passes on the same pinned CPU; per-workload medians per pass are listed under pass_median_wall_ns",
+  "host": {
+    "cpu": "AMD EPYC 9R45 96-Core Processor",
+    "microcode": "0x1000065",
+    "kernel": "6.12.118-guest-1.2",
+    "python": "3.12.16",
+    "affinity": [
+      2
+    ],
+    "governor": null,
+    "min_khz": null,
+    "max_khz": null,
+    "load_before": [
+      0.96435546875,
+      0.75341796875,
+      0.33349609375
+    ],
+    "load_after": [
+      0.96728515625,
+      0.7578125,
+      0.33740234375
+    ]
+  },
+  "tools": {
+    "gcc": "gcc-14 (Debian 14.2.0-19) 14.2.0",
+    "objcopy": "GNU objcopy (GNU Binutils for Debian) 2.44",
+    "g++": "g++-14 (Debian 14.2.0-19) 14.2.0",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)"
+  },
+  "flags": {
+    "gcc": [
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto",
+      "-Dmain=htmlk_fixture_main"
+    ],
+    "driver": [
+      "-std=c11",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto"
+    ],
+    "g++": [
+      "-std=c++20",
+      "-O2",
+      "-Wall",
+      "-Wextra",
+      "-Werror",
+      "-fno-lto"
+    ],
+    "rustc": [
+      "--edition=2021",
+      "--crate-type=lib",
+      "--emit=obj",
+      "-C",
+      "opt-level=2",
+      "-C",
+      "panic=abort",
+      "-D",
+      "warnings"
+    ]
+  },
+  "seed": 20261212,
+  "calls": 50000,
+  "rounds_per_call": 64,
+  "trials": 16,
+  "passes": 3,
+  "order": "successive trials alternate forward and reversed backend order; an even trial count gives complete ABBA blocks",
+  "workloads": {
+    "mix": {
+      "native_function_bytes": 143,
+      "native_function_sha256": "00eebe325b9ebb2316a56fba881f4ae795bc58bfde83ef13a609bf20a0988c56",
+      "checksum": 14014068777135859040,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/mix.html": "921a1dec5e9213c6950409c3100da060b489eb8086ccab7d3b106ea51441c3b0",
+        "benchmarks/compute/mix.cpp": "e107173f148bbdf40f620f250e94c28940b3c5836f1b6b60bae2fe846020c7f3",
+        "benchmarks/compute/mix.rs": "f8fb9872a317c5fd3351fa172b26f0761eb2860439d1f7f4bc6b3be4720bc53b",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            9312689.0,
+            9312099.5,
+            9349659.5
+          ],
+          "pass_median_cpu_ns": [
+            7378090.0,
+            7785245.0,
+            8305085.0
+          ],
+          "median_wall_ns": 9312689.0,
+          "min_wall_ns": 9278740,
+          "max_wall_ns": 9982589
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            9328299.5,
+            9314145.0,
+            9347340.0
+          ],
+          "pass_median_cpu_ns": [
+            7353485.0,
+            7005580.0,
+            7180835.0
+          ],
+          "median_wall_ns": 9328299.5,
+          "min_wall_ns": 9281039,
+          "max_wall_ns": 9476399
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            9321739.0,
+            9317989.0,
+            9334239.0
+          ],
+          "pass_median_cpu_ns": [
+            7591425.0,
+            7796875.0,
+            7884845.0
+          ],
+          "median_wall_ns": 9321739.0,
+          "min_wall_ns": 9276519,
+          "max_wall_ns": 11088840
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            9315559.0,
+            9316689.5,
+            9337399.5
+          ],
+          "pass_median_cpu_ns": [
+            7602285.0,
+            7439060.0,
+            7256235.0
+          ],
+          "median_wall_ns": 9316689.5,
+          "min_wall_ns": 9277690,
+          "max_wall_ns": 9496479
+        }
+      }
+    },
+    "branch": {
+      "native_function_bytes": 110,
+      "native_function_sha256": "de6a881df0450f06527ce85b48489ff0bd920ef00434084d5c13b9c2d0aa752d",
+      "checksum": 16332692676644036005,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/branch.html": "cac3e38451b2f234861010f1283a812d28a05d6e491ef46ec5dd282e9b5bc82e",
+        "benchmarks/compute/branch.cpp": "440b71a6c953c0b6f8a9648c5d3c854121b7312e02d647f0fca37fd72d0ec9b9",
+        "benchmarks/compute/branch.rs": "fee70d8b3a51a20778a23789f5afd9a24c5b5f1b9da959a35807731b9491437e",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            7525769.5,
+            7514769.0,
+            7554194.5
+          ],
+          "pass_median_cpu_ns": [
+            5305615.0,
+            6328825.0,
+            6345235.0
+          ],
+          "median_wall_ns": 7525769.5,
+          "min_wall_ns": 7282430,
+          "max_wall_ns": 8356099
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            6760410.0,
+            6750539.5,
+            6705429.5
+          ],
+          "pass_median_cpu_ns": [
+            4937030.0,
+            5572080.0,
+            3791530.0
+          ],
+          "median_wall_ns": 6750539.5,
+          "min_wall_ns": 6588319,
+          "max_wall_ns": 7009949
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            6717805.0,
+            6744924.5,
+            6722939.0
+          ],
+          "pass_median_cpu_ns": [
+            4329340.0,
+            4810205.0,
+            4910365.0
+          ],
+          "median_wall_ns": 6722939.0,
+          "min_wall_ns": 6574019,
+          "max_wall_ns": 7129440
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            6795204.5,
+            6779479.0,
+            6799679.5
+          ],
+          "pass_median_cpu_ns": [
+            4545560.0,
+            5019020.0,
+            4922865.0
+          ],
+          "median_wall_ns": 6795204.5,
+          "min_wall_ns": 6740080,
+          "max_wall_ns": 7101340
+        }
+      }
+    },
+    "array": {
+      "native_function_bytes": 144,
+      "native_function_sha256": "6b4cb29243185cdcdabbd927ef8d3699353915c08ea4457b9914ead229a2f564",
+      "checksum": 3153664568040185299,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/array.html": "e53beb3a63679de4d02ac0f56bb15de91642c4b5cfbe8a600c943a440bfb9d38",
+        "benchmarks/compute/array.cpp": "3ee733ac6e27944dcd48dd544b93e829c0849115b429adfa0f81cdd6b8d89132",
+        "benchmarks/compute/array.rs": "ec2502dc2e16342ae46c4112840e52c70968e6675e64b66f928022d8fce456e8",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            3727265.0,
+            3690489.5,
+            3707185.0
+          ],
+          "pass_median_cpu_ns": [
+            3433430.0,
+            1645895.0,
+            2966590.0
+          ],
+          "median_wall_ns": 3707185.0,
+          "min_wall_ns": 3666410,
+          "max_wall_ns": 3892480
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            3629994.5,
+            3624375.0,
+            3631040.0
+          ],
+          "pass_median_cpu_ns": [
+            3261850.0,
+            1622985.0,
+            2938655.0
+          ],
+          "median_wall_ns": 3629994.5,
+          "min_wall_ns": 3583640,
+          "max_wall_ns": 3953039
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            3619385.0,
+            3613075.0,
+            3625009.5
+          ],
+          "pass_median_cpu_ns": [
+            3175130.0,
+            1621860.0,
+            2750985.0
+          ],
+          "median_wall_ns": 3619385.0,
+          "min_wall_ns": 3595170,
+          "max_wall_ns": 3694310
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            3638299.5,
+            3609520.0,
+            3625030.0
+          ],
+          "pass_median_cpu_ns": [
+            3231960.0,
+            1391020.0,
+            2741800.0
+          ],
+          "median_wall_ns": 3625030.0,
+          "min_wall_ns": 3584650,
+          "max_wall_ns": 4099460
+        }
+      }
+    },
+    "calls": {
+      "native_function_bytes": 156,
+      "native_function_sha256": "89ac9df54977a325ebe057df7b95d87d2cf08b78055b466425e476187edbbe91",
+      "checksum": 14315735986755901996,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/calls.html": "aa82f0af6edc8baa23759f85a1d935addada1c3b1085d92d97248ff0cce1a5bc",
+        "benchmarks/compute/calls.cpp": "4ca7e96c5ba37784085ed0d6635ddc78aad9691f1a7686f44571c26e3718af08",
+        "benchmarks/compute/calls.rs": "c6118ecf94db0bd6b5070e2399449dc99837ba406c990b54900cb9aaf988364a",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            2893365.0,
+            2877655.0,
+            2892264.0
+          ],
+          "pass_median_cpu_ns": [
+            949050.0,
+            1081295.0,
+            683975.0
+          ],
+          "median_wall_ns": 2892264.0,
+          "min_wall_ns": 2857880,
+          "max_wall_ns": 2956560
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            2884455.0,
+            2879524.5,
+            2895569.5
+          ],
+          "pass_median_cpu_ns": [
+            1296105.0,
+            1009015.0,
+            1154730.0
+          ],
+          "median_wall_ns": 2884455.0,
+          "min_wall_ns": 2855480,
+          "max_wall_ns": 3025220
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            2893580.0,
+            2875405.0,
+            2888300.0
+          ],
+          "pass_median_cpu_ns": [
+            894775.0,
+            683535.0,
+            826780.0
+          ],
+          "median_wall_ns": 2888300.0,
+          "min_wall_ns": 2857350,
+          "max_wall_ns": 3138450
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            2891345.0,
+            2877745.0,
+            2891060.0
+          ],
+          "pass_median_cpu_ns": [
+            1126355.0,
+            976500.0,
+            1288080.0
+          ],
+          "median_wall_ns": 2891060.0,
+          "min_wall_ns": 2855100,
+          "max_wall_ns": 3044599
+        }
+      }
+    },
+    "compound": {
+      "native_function_bytes": 136,
+      "native_function_sha256": "f8438e2d399d0d5663a4b8ff9204f062c58d176f5884b5b68a58f7a8d3820848",
+      "checksum": 17008950545282478796,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/compound.html": "d6823a01bc7d50d8912f0ff3dc77639368354d59b033e431b7c8e7f4bf610a4d",
+        "benchmarks/compute/compound.cpp": "f41e1023fea977cb48bc2c95af8acf141af275d10e594f87e12d78724e2b7f1e",
+        "benchmarks/compute/compound.rs": "4e0424dcb997d14cba1863772ef0ffa354edd03847a5847f9c189422cc56f2e5",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            7963154.0,
+            7933794.0,
+            7906914.5
+          ],
+          "pass_median_cpu_ns": [
+            6010915.0,
+            5524015.0,
+            6710935.0
+          ],
+          "median_wall_ns": 7933794.0,
+          "min_wall_ns": 7690369,
+          "max_wall_ns": 8238780
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            7815619.0,
+            7837874.5,
+            7800889.5
+          ],
+          "pass_median_cpu_ns": [
+            4738120.0,
+            5956605.0,
+            5932570.0
+          ],
+          "median_wall_ns": 7815619.0,
+          "min_wall_ns": 7540880,
+          "max_wall_ns": 8167499
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            7718814.5,
+            7679515.0,
+            7774574.5
+          ],
+          "pass_median_cpu_ns": [
+            5777340.0,
+            6476970.0,
+            5886930.0
+          ],
+          "median_wall_ns": 7718814.5,
+          "min_wall_ns": 7467859,
+          "max_wall_ns": 8479990
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            8651714.0,
+            8574524.5,
+            8560719.5
+          ],
+          "pass_median_cpu_ns": [
+            7493755.0,
+            6688070.0,
+            6746155.0
+          ],
+          "median_wall_ns": 8574524.5,
+          "min_wall_ns": 8407260,
+          "max_wall_ns": 8907439
+        }
+      }
+    },
+    "phases": {
+      "native_function_bytes": 369,
+      "native_function_sha256": "50bd3ce0f5139baf5aa9b3777713d38146623cf01c40c51dd28e14b65a8fd2bb",
+      "checksum": 8242712829870652908,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/phases.html": "a993abad46c413a1d4aa825628b9638a2f6d13bab72c65c90724ca8e734ab734",
+        "benchmarks/compute/phases.cpp": "cf940bbff1d85e9272f937e37e1b17fa8bf429cf4c799237d05342265eb29f59",
+        "benchmarks/compute/phases.rs": "b5cdebd278805d4f69dd1692a122abe9ba77fb8914a2035427026d5df5ed9b7b",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            2869720.0,
+            2905355.0,
+            2889050.0
+          ],
+          "pass_median_cpu_ns": [
+            1319300.0,
+            1734430.0,
+            913790.0
+          ],
+          "median_wall_ns": 2889050.0,
+          "min_wall_ns": 2855939,
+          "max_wall_ns": 3393640
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            2883645.0,
+            2903994.5,
+            2880340.0
+          ],
+          "pass_median_cpu_ns": [
+            1377165.0,
+            1815820.0,
+            1100660.0
+          ],
+          "median_wall_ns": 2883645.0,
+          "min_wall_ns": 2857560,
+          "max_wall_ns": 3248310
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            2878614.5,
+            2904275.0,
+            2891409.5
+          ],
+          "pass_median_cpu_ns": [
+            995810.0,
+            1430185.0,
+            1222490.0
+          ],
+          "median_wall_ns": 2891409.5,
+          "min_wall_ns": 2851770,
+          "max_wall_ns": 3552860
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            2872914.5,
+            2900605.0,
+            2889420.0
+          ],
+          "pass_median_cpu_ns": [
+            1666560.0,
+            504090.0,
+            1548740.0
+          ],
+          "median_wall_ns": 2889420.0,
+          "min_wall_ns": 2857180,
+          "max_wall_ns": 2997810
+        }
+      }
+    },
+    "dead-stores": {
+      "native_function_bytes": 95,
+      "native_function_sha256": "2dd9cec438e513e9398578cf70f707b913358bb07e1cf956711313ca57376f17",
+      "checksum": 8242712829870652908,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/dead-stores.html": "5f0febaa50341fee24761236ab94c4c3964c49c41690e1cd5c63f03639793ff5",
+        "benchmarks/compute/dead-stores.cpp": "cf940bbff1d85e9272f937e37e1b17fa8bf429cf4c799237d05342265eb29f59",
+        "benchmarks/compute/dead-stores.rs": "b5cdebd278805d4f69dd1692a122abe9ba77fb8914a2035427026d5df5ed9b7b",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            2863260.0,
+            2901960.0,
+            2858029.5
+          ],
+          "pass_median_cpu_ns": [
+            1254280.0,
+            1324770.0,
+            1233525.0
+          ],
+          "median_wall_ns": 2863260.0,
+          "min_wall_ns": 2839680,
+          "max_wall_ns": 3072160
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            2856880.0,
+            2895820.0,
+            2865125.0
+          ],
+          "pass_median_cpu_ns": [
+            807290.0,
+            1098770.0,
+            1070775.0
+          ],
+          "median_wall_ns": 2865125.0,
+          "min_wall_ns": 2839770,
+          "max_wall_ns": 3055850
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            2862885.0,
+            2888849.5,
+            2871960.0
+          ],
+          "pass_median_cpu_ns": [
+            1207295.0,
+            663545.0,
+            1049905.0
+          ],
+          "median_wall_ns": 2871960.0,
+          "min_wall_ns": 2838140,
+          "max_wall_ns": 3011149
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            2855184.5,
+            2881360.0,
+            2857049.5
+          ],
+          "pass_median_cpu_ns": [
+            1162485.0,
+            1097935.0,
+            580060.0
+          ],
+          "median_wall_ns": 2857049.5,
+          "min_wall_ns": 2835259,
+          "max_wall_ns": 2984470
+        }
+      }
+    },
+    "loop-constants": {
+      "native_function_bytes": 105,
+      "native_function_sha256": "22a4e43e971755878035ca524d21a3ad901845b261bac47b43b34cd7bf4ce66d",
+      "checksum": 8242712829870652908,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/loop-constants.html": "99b59c045f8eabf2764479fb4571fd5c5e6be0721b5a92a02d56d0d96333276b",
+        "benchmarks/compute/loop-constants.cpp": "cf940bbff1d85e9272f937e37e1b17fa8bf429cf4c799237d05342265eb29f59",
+        "benchmarks/compute/loop-constants.rs": "b5cdebd278805d4f69dd1692a122abe9ba77fb8914a2035427026d5df5ed9b7b",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            2896335.0,
+            2904460.0,
+            2897720.0
+          ],
+          "pass_median_cpu_ns": [
+            1286100.0,
+            647780.0,
+            1102645.0
+          ],
+          "median_wall_ns": 2897720.0,
+          "min_wall_ns": 2858019,
+          "max_wall_ns": 3283689
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            2869160.0,
+            2882395.0,
+            2889495.0
+          ],
+          "pass_median_cpu_ns": [
+            877585.0,
+            988305.0,
+            1790090.0
+          ],
+          "median_wall_ns": 2882395.0,
+          "min_wall_ns": 2842280,
+          "max_wall_ns": 3005580
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            2871880.0,
+            2914475.0,
+            2876735.0
+          ],
+          "pass_median_cpu_ns": [
+            1571995.0,
+            1464200.0,
+            1111410.0
+          ],
+          "median_wall_ns": 2876735.0,
+          "min_wall_ns": 2843469,
+          "max_wall_ns": 3548269
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            2861840.0,
+            2893939.5,
+            2883290.0
+          ],
+          "pass_median_cpu_ns": [
+            1020410.0,
+            1187670.0,
+            1051640.0
+          ],
+          "median_wall_ns": 2883290.0,
+          "min_wall_ns": 2838910,
+          "max_wall_ns": 3510190
+        }
+      }
+    },
+    "invariant-prefix": {
+      "native_function_bytes": 100,
+      "native_function_sha256": "b5854bd0dad3a571924643ae957eac33d81b84eb21f1eae7af32c3c55280b692",
+      "checksum": 1091143352275967361,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/invariant-prefix.html": "bac5f05ba94eafb98893e0e6fd1c2ce2d7fdcf18fc97aa3a228b0e3ed17beb2e",
+        "benchmarks/compute/invariant-prefix.cpp": "b10106c3e95fcdd9922ba6b69c877a258074c85e245c0d387ee77300a4766e06",
+        "benchmarks/compute/invariant-prefix.rs": "9d32c55cb493ce8f651b82262df1b1169a3d1c3dd646689df33de10d842c6fc9",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            2234574.5,
+            2193874.5,
+            2186735.0
+          ],
+          "pass_median_cpu_ns": [
+            680625.0,
+            810280.0,
+            586850.0
+          ],
+          "median_wall_ns": 2193874.5,
+          "min_wall_ns": 2167950,
+          "max_wall_ns": 2525800
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            2218624.0,
+            2177880.0,
+            2173590.0
+          ],
+          "pass_median_cpu_ns": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "median_wall_ns": 2177880.0,
+          "min_wall_ns": 2165160,
+          "max_wall_ns": 2673770
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            2223575.0,
+            2191825.0,
+            2185650.0
+          ],
+          "pass_median_cpu_ns": [
+            1244425.0,
+            1624190.0,
+            755770.0
+          ],
+          "median_wall_ns": 2191825.0,
+          "min_wall_ns": 2174660,
+          "max_wall_ns": 2361619
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            2215205.0,
+            2199205.0,
+            2177940.0
+          ],
+          "pass_median_cpu_ns": [
+            139280.0,
+            318560.0,
+            271380.0
+          ],
+          "median_wall_ns": 2199205.0,
+          "min_wall_ns": 2161810,
+          "max_wall_ns": 2379079
+        }
+      }
+    },
+    "local-cse": {
+      "native_function_bytes": 97,
+      "native_function_sha256": "f8489e07dbece5a137f591d800345d80841b1b5b014c3c302f19575c69746845",
+      "checksum": 16717529872512872739,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/local-cse.html": "4a12a3be6f16a4cad2c7b295f415f061233b42f1cf7373907f258b1fe7d01dbb",
+        "benchmarks/compute/local-cse.cpp": "b3e24dc554ebee38a036fe39fba875d4ed43a5ebec6d4930556c2839c72708a5",
+        "benchmarks/compute/local-cse.rs": "6fdfa71e281f4d42ac9e0fbbd96f263cdd7c87117a7db2fb3ff82a202b118b80",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            3627010.0,
+            3621655.0,
+            3610905.0
+          ],
+          "pass_median_cpu_ns": [
+            1190425.0,
+            2245200.0,
+            1550125.0
+          ],
+          "median_wall_ns": 3621655.0,
+          "min_wall_ns": 3577300,
+          "max_wall_ns": 4217020
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            3593344.5,
+            3601955.0,
+            3628394.5
+          ],
+          "pass_median_cpu_ns": [
+            1748950.0,
+            1810320.0,
+            2259910.0
+          ],
+          "median_wall_ns": 3601955.0,
+          "min_wall_ns": 3577740,
+          "max_wall_ns": 4558630
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            3615460.0,
+            3606264.5,
+            3596445.0
+          ],
+          "pass_median_cpu_ns": [
+            2201575.0,
+            1863760.0,
+            1907220.0
+          ],
+          "median_wall_ns": 3606264.5,
+          "min_wall_ns": 3579330,
+          "max_wall_ns": 4206150
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            3055949.5,
+            3066815.0,
+            3061015.0
+          ],
+          "pass_median_cpu_ns": [
+            1403875.0,
+            1163025.0,
+            1300790.0
+          ],
+          "median_wall_ns": 3061015.0,
+          "min_wall_ns": 3032570,
+          "max_wall_ns": 3171710
+        }
+      }
+    },
+    "constant-branch": {
+      "native_function_bytes": 78,
+      "native_function_sha256": "f8ec510673155f8b68041f70658fb2ad9dcaf6f8001ad6ac1c3184f0d41a092c",
+      "checksum": 8242712829870652908,
+      "source_sha256": {
+        "scripts/benchmark_compute.py": "7347034890cba9611d45fad1f3a56b8b733334ec437f384c923a4e48a5ead683",
+        "benchmarks/compute/constant-branch.html": "71fcb882b405885f8c0fd52f4ba83a1f08606b289ca2d9aea4e3c89ba29d9dfa",
+        "benchmarks/compute/constant-branch.cpp": "cf940bbff1d85e9272f937e37e1b17fa8bf429cf4c799237d05342265eb29f59",
+        "benchmarks/compute/constant-branch.rs": "b5cdebd278805d4f69dd1692a122abe9ba77fb8914a2035427026d5df5ed9b7b",
+        "benchmarks/compute/driver.c": "8f891de83b5d2d042d573dd04fd24791ce6c9bd6731ae6bfb50c6aa671287c02",
+        "compiler/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "compiler/diagnostics.py": "cc0ff7acc4eac552668fdb328c20452ad79c4e1f591f387e532877ee424574d8",
+        "compiler/function_codegen.py": "0dae2339d6fc73d5e46284cfd345b6d153fdb6a516d088628931c2993404fdaf",
+        "compiler/htmlk.py": "9a82fe4d639b18a230b0b9de639490ccc3ce8d3654b02981a94ce947c4c797fb",
+        "compiler/ir.py": "ff58be78f2fe83e56ba2d29f2fce59c9a347b6b16cc877d8b2fc30a9ea48b9be",
+        "compiler/language.py": "34c3fd698be9737822eb30112b7ecaa6fd922f0a0c1772eab461614fc6bb325b",
+        "compiler/modules.py": "2d4357c582ac3c6cbe8812f7dff79cc15ca913e6e6370ad21185ee2499764222",
+        "compiler/native_x86.py": "ddeb0f96df09b5d6d3e84d1c2d75e8e591e64a0385bc5d0cd5e92c04ee338bbb",
+        "compiler/numeric_types.py": "98e63531f289281d0c4498cdd8d437832b79b3885e9fb1b36d108592851f98dd"
+      },
+      "backends": {
+        "direct": {
+          "pass_median_wall_ns": [
+            2893375.0,
+            2882480.0,
+            2902565.0
+          ],
+          "pass_median_cpu_ns": [
+            1427845.0,
+            1084015.0,
+            1196890.0
+          ],
+          "median_wall_ns": 2893375.0,
+          "min_wall_ns": 2841410,
+          "max_wall_ns": 3167749
+        },
+        "gcc": {
+          "pass_median_wall_ns": [
+            2912874.0,
+            2864374.5,
+            2880950.0
+          ],
+          "pass_median_cpu_ns": [
+            1398830.0,
+            947690.0,
+            583345.0
+          ],
+          "median_wall_ns": 2880950.0,
+          "min_wall_ns": 2839830,
+          "max_wall_ns": 3730290
+        },
+        "g++": {
+          "pass_median_wall_ns": [
+            2901845.0,
+            2876050.0,
+            2890145.0
+          ],
+          "pass_median_cpu_ns": [
+            995595.0,
+            1388640.0,
+            1179320.0
+          ],
+          "median_wall_ns": 2890145.0,
+          "min_wall_ns": 2849710,
+          "max_wall_ns": 3099309
+        },
+        "rustc": {
+          "pass_median_wall_ns": [
+            2899805.0,
+            2877280.0,
+            2887110.0
+          ],
+          "pass_median_cpu_ns": [
+            916310.0,
+            1448490.0,
+            1136390.0
+          ],
+          "median_wall_ns": 2887110.0,
+          "min_wall_ns": 2842750,
+          "max_wall_ns": 3263930
+        }
+      }
+    }
+  }
+}
