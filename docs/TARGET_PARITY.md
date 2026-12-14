@@ -29,6 +29,7 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 | functions | full | full | full | full |
 | structs | full | full | full | full |
 | struct_equality | full | full | full | full |
+| bool | full | full | full | full |
 | modules | full | full | full | none |
 | library_bundle | full | full | full | bounded |
 | text_output | full | full | bounded | bounded |
@@ -36,7 +37,7 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 | halt_code | none | none | ring3 | ring3 |
 | diagnostics | full | full | full | full |
 
-기능 이름은 `compiler/language.py`와 `compiler/ir.py`의 실제 문법·IR 노드에서 왔다: 정수 타입 4종과 명시 변환(`int_types`), 사칙·나머지(`arithmetic`), 비트 연산·이동(`bitwise`), `and/or/not`(`logic`), `if/else`(`branches`), `<elseif>`/`<elif>` 평면 체인(`branch_chain`), `repeat`/`for`/`while`/`break`/`continue`(`loops`), 경계 검사 배열(`arrays`), 최대 4개 인자 함수(`functions`), 값 구조체(`structs`), 구조체 동등 비교(`struct_equality`), 파일 모듈(`modules`), `htmlk bundle --library` 합성(`library_bundle`), 텍스트 보고(`text_output`), 숫자 보고(`numeric_report`), 종료 코드(`halt_code`), `HK` 진단(`diagnostics`).
+기능 이름은 `compiler/language.py`와 `compiler/ir.py`의 실제 문법·IR 노드에서 왔다: 정수 타입 4종과 명시 변환(`int_types`), 사칙·나머지(`arithmetic`), 비트 연산·이동(`bitwise`), `and/or/not`(`logic`), `if/else`(`branches`), `<elseif>`/`<elif>` 평면 체인(`branch_chain`), `repeat`/`for`/`while`/`break`/`continue`(`loops`), 경계 검사 배열(`arrays`), 최대 4개 인자 함수(`functions`), 값 구조체(`structs`), 구조체 동등 비교(`struct_equality`), 조건 타입 `bool`(`bool`), 파일 모듈(`modules`), `htmlk bundle --library` 합성(`library_bundle`), 텍스트 보고(`text_output`), 숫자 보고(`numeric_report`), 종료 코드(`halt_code`), `HK` 진단(`diagnostics`).
 
 ## 타깃별 경계와 근거
 
@@ -46,6 +47,7 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 - 값 구조체의 **필드**는 네 타깃이 모두 옮긴다. 반면 **하나의 구조체 값 전체**(구조체를 반환하는 함수, `let type="Point" value="..."`, `<set name="a" value="b"/>`, `<set name="pts[i]" value="b"/>`)는 생성 C 경로만 옮긴다. 정본 프런트 엔드는 이 형태를 받아들이고(`htmlk check` 통과), 타입 IR과 N2/N3/N4 직접 기계어 백엔드, 그리고 그 IR을 그대로 받는 브라우저 백엔드는 `HK213_STRUCT_VALUE`로 이름 붙여 거부한다 — 구조체 값을 스칼라 하나로 낮추거나 추측한 집계 ABI를 쓰지 않는다. 표의 `linux`/`kernel`/`ring3` 칸은 타깃별 문법·타입 계약을 뜻하고, 그 계약은 두 경로가 같다. 그래서 이 차이는 새 행이 아니라 이 문단과 `tests/test_struct_values.py`가 기록한다.
 - 값 구조체의 필드 타입은 다른 선언된 구조체일 수 있다(M2-UX24). 중첩은 문서 패스에서 정수 필드 하나당 8바이트 슬롯 하나로 **한 번만 펼쳐지고**, 슬롯 이름은 점으로 이어진 경로(`tl.x`)다. 그래서 `r.tl.x`는 평면 필드와 똑같은 비용이고, C·IR·직접 기계어·브라우저 네 경로가 같은 슬롯 표를 읽는다. 구조체 하나는 펼친 뒤 8슬롯, 중첩 깊이 4단계까지이며, 중첩된 **값 전체**(`r.tl`)는 정수 필드 하나가 아니므로 읽기/쓰기가 거부된다(생성 C만 값 전체를 옮기고, 그마저 변수·배열 원소·호출에서만).
 - 값 구조체는 여덟 바이트 슬롯 하나에 필드 하나를 두는 **한 가지 레이아웃**을 쓴다. 생성 C는 `struct htmlk_struct_X { uint64_t htmlk_f_a; ... }`를 내고, N2/N3/N4 직접 기계어 백엔드와 브라우저 `x86.mjs`도 같은 슬롯을 같은 부호 확장 규칙으로 읽고 쓴다. 그래서 `structs`는 모든 타깃에서 `full`이고, M2-UX22 이전에 브라우저 IR 스키마와 `x86.mjs`가 구조체를 거부하던 격차는 닫혔다.
+- `bool`(M2-UX27)은 정수 네 종류와 나란히 선언되는 조건 타입이다. `type="bool"`, `returns="bool"`, `params="p:bool"`, `<field type="bool">`, `true`/`false`, `<set>`, `test=`/`and`/`or`/`not`, 두 플래그의 `==`/`!=` 비교까지 생성 C·타입 IR·직접 기계어·브라우저가 **같은 8바이트 슬롯(1/0)** 으로 옮기므로 네 타깃 모두 `full`이다. `compiler/native_x86.py`에는 변경이 필요 없었고, 브라우저 `site/live/x86.mjs`는 IR의 `kind:"bool"` 타입 참조를 받아들이기만 하면 됐다. bool은 숫자가 아니므로 `print value="flag"`, 산술·비트 연산, 순서 비교, `u64(flag)` 변환, bool 배열 원소 타입은 네 타깃 모두 `HK202_TYPE`으로 이름 붙여 거부한다 — 그 거부는 별도 `none` 행이 아니라 이 문단과 `tests/test_bool_type.py`가 기록한다.
 - 구조체 동등 비교(M2-UX26)는 `==`/`!=` 두 값이 같은 선언 구조체 타입일 때만 정의된다. 생성 C는 구조체마다 `static inline` 헬퍼 하나로 슬롯을 비교하고 피연산자를 한 번만 평가하므로, 구조체 변수·구조체 배열 원소(경계 검사 1회)·중첩 멤버 전체(`r.tl`)·구조체를 반환하는 호출이 모두 비교 대상이다. 타입 IR은 같은 비교를 **슬롯별 비교의 논리곱**(`!=`는 논리합)으로 내리므로 새 IR 노드도, 집계 ABI도, 기계어 백엔드 수정도 없다. 그래서 `struct_equality`는 네 타깃 모두 `full`이지만, IR이 슬롯 단위로 주소를 잡을 수 있는 형태는 **구조체 변수 둘**뿐이다. 구조체 배열 원소·호출 결과·중첩 멤버 전체를 비교하는 형태는 생성 C만 옮기고 IR/직접 기계어/브라우저는 `HK213_STRUCT_VALUE`로 이름 붙여 거부한다(`tests/test_struct_equality.py`).
 - `<elseif>`/`<elif>`는 중첩 `<else><if>`와 같은 트리로 내려가므로 어떤 타깃도 추가 비용이나 추가 노드를 요구하지 않는다(`branch_chain` = `full`). `<switch expr="...">`/`<case value="...">`/`<default>`(M2-UX21)도 파서가 읽는 순간 같은 `<if>/<else>` 트리로 내려가므로 네 타깃 모두 `full`이다 — 브라우저 IR 스키마와 `x86.mjs`에는 새 노드가 생기지 않는다. 구조체 매개변수와 구조체 배열은 Linux·커널·Ring3의 생성 C 및 직접 기계어 경로에서 지원한다. 브라우저 IR 스키마는 아직 두 형태를 `ExportError`로 거부한다. `structs` 행은 값 구조체 선언·필드 읽기/쓰기만 뜻하므로 그대로 `full`이다.
 

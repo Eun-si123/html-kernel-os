@@ -66,6 +66,10 @@ MATRIX = {
     # the browser backend carries them with no new node.
     'structs': dict.fromkeys(TARGETS, 'full'),
     'struct_equality': dict.fromkeys(TARGETS, 'full'),
+    # M2-UX27: bool is one declared value type of its own on every target. The
+    # C front end, the typed IR, the direct machine code and the browser all
+    # carry one canonical 0/1 slot, so no target needs a second representation.
+    'bool': dict.fromkeys(TARGETS, 'full'),
     # A module import is a pre-parse resolution step over real files. The
     # browser editor compiles one in-memory document and has no file system to
     # resolve, so it refuses the declaration instead of guessing (HK230_IMPORT).
@@ -94,6 +98,9 @@ DECLARATIONS = {
                   '<return value="x * 2"/></function>'),
     'struct_equality': ('<struct name="Point"><field name="x" type="i64"/>'
                         '<field name="y" type="i64"/></struct>'),
+    'bool': ('<struct name="Flag"><field name="on" type="bool"/></struct>'
+             '<function name="big" params="v:u64" returns="bool">'
+             '<return value="v &gt; 10"/></function>'),
     'structs': ('<struct name="Point"><field name="x" type="i64"/>'
                 '<field name="y" type="i64"/></struct>'
                 '<function name="norm1" params="v:i64" returns="i64">'
@@ -148,6 +155,10 @@ BODIES = {
                         '<set name="b.x" value="i64(4)"/>'
                         '<if test="a != b"><set name="flag" value="2"/></if>'
                         '<print value="flag"/>'),
+    'bool': ('<let name="f" type="Flag"/><set name="f.on" value="true"/>'
+             '<let name="hit" type="bool" value="big(11)"/>'
+             '<if test="hit and f.on"><print value="1"/></if>'
+             '<if test="f.on == true"><print value="2"/></if>'),
     'text_output': '<print>bounded ascii text</print>',
     'numeric_report': '<print value="4294967296"/>',
 }

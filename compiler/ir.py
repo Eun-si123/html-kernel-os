@@ -48,10 +48,11 @@ from typing import Iterator
 
 if __package__:
     from .language import (
+        BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, CONDITIONS,
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
-        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
-        MAX_STRUCT_DEPTH, UINT64_MAX, comparison_symbol, estimate_bounds, fail,
-        parse, set_target,
+        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
+        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, comparison_symbol,
+        estimate_bounds, fail, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         STRUCT_VALUE_BACKEND_ONLY,
@@ -60,10 +61,11 @@ if __package__:
     from .numeric_types import INTEGER_TYPE_SET
 else:
     from language import (
+        BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, CONDITIONS,
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
-        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
-        MAX_STRUCT_DEPTH, UINT64_MAX, comparison_symbol, estimate_bounds, fail,
-        parse, set_target,
+        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
+        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, comparison_symbol,
+        estimate_bounds, fail, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         STRUCT_VALUE_BACKEND_ONLY,
@@ -889,7 +891,7 @@ class _Lowerer:
         if tag == "let":
             name = validate_name(node)
             declared = node.attrs.get("type")
-            if declared is not None and declared not in INTEGER_TYPE_SET:
+            if declared is not None and declared not in SCALAR_TYPES:
                 struct_type = self.structs.get(declared)
                 if struct_type is None:
                     fail(node, f"unknown struct type {declared!r}; "
@@ -1039,15 +1041,21 @@ class _Lowerer:
             fail(node, "expression too complex (over 64 AST nodes)")
         expected_type = expected if isinstance(expected, Type) else (
             Type(expected) if expected is not None else None)
-        if expected_type is not None and (not expected_type.integer
-                                          or expected_type.value not in INTEGER_TYPE_SET):
+        if (expected_type is not None and expected_type is not Type.BOOL
+                and (not expected_type.integer
+                     or expected_type.value not in INTEGER_TYPE_SET)):
             fail(node, f"unsupported expression type {expected!r}")
         root_kind = self._kind(tree.body, node)
         if boolean:
-            if root_kind != "boolean":
+            if root_kind not in CONDITIONS:
                 fail(node, "expected boolean expression, got number")
+        elif expected_type is Type.BOOL:
+            if root_kind not in CONDITIONS:
+                fail(node, NUMBER_NOT_BOOL)
         elif root_kind == "boolean":
             fail(node, "expected number expression, got boolean")
+        elif root_kind == BOOL_TYPE:
+            fail(node, BOOL_NOT_NUMBER)
         elif (expected_type is not None and root_kind not in LITERAL_KINDS
               and Type(root_kind) is not expected_type):
             fail(node, f"expected {expected_type.value} expression but got "
@@ -1269,6 +1277,8 @@ class _Lowerer:
                 fail(node, "integer literal outside u64 range")
             return "literal"
         if isinstance(item, ast.Name):
+            if item.id in BOOL_LITERALS:
+                return BOOL_TYPE
             binding = self._lookup(item.id)
             if binding is None:
                 fail(node, f"undefined variable {item.id!r}")
@@ -1286,8 +1296,10 @@ class _Lowerer:
             if name in INTEGER_TYPE_SET:
                 if len(item.args) != 1:
                     fail(node, f"{name}(...) conversion expects exactly 1 argument")
-                if self._kind(item.args[0], node) == "boolean":
-                    fail(node, f"{name}(...) conversion requires an integer")
+                if self._kind(item.args[0], node) in CONDITIONS:
+                    fail(node, f"{name}(...) conversion requires an integer; a "
+                               f"bool is a condition, not a number, so act on it "
+                               f'with <if test="flag"> instead')
                 return name
             definition = self.functions.get(name)
             if definition is None:
@@ -1302,7 +1314,10 @@ class _Lowerer:
                     self._struct_argument(argument, node, name, param, struct_name)
                     continue
                 actual = self._kind(argument, node)
-                if actual == "boolean":
+                if required == BOOL_TYPE:
+                    if actual not in CONDITIONS:
+                        fail(node, NUMBER_NOT_BOOL)
+                elif actual in CONDITIONS:
                     fail(node, f"function arguments must be {required}")
                 if actual not in LITERAL_KINDS and actual != required:
                     fail(node, f"function {name!r} parameter {param!r} requires "
@@ -1317,7 +1332,7 @@ class _Lowerer:
             fail(node, "unary minus requires a signed i32/i64 value or literal")
         if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.UAdd):
             inner = self._kind(item.operand, node)
-            if inner == "boolean":
+            if inner in CONDITIONS:
                 fail(node, "unary plus requires an integer")
             return inner
         if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Invert):
@@ -1347,23 +1362,27 @@ class _Lowerer:
             if struct_comparison(node, left_kind, right_kind,
                                  comparison_symbol(item.ops[0])):
                 return "boolean"
+            if left_kind in CONDITIONS and right_kind in CONDITIONS:
+                if type(item.ops[0]) not in (ast.Eq, ast.NotEq):
+                    fail(node, BOOL_ORDER_ERROR)
+                return "boolean"
             self._require_pair(left_kind, right_kind, node, "comparison")
             if type(item.ops[0]) not in (ast.Eq, ast.NotEq, ast.Lt, ast.LtE,
                                          ast.Gt, ast.GtE):
                 fail(node, "comparison operator is not supported")
             return "boolean"
         if isinstance(item, ast.BoolOp) and type(item.op) in (ast.And, ast.Or):
-            if any(self._kind(value, node) != "boolean" for value in item.values):
+            if any(self._kind(value, node) not in CONDITIONS for value in item.values):
                 fail(node, "boolean operators require comparisons")
             return "boolean"
         if isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Not):
-            if self._kind(item.operand, node) != "boolean":
+            if self._kind(item.operand, node) not in CONDITIONS:
                 fail(node, "'not' requires a comparison")
             return "boolean"
         fail(node, f"unsupported expression syntax: {type(item).__name__}")
 
     def _require_pair(self, a: str, b: str, node: Node, operation: str) -> str:
-        if a == "boolean" or b == "boolean":
+        if a in CONDITIONS or b in CONDITIONS:
             fail(node, f"{operation} operands must be integers, not boolean")
         if a not in LITERAL_KINDS and b not in LITERAL_KINDS and a != b:
             fail(node, f"cannot mix {a} and {b} without an explicit conversion")
@@ -1417,6 +1436,8 @@ class _Lowerer:
             return self._array_load(node, binding, index)
 
         if isinstance(item, ast.Name):
+            if item.id in BOOL_LITERALS:
+                return LiteralIR(Type.BOOL, pos, BOOL_LITERALS[item.id])
             binding = self._lookup(item.id)
             assert binding is not None and not isinstance(binding.type, (ArrayType, StructType))
             return VarIR(binding.type, pos, binding)
@@ -1509,6 +1530,14 @@ class _Lowerer:
                 return self._struct_equality(item, node,
                                             struct_details(left_kind),
                                             symbol == "==")
+            if left_kind in CONDITIONS and right_kind in CONDITIONS:
+                # A bool slot is canonical 0/1, so the signed-free 64-bit
+                # compare every backend already emits is exactly flag equality.
+                if symbol not in ("==", "!="):
+                    fail(node, BOOL_ORDER_ERROR)
+                op = CompareOp.EQ if symbol == "==" else CompareOp.NE
+                return CompareIR(Type.BOOL, pos, op, self._build(item.left, node),
+                                 self._build(item.comparators[0], node), Type.U64)
             operand_kind = self._require_pair(left_kind, right_kind, node,
                                              "comparison")
             operand_type = (Type(operand_kind) if operand_kind not in LITERAL_KINDS

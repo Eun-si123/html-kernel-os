@@ -56,12 +56,14 @@ def _type_ref(type_ref) -> dict:
         # use. The browser backend refuses an unknown field instead of guessing
         # a width, so this describes the type exactly and adds no semantics.
         return {'kind': 'struct', 'name': type_ref.name,
-                'fields': [{'name': field, 'type': {'kind': 'int', 'name': typ.value}}
+                'fields': [{'name': field, 'type': _type_ref(typ)}
                            for field, typ in type_ref.fields]}
     if isinstance(type_ref, Type):
-        if type_ref is Type.BOOL:
-            raise ExportError('boolean storage is not a value type')
-        return {'kind': 'int', 'name': type_ref.value}
+        # A bool is a declaration type, not a number: it is published by its own
+        # kind (one canonical 0/1 slot) so the browser backend refuses to treat
+        # it as an integer rather than silently narrowing it to one.
+        return {'kind': 'bool'} if type_ref is Type.BOOL else {
+            'kind': 'int', 'name': type_ref.value}
     raise ExportError(f'unsupported IR type reference: {type_ref!r}')
 
 

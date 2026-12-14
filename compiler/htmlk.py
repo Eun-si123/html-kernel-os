@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 
 if __package__:
-    from .language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node,
+    from .language import (CompileError, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
                            array_code, array_details, array_element, c_declaration,
                            element_code, expression, fail, nested_member_helpers,
                            parse, scatter_name, set_target, struct_code,
@@ -15,7 +15,7 @@ if __package__:
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
-    from language import (CompileError, INT_TYPES, MAX_RUNTIME_STEPS, Node,
+    from language import (CompileError, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
                           array_code, array_details, array_element, c_declaration,
                           element_code, expression, fail, nested_member_helpers,
                           parse, scatter_name, set_target, struct_code,
@@ -352,7 +352,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if name in scopes[-1]:
                     fail(node, f"variable {name!r} is already declared in this scope")
                 declared = node.attrs.get("type")
-                if declared is not None and declared not in INT_TYPES:
+                if declared is not None and declared not in SCALAR_TYPES:
                     definition = structs.get(declared)
                     if definition is None:
                         fail(node, f"unknown struct type {declared!r}; "
@@ -451,7 +451,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         continue
                     field_type = struct_target_type(node, structs[struct_name],
                                                     field, f"{base}[index]")
-                    if field_type not in INT_TYPES:
+                    if field_type not in SCALAR_TYPES:
                         # A whole nested member: one value written into every
                         # slot under its path, with the index evaluated once.
                         value = checked(node.attrs["value"],
@@ -485,7 +485,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                    f'needs <let name="{base}" type="StructName"/>')
                     field_type = struct_target_type(node, structs[struct_name],
                                                     field, base)
-                    if field_type not in INT_TYPES:
+                    if field_type not in SCALAR_TYPES:
                         # A whole nested member target: scatter one value into
                         # every slot under the path (M2-UX25).
                         value = checked(node.attrs["value"],

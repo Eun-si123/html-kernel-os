@@ -100,7 +100,8 @@ Three ideas were worth adopting and one was not:
 | `while`/`repeat` over 64 | `HK301_BOUNDS` | the refused count and nested loops or an accumulator |
 | literal index outside the array | `HK301_BOUNDS` | the valid range and `a[length-1]` |
 | static work over budget | `HK301_BOUNDS` | the worst case, the budget and what to hoist out of the loop |
-| comparison stored or printed | `HK202_TYPE` (was `HK100_COMPILE`) | "a comparison is a condition, not a number", with the `<let flag 0>` / `<if><set flag 1>` recipe |
+| comparison stored or printed | `HK202_TYPE` (was `HK100_COMPILE`) | "a comparison is a condition, not a number", with `<let name="flag" type="bool" value="x > 3"/>` (M2-UX27) and the `<let flag 0>` / `<if><set flag 1>` recipe |
+| a bool used as a number | `HK202_TYPE` (M2-UX27, was accepted as nothing) | which context needs a number, and that a flag belongs in `test=...`/`and`/`or`/`not` or a two-flag `==` |
 | bare number in `test=` | `HK202_TYPE` (was `HK100_COMPILE`) | `test="n != 0"` |
 | `<set name="a[i]">` | `HK102_ATTRS` (was a wrong generic name hint) | `<store name="a" index="i" value="…"/>` |
 | `<print value="0">0</print>` | `HK105_TEXT` (was `HK100_COMPILE`, no hint) | drop the child text; one `<print>` per value |
@@ -108,7 +109,7 @@ Three ideas were worth adopting and one was not:
 
 `htmlk describe --brief` (also `--json`) prints a one-screen sheet from the compiler's
 own constants: 64-element arrays, 16 arrays, 64 iteration loops, 20 000 steps, 16 384
-output bytes, the four integer types, the condition/not-a-number boundary, the three
+output bytes, the four integer types plus `bool`, the condition/not-a-number boundary, the three
 entrypoints, and **three patterns that the test suite compiles and runs** (array with a
 bounded `for` → `12`; a flag from a comparison → `1`; two-word bitset for 128 flags →
 `1`).

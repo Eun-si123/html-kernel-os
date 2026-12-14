@@ -242,6 +242,9 @@ its static cap, `break/continue`, checked zero-initialised arrays with runtime
 bounds traps, bounded pure functions (0..4 parameters, nested calls), value
 structs (`<struct>`, zero-initialised `<let type="Name"/>`, checked field reads
 and writes in the same one-slot-per-field layout as the C and native backends),
+a declared `bool` (M2-UX27: `kind:"bool"` in the exported type references, one
+canonical 0/1 slot, `true`/`false`, `test=`, `and/or/not`, `==`/`!=`,
+`params`/`returns`/`<field>` of type bool — the same IR the direct backend uses),
 text and numeric reports, and `<halt code>`.
 
 Not emitted (rejected or unavailable): file modules (`<import>` needs a real

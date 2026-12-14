@@ -31,7 +31,13 @@ SUPPLEMENTAL_FILES = {
     'scripts/htmlk_report.py': ('htmlk_report.py', 'scripts/htmlk_report.py'),
     'scripts/htmlk_explain.py': ('htmlk_explain.py', 'scripts/htmlk_explain.py'),
 }
-MAX_COMPILER_FILE = 100_000
+# The per-file bound of one published browser compiler module. It is the same
+# 128 KiB the language accepts as one source document (language.MAX_SOURCE_BYTES)
+# instead of an unrelated round number: `compiler/language.py` reached the old
+# 100,000-byte round number, and lowering it would have been a documentation
+# cut, not a contract. Every published file is still refused above this bound
+# here, in the Worker's own download limit and in tests/test_bool_type.py.
+MAX_COMPILER_FILE = 131_072
 
 
 def build(directory: Path) -> dict:
