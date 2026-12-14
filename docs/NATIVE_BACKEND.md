@@ -85,7 +85,10 @@ A private HTMLK call passes each struct variable's address in one integer
 argument register. Before executing the body the callee copies every field
 into its own frame. Passing one variable twice produces independent values.
 This convention is internal to HTMLK. The public entry points stay unchanged.
-Struct returns, source pointers and whole-struct assignment remain unsupported.
+A struct return, a whole-struct copy or a source pointer is not encoded by
+N2/N3/N4. The front end accepts the first two on the generated-C path, and
+`lower()` refuses them with `HK213_STRUCT_VALUE` before this backend runs, so
+the direct path never invents an aggregate calling convention.
 
 For Ring3, `htmlk check --native --target user` reports `HK212_NATIVE_SCOPE`
 when code and text exceed 4064 bytes or the aligned frame sum plus a 768-byte

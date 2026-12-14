@@ -101,6 +101,26 @@ CHAIN_NEEDS_HEAD = ("an <{tag}> must directly follow an </if>, </elseif> or "
 CASE_VALUE_ERROR = ("<case> value {text!r} must be an integer literal "
                     "(decimal or 0x hexadecimal)")
 SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]{1,20})\Z")
+STRUCT_VALUE_BACKEND_ONLY = (
+    "whole struct values (a struct return or a whole-struct copy) are generated-C "
+    "only: the typed IR and the direct machine-code backends do not carry them "
+    "yet; build this program without --native, or read and write one field "
+    "(p.field) instead")
+
+
+def struct_value_as_number(name: str) -> str:
+    """The one message for a whole struct value used where a number is required.
+
+    Both front halves (generated C and the typed IR) quote this text, so the
+    same mistake reads the same way whichever artifact the user builds.
+    """
+    return (f"a whole struct {name} value is not a number: read one field "
+            f"(p.field or p[index].field), or use it where a {name} value "
+            f'belongs: <let type="{name}" value="...">, <set name="name" '
+            f'value="...">, <set name="name[index]" value="..."> or <return> in a '
+            f"function that returns {name}")
+
+
 FIELD_ACCESS_ERROR = ("only a struct variable field (name.field) or a struct "
                       "array element field (name[index].field) can be accessed")
 
@@ -450,8 +470,16 @@ class KernelParser(HTMLParser):
         elif tag == "function":
             if validate_name(node) in INT_TYPES:
                 fail(node, "integer type names are reserved numeric conversion functions")
-            if pairs["returns"] not in INT_TYPES:
-                fail(node, "only returns=u32/u64/i32/i64 is implemented")
+            returned = pairs["returns"]
+            if returned not in INT_TYPES:
+                # A struct return type is resolved in finish(), because a
+                # <struct> may be declared after the function that returns it.
+                if re.fullmatch(r"[ui][0-9]{1,3}", returned):
+                    fail(node, "only returns=u32/u64/i32/i64 is implemented; "
+                               "other widths need an explicit conversion")
+                if not NAME.fullmatch(returned) or keyword.iskeyword(returned):
+                    fail(node, "returns= takes u32/u64/i32/i64 or a declared "
+                               "<struct> name")
         elif tag == "struct":
             name = validate_name(node)
             if name in INT_TYPES:
@@ -903,8 +931,19 @@ class KernelParser(HTMLParser):
                 if has_else:
                     check_return_order(nodes[-1].children)
             check_return_order(fn.children)
+            returned = fn.attrs["returns"]
+            if returned in INT_TYPES:
+                return_type = returned
+            elif returned in structs:
+                # A struct return value is built by the callee and copied out of
+                # the call, exactly as a struct parameter is copied into it.
+                return_type = struct_code(returned)
+            else:
+                fail(fn, f"unknown struct type {returned!r} in returns=; "
+                         "only returns=u32/u64/i32/i64 or a declared <struct> "
+                         "name is implemented")
             funcs[name] = FunctionDef(name, tuple(params), fn.children[-1], fn,
-                                      fn.children, types, fn.attrs["returns"])
+                                      fn.children, types, return_type)
         check_struct_uses(self.program, structs)
         for function in funcs.values():
             check_struct_uses(function.body, structs)
@@ -916,9 +955,8 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
 
     Scope resolution and field typing live in the two backends (both read the
     same table); this pass only answers the whole-document questions: does the
-    named type exist, and is a struct declaration written without an
-    initializer (struct values are zero-initialised, never copied from an
-    expression).
+    named type exist, and is a struct array written without element values (a
+    struct is zero-initialised, never built from a numeric literal list).
     """
     for node in nodes:
         if node.tag == "let":
@@ -927,10 +965,6 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
                 if declared not in structs:
                     fail(node, f"unknown struct type {declared!r}; "
                                f'declare <struct name="{declared}"> first')
-                if "value" in node.attrs:
-                    fail(node, f"<let> of struct type {declared!r} cannot have "
-                               "value=; declare it, then assign fields with "
-                               '<set name="name.field">')
         if node.tag == "array":
             declared = node.attrs.get("type")
             if declared is not None and declared not in INT_TYPES:
@@ -1039,12 +1073,19 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                expected_type: str | None = None,
                type_out: list[str] | None = None,
                structs: dict[str, StructDef] | None = None,
+               struct_expected: str | None = None,
                index_only: int | None = None) -> str:
     """Typecheck/emit arithmetic as C11 without overflowing signed C integers.
 
     Unsigned values use modulo-2**width; signed i32/i64 arithmetic uses the
     same bit-pattern wrap with explicit signed interpretation. Conversions
     between all four widths require i32(...), i64(...), u32(...) or u64(...).
+
+    ``struct_expected`` names one declared struct (its symbolic
+    ``struct:Name`` type): the expression must then be a whole struct value —
+    a struct variable, a declared struct array element or a call that returns
+    that struct — and the returned C text copies it by value. Without it a
+    whole struct value is refused, because a struct is never a number.
     """
     if not source or len(source.encode("utf-8")) > 256:
         fail(node, "expression must contain 1..256 UTF-8 bytes")
@@ -1125,6 +1166,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         return base
 
     def require_pair(a: str, b: str, operation: str) -> str:
+        for operand in (a, b):
+            struct_name = struct_details(operand)
+            if struct_name is not None:
+                fail(node, struct_value_as_number(struct_name))
         if a == "boolean" or b == "boolean":
             fail(node, f"{operation} operands must be integers, not boolean")
         if a not in literals and b not in literals and a != b:
@@ -1159,9 +1204,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             index_type = kind(item.slice)
             if index_type not in unsigned | {"literal"}:
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
-            if struct_details(element) is not None:
-                fail(node, f"array {name!r} holds struct {struct_details(element)} "
-                           f"elements; read {name}[index].field")
+            # A whole element of a struct array is one struct value, the same
+            # shape a struct variable has; only a struct context accepts it.
             return element
         if isinstance(item, ast.Constant) and type(item.value) is int:
             if not 0 <= item.value <= UINT64_MAX:
@@ -1173,9 +1217,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             item_type = types.get(item.id, "u64")
             if array_details(item_type) is not None:
                 fail(node, f"array {item.id!r} requires an indexed element; use {item.id}[index]")
-            if struct_details(item_type) is not None:
-                fail(node, f"struct value {item.id!r} requires a field; "
-                           f"read {item.id}.field")
+            # A struct name is a whole struct value here; a context that needs
+            # a number refuses it with one message (see the root check).
             return item_type
         if isinstance(item, ast.Call):
             if not isinstance(item.func, ast.Name) or item.keywords:
@@ -1184,8 +1227,14 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             if name in INT_TYPES:
                 if len(item.args) != 1:
                     fail(node, f"{name}(...) conversion expects exactly 1 argument")
-                if kind(item.args[0]) == "boolean":
+                inner = kind(item.args[0])
+                if inner == "boolean":
                     fail(node, f"{name}(...) conversion requires an integer")
+                struct_name = struct_details(inner)
+                if struct_name is not None:
+                    fail(node, f"{name}(...) conversion requires an integer; a whole "
+                               f"struct {struct_name} value is not a number, so read "
+                               f"one field (p.field)")
                 return name
             func = funcs.get(name)
             if func is None:
@@ -1201,6 +1250,11 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 actual = kind(arg)
                 if actual == "boolean":
                     fail(node, f"function arguments must be {required}")
+                if struct_details(actual) is not None:
+                    fail(node, f"function {name!r} parameter {param!r} requires "
+                               f"{required}; a whole struct "
+                               f"{struct_details(actual)} value is not a number, "
+                               f"so read one field (p.field)")
                 if actual not in literals and actual != required:
                     fail(node, f"function {name!r} parameter {param!r} requires {required}; use explicit {required}(...) conversion")
             return func.return_type
@@ -1253,15 +1307,35 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
     actual_type = None
     if index_only is None:
         root_kind = kind(tree.body)
-        actual_type = (root_kind if root_kind not in literals
-                       else expected_type or ("i64" if root_kind == "negative_literal" else "u64"))
-        if boolean:
-            if root_kind != "boolean":
-                fail(node, "expected boolean expression, got number")
-        elif root_kind == "boolean":
-            fail(node, "expected number expression, got boolean")
-        elif expected_type is not None and root_kind not in literals and root_kind != expected_type:
-            fail(node, f"expected {expected_type} expression but got {root_kind}; use explicit {expected_type}(...) conversion")
+        root_struct = struct_details(root_kind)
+        if root_struct is not None:
+            # A whole struct value is legal only where one is expected. The
+            # message names every legal context, because the alternative — a
+            # C-level aggregate assignment — would fail far from the source.
+            if struct_expected != root_kind:
+                if struct_expected is not None:
+                    expected_struct = struct_details(struct_expected)
+                    fail(node, f"expected a whole {expected_struct} value but got "
+                               f"struct {root_struct}; copy a {expected_struct} "
+                               f"value, never a {root_struct} one")
+                fail(node, struct_value_as_number(root_struct))
+            actual_type = root_kind
+        else:
+            if struct_expected is not None:
+                expected_struct = struct_details(struct_expected)
+                fail(node, f"expected a whole {expected_struct} value but got "
+                           f"{root_kind}; copy a {expected_struct} variable, a call "
+                           f"that returns {expected_struct}, or a {expected_struct} "
+                           f"array element")
+            actual_type = (root_kind if root_kind not in literals
+                           else expected_type or ("i64" if root_kind == "negative_literal" else "u64"))
+            if boolean:
+                if root_kind != "boolean":
+                    fail(node, "expected boolean expression, got number")
+            elif root_kind == "boolean":
+                fail(node, "expected number expression, got boolean")
+            elif expected_type is not None and root_kind not in literals and root_kind != expected_type:
+                fail(node, f"expected {expected_type} expression but got {root_kind}; use explicit {expected_type}(...) conversion")
 
     def constant_integer(item: ast.AST, preferred: str | None = None) -> int | None:
         """Evaluate validated, literal-only integer expressions for index checks.
@@ -1271,7 +1345,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         division or unbounded shift semantics.
         """
         inferred = kind(item)
-        if inferred == "boolean":
+        if inferred == "boolean" or struct_details(inferred) is not None:
             return None
         typ = inferred if inferred not in literals else (
             preferred or ("i64" if inferred == "negative_literal" else "u64"))
@@ -1459,7 +1533,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
     if index_only is not None:
         # <set name="p[i].x">: the index obeys the same rule and guard a load uses.
         return checked_index(tree.body, index_only)
-    output = emit(tree.body, expected_type)
+    output = emit(tree.body, expected_type if struct_expected is None else struct_expected)
     if type_out is not None:
         type_out.append(actual_type)
     return output

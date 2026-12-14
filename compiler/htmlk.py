@@ -274,13 +274,15 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             def checked(source: str, *, boolean: bool = False,
                         expected_type: str | None = None,
                         type_out: list[str] | None = None,
+                        struct_expected: str | None = None,
                         evaluations: int = 1) -> str:
                 nonlocal work_done
                 called: list[str] = []
                 result = expression(source, node, resolve(scopes),
                                     boolean=boolean, functions=functions, calls=called,
                                     variable_types=resolve(type_scopes), expected_type=expected_type,
-                                    type_out=type_out, structs=structs)
+                                    type_out=type_out, structs=structs,
+                                    struct_expected=struct_expected)
                 work_done += multiplier * evaluations * sum(costs[name] for name in called)
                 if work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
@@ -342,6 +344,16 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         fail(node, f"unknown struct type {declared!r}; "
                                    f'declare <struct name="{declared}"> first')
                     symbol = bind(name, struct_code(declared))
+                    if "value" in node.attrs:
+                        # A struct value is copied in at the declaration, the
+                        # same aggregate copy C performs for a struct
+                        # initialiser; no field-by-field guess is involved.
+                        value = checked(node.attrs["value"],
+                                        struct_expected=struct_code(declared))
+                        lines.append(f"{pad}struct htmlk_struct_{declared} "
+                                     f"{symbol} = {value};")
+                        lines.append(f"{pad}(void){symbol};")
+                        continue
                     # Zero every field with an explicit store instead of an
                     # aggregate initializer, so the generated C needs no
                     # -Wmissing-field-initializers exemption.
@@ -415,17 +427,19 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     if struct_name is None:
                         fail(node, f"array {base!r} holds {element} elements and "
                                    f"no struct fields; store a value with <store>")
+                    index_c = checked_index(index, length)
+                    location = array_element(symbols[base], index_c, length)
                     if field is None:
-                        fail(node, f"array {base!r} holds struct {struct_name} "
-                                   f"elements; write one field with "
-                                   f'<set name="{base}[index].field">')
+                        # One whole struct array element: a copy of a value of the
+                        # same declared struct type, guarded by the same index rule.
+                        value = checked(node.attrs["value"], struct_expected=element)
+                        lines.append(f"{pad}{location} = {value};")
+                        continue
                     fields = structs[struct_name].field_types
                     if field not in fields:
                         fail(node, f"struct {struct_name} has no field {field!r}")
                     field_type = fields[field]
-                    index_c = checked_index(index, length)
                     value = checked(node.attrs["value"], expected_type=field_type)
-                    location = array_element(symbols[base], index_c, length)
                     lines.append(f"{pad}{location}.{struct_member(field)} = "
                                  f"{struct_store(field_type, value)};")
                 elif field is None:
@@ -438,8 +452,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         fail(node, f"array {base!r} requires an indexed element; use <store>")
                     struct_name = struct_details(types[base])
                     if struct_name is not None:
-                        fail(node, f"struct value {base!r} requires a field; "
-                                   f'use <set name="{base}.field">')
+                        value = checked(node.attrs["value"],
+                                        struct_expected=types[base])
+                        lines.append(f"{pad}{symbols[base]} = {value};")
+                        continue
                     value = checked(node.attrs["value"], expected_type=types[base])
                     lines.append(f"{pad}{symbols[base]} = {value};")
                 else:
