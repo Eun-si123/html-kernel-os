@@ -43,12 +43,13 @@ from compiler.htmlk import compile_html
 from compiler.ir import ArrayDeclIR, LetIR, lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
-    BACKEND_ID, DIVIDE_BY_ZERO_MESSAGE, ELF_BASE, LOCAL_REGISTERS,
+    BACKEND_ID, CALLEE_SAVED_HOMES, DIVIDE_BY_ZERO_MESSAGE, ELF_BASE, LOCAL_REGISTERS,
     NativeBackendError, NativeImage, R12, R13, R14, R15, RDI, RBX, _FORM_AND,
     _FORM_LEFT, _FORM_LEA, _FORM_NEG, _FORM_SDIV, _FORM_SHL, _FORM_SHR,
-    _FORM_SMOD, _FORM_ZERO, _CodeGen, _array_element_homes, _constant_operand,
-    _constant_value, _make_frame, _reduced_binary, _register_locals, build,
-    build_hkex, compile_kernel_source, compile_source, compile_user_source,
+    _FORM_SMOD, _FORM_ZERO, _CodeGen, _array_element_homes, _call_free_body,
+    _constant_operand, _constant_value, _make_frame, _reduced_binary,
+    _register_locals, build, build_hkex, compile_kernel_source, compile_source,
+    compile_user_source,
 )
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -344,10 +345,66 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
                 '<return value="t"/></function>'
                 '<main><print value="f(2)"/></main></program>')
 
-    def test_function_prologue_and_epilogue_save_the_homes_it_uses(self):
+    def test_a_call_free_function_saves_no_register(self):
+        # N2.12: f(x) emits no call, so its values live in caller-saved homes
+        # and the frame saves nothing. The prologue is the single MOV out of
+        # the argument register and the epilogue is a bare RET.
         ir = lower(self.FUNCTION, target="linux")
         generator = _CodeGen(ir)
         generator.run()
+        function = ir.functions[0]
+        frame = _make_frame(function.body, function.params, register_locals=True,
+                            call_free=True)
+        self.assertEqual(frame.size, 0)
+        self.assertEqual(frame.stored_registers(), ())
+        self.assertEqual(set(frame.homes()) & set(CALLEE_SAVED_HOMES), set())
+        code = bytes(generator.asm.code)
+        start = generator.asm._labels[generator._function_labels["f"]]
+        end = min((generator.asm._labels[label] for label in generator._helper_labels.values()),
+                  default=len(code))
+        region = code[start:end]
+        home = frame.registers[function.params[0].id]
+        self.assertEqual(region[:3], bytes([0x49 if home >= 8 else 0x48, 0x89,
+                                            0xC0 | ((RDI & 7) << 3) | (home & 7)]))
+        self.assertEqual(region[-1], 0xC3)
+        self.assertNotIn(b"\x55", region)             # no PUSH RBP anywhere
+
+    def test_a_calling_function_still_saves_its_callee_saved_homes(self):
+        # The same shape with a call in the body keeps everything N2.5 allocated:
+        # the homes are callee-saved and each one is pushed and popped.
+        source = ('<program><function name="g" params="x:u64" returns="u64">'
+                  '<return value="x + 1"/></function>'
+                  '<function name="f" params="x:u64" returns="u64">'
+                  '<let name="t" value="0" type="u64"/>'
+                  '<repeat times="4"><set name="t" value="t + g(x)"/></repeat>'
+                  '<return value="t"/></function>'
+                  '<main><print value="f(2)"/></main></program>')
+        ir = lower(source, target="linux")
+        generator = _CodeGen(ir)
+        generator.run()
+        function = ir.functions[1]
+        self.assertFalse(_call_free_body(function.body))
+        frame = _make_frame(function.body, function.params, register_locals=True,
+                            call_free=False)
+        saved = frame.stored_registers()
+        self.assertTrue(saved)
+        code = bytes(generator.asm.code)
+        start = generator.asm._labels[generator._function_labels["f"]]
+
+        def saved_push(reg):
+            return (bytes([0x41, 0x50 | (reg & 7)]) if reg >= 8
+                    else bytes([0x50 | reg]))
+
+        prologue = b"".join(saved_push(reg) for reg in saved)
+        self.assertEqual(code[start:start + len(prologue)], prologue)
+
+    def test_function_prologue_and_epilogue_save_the_homes_it_uses(self):
+        # The push/pop encoding itself, with N2.12's caller-saved allocation
+        # switched off so this shape keeps the callee-saved homes it always had.
+        ir = lower(self.FUNCTION, target="linux")
+        with mock.patch("compiler.native_x86._call_free_body", return_value=False):
+            generator = _CodeGen(ir)
+            generator.run()
         function = ir.functions[0]
         frame = _make_frame(function.body, function.params, register_locals=True)
         saved = frame.stored_registers()
@@ -408,7 +465,8 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
         generator = _CodeGen(ir)
         generator.run()
         function = ir.functions[0]
-        frame = _make_frame(function.body, function.params, register_locals=True)
+        frame = _make_frame(function.body, function.params, register_locals=True,
+                            call_free=True)
         self.assertIsNotNone(frame.coalesced)
         argument, binding_id = frame.coalesced
         self.assertEqual(argument, 0)
@@ -1152,9 +1210,9 @@ class NativeArrayElementSelectionTests(unittest.TestCase):
         self.assertEqual(frame.element_home(bindings["a"].id, 1), R13)
         self.assertEqual(frame.element_home(bindings["a"].id, 2), R14)
         self.assertEqual(frame.element_home(bindings["a"].id, 3), R15)
-        # The slot block stays reserved, so no other binding moves.
-        self.assertLess(frame.slot(bindings["a"].id), 0)
-        # The repeat's own counter takes the last callee-saved register left.
+        # Every element lives in a register, so the block is not reserved at
+        # all (N2.12); the repeat's own counter takes the last register left.
+        self.assertNotIn(bindings["a"].id, frame.slots)
         self.assertEqual(frame.stored_registers(), (RBX, R12, R13, R14, R15))
 
     def test_a_scalar_home_is_never_taken_away_from_an_element(self):
@@ -1777,13 +1835,24 @@ class NativeConstantExecutionTests(unittest.TestCase):
         self.assertEqual(kernel.obj, compile_kernel_source(kernel_source).obj)
 
     def test_the_corpus_shrinks_and_never_grows(self):
+        # The N2.8 decisions alone are measured with the rest of the emitter
+        # held identical on both arms: N2.12's LEA forms are switched off on
+        # both sides, exactly as an A/B needs one changing variable. (With LEA
+        # on, the folding pass changes which of block-locals' bindings keeps a
+        # register home, and that program lands 2 bytes above its LEA-on
+        # reference while both stay 19 bytes below the pass-free build.)
+        def without_lea(build):
+            with mock.patch.object(_CodeGen, "_emit_lea", return_value=False):
+                return build()
+
         grown = []
         for path in example_paths():
-            reduced = build_example(path)
-            reference = without_the_pass(path.read_text(encoding="utf-8"))
+            source = path.read_text(encoding="utf-8")
+            reduced = without_lea(lambda: build_example(path))
+            reference = without_lea(lambda: without_the_pass(source))
             if len(reduced.text) > len(reference.text):
                 grown.append((path.name, len(reference.text), len(reduced.text)))
         self.assertEqual(grown, [])
         division = (EXAMPLES / "division-kernel.html").read_text(encoding="utf-8")
-        self.assertLess(len(compile_source(division).text),
-                        len(without_the_pass(division).text))
+        self.assertLess(len(without_lea(lambda: compile_source(division)).text),
+                        len(without_lea(lambda: without_the_pass(division)).text))

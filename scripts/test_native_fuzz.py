@@ -32,7 +32,7 @@ from compiler.htmlk import compile_html  # noqa: E402
 from compiler.ir import lower  # noqa: E402
 from compiler.language import CompileError  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
-    _CodeGen, _make_frame, compile_source,
+    CALLER_SAVED_HOMES, _CodeGen, _call_free_body, _make_frame, compile_source,
 )
 
 TIMEOUT = 30
@@ -178,9 +178,11 @@ class Generator:
 
 
 def features(source: str) -> dict[str, int]:
-    """Which N2.11 lowerings this program actually uses."""
+    """Which lowerings this program actually uses (N2.11 select, N2.12 LEA/homes)."""
     selected = 0
+    lea_fused = 0
     original = _CodeGen._emit_select
+    original_lea = _CodeGen._emit_lea
 
     def counting(self, node, frame):
         nonlocal selected
@@ -188,21 +190,34 @@ def features(source: str) -> dict[str, int]:
         selected += bool(taken)
         return taken
 
+    def counting_lea(self, dst, expr, frame):
+        nonlocal lea_fused
+        taken = original_lea(self, dst, expr, frame)
+        lea_fused += bool(taken)
+        return taken
+
     _CodeGen._emit_select = counting
+    _CodeGen._emit_lea = counting_lea
     try:
         ir = lower(source, target="linux")
         generator = _CodeGen(ir)
         generator.run()
     finally:
         _CodeGen._emit_select = original
+        _CodeGen._emit_lea = original_lea
     framed = 0
     coalesced = 0
+    caller_saved = 0
     for function in generator.program.functions:
-        frame = _make_frame(function.body, function.params, register_locals=True)
+        call_free = _call_free_body(function.body)
+        frame = _make_frame(function.body, function.params, register_locals=True,
+                            call_free=call_free)
         framed += frame.size > 0
         coalesced += frame.coalesced is not None
+        caller_saved += bool(set(frame.homes()) & set(CALLER_SAVED_HOMES))
     entry = _make_frame(generator.program.entry, register_locals=True)
-    return {"selected": selected, "frameless": len(generator.program.functions) - framed,
+    return {"selected": selected, "lea": lea_fused, "caller_saved": caller_saved,
+            "frameless": len(generator.program.functions) - framed,
             "coalesced": coalesced, "entry_frameless": int(entry.size == 0)}
 
 
@@ -241,7 +256,8 @@ def main() -> int:
     rng = random.Random(args.seed)
     generator = Generator(rng)
     compared = refused = 0
-    totals = {"selected": 0, "frameless": 0, "coalesced": 0, "entry_frameless": 0}
+    totals = {"selected": 0, "lea": 0, "caller_saved": 0, "frameless": 0,
+              "coalesced": 0, "entry_frameless": 0}
     failures = []
     faults = 0
     with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-") as directory:

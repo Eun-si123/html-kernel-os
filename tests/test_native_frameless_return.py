@@ -17,8 +17,8 @@ from unittest.mock import patch
 from compiler.htmlk import compile_html
 from compiler.ir import LiteralIR, SetIR, VarIR, lower
 from compiler.native_x86 import (
-    _CodeGen, _Frame, _coalesced_parameter, _make_frame, _variable_reads,
-    compile_source,
+    _CodeGen, _Frame, _call_free_body, _coalesced_parameter, _make_frame,
+    _variable_reads, compile_source,
 )
 
 HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
@@ -54,7 +54,10 @@ def frame_of(source, name="f"):
     function = next((item for item in generator.program.functions if item.name == name), None)
     if function is None:
         return _make_frame(generator.program.entry, register_locals=True)
-    return _make_frame(function.body, function.params, register_locals=True)
+    # The emitter gives a call-free function the caller-saved pool (N2.12), so a
+    # frame rebuilt here has to be asked for the same allocation.
+    return _make_frame(function.body, function.params, register_locals=True,
+                       call_free=_call_free_body(function.body))
 
 
 class FrameTests(unittest.TestCase):
@@ -69,11 +72,14 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(frame.slots, {})
         self.assertEqual(frame.temps, {})
         emitted = region(source)
-        self.assertNotIn(b"\x55", emitted[:1])           # no PUSH RBP
-        self.assertNotIn(b"\xc9", emitted)               # no LEAVE
-        self.assertNotIn(b"\x5d", emitted)               # no POP RBP
+        self.assertNotIn(b"\x55", emitted)               # no PUSH RBP
+        self.assertNotIn(b"\x48\x89\xe5", emitted)       # no MOV RBP, RSP
+        self.assertNotEqual(emitted[-2:], b"\xc9\xc3")   # no LEAVE; RET
         self.assertTrue(emitted.endswith(b"\xc3"))
         self.assertEqual(emitted[-1], 0xC3)
+        # N2.12: nothing is saved either, because the homes are caller-saved.
+        self.assertEqual(frame.stored_registers(), ())
+        self.assertEqual(emitted[0], 0x49)                # MOV home, RDI (REX.WB)
 
     def test_a_function_with_a_stack_value_keeps_its_frame(self):
         # Two parameters read once each own slots, so RBP is still needed.
@@ -293,23 +299,49 @@ class DefectInjectionTests(unittest.TestCase):
         injected = self.execute(source, **{"compiler.native_x86._coalesced_parameter": wrong})
         self.assertNotEqual(injected, correct)
 
-    def test_the_frame_free_epilogue_must_still_restore_the_saved_registers(self):
-        # main keeps `a` in a callee-saved home across the call, so a function
-        # that forgets to save the register it uses changes main's answer.
-        source = ('<program><function name="f" params="x:u64" returns="u64">'
+    def test_a_saving_function_must_restore_the_register_it_uses(self):
+        # f() calls g(), so N2.12 keeps its homes callee-saved and must save
+        # them: main keeps `a` in a callee-saved home across the call, so a
+        # function that forgets to save the register it uses changes the answer.
+        source = ('<program>'
+                  '<function name="g" params="y:u64" returns="u64">'
+                  '<return value="y * 2"/></function>'
+                  '<function name="f" params="x:u64" returns="u64">'
                   '<let name="v" value="x"/>'
-                  '<repeat times="8"><set name="v" value="v + 3"/></repeat>'
+                  '<repeat times="8"><set name="v" value="v + g(1)"/></repeat>'
                   '<return value="v"/></function>'
                   '<main><let name="a" value="100"/>'
                   '<repeat times="2"><set name="a" value="a + 1"/></repeat>'
                   '<print value="a"/><print value="f(7)"/><print value="a"/>'
                   '<halt/></main></program>')
         correct = self.execute(source)
-        self.assertEqual(correct, (0, b"102\n31\n102\n"))
+        self.assertEqual(correct, (0, b"102\n23\n102\n"))
 
         injected = self.execute(
             source,
             **{"compiler.native_x86._Frame.stored_registers": lambda frame: ()})
+        self.assertNotEqual(injected, correct)
+
+    def test_a_calling_function_must_not_be_treated_as_call_free(self):
+        # The same program, with N2.12's call-free test forced true: f's values
+        # would live in R8/R9, which the call to g destroys, so f's answer
+        # changes even though every register is still saved.
+        source = ('<program>'
+                  '<function name="g" params="y:u64" returns="u64">'
+                  '<return value="y * 2"/></function>'
+                  '<function name="f" params="x:u64" returns="u64">'
+                  '<let name="v" value="x"/>'
+                  '<repeat times="8"><set name="v" value="v + g(1)"/></repeat>'
+                  '<return value="v"/></function>'
+                  '<main><let name="a" value="100"/>'
+                  '<repeat times="2"><set name="a" value="a + 1"/></repeat>'
+                  '<print value="a"/><print value="f(7)"/><print value="a"/>'
+                  '<halt/></main></program>')
+        correct = self.execute(source)
+        self.assertEqual(correct, (0, b"102\n23\n102\n"))
+
+        injected = self.execute(
+            source, **{"compiler.native_x86._call_free_body": lambda statements: True})
         self.assertNotEqual(injected, correct)
 
     def test_a_coalesced_binding_of_the_wrong_parameter_changes_the_answer(self):

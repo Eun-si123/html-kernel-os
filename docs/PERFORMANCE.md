@@ -234,6 +234,9 @@ Reading it honestly:
   per call. The inner loops are effectively identical (same `test`/`jne`, same
   `shr`/`xor` vs `lea`), so this is per-call fixed cost in the emitted function,
   not a slower loop body — see the disassembly section.
+  *(That diagnosis was wrong and is corrected below: the loss was the
+  data-dependent jump, and N2.11's `CMOV` lowering put `branch` at 0.396× GCC.
+  The number above is the 2026-12-14 state, before N2.11.)*
 - **`array` (+2.1–2.4%) and `compound` (+1.5% GCC, +2.8% G++) are small but
   consistent**; `compound` is 7.5% *faster* than Rust, and `local-cse` is 18%
   *slower* than Rust, which shows these residuals are instruction-scheduling and
@@ -339,7 +342,9 @@ the 156 bytes in that region are a separately emitted copy of `step` that the
 timed loop does not execute. The table therefore lists the executed `mix`
 function only. GCC inlines `step` and its object contains only `mix`.
 
-Concrete causes visible in the emitted code:
+Concrete causes visible in the emitted code (the 2026-12-14 state: N2.10, before
+N2.11 and N2.12; four of these five were then measured and three of them turned
+out not to cost time — see the correction below the list):
 
 1. **A stack frame on every function, even leaf functions.** Every direct
    fixture reads or writes `-0x8(%rbp)` (4–12 stack operands per kernel); GCC,
@@ -369,24 +374,61 @@ data-dependent compare feeds a branch that cannot overlap them. `calls` shows th
 GCC's 13, and a 0.2% measured difference, because both loops are bound by the
 same serial `xor`/`lea`/`add` chain.
 
-### Next round, in measurement order
+**Correction, after measuring the five causes (N2.11, N2.12).** The list above
+is what the bytes said, and four of its five items predicted wrongly. Each was
+implemented and measured against the same harness, and only one changed the
+time:
 
-Each item is testable against this baseline with the same harness; no target
-percentage is set in advance.
+* **The frame, the shared epilogue and the push/pop are a code-size change, not
+a speed change on these kernels.** N2.11 removed the frame and the trailing
+`JMP`/return copy from every register-only leaf and N2.12 removed the
+callee-saved `PUSH`/`POP` by homing a call-free function's values in caller-saved
+registers. Every kernel in the table above except `branch` then measured between
+0.98× and 1.02×, and two arms that emitted *identical bytes* (the noise check)
+measured 0.99× and 1.04×. The 0.78 ms that `branch` was losing was therefore
+not the prologue at all.
+* **`branch` was losing 11 % to its data-dependent branch.** The loop's
+condition is the parity of the loop-carried value, so the emitted `TEST`/`JNE`
+is a jump no predictor resolves for free. Lowering the one-assignment
+`<if>/<else>` to `CMOV` took `branch` from 1.115× GCC to **0.396×** (−58.8 %
+paired; −10 % more came from the N2.12 address forms inside that loop) and left
+`compound`, which keeps its compound condition, at 1.08×. That is the real
+answer to "where the `branch` gap comes from", and it is a control-flow
+artefact, not call overhead.
+* **The per-statement `MOV` into a home was only worth removing where it was
+coupled with arithmetic.** N2.12's destination-directed `LEA` turns
+`(v >> 7) ^ ... * 3 + 1` into one `LEA` into the destination and removed 3 of
+the 13 instructions in `array`'s loop body; that measured −2 to −3 %, right at
+this host's noise floor, and 0 % on the straight chains where the copy is
+rename-eliminated.
 
-1. **Destination-directed lowering and register allocation for locals.** Emit a
-   `set` into the register the next use consumes and drop the frame slot when a
-   function is a leaf: expect `branch` (the only double-digit gap) and `calls`
-   to move first; verify with the `stack_operands` count reaching 0 and with the
-   kernel ratios.
-2. **Remove the shared epilogue `jmp`/return copy** and the dead `%eax` path.
-3. **Fuse loop-condition compares** (`test`/`cmp` directly on the loop-carried
-   register, as GCC does) so `branch`'s third `jcc` disappears.
-4. **Re-evaluate array addressing** (`array` +2.1–2.4%): confirm whether index
-   recomputation or the frame traffic is responsible by counting loads before
-   and after change 1.
+What is left in the emitted code is *size*, not latency: `array` is still 31
+instructions against GCC's 16 and 1.8–3 % slower, `compound` is level on
+instruction count and 7.5–8 % slower for its five conditional branches, and the
+`mix` control row is at the arithmetic floor for all four backends.
+
+### What the next round is, in measurement order (rewritten 2026-12-14)
+
+Items 1–3 of this list were delivered by N2.11 and N2.12; what remains is
+ordered by measured headroom, and no target percentage is set in advance.
+
+1. **`compound` (1.075–1.081× GCC):** its five conditional branches remain
+   because N2.11's select needs a single comparison. A branchless condition
+   evaluation (compute each compare into a bit, combine with `AND`/`OR`, one
+   `CMOV`) is testable against the same harness — the `branch` result says this
+   is where the remaining double-digit headroom is.
+2. **`array` (1.018–1.030× GCC):** 31 instructions against 16. Its four element
+   homes now cost no frame, so what is left is the two `XOR`-with-shift element
+   updates (4 instructions each) and the spilling of `x` once the pool is full.
+   Confirm with instruction counts and the LEA coverage count before changing
+   the allocator.
+3. **`calls` (34 against GCC's 13 executed instructions, at parity in time):**
+   the inlined `step` body is re-emitted after the loop as well; removing the
+   dead copy is a size win with no timing expectation.
+4. **`local-cse` (1.167× Rust):** a Rust artefact of the same kernel, not a
+   language property; leave it unless a C-side explanation appears.
 5. **Keep the whole-program gate honest**: the 14 independent C++/Rust programs
-   are now a per-program equality gate; do not convert the launch numbers into a
+   are a per-program equality gate; do not convert the launch numbers into a
    speed claim while programs stay inside the 20,000-step budget.
 
 Limitations: one shared guest, no frequency or scheduler control, no code
@@ -395,3 +437,96 @@ and C++/Rust references authored in this repository (independent of the HTMLK
 emitter but not of its author's reading of the source — each is validated
 against the Python oracle before timing). QEMU, Ring 3 and physical hardware
 timing are not covered.
+
+## N2.12 — caller-saved homes and destination-directed LEA (2026-12-14)
+
+Status: **the fixed-function comparison re-measured on the same host after
+N2.11 and N2.12**, not a language ranking. Method as in the section above:
+11 kernels, 50,000 calls × 64 rounds per trial, 16 trials, seed 20261212, order
+alternating forward/reversed, `taskset` on CPU 2, three independent passes; the
+table below is the median of the three per-pass medians, and the before/after
+claim is a *paired* same-process A/B (see
+[N2 backend §16](N2_NATIVE_BACKEND.md)).
+
+### Kernels against GCC, G++ and Rust
+
+| Workload | direct | gcc | g++ | rustc | direct/gcc | direct/g++ | direct/rustc | N5 (pre-N2.11) direct/gcc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 11.988 | 12.023 | 12.093 | 12.003 | 0.997 | 0.991 | 0.999 | 0.998 |
+| branch | 2.738 | 6.915 | 6.893 | 7.299 | **0.396** | **0.397** | **0.375** | 1.115 |
+| array | 4.922 | 4.777 | 4.797 | 4.770 | 1.030 | 1.026 | 1.032 | 1.021 |
+| calls | 3.793 | 3.785 | 3.752 | 3.739 | 1.002 | 1.011 | 1.014 | 1.003 |
+| compound | 9.506 | 8.817 | 8.718 | 9.370 | 1.078 | 1.090 | 1.015 | 1.015 |
+| phases | 3.868 | 3.863 | 3.880 | 3.907 | 1.001 | 0.997 | 0.990 | 1.002 |
+| dead-stores | 3.722 | 3.733 | 3.750 | 3.760 | 0.997 | 0.993 | 0.990 | 0.999 |
+| loop-constants | 3.913 | 3.854 | 3.876 | 3.860 | 1.015 | 1.009 | 1.014 | 1.005 |
+| invariant-prefix | 2.961 | 2.952 | 2.983 | 2.982 | 1.003 | 0.993 | 0.993 | 1.007 |
+| local-cse | 4.812 | 4.836 | 4.808 | 4.125 | 0.995 | 1.001 | 1.167 | 1.005 |
+| constant-branch | 3.753 | 3.756 | 3.790 | 3.773 | 0.999 | 0.990 | 0.995 | 1.004 |
+
+Reading it honestly:
+
+- **`branch` is 2.5× faster than GCC** because the emitted loop has no
+  data-dependent jump at all (one `Jcc` for the back edge, against GCC's three
+  conditional branches). It is faster than G++ and Rust by the same margin.
+- **`compound` is the largest remaining loss (7.5–8 % against GCC/G++).** It is
+  the same two-arm kernel under a compound condition, which N2.11's select
+  deliberately refuses, so it still pays five conditional branches. It is also
+  the row whose *size* changed by 9 bytes with no attributable time change.
+- **`array` is 1.8–3 % behind** while emitting 31 instructions against 16: it
+  carries two 4-instruction `XOR`-with-shift element updates and still spills
+  its one parameter. N2.12's address forms took its loop body from 13
+  instructions to 9 and measured 0.981–0.982 paired; the gap to GCC is unchanged
+  within this host's noise.
+- **Eight of eleven are within 1.6 % of GCC** (`mix`, `calls`, `phases`,
+  `dead-stores`, `loop-constants`, `invariant-prefix`, `local-cse`,
+  `constant-branch`), which is this host's noise floor for kernel rows; `mix`
+  remains the control row at the arithmetic floor for all four backends.
+
+### What the change itself was worth
+
+Paired A/B over the same 11 kernels, 15 ABBA blocks of 50,000 calls per arm in
+one process, every block's checksum checked against the Python oracle. Because
+this host's run-to-run noise is a few percent, the run also measured two arms
+that emit **identical bytes**: they differ by 0.99× and 1.04×, which is the band
+an effect has to clear.
+
+| Workload | before (ms) | after (ms) | ratio | function bytes | attributable? |
+| --- | ---: | ---: | ---: | ---: | --- |
+| branch | 3.013 | 2.689 | **0.893** | 82 → 64 | yes, all from LEA |
+| array | 4.654 | 4.564 | **0.981** | 134 → 111 | at the edge; LEA only |
+| mix | 11.881 | 11.605 | 0.977 | 113 → 96 | no (inside the band) |
+| compound | 8.776 | 8.562 | 0.976 | 106 → 97 | no (inside the band) |
+| loop-constants | 3.634 | 3.582 | 0.986 | 95 → 84 | no |
+| dead-stores | 3.584 | 3.590 | 1.002 | 65 → 50 | no |
+| invariant-prefix | 2.696 | 2.712 | 1.006 | 90 → 73 | no |
+| local-cse | 4.659 | 4.683 | 1.005 | 79 → 74 | no |
+| phases | 3.515 | 3.543 | 1.008 | 339 → 289 | no |
+| constant-branch | 3.682 | 3.706 | 1.007 | 48 → 37 | no |
+| calls | 3.604 | 3.588 | 0.996 | 116 → 116 | control row |
+
+So the honest summary of N2.11 + N2.12 on these kernels: **one control-flow
+change worth −59 % on `branch`, and a size reduction of 9–50 bytes per function
+that is not a speed change on the rest.** The whole corpus
+(`examples/algorithms/`, 14 programs) went from 17,263 to 17,195 bytes of
+`.text` (−0.4 %), and its launch/`child_cpu` numbers stay a packaging
+comparison: the direct artifact is a 0.8–2.3 KB static ELF, so it starts in
+0.29–0.34 ms against 0.66–1.74 ms for the ~16 KB GCC binaries and 0.86–1.95 ms
+for the 4.5 MB static Rust ones on this session — **launch, not computation**,
+and dominated by the loader either way.
+
+Reproduce:
+
+```sh
+taskset -c 2 python3 -m scripts.benchmark_compute --calls 50000 --trials 16 \
+    --workload branch --out /tmp/htmlk-n212-branch.json
+taskset -c 2 python3 scripts/benchmark_native.py --builds 3 --runs 40 --out /tmp/htmlk-n212-programs.json
+python3 scripts/bench_disasm.py --out /tmp/htmlk-n212-disasm.json
+python3 scripts/test_native_fuzz.py --cases 1200 --seed 20261214
+```
+
+Same limitations as above, plus: the paired A/B builds the two arms from the two
+revisions of `compiler/native_x86.py` and packages the emitted bytes into one
+object, so it measures the emitted code, not the compiler; the absolute times
+above move by up to ±6 % between sessions on this shared guest even though the
+within-session ratios reproduce to ±1 %.

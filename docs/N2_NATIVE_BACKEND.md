@@ -1342,3 +1342,277 @@ and kernel emission are unchanged by gate, so no browser, kernel or whole-system
 claim follows, and every timing above is one shared guest with no frequency
 control, one fixed function per row, and no claim of general language
 performance.
+
+## 16. N2.12 — caller-saved homes for a call-free function, and destination-directed LEA
+
+Linux only, on top of N2.5–N2.11 (`8be8f33`). No IR, ABI, budget, workflow,
+site or LSP change, and no new file: the work is inside
+`compiler/native_x86.py`. Both changes sit behind the existing
+`_optimize_operands` gate, so every accepted Ring3 `HKEX` image and every
+kernel object stays byte-identical.
+
+This slice closes the item §15.4 named as still open — "caller-saved registers
+are still not used as homes even though a call-free function could use them" —
+and delivers the destination-directed half of PERFORMANCE.md's first "next
+round" item, which N2.11 deliberately left out.
+
+### 16.1 Rule
+
+**A function that emits no call keeps its values in caller-saved registers.**
+`_call_free_body` accepts a body that contains no `CallIR` anywhere (a language
+call also owns R8–R11 as inline argument homes), no `<print>` (a helper call
+that returns) and no `<halt>` (a syscall destroys RCX and R11); a node kind the
+walk does not know counts as a call, so a wrong analysis refuses the
+allocation instead of corrupting a value. The two fault helpers are
+deliberately *not* excluded: they are reached only from the fault path, which
+ends the process in a `ud2`, so a value they clobber is already unobservable.
+
+The pool is `CALLER_SAVED_HOMES = (R8, R9, R10, R11, RSI, RDI)` — the caller-
+saved registers this emitter's own lowering does not use as scratch (RAX, RCX
+and RDX are the accumulator, the operand copy and the divide/shift register) —
+minus `_call_free_avoid`:
+
+* the argument registers this function's parameters arrive in, because the
+  prologue moves them and a home there would be overwritten mid-shuffle;
+* R8 when the body holds an `<if>` shaped like the N2.11 select, which parks
+  the failing arm in R8 before the taken arm is evaluated;
+* RDI when a declaration in the body zeroes a slot block with `REP STOSQ`.
+
+All four analyses take the pool (`_register_locals`, `_array_element_homes`,
+`_loop_counter_homes`, `_constant_pool_homes`), so the caller-saved registers
+come from the same ranked allocation the callee-saved ones did. The epilogue
+saves nothing when the homes are caller-saved, and if the body still needs a
+slot it keeps the RBP frame it always had while the homes stay caller-saved.
+The two peepholes that needed "a register this frame may hold a value in" now
+ask `_Frame.homes()` instead of the ABI class of the register
+(`_homed_array_index`, `_emit_scalar_update`): in a call-free frame that
+property is what they actually need, and in a calling frame the answer is
+unchanged.
+
+**A fully register-resident array reserves no slot block.** `_array_element_homes`
+accepts an array only when every access to it is statically proven and literal.
+When every element also earns a home, nothing can address the block — the store
+path resolves each element to its register — so `_make_frame` no longer
+reserves it, which is what lets the `array` fixture lose its frame's 32 bytes.
+A partially homed array still reserves its block, because the elements that
+kept a slot address it.
+
+**`x*k + c`, `x*k + y` and `a + b` become one `LEA` into the destination.**
+`_lea_shape` decides from the IR alone: a product by 2, 3, 5 or 9 is a
+base==index address (`[x + x*(k-1)]`), a power-of-two product next to another
+term is the SIB index (`[b + x*k]`), two terms are a plain sum, and a literal
+term becomes the displacement. `_emit_lea` then emits one instruction with the
+*destination* as LEA's result, which is the whole point: the general lowering
+leaves the value in RAX, so a store into a register home costs a second copy,
+and the `+ 1` of `(v >> 7) ... * 3 + 1` costs a separate `ADD` after the
+`LEA`/`IMUL` that made the product. On the running-sum kernels of
+`examples/algorithms/` that is six instructions into four.
+
+Accepted only where the substitution is arithmetically identical:
+
+* the expression's own type is 64-bit, so modular `base + index*scale + disp`
+  is the language's wrapping `+`/`*` exactly (a 32-bit result would still need
+  its normalisation, and this emitter keeps 32-bit values in canonical 64-bit
+  form);
+* the displacement is a literal whose sign-extended imm32 field is the exact
+  64-bit value, the same rule every other immediate follows;
+* each operand is either a value that already lives in a register (a register
+  home, including a pooled wide literal) or a single non-faulting load, and at
+  most one operand may be a computed expression instead (`_select_pure`: no
+  call, no fault). The whole shape is resolved before a byte is emitted, so a
+  refused shape leaves the stream untouched; the computed operand then goes
+  into RAX first and the plain load follows, which is the source order when the
+  computed operand is the left one and unobservable when it is not;
+* LEA does not set flags. Nothing in this emitter reads flags across an
+  expression — every compare re-materialises them where it needs them — so a
+  flag-less form is safe here.
+
+The hooks are the value of a `<let>` into a register home, a static-element
+store into a register home, the fallback of `_emit_scalar_update` (its chain
+planner already had an `x*3 + 1` LEA for the destination form; a chain it
+cannot plan now gets the single-shot form), and both arms of the N2.11 select,
+which park their values in RDX and R8 directly.
+
+Refusals, each covered by a test: `x + c` stays a plain `ADD`; `x*4 + c` keeps
+`IMUL`+`ADD`, which is the same size; `v*6`, `v - 1`, division, shifts and a
+non-literal multiplier keep their general lowering; a 32-bit expression, a
+displacement outside imm32, and any operand that could fault or call (a
+checked array read, a division) emit nothing at all through this path.
+
+### 16.2 Where the bytes went
+
+The eleven fixed compute kernels, exact function bytes this emitter produces,
+before (`8be8f33`) and after (`scripts/bench_disasm.py` counting, with
+`stack_operands` as that script defines it):
+
+| Workload | instructions | function bytes | stack operands | Jcc |
+| --- | ---: | ---: | ---: | ---: |
+| mix | 32 → 22 | 113 → 96 | 0 → 0 | 1 → 1 |
+| branch | 24 → 15 | 82 → 64 | 0 → 0 | 1 → 1 |
+| array | 43 → 31 | 134 → 111 | 6 → 6 | 1 → 1 |
+| calls | 34 → 34 | 116 → 116 | 7 → 7 | 1 → 1 |
+| compound | 25 → 19 | 106 → 97 | 0 → 0 | 5 → 5 |
+| phases | 95 → 73 | 339 → 289 | 0 → 0 | 8 → 8 |
+| dead-stores | 21 → 13 | 65 → 50 | 0 → 0 | 1 → 1 |
+| loop-constants | 28 → 22 | 95 → 84 | 8 → 8 | 1 → 1 |
+| invariant-prefix | 30 → 21 | 90 → 73 | 4 → 4 | 1 → 1 |
+| local-cse | 25 → 21 | 79 → 74 | 7 → 7 | 1 → 1 |
+| constant-branch | 16 → 10 | 48 → 37 | 0 → 0 | 1 → 1 |
+
+Every kernel that emits no call lost all of its callee-saved `PUSH`/`POP`
+pairs: `mix` 5→0 pushes, `branch` 3→0, `compound` 3→0, `phases` 3→0,
+`dead-stores` 3→0, `constant-branch` 2→0, and `array` 6→1, `loop-constants`
+3→1, `invariant-prefix` 4→1 and `local-cse` 3→1, where the one remaining push
+is the `RBP` frame those four still need for a spilled value. `calls` is the
+control row and does not change by one byte, because it holds a `CallIR`.
+`array` keeps a frame — its parameter is spilled once the four hot elements and
+the counter own the pool — but its two reloads of that parameter are unchanged
+and two of its four element stores are now a single LEA.
+
+The fourteen whole programs in `examples/algorithms/` (identical sources, one
+session): `.text` **17,263 → 17,195 bytes (−0.4 %)**, six shrank
+(`xoshiro256` −26, `monte-carlo-pi` −16, `rule30` −12, `crc32` −9,
+`bitset-sieve` −5; `fibonacci`, `sort-search`, `rle-roundtrip`, `tiny-cpu`,
+`graph-bfs`, `min-heap`, `hash-table`, `ring-buffer` and `memory-pool`
+unchanged, as every one of them keeps a slot in its hot function). Every
+program's stdout still matched its independent Python oracle on every build,
+warm-up and timed launch.
+
+### 16.3 Evidence
+
+**Paired same-process A/B, and which half of the change moved what.** Three
+arms of one kernel in one process, 15 ABBA blocks of 50,000 calls each, every
+block's checksum checked against the Python oracle, `taskset` on one core:
+**B** is the module at `8be8f33`, **H** is this working tree with the LEA pass
+patched off, **A** is this working tree.
+
+| Workload | B (ms) | H (ms) | A (ms) | H/B | A/H | A/B | bytes B/H/A |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| mix | 11.881 | 11.709 | 11.605 | 0.986 | 0.991 | 0.977 | 113/96/96 |
+| branch | 3.013 | 3.032 | 2.689 | 1.006 | **0.887** | **0.893** | 82/73/64 |
+| array | 4.654 | 4.652 | 4.564 | 1.000 | **0.981** | **0.981** | 134/116/111 |
+| calls | 3.604 | 3.572 | 3.588 | 0.991 | 1.004 | 0.996 | 116/116/116 |
+| compound | 8.776 | 8.238 | 8.562 | 0.939 | 1.039 | 0.976 | 106/97/97 |
+| phases | 3.515 | 3.520 | 3.543 | 1.001 | 1.007 | 1.008 | 339/337/289 |
+| dead-stores | 3.584 | 3.585 | 3.590 | 1.000 | 1.002 | 1.002 | 65/56/50 |
+| loop-constants | 3.634 | 3.676 | 3.582 | 1.011 | 0.975 | 0.986 | 95/90/84 |
+| invariant-prefix | 2.696 | 2.705 | 2.712 | 1.003 | 1.003 | 1.006 | 90/81/73 |
+| local-cse | 4.659 | 4.640 | 4.683 | 0.996 | 1.009 | 1.005 | 79/74/74 |
+| constant-branch | 3.682 | 3.688 | 3.706 | 1.002 | 1.005 | 1.007 | 48/43/37 |
+
+`mix` and `compound` emit the *same bytes* in H and A (the LEA pass has nothing
+to fuse there), so their A/H column is this host's noise floor with the arms
+interleaved, measured rather than assumed: **0.991 and 1.039, about ±4 %**. That
+is the test every other row has to clear, and only `branch` clears it — its
+gain is entirely the LEA pass (H/B 1.006, A/H 0.887), 89 instructions and
+1.5 ns per call inside a 64-iteration loop whose body went from 11 instructions
+to 9 — and `array` sits right at the edge (A/H 0.981, again all from LEA).
+
+A separate two-pass A/B with only two arms (before vs this tree, same 15 blocks,
+same checks): `branch` 0.9105 and 0.9074, `array` 0.9719 and 0.9772, `compound`
+0.9588 and 0.9779, and every other kernel between 0.985 and 1.018 — that is,
+inside the noise the identical-byte arms show. **The caller-saved homes are a
+code-size and instruction-count change; on these kernels they are not a speed
+change**, including on `compound`, whose 9 bytes are entirely push/pop and
+whose 0.94/0.96/0.98 readings therefore cannot be attributed. `branch` is the
+one kernel where the removed `ADD` and copy sat inside the loop-carried
+dependency chain, and its −10 % is the one real speed effect of this slice.
+
+**Direct against GCC, G++ and Rust on this host.** 50,000 calls × 64 rounds, 16
+trials, order alternating forward/reversed, `gcc`/`g++` 14.2.0 `-O2`, `rustc`
+1.100.1 `-C opt-level=2`, CPU 2, median of three independent passes, each pass
+a median of 16 interleaved trials:
+
+| Workload | direct | gcc | g++ | rustc | direct/gcc | direct/g++ | direct/rustc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 11.988 | 12.023 | 12.093 | 12.003 | 0.997 | 0.991 | 0.999 |
+| branch | 2.738 | 6.915 | 6.893 | 7.299 | **0.396** | **0.397** | **0.375** |
+| array | 4.922 | 4.777 | 4.797 | 4.770 | 1.030 | 1.026 | 1.032 |
+| calls | 3.793 | 3.785 | 3.752 | 3.739 | 1.002 | 1.011 | 1.014 |
+| compound | 9.506 | 8.817 | 8.718 | 9.370 | 1.078 | 1.090 | 1.015 |
+| phases | 3.868 | 3.863 | 3.880 | 3.907 | 1.001 | 0.997 | 0.990 |
+| dead-stores | 3.722 | 3.733 | 3.750 | 3.760 | 0.997 | 0.993 | 0.990 |
+| loop-constants | 3.913 | 3.854 | 3.876 | 3.860 | 1.015 | 1.009 | 1.014 |
+| invariant-prefix | 2.961 | 2.952 | 2.983 | 2.982 | 1.003 | 0.993 | 0.993 |
+| local-cse | 4.812 | 4.836 | 4.808 | 4.125 | 0.995 | 1.001 | 1.167 |
+| constant-branch | 3.753 | 3.756 | 3.790 | 3.773 | 0.999 | 0.990 | 0.995 |
+
+Absolute times move between sessions on this shared guest (the same kernel
+measured 4.57–5.23 ms across three passes of the array work), but the
+within-session ratios reproduced to ±1 % across those passes (`array`
+1.018–1.030 against GCC, `compound` 1.075–1.081, `branch` 0.394–0.397). Eight
+of eleven kernels are within 1.6 % of GCC; `branch` is 2.5× faster because it
+has no data-dependent jump at all; `compound` keeps its five conditional
+branches (the N2.11 select deliberately does not take a compound condition) and
+pays 7.5–8 % for them; `array` is 1.8–3 % behind while carrying a runtime index
+path the compiler folds away. Instruction counts after this slice, direct
+against GCC: `mix` 22 vs 23, `branch` 15 vs 17, `compound` 19 vs 19,
+`constant-branch` 10 vs 12, `dead-stores` 13 vs 12, `phases` 73 vs 68,
+`array` 31 vs 16, `loop-constants` 22 vs 12, `invariant-prefix` 21 vs 14,
+`local-cse` 21 vs 13, `calls` 34 vs 13.
+
+**Differential fuzz against the unchanged C backend.**
+`scripts/test_native_fuzz.py` generates bounded random programs (`u64`/`u32`/
+`i32` locals, `+ - * / % ^ & | << >>`, `and`/`or`/`not` conditions, `<repeat>`,
+`<for>`, `<while>`, `<if>`/`<else>` including the select shape, single-return
+functions with 0–2 parameters, guarded and unguarded divisions), compiles each
+one with this backend and with the C backend plus `gcc -O2`, and requires the
+same stdout, stderr and exit status. The run now also counts the two N2.12
+lowerings, so it cannot pass by never reaching them. Two seeds of 1,200 cases:
+
+| seed | compared | refused by the checker | runtime faults agreed | address forms fused | call-free functions with caller-saved homes | select | frameless functions | mismatches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20261214 | 857 | 343 | 37 | 628 | 662 | 396 | 337 | 0 |
+| 20261215 | 889 | 311 | 41 | 668 | 678 | 447 | 357 | 0 |
+
+The refused cases are programs the front end rejects (type mismatch, step
+budget); they are counted, not silently skipped.
+
+**Existing proofs.** `python3 -m unittest discover -s tests -p 'test_native*.py'`
+passes (365 tests, 1 skipped: the QEMU kernel case — 330 of them from N2.5–N2.11
+plus the 35 new ones); `scripts/test_native_linux.py` and
+`scripts/test_linux.py` still match the C backend on every example, including
+the `65`/`66` fault paths and their stderr markers.
+
+**Regression tests.** `tests/test_native_caller_saved_lea.py` (35 tests): which
+bodies qualify and which do not (a call, a nested call in a branch, a
+declaration, a select body), the exact pool after the avoid set, the
+call-free frame (no stored register, no slot, no `PUSH`/`LEAVE`) against the
+same body under the old callee-saved allocation, the fully homed array with no
+slot block and its partially homed neighbour that keeps one, `_lea_shape`
+accepting 2/3/5/9, the index scales and the sum, and refusing `x + c`, `x*4 + c`,
+`v*6`, `v - 1`, `v*4 + 1`, `(v + x) + 1`, a non-literal multiplier; `_emit_lea`
+emitting exactly one LEA into the destination home and emitting *nothing at
+all* for a 32-bit type, an out-of-range displacement, a plain add and a
+faulting operand; and execution against the C backend at the wrapping and
+signed edges.
+
+Four deliberately wrong variants were injected and each changes the answer or
+fails a test: homes in R8 in a select body (the parked arm overwrites the
+value), homes in RDI when a declaration zeroes a slot block (`REP STOSQ` reads
+RDI), a wrong self scale (`3` mapped to scale 4), and a wrong index scale
+(`2` mapped to scale 4). Two existing tests that encoded the old allocation were
+updated with it: `tests/test_native_backend.py`'s prologue test now builds a
+*calling* function for the push/pop encoding and a call-free one for the empty
+prologue, and its corpus-size gate holds N2.12's LEA forms off on both sides so
+it still measures the N2.8 pass alone; `tests/test_native_frameless_return.py`
+rebuilds its frames with the same `call_free` flag the emitter used and its
+saved-register defect injection now uses a function that calls.
+
+### 16.4 Not claimed
+
+Not a general register allocator, and not a general if-conversion: a value that
+does not fit the pool still gets a slot, a caller-saved home is only ever given
+to a body with no call in it, and a body with one call keeps every byte of its
+N2.5 allocation. Not a general LEA-isel: only the five shapes above, only at
+64-bit type, only with a literal displacement, and only when every operand is
+already in a register or is one non-faulting load. Nothing here removes a check
+or a fault path — the address forms are refused exactly where an operand could
+fault, and both fault statuses are covered by tests.
+
+The speed claim is `branch` alone: on the other ten kernels the size reduction
+did not survive measurement, and on this host an effect has to clear about ±4 %
+before it means anything. Every timing above is one shared guest with no
+frequency control, one fixed function per row, and no claim of general language
+performance. Ring3 and kernel emission are unchanged by gate, so no browser,
+kernel or whole-system claim follows either.

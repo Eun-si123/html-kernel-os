@@ -193,6 +193,16 @@ ARRAY_REGISTERS = (R12, R13, R14, R15, RBX)
 # clobbered by a call.
 CALLEE_SAVED_HOMES = (RBX, R12, R13, R14, R15)
 
+# Homes for a function that emits no call that returns to it (N2.12). Caller-
+# saved registers need no push/pop, because System V lets the callee destroy
+# them: a value kept here costs nothing at entry or exit. The order is fixed so
+# the choice stays deterministic. RAX, RCX and RDX are absent because this
+# backend uses them as its own scratch on every path; ``_call_free_avoid``
+# removes, per body, the argument registers the parameters arrive in, R8 when a
+# branchless select parks its failing arm there, and RDI when a declaration
+# zeroes a slot block with REP STOSQ.
+CALLER_SAVED_HOMES = (R8, R9, R10, R11, RSI, RDI)
+
 # Private HTMLK calls use the first four System V integer argument registers.
 # A struct uses one register pointing to the caller's slots. The callee copies
 # them before its first statement. This is not the C aggregate calling ABI.
@@ -449,12 +459,14 @@ class _Assembler:
 
         Used by the N2.8 strength reduction: ``LEA RAX, [RAX+RAX*2]`` computes
         ``3*RAX`` in one 1-cycle instruction instead of a 3-cycle ``IMUL``.
-        Rejects the encodings whose mod=00 form means something else (an index
-        of RSP is "no index", a base of RBP/R13 means disp32).
+        Rejects the encodings whose mod=00 form means something else: an index
+        field of 100b is "no index" (RSP) -- R12 is a normal index because its
+        REX.X bit is set -- and a base field of 101b is disp32, which covers
+        both RBP and R13 and is why ``lea_scaled_disp`` exists (N2.12).
         """
         if scale not in (1, 2, 4, 8):
             raise NativeBackendError(f"native backend: invalid LEA scale {scale}")
-        if (index & 7) == (RSP & 7):
+        if index == RSP:
             raise NativeBackendError("native backend: RSP cannot be a LEA index")
         if (base & 7) == (RBP & 7):
             raise NativeBackendError("native backend: RBP-based LEA needs a displacement")
@@ -696,6 +708,12 @@ _MOV_RAX_RDX = b"\x48\x89\xD0"   # MOV RAX, RDX
 # Small multipliers whose product one LEA computes in a single 1-cycle
 # instruction: LEA RAX, [RAX+RAX*scale] gives 3, 5 or 9 times RAX. It replaces
 # an IMUL of the same four bytes whose latency is three cycles (N2.8).
+# N2.12 LEA fusion. A multiplier becomes a base==index LEA (``[x + x*(k-1)]``)
+# only for these, because ``k-1`` has to be an encodable scale; next to a
+# second term the product becomes the SIB index (``[b + x*k]``) for the powers
+# of two. ``_lea_shape`` is the single place that decides this from the IR.
+_LEA_SELF_SCALES = {2: 1, 3: 2, 5: 4, 9: 8}
+_LEA_INDEX_SCALES = {2: 2, 4: 4, 8: 8}
 _LEA_MULTIPLIERS = {3: 2, 5: 4, 9: 8}
 
 # The N2.8 constant forms a binary operation over a literal operand can take.
@@ -922,14 +940,24 @@ class _Frame:
         elif reg != src:
             asm.mov_rr(reg, src)
 
-    def stored_registers(self) -> tuple[int, ...]:
-        """Callee-saved registers this frame uses, in push order."""
+    def homes(self) -> frozenset[int]:
+        """Every register that holds a language value in this frame (N2.12).
+
+        A caller-saved register can be a home only in a call-free function, and
+        then nothing else in the frame's own body clobbers it, so membership
+        here is the property every home-sensitive peephole needs -- not the ABI
+        class of the register.
+        """
         used = set(self.registers.values()) if self.registers else set()
         for homes in (self.elements or {}).values():
             used.update(reg for reg in homes if reg is not None)
         used.update((self.counters or {}).values())
         used.update((self.constants or {}).values())
-        return tuple(sorted(reg for reg in used if reg in CALLEE_SAVED_HOMES))
+        return frozenset(used)
+
+    def stored_registers(self) -> tuple[int, ...]:
+        """Callee-saved registers this frame uses, in push order."""
+        return tuple(sorted(reg for reg in self.homes() if reg in CALLEE_SAVED_HOMES))
 
     def element_homes(self, array_id: int) -> tuple[int | None, ...] | None:
         """Register homes of one array's elements, or None when it has none."""
@@ -1049,14 +1077,17 @@ def _coalesced_parameter(statements: tuple, params: tuple,
     return (index, first.binding.id)
 
 
-def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
+def _register_locals(statements: tuple, params: tuple = (),
+                     pool: tuple[int, ...] = LOCAL_REGISTERS) -> dict[int, int]:
     """Allocate conservative top-level live intervals to scalar homes.
 
     A parameter starts at the prologue; a local starts at its declaration.
     Reads AND writes extend the interval through their enclosing top-level
     statement, including every branch and loop body. Inclusive endpoints
     prevent an initializer from overwriting its input's home. No nested
-    declaration, array, struct, or counter shares a scalar home.
+    declaration, array, struct, or counter shares a scalar home. ``pool`` is
+    the ABI class the homes come from: the callee-saved set for a function that
+    calls (N2.5), the caller-saved set for a call-free one (N2.12).
     """
     starts = {binding.id: -1 for binding in params if isinstance(binding.type, Type)}
     for position, node in enumerate(statements):
@@ -1105,11 +1136,11 @@ def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
     for position, node in enumerate(statements):
         note_statements((node,), position)
     homes: dict[int, int] = {}
-    busy_until = {reg: -2 for reg in LOCAL_REGISTERS}
+    busy_until = {reg: -2 for reg in pool}
     for key, start in starts.items():
         if reads.get(key, 0) < 2:
             continue
-        for reg in LOCAL_REGISTERS:
+        for reg in pool:
             if busy_until[reg] < start:
                 homes[key] = reg
                 busy_until[reg] = ends[key]
@@ -1118,7 +1149,8 @@ def _register_locals(statements: tuple, params: tuple = ()) -> dict[int, int]:
 
 
 def _array_element_homes(
-        statements: tuple, taken: set[int]) -> dict[int, tuple[int | None, ...]]:
+        statements: tuple, taken: set[int],
+        pool: tuple[int, ...] = ARRAY_REGISTERS) -> dict[int, tuple[int | None, ...]]:
     """Home the hottest statically indexed array elements in registers.
 
     An ``<array>`` element already lives one per 8-byte frame slot and a literal
@@ -1136,7 +1168,7 @@ def _array_element_homes(
     loop multiplier, the same weight ``_register_locals`` uses) is at least two:
     one access cannot repay the home. Candidates are ranked by that count, then
     by declaration order, then by element index, and take the first registers
-    of ``ARRAY_REGISTERS`` that do not already hold a scalar local; the rest
+    of ``pool`` that do not already hold a scalar local; the rest
     keep their slots. Nothing here shares a home between two elements: like
     ``_register_locals`` this is a fixed home per element with no live-range
     analysis, so it never needs to prove that two elements do not interfere.
@@ -1204,7 +1236,7 @@ def _array_element_homes(
             if weight >= 2:
                 ranked.append((-weight, order, index, binding.id))
     ranked.sort()
-    free = [reg for reg in ARRAY_REGISTERS if reg not in taken]
+    free = [reg for reg in pool if reg not in taken]
     homes: dict[int, list[int | None]] = {}
     for position, (_, _, index, binding_id) in enumerate(ranked):
         if position >= len(free):
@@ -1214,14 +1246,15 @@ def _array_element_homes(
     return {binding_id: tuple(values) for binding_id, values in homes.items()}
 
 
-def _loop_counter_homes(statements: tuple, taken: set[int]) -> dict[int, int]:
+def _loop_counter_homes(statements: tuple, taken: set[int],
+                        pool: tuple[int, ...] = CALLEE_SAVED_HOMES) -> dict[int, int]:
     """Reuse counter homes at the same lexical loop depth.
 
     Each loop initializes its counter before entry. Sequential loops and
     mutually exclusive branches cannot have simultaneously active counters;
     nested loops can. Keep all scalar/array/constant homes disjoint.
     """
-    free = [reg for reg in CALLEE_SAVED_HOMES if reg not in taken]
+    free = [reg for reg in pool if reg not in taken]
     homes: dict[int, int] = {}
 
     def walk(nodes, depth: int) -> None:
@@ -1251,7 +1284,8 @@ def _wide_literal(value: int) -> bool:
 
 
 def _constant_pool_homes(statements: tuple, taken: set[int],
-                         inline_functions: dict | None = None) -> dict[int, int]:
+                         inline_functions: dict | None = None,
+                         pool: tuple[int, ...] = CALLEE_SAVED_HOMES) -> dict[int, int]:
     """Home the body's repeated wide literals in the registers still free.
 
     ``<repeat times="64"> v = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9`` needs a
@@ -1331,24 +1365,192 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
     note_statements(statements)
     ranked = sorted((value for value, count in counts.items() if count >= 2),
                     key=lambda value: (-counts[value], first_seen[value]))
-    free = [reg for reg in CALLEE_SAVED_HOMES if reg not in taken]
+    free = [reg for reg in pool if reg not in taken]
     return {value: free[index] for index, value in enumerate(ranked[:len(free)])}
+
+
+def _call_free_body(statements: tuple) -> bool:
+    """True when this body emits no call that returns to it (N2.12).
+
+    A caller-saved register is usable as a home only while nothing clobbers it,
+    so the whole body has to be free of every call this backend emits: a
+    language call (which also owns R8-R11 as inline argument homes), a
+    ``<print>`` (a helper call that returns), and a ``<halt>`` (a syscall, which
+    destroys RCX and R11). The two fault helpers are deliberately not excluded:
+    they are reached only from the fault path, which ends the process in a
+    ``ud2``, so a value they clobber is already unobservable.
+
+    A shape this walk does not know counts as a call, because guessing wrong
+    here would silently corrupt a value rather than refuse the program.
+    """
+    def expr_calls(expr: ExprIR) -> bool:
+        if isinstance(expr, CallIR):
+            return True
+        return any(expr_calls(child) for child in expr.children())
+
+    def walk(nodes) -> bool:
+        for node in nodes:
+            if not isinstance(node, StmtIR):
+                return True
+            if isinstance(node, (PrintValueIR, PrintTextIR, HaltIR)):
+                return True
+            if isinstance(node, (LetIR, SetIR, SetFieldIR, ReturnIR)):
+                if expr_calls(node.value):
+                    return True
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                if expr_calls(node.index) or expr_calls(node.value):
+                    return True
+            elif isinstance(node, IfIR):
+                if expr_calls(node.test) or walk(node.body) or walk(node.alternative):
+                    return True
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR) and expr_calls(node.test):
+                    return True
+                if walk(node.body):
+                    return True
+            elif not isinstance(node, (ArrayDeclIR, StructDeclIR, BreakIR, ContinueIR)):
+                return True
+        return False
+
+    return not walk(statements)
+
+
+def _declares_slots(statements: tuple) -> bool:
+    """True when a declaration in this body zeroes a frame slot block.
+
+    ``<array>`` and ``<struct>`` declarations zero their slots with REP STOSQ,
+    which reads RDI and RCX, so RDI cannot hold a live home there.
+    """
+    for node in statements:
+        if isinstance(node, (ArrayDeclIR, StructDeclIR)):
+            return True
+        if isinstance(node, IfIR) and (_declares_slots(node.body)
+                                       or _declares_slots(node.alternative)):
+            return True
+        if isinstance(node, (RepeatIR, WhileIR)) and _declares_slots(node.body):
+            return True
+    return False
+
+
+def _may_select_in(statements: tuple) -> bool:
+    """True when a body holds an ``<if>`` shaped like the N2.11 select.
+
+    ``_emit_select`` parks the failing arm in R8 before the taken arm is
+    evaluated, so R8 may not hold a language value anywhere in such a body.
+    The shape test is the structural half of ``_select_plan`` (one assignment
+    per arm, same binding); the plan itself needs a frame that does not exist
+    yet, and being conservative here costs at most one register.
+    """
+    for node in statements:
+        if (isinstance(node, IfIR) and len(node.body) == 1
+                and len(node.alternative) == 1
+                and isinstance(node.body[0], SetIR)
+                and isinstance(node.alternative[0], SetIR)
+                and node.body[0].binding.id == node.alternative[0].binding.id):
+            return True
+        if isinstance(node, IfIR) and (_may_select_in(node.body)
+                                       or _may_select_in(node.alternative)):
+            return True
+        if isinstance(node, (RepeatIR, WhileIR)) and _may_select_in(node.body):
+            return True
+    return False
+
+
+def _call_free_avoid(statements: tuple, params: tuple) -> frozenset[int]:
+    """Registers no caller-saved home may take in this body (N2.12)."""
+    avoid = set(ARGUMENT_REGISTERS[:len(params)])
+    if _may_select_in(statements):
+        avoid.add(R8)
+    if _declares_slots(statements):
+        avoid.add(RDI)
+    return frozenset(avoid)
+
+
+def _call_free_homes(statements: tuple, params: tuple) -> tuple[int, ...]:
+    """The caller-saved registers this body may keep values in."""
+    avoid = _call_free_avoid(statements, params)
+    return tuple(reg for reg in CALLER_SAVED_HOMES if reg not in avoid)
+
+
+def _lea_shape(expr: BinaryIR) -> tuple[ExprIR, int, ExprIR | None, int] | None:
+    """``(index, scale, base, displacement)`` for ``index*scale + base + disp``.
+
+    Decided from the IR shape alone, so the same expression always takes the
+    same form; the caller resolves the two operand nodes to registers and is
+    responsible for the evaluation order. ``base`` is never a literal (a
+    literal term has already become ``displacement``) and is never ``None``
+    together with a non-zero scale, so one LEA always suffices.
+    """
+    def product(node) -> tuple[ExprIR, int] | None:
+        if not isinstance(node, BinaryIR) or node.op is not BinaryOp.MUL:
+            return None
+        factor, multiplier = node.left, node.right
+        if isinstance(factor, LiteralIR) and not isinstance(multiplier, LiteralIR):
+            factor, multiplier = multiplier, factor
+        if not isinstance(multiplier, LiteralIR):
+            return None
+        return factor, multiplier.value
+
+    def offset(node) -> int | None:
+        return _CodeGen._signed_imm32(node)
+
+    if expr.op is BinaryOp.MUL:
+        item = product(expr)
+        if item is None or _LEA_SELF_SCALES.get(item[1]) is None:
+            return None
+        return (item[0], _LEA_SELF_SCALES[item[1]], item[0], 0)
+    if expr.op is not BinaryOp.ADD:
+        return None
+    left, right = expr.left, expr.right
+    if isinstance(left, LiteralIR):
+        if isinstance(right, LiteralIR):
+            return None
+        left, right = right, left
+    if isinstance(right, LiteralIR):
+        item = product(left)
+        value = offset(right)
+        if item is None or value is None or _LEA_SELF_SCALES.get(item[1]) is None:
+            return None
+        return (item[0], _LEA_SELF_SCALES[item[1]], item[0], value)
+    item = product(left)
+    if item is not None and _LEA_INDEX_SCALES.get(item[1]) is not None:
+        return (item[0], _LEA_INDEX_SCALES[item[1]], right, 0)
+    item = product(right)
+    if item is not None and _LEA_INDEX_SCALES.get(item[1]) is not None:
+        return (item[0], _LEA_INDEX_SCALES[item[1]], left, 0)
+    return (left, 1, right, 0)
 
 
 def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False,
-                inline_functions: dict | None = None) -> _Frame:
-    """Reserve a slot per binding and per bounded loop, in source order."""
-    registers = _register_locals(statements, params) if register_locals else None
+                inline_functions: dict | None = None,
+                call_free: bool = False) -> _Frame:
+    """Reserve a slot per binding and per bounded loop, in source order.
+
+    ``call_free`` lets the homes come from the caller-saved pool instead of the
+    callee-saved one, which removes the frame's own push/pop for a function
+    that emits no call (N2.12). Every pool is threaded through the same
+    analyses, so a body that does not qualify is allocated exactly as before.
+    """
+    if register_locals and call_free:
+        # A call-free function may keep values in caller-saved registers; the
+        # same pool feeds every analysis so no register is shared by mistake.
+        scalar_pool = whole_pool = _call_free_homes(statements, params)
+        array_pool = scalar_pool
+    else:
+        scalar_pool, array_pool = LOCAL_REGISTERS, ARRAY_REGISTERS
+        whole_pool = CALLEE_SAVED_HOMES
+    registers = (_register_locals(statements, params, scalar_pool)
+                 if register_locals else None)
     coalesced = (_coalesced_parameter(statements, params, registers)
                  if register_locals else None)
-    elements = (_array_element_homes(statements, set(registers.values()))
+    elements = (_array_element_homes(statements, set(registers.values()), array_pool)
                 if register_locals else None)
     taken = set(registers.values()) if registers is not None else set()
     for homes in (elements or {}).values():
         taken.update(reg for reg in homes if reg is not None)
-    counters = _loop_counter_homes(statements, taken) if register_locals else None
-    if register_locals and len(taken) == len(CALLEE_SAVED_HOMES):
+    counters = _loop_counter_homes(statements, taken, whole_pool) if register_locals else None
+    if register_locals and len(taken) >= len(whole_pool):
         first_loop = next((i for i, n in enumerate(statements)
                            if isinstance(n, (RepeatIR, WhileIR))), None)
         if first_loop is not None:
@@ -1378,10 +1580,10 @@ def _make_frame(statements: tuple, params: tuple = (),
                         and list(registers.values()).count(registers[param.id]) == 1
                         and not mentions(statements[first_loop:], param.id)):
                     taken.remove(registers.pop(param.id))
-                    counters = _loop_counter_homes(statements, taken)
+                    counters = _loop_counter_homes(statements, taken, whole_pool)
                     break
     taken.update((counters or {}).values())
-    constants = (_constant_pool_homes(statements, taken, inline_functions)
+    constants = (_constant_pool_homes(statements, taken, inline_functions, whole_pool)
                  if register_locals else None)
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
@@ -1399,6 +1601,15 @@ def _make_frame(statements: tuple, params: tuple = (),
         for node in nodes:
             if isinstance(node, (LetIR, ArrayDeclIR, StructDeclIR)):
                 homed = registers is not None and node.binding.id in registers
+                if isinstance(node, ArrayDeclIR) and not homed and elements is not None:
+                    # Every element of this array keeps a register, and
+                    # ``_array_element_homes`` accepts an array only when every
+                    # access to it is static and literal -- so nothing ever
+                    # addresses its block, and reserving it would only keep the
+                    # frame alive (N2.12).
+                    homes = elements.get(node.binding.id) or ()
+                    homed = (len(homes) == node.binding.type.length
+                             and all(home is not None for home in homes))
                 if not homed:
                     top += 8 * _slot_count(node.binding.type)
                     slots[node.binding.id] = -top
@@ -2478,9 +2689,15 @@ class _CodeGen:
 
     def _emit_function(self, function) -> None:
         asm = self.asm
+        # A function that emits no call of its own can keep its values in
+        # caller-saved registers: nothing in its body can clobber them, and the
+        # ABI asks no caller to preserve them, so the frame saves nothing at
+        # entry or exit (N2.12).
+        call_free = self._optimize_operands and _call_free_body(function.body)
         frame = _make_frame(function.body, function.params,
                             register_locals=self._optimize_operands,
-                            inline_functions=self._inline_functions)
+                            inline_functions=self._inline_functions,
+                            call_free=call_free)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
@@ -2591,6 +2808,9 @@ class _CodeGen:
             else:
                 asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
         elif isinstance(node, LetIR):
+            home = (frame.registers or {}).get(node.binding.id)
+            if home is not None and self._emit_lea(home, node.value, frame):
+                return
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
@@ -2741,9 +2961,10 @@ class _CodeGen:
                 and access.bounds is BoundsRule.RUNTIME_CHECKED):
             return None
         reg = self._homed_operand(access.index, frame)
-        if reg not in CALLEE_SAVED_HOMES:
+        if reg is None or reg not in frame.homes():
             return None
-        # Scalar homes are private to this frame and preserved by calls.
+        # A home is private to this frame, and a frame that holds one in a
+        # caller-saved register has no call that could clobber it (N2.12).
         if id(access) not in self._unguarded:
             self._guard_index(access.array.type.length, reg=reg)
         return reg
@@ -2777,8 +2998,10 @@ class _CodeGen:
         if location is not None:
             # The discarded literal index cannot fault. The value still must
             # be evaluated (and may fault) before any store takes place.
-            self._emit_expr(node.value, frame)
             kind, value = location
+            if kind == "home" and self._emit_lea(value, node.value, frame):
+                return
+            self._emit_expr(node.value, frame)
             if kind == "home":
                 if value != RAX:
                     asm.mov_rr(value, RAX)
@@ -2854,10 +3077,17 @@ class _CodeGen:
             return False
         taken, other = plan
         asm = self.asm
-        self._emit_expr(other.value, frame)    # value when the test fails
-        asm.mov_rr(R8, RAX)
-        self._emit_expr(taken.value, frame)    # value when the test holds
-        asm.mov_rr(RDX, RAX)
+        # Each arm goes straight into the register that parks it when it is an
+        # address form (N2.12); otherwise the general lowering leaves it in RAX
+        # and it is copied. RDX and R8 are never language homes here, and a
+        # select body excludes R8 from the caller-saved pool, so both parked
+        # values survive the second arm's lowering.
+        if not self._emit_lea(R8, other.value, frame):
+            self._emit_expr(other.value, frame)    # value when the test fails
+            asm.mov_rr(R8, RAX)
+        if not self._emit_lea(RDX, taken.value, frame):
+            self._emit_expr(taken.value, frame)    # value when the test holds
+            asm.mov_rr(RDX, RAX)
         condition = self._emit_test_flags(node.test, frame)
         if condition is None:                  # pragma: no cover - plan-checked
             raise AssertionError("a planned select lost its branchless test")
@@ -3165,6 +3395,105 @@ class _CodeGen:
             value -= 2 ** 64
         return value if -2 ** 31 <= value < 2 ** 31 else None
 
+    # -- N2.12: destination-directed LEA ---------------------------------
+    def _emit_lea(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Emit ``dst = expr`` as one LEA when the expression is an address form.
+
+        ``LEA`` computes ``base + index*scale + disp`` in one instruction
+        without touching the flags, which is exactly what 64-bit wrapping
+        ``x*3 + 1``, ``x*5 + 7``, ``a + b`` and ``x*2 + b`` compute. Naming the
+        *destination* as LEA's result is what makes it a win over the general
+        lowering, which leaves the value in RAX: a store into a register home
+        then costs a second copy, and the ``+ 1`` of ``(x >> 7) ... * 3 + 1``
+        costs a separate ``ADD`` after the ``LEA``/``IMUL`` that made the
+        product. On the fixed kernels that turns six instructions into four.
+
+        Accepted only where the substitution is arithmetically identical:
+
+        * the expression's own type is 64-bit, so modular ``base + index*scale
+          + disp`` is the language's wrapping ``+``/``*`` exactly (a 32-bit
+          result would still need its normalisation, and this emitter keeps
+          32-bit values in canonical 64-bit form);
+        * the displacement is a literal whose sign-extended imm32 field is the
+          exact 64-bit value, the same rule every other immediate follows;
+        * each operand is either a plain register load (a register home, a slot
+          load, a literal) or a *pure* computed expression (``_select_pure``:
+          no call, no fault), so evaluating one operand before another cannot
+          reorder an observable effect. At most one operand may need computing,
+          and it goes into RAX first.
+
+        Returns False without emitting anything when the shape or an operand
+        does not qualify; the caller then keeps the general lowering, and no
+        check, fault path or register move is dropped on the accepted path
+        either -- only the copy into the destination, which LEA performs.
+        """
+        if not self._optimize_operands or not isinstance(expr, BinaryIR):
+            return False
+        if expr.type not in (Type.U64, Type.I64):
+            return False
+        shape = _lea_shape(expr)
+        if shape is None:
+            return False
+        index, scale, base, displacement = shape
+        asm = self.asm
+        # One node can be both operands (``x*3 + 1`` is ``x + x*2 + 1``), and
+        # then it is read once and must be resolved once.
+        same = base is index
+        index_node, base_node = index, (None if same else base)
+        index_reg = self._homed_operand(index_node, frame)
+        base_reg = index_reg if same else (
+            self._homed_operand(base_node, frame) if base_node is not None else None)
+        # Decide every missing operand before emitting a byte: an operand that
+        # has to be materialised must be a single non-faulting load or a pure
+        # expression, and the two free scratch registers are RAX (when the
+        # destination is not RAX) and RCX.
+        pending = []
+        if index_reg is None:
+            pending.append(("index", index_node))
+        if base_node is not None and base_reg is None:
+            pending.append(("base", base_node))
+        scratch = [RAX, RCX] if dst != RAX else [RCX]
+        if len(pending) > len(scratch):
+            return False
+        computed = None
+        steps = []
+        for slot, (kind, node) in zip(scratch, pending):
+            if _select_pure(node) and computed is None and slot == RAX:
+                computed = node
+                steps.append((kind, "compute", node, slot))
+            elif self._is_leaf(node, frame):
+                steps.append((kind, "load", node, slot))
+            elif _select_pure(node) and computed is None and RCX not in scratch:
+                return False
+            else:
+                return False
+        # A computed operand goes first, because its lowering owns RAX and RCX;
+        # the plain load that follows cannot fault, so that order is the source
+        # order whenever the computed operand is the left one and unobservable
+        # when it is not.
+        steps.sort(key=lambda step: step[1] != "compute")
+        for kind, action, node, slot in steps:
+            if action == "compute":
+                self._emit_expr(node, frame)
+                register = RAX
+            else:
+                if not self._emit_leaf(node, frame, slot):  # pragma: no cover
+                    raise AssertionError("an operand checked as a leaf was not one")
+                register = slot
+            if kind == "index":
+                index_reg = register
+            else:
+                base_reg = register
+        if same and base_reg is None:
+            base_reg = index_reg
+        if base_reg is None or index_reg is None:  # pragma: no cover - shape invariant
+            raise AssertionError("LEA shape without both operands")
+        if displacement or (base_reg & 7) == (RBP & 7):
+            asm.lea_scaled_disp(dst, base_reg, index_reg, scale, displacement)
+        else:
+            asm.lea_scaled(dst, base_reg, index_reg, scale)
+        return True
+
     def _emit_scalar_update(self, node: SetIR, frame: _Frame) -> bool:
         """Lower a fault-free 64-bit left chain into its own stable home.
 
@@ -3175,7 +3504,7 @@ class _CodeGen:
         if not self._optimize_operands or node.binding.type not in (Type.U64, Type.I64):
             return False
         dst = (frame.registers or {}).get(node.binding.id)
-        if dst not in CALLEE_SAVED_HOMES:
+        if dst is None or dst not in frame.homes():
             return False
         ops = []
 
@@ -3228,7 +3557,10 @@ class _CodeGen:
             return False
 
         if not plan(node.value) or not ops:
-            return False
+            # A single-shot address form (``x*3 + 1``) is still one LEA into
+            # the home, which the general lowering would need two or three
+            # instructions -- plus a copy into the home -- to produce.
+            return self._emit_lea(dst, node.value, frame)
         asm = self.asm
         # No RAX forwarding fact survives a store to this home.
         self._forward = None
