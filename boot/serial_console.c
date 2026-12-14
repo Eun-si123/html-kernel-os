@@ -1,10 +1,14 @@
 /* M5-B: real guest CPU 16550 UART RX; no host-simulated command delivery. */
 #include "serial_command.h"
 #include "romfs.h"
-#ifdef HTMLK_M5_INTERACTIVE_RUN
+#if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
 #include "console_history.h"
 #include "user_image.h"
+#ifdef HTMLK_M5_DUAL_CONSOLE
+#include "user_dual.h"
+#else
 #include "user_probe.h"
+#endif
 #endif
 #include <stdbool.h>
 #include <stddef.h>
@@ -41,7 +45,7 @@ static void send(uint8_t byte) {
     }
     serial_fatal();
 }
-#ifdef HTMLK_M5_INTERACTIVE_RUN
+#if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
 /* Kernel syscall diagnostics route to COM1 as well as debugcon. */
 void htmlk_m5_console_byte(uint8_t byte) { send(byte); }
 #endif
@@ -107,7 +111,7 @@ static void cat(const char *path) {
     send_text("M5_CAT_END\n");
 }
 
-#ifdef HTMLK_M5_INTERACTIVE_RUN
+#if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
 void htmlk_m5_serial_console(void);
 static const struct limine_memmap_response *program_map;
 static const struct limine_hhdm_response *program_hhdm;
@@ -172,6 +176,34 @@ static void inspect_run(const char *arg) {
     else send('-');
     send_text(" path="); send_text(r->path); send('\n');
 }
+#ifdef HTMLK_M5_DUAL_CONSOLE
+static void run_batch(const char *first,const char *second) {
+    const char *paths[2]={first,second};
+    const unsigned count=second?2U:1U;
+    if (run_history.total>UINT64_MAX-count) {
+        send_text("M5_ERR_RUN_LIMIT\n");return;
+    }
+    struct htmlk_dual_completion records[2];
+    if (!htmlk_m5_dual_run(program_map,program_hhdm,paths,count,records)) {
+        send_text("M5_ERR_BATCH_REJECTED\n");return;
+    }
+    unsigned seen=0;
+    for(unsigned i=0;i<count;++i) {
+        const struct htmlk_dual_completion *r=&records[i];
+        if (r->slot>=count || (seen&(1U<<r->slot)) ||
+            !htmlk_run_record_append(&run_history,paths[r->slot],r->result,r->exit_code,r->usage))
+            serial_fatal();
+        seen|=1U<<r->slot;
+    }
+    send_text("M5_BATCH_DONE\n");
+}
+static void run_program(const char *path) { run_batch(path,0); }
+static void run_pair(const char *arg) {
+    char first[64],second[64];
+    if (!htmlk_console_parse_pair(arg,first,second)) serial_fatal();
+    run_batch(first,second);
+}
+#else
 static void run_program(const char *path) {
     uint8_t image[4096];
     size_t length = 0;
@@ -228,6 +260,7 @@ static void run_program(const char *path) {
     default: serial_fatal();
     }
 }
+#endif
 void htmlk_m5_serial_console_run(const struct limine_memmap_response *map,
                                   const struct limine_hhdm_response *hhdm) {
     program_map = map;
@@ -265,8 +298,12 @@ void htmlk_m5_serial_console(void) {
             const struct htmlk_console_command command = htmlk_console_parse(line.bytes);
             switch (command.kind) {
                 case HTMLK_CONSOLE_HELP:
-#ifdef HTMLK_M5_INTERACTIVE_RUN
+#if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
+#ifdef HTMLK_M5_DUAL_CONSOLE
+                    send_text("M5_HELP help ls cat /path run /path runpair /a /b exit status history inspect ID\n");
+#else
                     send_text("M5_HELP help ls cat /path run /path exit status history inspect ID\n");
+#endif
 #else
                     send_text("M5_HELP help ls cat /path exit\n");
 #endif
@@ -279,8 +316,11 @@ void htmlk_m5_serial_console(void) {
                     }
                     break;
                 case HTMLK_CONSOLE_CAT: cat(command.path); break;
-#ifdef HTMLK_M5_INTERACTIVE_RUN
+#if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
                 case HTMLK_CONSOLE_RUN: run_program(command.path); break;
+#ifdef HTMLK_M5_DUAL_CONSOLE
+                case HTMLK_CONSOLE_RUNPAIR: run_pair(command.path); break;
+#endif
                 case HTMLK_CONSOLE_STATUS: show_status(); break;
                 case HTMLK_CONSOLE_HISTORY: show_history(); break;
                 case HTMLK_CONSOLE_INSPECT: inspect_run(command.path); break;

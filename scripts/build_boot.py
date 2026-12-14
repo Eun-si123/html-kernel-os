@@ -102,7 +102,10 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
           heap_vm_revoke_fault: bool = False,
           heap_vm_nx_fault: bool = False,
           heap_vm_guard_fault: bool = False,
-          dual_hkex: bool = False) -> None:
+          dual_hkex: bool = False,
+          dual_console: bool = False) -> None:
+    if dual_console and not dual_hkex:
+        raise ValueError("dual console requires --dual-hkex")
     if dual_hkex and (not user_preempt or not test_exit or not exception_idt or not tss_ist or
                       any((user_preempt_mask,user_preempt_bad_frame,user_preempt_fault,
                            user_preempt_survivor_fault,user_preempt_fault_gp,user_preempt_fault_ro,
@@ -388,6 +391,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             define.append("-DHTMLK_M4_USER_PREEMPT")
             if dual_hkex:
                 define.append("-DHTMLK_M5_DUAL_HKEX")
+                if dual_console:
+                    define.append("-DHTMLK_M5_DUAL_CONSOLE")
         d1_negatives=(user_preempt_mask, user_preempt_bad_frame,
                       user_preempt_corrupt_gpr, user_preempt_bad_cr3,
                       user_preempt_revoke_b)
@@ -551,6 +556,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
                 sources.extend(("frame_owner", "user_pages", "user_space"))
                 if dual_hkex:
                     sources.extend(("romfs", "user_image", "user_dual"))
+                    if dual_console:
+                        sources.extend(("serial_command","serial_console"))
                 else:
                     sources.extend(("user_preempt_frame", "user_preempt"))
             if isolation_probe:
@@ -823,6 +830,7 @@ def main() -> None:
                         help="M5-B interactive QEMU COM1 help/ls/cat/exit")
     parser.add_argument("--romfs-negative", action="store_true",
                         help="M5-A rejection oracle, ROMFS + test-exit required")
+    parser.add_argument("--dual-console", action="store_true", help="Interactive single/pair HKEX execution (requires --dual-hkex)")
     parser.add_argument("--dual-hkex", action="store_true", help="Opt-in two ROMFS HKEX scheduler; requires user-preempt/IDT/TSS/test-exit")
     parser.add_argument("--romfs-root", type=Path, default=ROOT / "examples/romfs",
                         help="Trusted ROMFS input (16 files, up to 4KiB each)")
@@ -1076,7 +1084,7 @@ def main() -> None:
           a.user_app_js_proof, a.user_app_js_node,
           a.user_app_native_proof, a.kernel_native, a.heap_probe,
           a.heap_vm_probe, a.heap_vm_revoke_fault, a.heap_vm_nx_fault,
-          a.heap_vm_guard_fault, a.dual_hkex)
+          a.heap_vm_guard_fault, a.dual_hkex, a.dual_console)
 
 
 if __name__ == "__main__":

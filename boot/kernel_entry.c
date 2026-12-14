@@ -6,11 +6,11 @@
 #ifdef HTMLK_M5_ROMFS_PROBE
 extern void htmlk_m5_romfs_probe(void);
 #endif
-#ifdef HTMLK_M5_SERIAL_CONSOLE
+#if defined(HTMLK_M5_SERIAL_CONSOLE) || defined(HTMLK_M5_DUAL_CONSOLE)
 struct limine_memmap_response;
 struct limine_hhdm_response;
 extern void htmlk_m5_serial_console(void);
-#ifdef HTMLK_M5_INTERACTIVE_RUN
+#if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
 extern void htmlk_m5_serial_console_run(const struct limine_memmap_response *map,
                                         const struct limine_hhdm_response *hhdm);
 #endif
@@ -176,14 +176,14 @@ void kmain(void) {
     htmlk_m4_user_isolation_probe(m3_memmap_request.response,
                                   m3_hhdm_request.response);
 #endif
-#ifdef HTMLK_M4_USER_PREEMPT
+#if defined(HTMLK_M4_USER_PREEMPT) && !defined(HTMLK_M5_DUAL_CONSOLE)
     htmlk_m4_user_preempt_probe(m3_memmap_request.response,
                                  m3_hhdm_request.response);
 #endif
 #ifdef HTMLK_M5_ROMFS_PROBE
     htmlk_m5_romfs_probe(); /* Native ELF .rodata file data. */
 #endif
-#ifdef HTMLK_M5_INTERACTIVE_RUN
+#if defined(HTMLK_M5_INTERACTIVE_RUN) || defined(HTMLK_M5_DUAL_CONSOLE)
     htmlk_m5_serial_console_run(m3_memmap_request.response,
                                 m3_hhdm_request.response);
 #elif defined(HTMLK_M5_SERIAL_CONSOLE)

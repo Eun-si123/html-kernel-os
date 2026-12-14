@@ -161,3 +161,5 @@ if __name__ == "__main__":
     main()
     subprocess.run([sys.executable, str(ROOT / "scripts/test_m5_dual_hkex.py")],
                    cwd=ROOT, check=True, timeout=180)
+    subprocess.run([sys.executable, str(ROOT / "scripts/test_m5_dual_console.py")],
+                   cwd=ROOT, check=True, timeout=180)
