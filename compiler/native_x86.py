@@ -1817,6 +1817,298 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
     return dead
 
 
+# --------------------------------------------------------------------------
+# Proven array indexes: bounds-check elimination (N2.10)
+# --------------------------------------------------------------------------
+# The canonical checker marks an access ``RUNTIME_CHECKED`` unless the written
+# index is a literal, so ``arr[i]`` inside a loop that the IR itself bounds
+# still pays ``CMP/JB/CALL`` on every iteration. This pass proves from the
+# program's own structure that some of those unsigned indexes are always below
+# the array length and tags exactly those accesses; the emitter then skips the
+# guard it can prove can never fire, and an index the proof pins to one value
+# becomes the literal index the static path already lowers without any guard.
+#
+# No fact is guessed. A range comes from one of four places: a literal, a
+# ``<for>`` counter's closed range, the test the CPU has just taken (``i < n``
+# holds inside that body, so ``i`` is in ``0 .. n-1``), or a ``<let>``/``<set>``
+# whose value the interval rules below can bound (``i = i + 1`` keeps counting
+# from the range ``i`` had). Every rule keeps the proved value inside
+# ``0 <= v < 2**31``, so the interval arithmetic below is exact for all four
+# integer widths and both signednesses: no two's-complement wrap can occur and
+# the masked index the CPU computes is the one this analysis reasons about.
+_PROVEN_LIMIT = 1 << 31
+
+
+def _written_bindings(statements: tuple) -> set[int]:
+    """Every binding a ``<set>`` in this statement tree assigns, at any depth."""
+    written: set[int] = set()
+
+    def walk(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, SetIR):
+                written.add(node.binding.id)
+            elif isinstance(node, IfIR):
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                walk(node.body)
+
+    walk(statements)
+    return written
+
+
+def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, int] | None:
+    """The closed interval an index expression always lands in, else None.
+
+    Only shapes whose value is exactly representable in ``0 <= v < 2**31`` are
+    answered, which is what keeps every rule below free of wrap-around: the
+    remainder of an unsigned divide is below its divisor, an ``AND`` result is
+    at most its mask, and a sum, difference, product or shift is answered only
+    while the mathematical result stays in that same range.
+    """
+    if isinstance(expr, LiteralIR):
+        return (expr.value, expr.value) if 0 <= expr.value < _PROVEN_LIMIT else None
+    if isinstance(expr, VarIR):
+        return facts.get(expr.binding.id)
+    if isinstance(expr, ConvertIR):
+        value = _index_range(expr.argument, facts)
+        # A narrowing conversion keeps only the low bits, which this analysis
+        # cannot follow; a widening one preserves the value exactly.
+        if value is None or expr.argument.type.width > expr.type.width:
+            return None
+        return value
+    if isinstance(expr, UnaryIR):
+        return _index_range(expr.operand, facts) if expr.op is UnaryOp.POS else None
+    if not isinstance(expr, BinaryIR):
+        return None
+    right = expr.right
+    if expr.op is BinaryOp.MOD:
+        divisor = _index_range(right, facts)
+        # An unsigned remainder is below its divisor; a signed one can be
+        # negative, so it is not answered here.
+        if (divisor is not None and divisor[0] == divisor[1] and divisor[0] > 0
+                and not expr.type.signed):
+            return (0, divisor[0] - 1)
+        return None
+    if expr.op is BinaryOp.AND:
+        mask = _index_range(right, facts)
+        # Bitwise AND only clears bits: any value masked with m is in 0..m.
+        if mask is not None and mask[0] == mask[1]:
+            return (0, mask[0])
+        return None
+    if expr.op in (BinaryOp.SHL, BinaryOp.SHR):
+        shift = _index_range(right, facts)
+        if shift is None or shift[0] != shift[1]:
+            return None
+        if shift[0] >= expr.type.width:
+            return (0, 0)                      # the language defines this as 0
+        left = _index_range(expr.left, facts)
+        if left is None:
+            return None
+        if expr.op is BinaryOp.SHR:
+            return (left[0] >> shift[0], left[1] >> shift[0])
+        high = left[1] << shift[0]
+        return (left[0] << shift[0], high) if high < _PROVEN_LIMIT else None
+    left = _index_range(expr.left, facts)
+    if left is None:
+        return None
+    other = _index_range(right, facts)
+    if other is None:
+        return None
+    if expr.op is BinaryOp.ADD:
+        low, high = left[0] + other[0], left[1] + other[1]
+    elif expr.op is BinaryOp.SUB:
+        low, high = left[0] - other[0], left[1] - other[1]
+    elif expr.op is BinaryOp.MUL:
+        low, high = left[0] * other[0], left[1] * other[1]
+    else:
+        return None
+    if low < 0 or high >= _PROVEN_LIMIT:
+        return None
+    return (low, high)
+
+
+def _test_range_facts(test: ExprIR,
+                      facts: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
+    """Ranges a taken ``<while>``/``<if>`` unsigned test proves for its body.
+
+    ``i < n`` (n a proven constant) means ``i`` is in ``0 .. n-1`` while that
+    test holds; ``n > i`` is the same fact written the other way round. A
+    signed test is not answered, because a negative left side also satisfies
+    it and the access guard traps on negatives.
+    """
+    result: dict[int, tuple[int, int]] = {}
+    if not isinstance(test, CompareIR):
+        return result
+    op, left, right = test.op, test.left, test.right
+    if op in (CompareOp.LT, CompareOp.LE) and isinstance(left, VarIR) and not left.type.signed:
+        bound = _index_range(right, facts)
+        if bound is not None and bound[0] == bound[1]:
+            high = bound[0] - 1 if op is CompareOp.LT else bound[0]
+            if 0 <= high < _PROVEN_LIMIT:
+                result[left.binding.id] = (0, high)
+    elif op in (CompareOp.GT, CompareOp.GE) and isinstance(right, VarIR) and not right.type.signed:
+        bound = _index_range(left, facts)
+        if bound is not None and bound[0] == bound[1]:
+            low = bound[0] + 1 if op is CompareOp.GT else bound[0]
+            if 0 <= low < _PROVEN_LIMIT:
+                result[right.binding.id] = (low, _PROVEN_LIMIT - 1)
+    return result
+
+
+def _merge_facts(base: dict[int, tuple[int, int]],
+                 extra: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
+    """Facts that hold inside a refined region: both hold, so intersect them."""
+    merged = dict(base)
+    for binding_id, interval in extra.items():
+        known = merged.get(binding_id)
+        if known is None:
+            merged[binding_id] = interval
+            continue
+        low, high = max(known[0], interval[0]), min(known[1], interval[1])
+        if low <= high:
+            merged[binding_id] = (low, high)
+        else:                                   # pragma: no cover - disjoint facts
+            merged.pop(binding_id, None)
+    return merged
+
+
+def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
+    """Tag array accesses whose unsigned index is provably below the length.
+
+    Returns the rewritten statements and the identities of the accesses that
+    keep ``BoundsRule.RUNTIME_CHECKED`` (so the emitter still reasons about the
+    index register) even though the check can never fire. An access the proof
+    pins to a single value is rewritten to a literal index with
+    ``BoundsRule.STATIC_IN_RANGE``, which also lets the existing static element
+    home keep it in a register. Accesses the proof cannot reach are returned
+    unchanged, check and all.
+    """
+    unguarded: set[int] = set()
+
+    def prove(node, index, facts, *, literal_ok: bool):
+        if node.bounds is not BoundsRule.RUNTIME_CHECKED:
+            return node
+        interval = _index_range(index, facts)
+        if interval is None or interval[0] < 0 or interval[1] >= node.array.type.length:
+            return node
+        if literal_ok and interval[0] == interval[1]:
+            return _replace_ir(node, index=LiteralIR(index.type, index.pos, interval[0]),
+                               bounds=BoundsRule.STATIC_IN_RANGE)
+        unguarded.add(id(node))
+        return node
+
+    def rewrite_expr(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> ExprIR:
+        if isinstance(expr, ArrayLoadIR):
+            index = rewrite_expr(expr.index, facts)
+            node = expr if index is expr.index else _replace_ir(expr, index=index)
+            return prove(node, index, facts, literal_ok=True)
+        if isinstance(expr, ArrayFieldIR):
+            index = rewrite_expr(expr.index, facts)
+            node = expr if index is expr.index else _replace_ir(expr, index=index)
+            return prove(node, index, facts, literal_ok=False)
+        children = expr.children()
+        if not children:
+            return expr
+        if isinstance(expr, BinaryIR):
+            left, right = rewrite_expr(expr.left, facts), rewrite_expr(expr.right, facts)
+            if left is expr.left and right is expr.right:
+                return expr
+            return _replace_ir(expr, left=left, right=right)
+        if isinstance(expr, CompareIR):
+            left, right = rewrite_expr(expr.left, facts), rewrite_expr(expr.right, facts)
+            if left is expr.left and right is expr.right:
+                return expr
+            return _replace_ir(expr, left=left, right=right)
+        if isinstance(expr, ConvertIR):
+            argument = rewrite_expr(expr.argument, facts)
+            return expr if argument is expr.argument else _replace_ir(expr, argument=argument)
+        if isinstance(expr, UnaryIR):
+            operand = rewrite_expr(expr.operand, facts)
+            return expr if operand is expr.operand else _replace_ir(expr, operand=operand)
+        if isinstance(expr, NotIR):
+            operand = rewrite_expr(expr.operand, facts)
+            return expr if operand is expr.operand else _replace_ir(expr, operand=operand)
+        if isinstance(expr, BoolOpIR):
+            operands = tuple(rewrite_expr(child, facts) for child in expr.operands)
+            if all(new is old for new, old in zip(operands, expr.operands)):
+                return expr
+            return _replace_ir(expr, operands=operands)
+        if isinstance(expr, CallIR):
+            args = tuple(rewrite_expr(child, facts) for child in expr.args)
+            if all(new is old for new, old in zip(args, expr.args)):
+                return expr
+            return _replace_ir(expr, args=args)
+        return expr                             # pragma: no cover - unknown node
+
+    def rewrite(nodes, facts: dict[int, tuple[int, int]]) -> tuple:
+        current = dict(facts)
+        out: list = []
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+                value = rewrite_expr(node.value, current)
+                if value is not node.value:
+                    node = _replace_ir(node, value=value)
+                # A ``<set>`` is read against the value it replaces (``i = i+1``
+                # keeps counting from the range it had), a ``<let>`` starts a
+                # fresh binding. Either way the binding only keeps a range this
+                # analysis can still prove for it.
+                interval = _index_range(value, current)
+                current.pop(node.binding.id, None)
+                if interval is not None:
+                    current[node.binding.id] = interval
+                out.append(node)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                index = rewrite_expr(node.index, current)
+                value = rewrite_expr(node.value, current)
+                if index is not node.index or value is not node.value:
+                    node = _replace_ir(node, index=index, value=value)
+                out.append(prove(node, index, current,
+                                 literal_ok=isinstance(node, StoreIR)))
+            elif isinstance(node, IfIR):
+                test = rewrite_expr(node.test, current)
+                body = rewrite(node.body, _merge_facts(current, _test_range_facts(test, current)))
+                alternative = rewrite(node.alternative, current)
+                wrote = _written_bindings(node.body) | _written_bindings(node.alternative)
+                for binding_id in wrote:
+                    current.pop(binding_id, None)
+                if test is not node.test or body != node.body or alternative != node.alternative:
+                    node = _replace_ir(node, test=test, body=body, alternative=alternative)
+                out.append(node)
+            elif isinstance(node, RepeatIR):
+                wrote = _written_bindings(node.body)
+                inner = {key: value for key, value in current.items() if key not in wrote}
+                first = node.first or 0
+                if node.index is not None and node.count > 0 and first >= 0:
+                    inner[node.index.id] = (first, first + node.count - 1)
+                body = rewrite(node.body, inner)
+                for binding_id in wrote:
+                    current.pop(binding_id, None)
+                if body != node.body:
+                    node = _replace_ir(node, body=body)
+                out.append(node)
+            elif isinstance(node, WhileIR):
+                test = rewrite_expr(node.test, current)
+                wrote = _written_bindings(node.body)
+                inner = {key: value for key, value in current.items() if key not in wrote}
+                inner = _merge_facts(inner, _test_range_facts(test, inner))
+                body = rewrite(node.body, inner)
+                for binding_id in wrote:
+                    current.pop(binding_id, None)
+                if test is not node.test or body != node.body:
+                    node = _replace_ir(node, test=test, body=body)
+                out.append(node)
+            elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR)):
+                value = rewrite_expr(node.value, current)
+                out.append(node if value is node.value else _replace_ir(node, value=value))
+            else:
+                out.append(node)
+        return tuple(out)
+
+    rewritten = rewrite(statements, {})
+    return rewritten, frozenset(unguarded)
+
+
 class _CodeGen:
     """Lower one typed program into x86-64 machine code.
 
@@ -1840,16 +2132,23 @@ class _CodeGen:
         # gate, named separately so a test can reason about (and disable) this
         # pass on its own.
         self._optimize_constants = self._optimize_operands
+        self._unguarded: frozenset[int] = frozenset()
         if self._optimize_operands:
+            proven: set[int] = set()
+
             def optimize_body(body):
                 body = _prune_constant_branches(body)
                 body = _hoist_invariant_prefix(_propagate_loop_constants(body))
-                return _reuse_scalar_expressions(body)
+                body = _reuse_scalar_expressions(body)
+                body, unguarded = _proven_array_bounds(body)
+                proven.update(unguarded)
+                return body
 
             program = _replace_ir(program, entry=optimize_body(program.entry),
                                   functions=tuple(_replace_ir(fn, body=optimize_body(fn.body))
                                                   for fn in program.functions))
             self.program = program
+            self._unguarded = frozenset(proven)
         self.asm = _Assembler(compact_frame=self._optimize_operands)
         self._function_labels = {function.name: self.asm.label()
                                  for function in program.functions}
@@ -2296,7 +2595,8 @@ class _CodeGen:
         if reg not in CALLEE_SAVED_HOMES:
             return None
         # Scalar homes are private to this frame and preserved by calls.
-        self._guard_index(access.array.type.length, reg=reg)
+        if id(access) not in self._unguarded:
+            self._guard_index(access.array.type.length, reg=reg)
         return reg
 
     def _indexed_address(self, access: ArrayLoadIR | StoreIR | ArrayFieldIR | ArraySetFieldIR,
@@ -2304,7 +2604,8 @@ class _CodeGen:
         """Leave the word index in RAX and return the frame displacement."""
         self._emit_expr(access.index, frame)
         if access.bounds is BoundsRule.RUNTIME_CHECKED:
-            self._guard_index(access.array.type.length)
+            if id(access) not in self._unguarded:
+                self._guard_index(access.array.type.length)
         elif access.bounds is not BoundsRule.STATIC_IN_RANGE:
             raise NativeBackendError("native backend: unknown array bounds rule")
         disp = frame.slot(access.array.id)

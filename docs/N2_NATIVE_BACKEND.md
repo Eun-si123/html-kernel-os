@@ -63,7 +63,7 @@ carries rather than re-derived at emission time:
 | `CompareIR` | `CMP` plus `SETcc`/`MOVZX`, signed vs unsigned condition chosen from `operand_type`; as an `if`/`while` test it becomes the exit branch directly, without materialising `0`/`1` (§10) |
 | `BoolOpIR` | short-circuit branches, result materialised as `0`/`1` |
 | `NotIR` | `XOR rax, 1` |
-| `ArrayLoadIR`, `StoreIR` | `index*8` addressing off `rbp`; runtime bounds `CMP index, length; JB ok` → fault, static indices proven by the front end skip the check; a statically indexed element that a register home holds (§11) is a register move in either direction |
+| `ArrayLoadIR`, `StoreIR` | `index*8` addressing off `rbp`; runtime bounds `CMP index, length; JB ok` → fault, skipped when the front end proves a literal index or when this backend proves the index is in range from the program's own loop and branch facts (§14); a statically indexed element that a register home holds (§11) is a register move in either direction |
 | `ArrayDeclIR` | `LEA rdi, [rbp+disp]; MOV ecx, length; XOR eax,eax; REP STOSQ` |
 | `IfIR` | `TEST RAX, RAX; JZ` with an optional `else` block, or a fused comparison branch (§10) |
 | `RepeatIR` (`<repeat>`, `<for>`) | hidden 8-byte counter slot, `CMP counter, count; JAE end`, index binding = `first + counter` |
@@ -971,3 +971,152 @@ inline frame carries no pool. No QEMU, kernel, Ring3, whole-program or
 physical-hardware timing claim is made, frequency and sibling contention are not
 controlled, and the GCC/G++/Rust columns are locally extracted Debian and
 rustc-dist packages rather than the host distribution's build.
+
+## 14. N2.10 — array indexes the IR proves in range carry no runtime bounds check
+
+Linux only, delivered on top of N2.5–N2.9 (`4501e0b`, `9dff873`, `c93432d`,
+`26df711`, `7b52402`). No IR, ABI, budget, workflow, site or LSP change. The
+Ring3 and kernel emitters are untouched: the pass sits behind the same
+`_optimize_operands` gate as N2.6–N2.9, so every accepted Ring3 `HKEX` image
+and every kernel object stays byte-identical.
+
+Up to N2.9 only an index the *front end* could prove from a literal skipped the
+bounds check: the checker marks every other access `RUNTIME_CHECKED`, so
+`arr[i]` inside a loop whose bound the IR already knew still paid
+`CMP index, length; JB ok; CALL fault_array_bounds` on every passing. That is
+ten bytes of code and two instructions per access, per iteration.
+
+### 14.1 Rule
+
+`_proven_array_bounds` runs last in the Linux-only pass chain
+(`_prune_constant_branches` → loop constants → invariant prefix → local CSE →
+this) and returns the rewritten statements plus the identities of the accesses
+whose check it proved unreachable. An index interval comes from four places,
+each of which is part of the program's own meaning:
+
+* a `<for>` counter's closed range `first .. first+count-1` inside that body
+  (`<repeat>` has no index binding, so it contributes none);
+* a test that is about to be taken: inside the body of `<while test="i < n">`
+  or `<if test="i < n">` (with `n` a proven constant) the unsigned `i` is in
+  `0 .. n-1`; `n > i` is the same fact spelled backwards. `<=`, `>=` and `>`
+  are answered the same way, a signed test is not (a negative left side also
+  satisfies it, and the guard traps on negatives);
+* a `<let>`/`<set>` whose value this analysis can bound, so `i = i + 1` keeps
+  counting from the range `i` had;
+* an interval rule over the index expression: `x % k` is below `k` (unsigned),
+  `x & m` is at most `m`, `x >> s` and `x << s` follow `x`, and `+ - *`
+  combine the intervals of both sides.
+
+Every rule is answered only while the mathematical result stays inside
+`0 <= v < 2**31`. That single bound is what makes the analysis exact for
+`u32`/`u64`/`i32`/`i64` alike: no two's-complement wrap can occur, so the value
+this analysis reasons about is the value the CPU computes, and the 32-bit
+`CMP index, length` the guard uses compares the same number.
+
+Facts are dropped where they stop being true, never where they are merely
+uninteresting: a `<set>` replaces the range with whatever its new value proves
+(`i = (i + 4) / 2` proves nothing, so the fact dies), writes in a branch drop
+the fact after that `if`, writes in a loop body drop it after that loop, and a
+bound test refines only the body or branch it governs. An access is tagged only
+when its whole proved interval fits `0 <= v < length`.
+
+Two rewrites, both reusing lowering that already existed:
+
+* a tagged access keeps `RUNTIME_CHECKED` — the emitter still knows the index
+  is a stable register — and only skips `_guard_index`;
+* an index the proof pins to a single value becomes a literal with
+  `STATIC_IN_RANGE`, which the static element path (§11) already lowers as a
+  register move or a frame slot with no index arithmetic at all.
+
+### 14.2 Where the bytes went
+
+All 46 Linux-accepted examples, whole-image `.text`, identical sources and
+build flags, one machine:
+
+| Fixture | runtime checks | `.text` |
+| --- | --- | --- |
+| `examples/algorithms/memory-pool.html` | 20 → 0 | 1968 → 1474 (−494) |
+| `examples/algorithms/rule30.html` | 10 → 2 | 1977 → 1817 (−160) |
+| `examples/starters/total.html` | 2 → 0 | 382 → 248 (−134) |
+| `examples/ergonomic-program.html` | 2 → 0 | 382 → 248 (−134) |
+| `examples/algorithms/crc32.html` | 1 → 0 | 607 → 493 (−114) |
+| `examples/algorithms/sort-search.html` | 9 → 5 | 1142 → 1062 (−80) |
+| `examples/algorithms/hash-table.html` | 11 → 7 | 1380 → 1300 (−80) |
+| `examples/algorithms/fibonacci.html` | 6 → 2 | 676 → 596 (−80) |
+| `examples/algorithms/xoshiro256.html` | 5 → 2 | 2615 → 2555 (−60) |
+| `examples/algorithms/graph-bfs.html` | 9 → 5 | 1024 → 966 (−58) |
+| `examples/array-kernel.html` | 1 → 0 | 491 → 437 (−54) |
+| `examples/algorithms/tiny-cpu.html` | 18 → 16 | 1875 → 1835 (−40) |
+| `examples/algorithms/ring-buffer.html` | 5 → 3 | 931 → 891 (−40) |
+| **46 examples** | **131 → 67** | **30997 → 29261 (−1736, −5.6 %)** |
+
+18 of the 46 images shrank and none grew. The checks that remain are the ones a
+runtime value can genuinely violate: 64 of 131 (49 %) were proven redundant,
+the other 67 keep their `CMP/JB/CALL` because the index depends on data the IR
+cannot bound.
+
+Two fixtures that put an array walk in the hot path, timed as whole processes
+(`min` of 40 alternating runs each, user+system CPU from `wait4`, same machine,
+same load): an eight-element `<for>` accumulation loop inside 64 × 16 outer
+turns went from `.text` 416 to 282 bytes (−32 %) and from 53.0 µs to 51.0 µs
+(−3.8 %). Process start-up dominates such a run, so the whole-loop figure
+understates the change in the loop body; no claim is made beyond this fixture.
+
+### 14.3 Evidence
+
+**Differential against the C backend and against the pass being off.** 1133
+randomly generated programs over 13 seeds, all from the final build (`u64`,
+`u32`, `i64` and `i32` arrays of 1–8 elements; `<for>`, `<repeat>`, `<while>`
+and `<if>` over those arrays; index expressions drawn from literals, counters,
+`± const`, `% length`, `& mask`, shifts and mixed `+ - * /` arithmetic;
+single-return functions; wide and negative literals) were built three ways —
+this backend, this backend with `_proven_array_bounds` replaced by the identity,
+and the unchanged C backend — and executed. Exit status, stdout and stderr
+matched in every program for the two native builds: no program changed meaning
+because a check was removed. 564 of the 1133 had their code actually changed by
+the pass and 426 ended in the array-bounds fault (691 completed normally and 16
+divided by zero), so both the removal and the surviving check are exercised.
+
+One program from an earlier batch of the same generator disagrees with the C
+backend while both native builds agree with each other: an out-of-range store
+whose *value* divides by zero. The C backend evaluates the value first and
+reports `65`; both native builds check the index first and report `66`. That
+difference reproduces unchanged on `origin/main` with this pass disabled and is
+out of scope here (and it is why the fuzz run classifies "both native builds
+agree, C differs" separately from "the pass changed behaviour").
+
+**Existing proofs.** `python3 scripts/test_native_linux.py` passes end to end:
+every Linux example matches the C backend's stdout, stderr and exit status, the
+two fault paths still fire with `65`/`66` and their stderr markers, and rebuilds
+are byte-identical.
+
+**Regression tests.** `tests/test_native_proven_bounds.py` (22 tests): which
+accesses are tagged and which keep their check for the neighbouring boundary
+case (one past the end, `i + 1` at the end of a full loop, `% 5` into a
+four-element array, a `(i + 4) / 2` index that has no rule, a constant index
+that must take the static path), facts killed by a `<set>` with no provable
+range, by a write inside a branch, and by a write inside a loop body, `<for>`
+ranges that start at their own `from` value, determinism, Ring3 and kernel
+byte-identity with the pass on and off, executed agreement with the
+unoptimised lowering, the boundary fault still firing, and a bounded random
+self-differential over 24 length/span/style fixtures. Every encoding assertion
+counts emitted `_guard_index` calls rather than pinning instruction bytes, so
+the test states the contract instead of the encoding. The suite was challenged
+with six deliberately wrong implementations (off-by-one proof, checks never
+skipped, stale facts kept after a `<set>`, after a branch and after a loop,
+`<for>` assumed to start at zero); each one fails at least one test.
+
+Two fixtures in `tests/test_native_indexed_store.py` used a literal index and
+now take the static path by design, so they produce their index through a call
+to keep asserting the runtime-checked encoding they are about.
+
+### 14.4 Not claimed
+
+This is not value-range analysis in general and not a bounds-check optimizer for
+data-dependent indexes: an index read from an array element, a parameter, a
+call result or a division keeps its check, and `<while>`/`<for>` bounds that are
+themselves only known at run time prove nothing. Nothing is hoisted out of a
+loop — a check that survives is re-executed where it was. The pass is Linux
+only by the same gate as N2.5–N2.9, so no Ring3, kernel, browser or
+whole-program claim follows from it, and the timing above is one fixture on one
+machine, with process start-up included rather than isolated.

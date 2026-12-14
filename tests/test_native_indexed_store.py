@@ -25,12 +25,17 @@ def encoding(action):
     return bytes(asm.code)
 
 
+# The index has to stay runtime-checked for these encodings to exist at all, so
+# it is produced by a call: a literal or constant-folded index is now proven in
+# range (N2.10) and lowered through the static element path instead.
+PICK = ('<function name="pick" params="x:u64" returns="u64">'
+        '<return value="x"/></function>')
 SOURCE = program(
     '<array name="a" type="u64" length="4"/>'
-    '<let name="i" value="2"/>'
+    '<let name="i" value="pick(2)"/>'
     '<store name="a" index="i" value="17"/>'
-    '<print value="a[i]"/>'
-)
+    '<print value="a[i]"/>',
+    PICK)
 
 
 class EncodingTests(unittest.TestCase):
@@ -51,9 +56,10 @@ class EncodingTests(unittest.TestCase):
     def test_computed_index_leaf_store_uses_no_spill(self):
         source = program(
             '<array name="a" type="u64" length="4"/>'
-            '<let name="i" value="1"/>'
+            '<let name="i" value="pick(1)"/>'
             '<store name="a" index="i + 1" value="17"/>'
-            '<print value="a[i + 1]"/>')
+            '<print value="a[i + 1]"/>',
+            PICK)
         ir = lower(source, target="linux")
         disp = _make_frame(ir.entry, register_locals=True).slot(ir.entry[0].binding.id)
         text = compile_source(source).text
