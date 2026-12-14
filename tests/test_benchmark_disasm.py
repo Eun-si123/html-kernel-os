@@ -22,8 +22,9 @@ class DisassemblyTests(unittest.TestCase):
                 self.assertGreater(counts['instructions'], 0)
                 self.assertGreater(counts['function_bytes'], 0)
                 self.assertEqual(counts['loads'] + counts['stores'], counts['memory_operands'])
-        # The emitted direct code keeps locals in a frame; the optimizing compilers do not.
-        self.assertGreater(direct['stack_operands'], 0)
+        # N2.11 removed the frame from this leaf function (N2.11), so the direct
+        # emitter now reaches the same zero stack operands as the compilers.
+        self.assertEqual(direct['stack_operands'], 0)
         for kind in ('gcc', 'g++'):
             self.assertEqual(row['backends'][kind]['stack_operands'], 0)
 

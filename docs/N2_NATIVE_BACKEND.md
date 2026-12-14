@@ -1120,3 +1120,225 @@ loop — a check that survives is re-executed where it was. The pass is Linux
 only by the same gate as N2.5–N2.9, so no Ring3, kernel, browser or
 whole-program claim follows from it, and the timing above is one fixture on one
 machine, with process start-up included rather than isolated.
+
+## 15. N2.11 — no frame for a register-only leaf, and a branchless single-assignment `<if>`
+
+Linux only, on top of N2.5–N2.10 (`0e1a0c8`). No IR, ABI, budget, workflow,
+site or LSP change, and no new file: the work is inside
+`compiler/native_x86.py`. Both changes sit behind the existing
+`_optimize_operands` gate, so every accepted Ring3 `HKEX` image and every kernel
+object stays byte-identical.
+
+This slice answers the first, second and third items of the N5 "next round" list
+in [PERFORMANCE.md](PERFORMANCE.md) — the per-call frame, the shared epilogue
+`JMP`/return copy, and the per-statement register copies a data-dependent
+`<if>` forces — and it measures first, so it also corrects one of those
+hypotheses.
+
+### 15.1 Rule
+
+**A function whose every value lives in a register has no frame.** Until now
+every emitted function opened with `PUSH RBP; MOV RBP, RSP; ADD RSP, -N` and
+closed with `LEAVE`, because a frame slot is reached as `[rbp+disp32]`. When
+`_make_frame` reserves no slot at all (`frame.size == 0`) nothing is ever
+addressed through RBP, so the pushed frame, the reservation and `LEAVE` go away
+and the epilogue is exactly the saved callee-saved registers plus `RET`.
+
+**A parameter consumed by the leading `<let>` never reaches memory.**
+`<function params="x:u64"><let name="v" value="x"/>` used to store `x` into its
+slot in the prologue and load it straight back to copy it into `v`'s home: one
+store, one load and one copy per call, and it was the slot that kept the whole
+function framed. `_coalesced_parameter` accepts that shape only when all of the
+following hold, and returns `None` otherwise:
+
+* the body's first statement is a `<let>` whose entire value is the bare
+  parameter (not a subexpression of one);
+* that parameter is read exactly once in the whole body (`_variable_reads`), so
+  nothing else can consume or outlive the argument register;
+* the `<let>` itself is register-homed by `_register_locals`, so there is a home
+  to move into;
+* both types are scalar.
+
+The argument register still holds the value when that first statement runs,
+because the prologue emits only callee-saved pushes and constant-home loads
+before it. The emitter then moves it once, `MOV home, RDI`, and the parameter
+owns no slot.
+
+**The final `<return>` does not jump, and the defensive zero is not emitted.**
+The canonical parser requires a body to end in a top-level `<return>`, so its
+`JMP` targeted the very next instruction: the value is emitted and the epilogue
+falls through, which also retires the unreachable `MOV EAX, 0` that used to sit
+between that jump and the return label.
+
+**A one-assignment `<if>/<else>` becomes `CMOV`.** `_select_plan` accepts only
+this shape: both arms are exactly one `<set>` of the same scalar binding, the
+condition is a `CompareIR` (or `NOT` of one) over pure scalars, and neither arm
+can fault, call or address a checked array element (`_select_pure`). The emitter
+then evaluates the else value into `R8`, the taken value into `RDX`, leaves the
+comparison in the flags, and selects with one `CMOVcc` into `RDX` before the
+single store. Both arms are always evaluated, which is unobservable exactly
+because the whitelist excludes every effect other than producing a value.
+
+The reason is not instruction count. On the `branch` kernel the condition is the
+parity of the loop-carried value, so the emitted `TEST`/`JNE` pair is a
+data-dependent jump the predictor cannot resolve cheaply, and GCC's equivalent
+function measures the same wall clock for the same reason. A hand-written
+branchless arm of the identical two expressions measured 52.5 ns per call
+against 136.2 ns for the branchy one and 135.4 ns for `g++ -O2` on the same
+core in the same process (15 ABBA blocks, 50,000 calls each), which is what
+justified implementing it rather than tuning the prologue further.
+
+### 15.2 Where the bytes went
+
+The eleven fixed compute kernels, exact function bytes this emitter produces,
+before (`0e1a0c8`) and after:
+
+| Workload | instructions | function bytes | stack operands | Jcc |
+| --- | ---: | ---: | ---: | ---: |
+| mix | 40 → 32 | 143 → 113 | 5 → 0 | 1 → 1 |
+| branch | 29 → 24 | 110 → 82 | 5 → 0 | **3 → 1** |
+| array | 45 → 43 | 144 → 134 | 6 → 6 | 1 → 1 |
+| calls | 44 → 34 | 156 → 116 | 12 → 7 | 1 → 1 |
+| compound | 33 → 25 | 136 → 106 | 5 → 0 | 5 → 5 |
+| phases | 103 → 95 | 369 → 339 | 5 → 0 | 8 → 8 |
+| dead-stores | 29 → 21 | 95 → 65 | 5 → 0 | 1 → 1 |
+| loop-constants | 30 → 28 | 105 → 95 | 8 → 8 | 1 → 1 |
+| invariant-prefix | 32 → 30 | 100 → 90 | 4 → 4 | 1 → 1 |
+| local-cse | 29 → 25 | 97 → 79 | 9 → 7 | 1 → 1 |
+| constant-branch | 24 → 16 | 78 → 48 | 5 → 0 | 1 → 1 |
+
+`stack_operands` is the count of `(%rbp…)`/`(%rsp…)` operands in the function
+(`scripts/bench_disasm.py`): eight of eleven now reach zero, which is the
+acceptance criterion PERFORMANCE.md set for the frame work. The three that keep
+a frame have a stack value that survives a call (`array` keeps its parameter
+because §9's counter rule prefers the loop counter's home; `loop-constants` and
+`invariant-prefix` keep loop-carried locals that do not fit the four scalar
+homes).
+
+The fourteen whole programs in `examples/algorithms/` (identical sources and
+flags, one session): `.text` **17,530 → 17,263 bytes (−1.5 %)**, six shrank
+(`xoshiro256` −95, `monte-carlo-pi` −85, `rule30` −46, `crc32` −23, `fibonacci`
+−10, `tiny-cpu` −8) and eight are unchanged because their hot function keeps a
+slot. Every program's stdout still matched its independent Python oracle on
+every build, warm-up and timed launch.
+
+### 15.3 Evidence
+
+**Paired same-process A/B (the before/after claim).** The pre-change module and
+the working tree each emit the fixture function's bytes; both are packaged into
+one object and called alternately in one process, 15 ABBA blocks of 50,000 calls
+per arm, every block's checksum checked against the Python oracle, taskset on
+one core. This host's run-to-run noise is a few percent, so only a paired
+comparison can attribute a change; median wall clock, after/before:
+
+| Workload | before (ms) | after (ms) | ratio |
+| --- | ---: | ---: | ---: |
+| branch | 7.501 | 3.093 | **0.412** |
+| compound | 9.653 | 9.222 | 0.955 |
+| array | 5.354 | 5.267 | 0.984 |
+| calls | 3.879 | 3.864 | 0.996 |
+| mix | 12.407 | 12.383 | 0.998 |
+| local-cse | 4.976 | 4.898 | 0.984 |
+| invariant-prefix | 3.060 | 3.039 | 0.993 |
+| constant-branch | 3.821 | 3.794 | 0.993 |
+| phases | 3.874 | 3.888 | 1.004 |
+| dead-stores | 4.161 | 4.169 | 1.002 |
+| loop-constants | 3.964 | 4.001 | 1.009 |
+
+Only `branch` moves outside the noise: **−58.8 %**, from 150 ns to 62 ns per
+call. `compound` uses the same two arms under a compound `and`/`or` condition,
+which this slice deliberately leaves as a branch (§15.4), and lands at −4.5 %,
+inside what this host reproduces between sessions. The rest are arithmetic
+chains with no unconditional work removed from the critical path, exactly as
+§§13–14 predicted for per-call overhead. **The frame and epilogue work is a code
+size and instruction-count change; it is not a speed change on these kernels**,
+and PERFORMANCE.md's hypothesis that `branch`'s 11 % gap was per-call prologue
+cost is the one measurement in this slice that did not survive.
+
+**Direct against GCC, G++ and Rust on this host.** 50,000 calls × 64 rounds, 9
+trials, order alternating forward/reversed, `gcc`/`g++` 14.2.0 `-O2`, `rustc`
+1.100.1 `-C opt-level=2`, CPU 2, median of two interleaved passes:
+
+| Workload | direct | gcc | g++ | rustc | direct/gcc | direct/g++ | direct/rustc |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| mix | 13.126 | 12.917 | 13.062 | 12.984 | 1.016 | 1.005 | 1.011 |
+| branch | 3.353 | 7.673 | 7.617 | 7.989 | **0.437** | **0.440** | **0.420** |
+| array | 5.590 | 5.331 | 5.270 | 5.231 | 1.049 | 1.061 | 1.069 |
+| calls | 4.081 | 4.071 | 4.085 | 4.073 | 1.003 | 0.999 | 1.002 |
+| compound | 9.887 | 9.074 | 9.069 | 9.706 | 1.090 | 1.090 | 1.019 |
+| phases | 4.016 | 4.052 | 4.056 | 4.095 | 0.991 | 0.990 | 0.981 |
+| dead-stores | 3.946 | 3.997 | 3.909 | 3.938 | 0.987 | 1.009 | 1.002 |
+| loop-constants | 3.984 | 3.894 | 3.904 | 3.912 | 1.023 | 1.021 | 1.018 |
+| invariant-prefix | 2.900 | 2.913 | 2.921 | 2.933 | 0.995 | 0.993 | 0.989 |
+| local-cse | 4.856 | 4.904 | 4.880 | 4.113 | 0.990 | 0.995 | 1.181 |
+| constant-branch | 3.853 | 3.818 | 3.759 | 3.763 | 1.009 | 1.025 | 1.024 |
+
+The ±0.05 band on the last three columns is this shared guest's noise floor
+between passes; within one pass the same rows reproduced to ±1.5 %. `branch` is
+the only row that moves by more than that band, and it does so in every pass.
+
+**Differential fuzz against the unchanged C backend.**
+`scripts/test_native_fuzz.py` generates bounded random programs (`u64`/`u32`/
+`i32` locals, `+ - * / % ^ & | << >>`, `and`/`or`/`not` conditions, `<repeat>`,
+`<for>`, `<while>`, `<if>`/`<else>` including the select shape, single-return
+functions with 0–2 parameters, guarded and unguarded divisions), compiles each
+one with this backend and with the C backend plus `gcc -O2`, and requires the
+same stdout, stderr and exit status. Two seeds of 1,200 cases:
+
+| seed | compared | refused by the checker | runtime faults agreed | `<if>`s selected | frameless functions | coalesced parameters | mismatches |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20261214 | 897 | 303 | 0 | 421 | 355 | 660 | 0 |
+| 20261215 | 889 | 311 | 41 | 447 | 357 | 654 | 0 |
+
+The refused cases are programs the front end rejects (type mismatch, step
+budget); they are counted, not silently skipped. The coverage columns are what
+make the run meaningful: the two new lowerings are taken hundreds of times, so
+the agreement is not the agreement of code that never ran.
+
+**Existing proofs.** `python3 -m unittest discover -s tests -p 'test_native*.py'`
+passes (327 tests, 1 skipped: the QEMU kernel case); `scripts/test_native_linux.py`
+and `scripts/test_linux.py` still match the C backend on every example,
+including the `65`/`66` fault paths and their stderr markers.
+
+**Regression tests.** `tests/test_native_frameless_return.py` (18 tests) and
+`tests/test_native_select.py` (23 tests). The frame file asserts the frameless
+prologue/epilogue shape, the coalesced `MOV home, RDI` with no slot store, and
+five neighbouring negatives that must keep the slot (a second read, a later
+`<let>`, a computed initializer, a `<let>` without a register home, a struct
+parameter); execution cases compare against the C backend, including a
+coalesced parameter that has to survive an earlier helper call. The select file
+asserts one `Jcc` and no `JMP` in the branch loop, both arms still computed,
+Ring3/kernel byte-identity, and the negatives that must stay branchy (no
+`<else>`, different bindings, a division, a checked array read, a call in an
+arm, a compound condition); execution cases prove a zero divisor and an
+out-of-range element still fault where the select is refused, and 24 random
+condition/arm pairs agree with the select-off lowering. Six deliberately wrong
+implementations were injected and each fails at least one test: coalescing a
+later `<let>`, dropping the callee-saved save, coalescing the wrong argument
+register, swapping the two arms, skipping the else value, and selecting a
+faulting arm.
+
+Two existing tests encoded the old behaviour and were updated with it:
+`tests/test_native_backend.py` asserted the `PUSH RBP`/`LEAVE` prologue of a
+function that now has no frame (it now asserts that shape, and a second test
+asserts the framed shape for a function that still needs one), and
+`tests/test_benchmark_disasm.py` required the direct kernel to keep at least one
+stack operand — which is the number this slice drove to zero.
+
+### 15.4 Not claimed
+
+Not a general register allocator: a value that does not fit the four scalar
+homes still gets a slot, and a function that needs one slot keeps the whole
+frame it always had. Not a general if-conversion: the select needs the two arms
+to be one assignment each to the same scalar, both fault-free; a compound
+condition, a call, a division or a checked array read keeps its branch, and the
+`compound` kernel still pays for its condition. Nothing here removes a check or
+a fault path — the select is refused exactly where one could fire, and both
+fault statuses are covered by tests. The parameters of a leaf function are still
+spilled when the function needs a slot for anything, and caller-saved registers
+are still not used as homes even though a call-free function could use them;
+that is the next item this table suggests, and it is not measured here. Ring3
+and kernel emission are unchanged by gate, so no browser, kernel or whole-system
+claim follows, and every timing above is one shared guest with no frequency
+control, one fixed function per row, and no claim of general language
+performance.

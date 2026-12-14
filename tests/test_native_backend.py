@@ -44,7 +44,7 @@ from compiler.ir import ArrayDeclIR, LetIR, lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
     BACKEND_ID, DIVIDE_BY_ZERO_MESSAGE, ELF_BASE, LOCAL_REGISTERS,
-    NativeBackendError, NativeImage, R12, R13, R14, R15, RBX, _FORM_AND,
+    NativeBackendError, NativeImage, R12, R13, R14, R15, RDI, RBX, _FORM_AND,
     _FORM_LEFT, _FORM_LEA, _FORM_NEG, _FORM_SDIV, _FORM_SHL, _FORM_SHR,
     _FORM_SMOD, _FORM_ZERO, _CodeGen, _array_element_homes, _constant_operand,
     _constant_value, _make_frame, _reduced_binary, _register_locals, build,
@@ -365,15 +365,62 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
             return (bytes([0x41, 0x58 | (reg & 7)]) if reg >= 8
                     else bytes([0x58 | reg]))
 
+        # Every value here lives in a register home, so the frame is empty: no
+        # RBP is saved and no stack is reserved (N2.11).
+        self.assertEqual(frame.size, 0)
         prologue = b"".join(saved_push(reg) for reg in saved)
-        self.assertEqual(code[start:start + len(prologue) + 4],
-                         prologue + b"\x55\x48\x89\xe5")
+        self.assertEqual(code[start:start + len(prologue)], prologue)
+        self.assertNotEqual(code[start + len(prologue):start + len(prologue) + 1], b"\x55")
         end = min((generator.asm._labels[label] for label in generator._helper_labels.values()),
                   default=len(code))
-        epilogue = (b"\xc9"
-                    + b"".join(saved_pop(reg) for reg in reversed(saved))
+        epilogue = (b"".join(saved_pop(reg) for reg in reversed(saved))
                     + b"\xc3")
         self.assertEqual(code[end - len(epilogue):end], epilogue)
+
+    def test_function_with_a_stack_value_keeps_its_frame(self):
+        source = ('<program><function name="g" params="a:u64, b:u64" returns="u64">'
+                  '<return value="a + b"/></function>'
+                  '<main><print value="g(2, 3)"/></main></program>')
+        ir = lower(source, target="linux")
+        generator = _CodeGen(ir)
+        generator.run()
+        function = ir.functions[0]
+        frame = _make_frame(function.body, function.params, register_locals=True)
+        # Neither parameter earns a register home (one read each), so both own a
+        # slot and the function keeps the RBP frame and its aligned reservation.
+        self.assertEqual(frame.registers, {})
+        self.assertEqual(frame.size, 16)
+        self.assertEqual(frame.stored_registers(), ())
+        code = bytes(generator.asm.code)
+        start = generator.asm._labels[generator._function_labels["g"]]
+        self.assertEqual(code[start:start + 4], b"\x55\x48\x89\xe5")
+        end = min((generator.asm._labels[label] for label in generator._helper_labels.values()),
+                  default=len(code))
+        self.assertEqual(code[end - 2:end], b"\xc9\xc3")
+
+    def test_a_single_use_parameter_is_taken_from_its_argument_register(self):
+        source = ('<program><function name="h" params="x:u64" returns="u64">'
+                  '<let name="v" value="x"/>'
+                  '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+                  '<return value="v"/></function>'
+                  '<main><print value="h(7)"/></main></program>')
+        ir = lower(source, target="linux")
+        generator = _CodeGen(ir)
+        generator.run()
+        function = ir.functions[0]
+        frame = _make_frame(function.body, function.params, register_locals=True)
+        self.assertIsNotNone(frame.coalesced)
+        argument, binding_id = frame.coalesced
+        self.assertEqual(argument, 0)
+        self.assertEqual(binding_id, function.body[0].binding.id)
+        home = frame.registers[binding_id]
+        code = bytes(generator.asm.code)
+        start = generator.asm._labels[generator._function_labels["h"]]
+        region = code[start:start + 24]
+        # MOV home, RDI -- three bytes, no frame slot in between.
+        self.assertIn(bytes([0x49 if home >= 8 else 0x48,
+                            0x89, 0xC0 | ((RDI & 7) << 3) | (home & 7)]), region)
+        self.assertNotIn(b"\x7d\xf8", region)      # [rbp-0x8]
 
     def test_entry_does_not_save_registers_it_cannot_return_to(self):
         ir = lower(self.FUNCTION, target="linux")
