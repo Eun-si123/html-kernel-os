@@ -9,10 +9,12 @@ parameter — so the library is a set of scalar functions, and the tests below
 state that boundary instead of implying a library of containers.
 
 The evidence here is execution, not acceptance: every case runs on the direct
-x86-64 Linux ELF (a real host process) and as a Ring3 HKEX on the kernel's page
-layout under Unicorn, and its value is compared with an expected value derived
-independently in Python. Generated C is compiled for all three C targets, but
-this file does not run a C compiler: a passing test here is not a gcc/QEMU run.
+x86-64 Linux ELF (a real host process), as generated C where a host ``gcc``
+exists, and as a Ring3 HKEX on the kernel's page layout under Unicorn, and its
+value is compared with an expected value derived independently in Python.
+A passing test is still not a QEMU boot or a browser session: the Ring3 case is
+Unicorn, not CPL3 hardware, and the browser is exercised up to its IR (and, with
+Node installed, its HKEX bytes).
 """
 from __future__ import annotations
 
@@ -98,9 +100,31 @@ def unicorn_available() -> bool:
     return True
 
 
+GCC = shutil.which("gcc")
+
+
 def node_binary() -> str | None:
     candidate = os.environ.get("HTMLK_NODE") or "node"
     return shutil.which(candidate) or (candidate if Path(candidate).is_file() else None)
+
+
+def run_generated_c(source: str, target: str = "linux") -> tuple[int, list[str]]:
+    """Compile the generated C with the host gcc and execute the process."""
+    directory = Path(tempfile.mkdtemp(prefix="htmlk-stdlib-c-"))
+    try:
+        path = directory / "program.c"
+        path.write_text(compile_html(source, target=target), encoding="utf-8")
+        binary = directory / "program"
+        built = subprocess.run(
+            [GCC, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+             str(path), "-o", str(binary)],
+            capture_output=True, text=True, timeout=180)
+        if built.returncode != 0:
+            raise AssertionError((built.stdout[-800:], built.stderr[-800:]))
+        done = subprocess.run([str(binary)], capture_output=True, timeout=120)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+    return done.returncode, done.stdout.decode("utf-8").splitlines()
 
 
 def run_native_linux(source: str) -> tuple[int, list[str]]:
@@ -396,6 +420,25 @@ class StdlibExecutionTests(unittest.TestCase):
         code, lines = run_native_linux(source)
         self.assertEqual(code, 0)
         self.assertEqual(lines, expected + ["stdlib ok"])
+
+    def test_all_cases_match_the_oracle_under_host_gcc(self):
+        """The generated C is real C: gcc builds it and the process prints it."""
+        if GCC is None:
+            self.skipTest("gcc is required to build the generated C")
+        calls = [call for call, _ in BITS_CASES + NUMERIC_CASES]
+        expected = [value for _, value in BITS_CASES + NUMERIC_CASES]
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_tree(Path(directory), program(calls, text="stdlib ok"))
+            source = compose(path.read_text(encoding="utf-8"), path)
+        code, lines = run_generated_c(source)
+        self.assertEqual((code, lines), (0, expected + ["stdlib ok"]))
+
+    def test_the_shipped_demo_prints_its_recorded_output_under_host_gcc(self):
+        if GCC is None:
+            self.skipTest("gcc is required to build the generated C")
+        source = compose(DEMO.read_text(encoding="utf-8"), DEMO)
+        code, lines = run_generated_c(source)
+        self.assertEqual((code, lines), (0, DEMO_OUTPUT))
 
     def test_the_loop_invariants_hold_in_the_generated_machine_code(self):
         if not native_host():
