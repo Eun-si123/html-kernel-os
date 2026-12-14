@@ -4,8 +4,8 @@
 
 This bounded x86-64 slice introduces two distinct ring-0 task stacks and
 SysV AMD64 callee-saved register context switching. A fixed-state task model
-enforces EMPTY -> READY -> RUNNING -> READY, WAITING or DONE. An eight-entry
-bounded FIFO (with at most two task IDs) records READY tasks in order.
+enforces EMPTY -> READY -> RUNNING -> READY, WAITING, JOINING or DONE. An eight-entry
+bounded FIFO (with at most four task IDs; two in the standalone probe) records READY tasks in order.
 Creation and yield append to the FIFO; dispatch removes its head and
 rejects a second RUNNING task. Every transition validates the queue/state
 bijection and the single-running-task invariant. A FIFO round-robin dispatcher
@@ -54,8 +54,9 @@ read/write privilege fault controls and safe task cleanup.
 
 ## Bounded kernel mailboxes and wakeup
 
-Each of the two task slots owns an eight-message u64 inbox. Only the
-running task can send to a different ready or waiting task. Full inboxes
+Each task slot owns an eight-message u64 inbox. Only the
+running task can send to a different ready, waiting or joining task.
+Messages queued for a joining task do not wake its exit wait. Full inboxes
 reject writes; receive removes the oldest value, and empty receives leave
 the output unchanged. Explicit wait is valid only with an empty inbox.
 Sending to a waiting receiver queues the value and appends the receiver
@@ -85,6 +86,43 @@ addresses, every sentinel word and reinitialization. The heap-worker
 guest additionally rejects a corrupt ready context through the
 dispatcher, checks actual task-local addresses and confirms complete
 frame reclamation. These are trusted single-CPU kernel
-messages, not a user-mode IPC ABI, generation-tagged task identity,
-concurrent queue or asynchronous interrupt wakeup. No new preemption
-policy, task count, hardware stack guard or normal-boot change is implied.
+messages, not a user-mode IPC ABI, concurrent queue or asynchronous
+interrupt wakeup. No new preemption policy, hardware stack guard or
+normal-boot change is implied.
+
+## Four-slot cooperative lifecycle
+
+The same state model supports a selected capacity of 1..4 at
+initialization; existing task/PIT probes continue to use two. A
+nonzero handle encodes generation times four plus slot ID. Creation
+increments the generation, reap retains it, and a saturated slot is
+retired. Handles are scoped to one initialized scheduler lifetime;
+they are not authenticated capabilities or globally unique IDs.
+The raw slot APIs remain internal to the trusted kernel.
+
+A running task may join a different live handle, entering JOINING
+until the target exits or is cancelled. Already-DONE targets need
+no switch. Cycle detection traverses bounded join dependencies.
+Completion wakes each joiner once; results distinguish normal exit
+and cancellation, and the target cannot be reaped while any joiner
+has an outstanding result. Cancelling a suspended READY, WAITING or
+JOINING task removes its queue/dependency state and wakes its joiners.
+Cancellation is scheduler-only (no running task) and never unwinds
+or resumes the cancelled stack. Resource cleanup beyond the model
+and stack is the trusted caller's responsibility. Schedule status
+distinguishes invalid, runnable, running, idle and stalled states;
+stalled does not imply a general proof of a deadlock in an OS with
+external wake sources.
+
+Host tests exercise four slots, stale handles after reuse, multiple
+joiners, already-completed joins, cycle rejection, corrupted cycles,
+cancellation in all suspended states, pending messages and generation
+saturation. The real heap probe uses four separate dynamic stacks,
+demonstrates partial-allocation rollback after three allocations,
+rejects a join cycle, observes no runnable task, explicitly cancels
+one suspended context, delivers the join results, wakes the remaining
+mailbox receiver, and reaps/recreates the cancelled slot with a new
+generation and rebuilt stack. Both heap profiles require exact
+frame reclamation. The probe deliberately chooses a known victim;
+there is no automatic arbitrary deadlock victim selection, general
+process cancellation, user IPC, SMP or dynamically unbounded task count.

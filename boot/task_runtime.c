@@ -13,7 +13,7 @@
 #define STACK_WORDS 1024U
 #define MAX_DISPATCH 16U
 #ifdef HTMLK_M4_TASK_PROBE
-static uint64_t stacks[HTMLK_M4_MAX_TASKS][STACK_WORDS]
+static uint64_t stacks[HTMLK_M4_DEFAULT_TASKS][STACK_WORDS]
     __attribute__((aligned(16)));
 #endif
 static uint64_t *saved_sp[HTMLK_M4_MAX_TASKS];
@@ -122,16 +122,17 @@ _Static_assert(WORKER_STACK_BYTES % 16U == 0, "stack alignment");
 static struct htmlk_job_queue *active_jobs;
 static bool only_worker_stacks(const struct htmlk_heap *heap) {
     return htmlk_heap_validate(heap) &&
-           htmlk_heap_live_blocks(heap) == HTMLK_M4_MAX_TASKS &&
-           htmlk_heap_live_payload(heap) == HTMLK_M4_MAX_TASKS * WORKER_STACK_BYTES;
+           htmlk_heap_live_blocks(heap) == HTMLK_M4_DEFAULT_TASKS &&
+           htmlk_heap_live_payload(heap) == HTMLK_M4_DEFAULT_TASKS * WORKER_STACK_BYTES;
 }
-static bool allocate_worker_stacks(struct htmlk_heap *heap) {
+static bool allocate_worker_stacks(struct htmlk_heap *heap, unsigned capacity) {
+    if (!capacity || capacity > HTMLK_M4_MAX_TASKS) return false;
     for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
         if (contexts[id].base != 0 || saved_sp[id] != 0)
             fail("M3_JOB_STACK_BUSY\n");
     }
     if (!htmlk_heap_validate(heap)) return false;
-    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+    for (unsigned id = 0; id < capacity; ++id) {
         uint64_t *base = htmlk_kalloc(heap, WORKER_STACK_BYTES, 16);
         if (base == 0) {
             while (id > 0) {
@@ -148,6 +149,60 @@ static bool allocate_worker_stacks(struct htmlk_heap *heap) {
     }
     return true;
 }
+static bool lifecycle_mode;
+static bool replacement_mode;
+static uint64_t identities[HTMLK_M4_MAX_TASKS];
+
+static void wait_for_exit(uint64_t target, bool expected_cancelled) {
+    bool cancelled = !expected_cancelled;
+    if (!htmlk_task_join(&tasks, running, target))
+        fail("M3_LIFECYCLE_JOIN_FAILED\n");
+    if (tasks.state[running] == HTMLK_TASK_JOINING)
+        htmlk_m4_context_switch(&saved_sp[running], scheduler_sp);
+    if (!htmlk_task_join_result(&tasks, running, target, &cancelled) ||
+        cancelled != expected_cancelled)
+        fail("M3_LIFECYCLE_JOIN_RESULT\n");
+}
+__attribute__((noreturn))
+static void lifecycle_entry(void) {
+    volatile uint64_t local = running;
+    uintptr_t base = (uintptr_t)contexts[running].base;
+    if ((uintptr_t)&local < base + HTMLK_STACK_GUARD_WORDS * sizeof(uint64_t) ||
+        (uintptr_t)&local > base + WORKER_STACK_BYTES - sizeof(local))
+        fail("M3_LIFECYCLE_STACK_ADDRESS\n");
+    if (replacement_mode) {
+        if (running != 2) fail("M3_LIFECYCLE_REPLACEMENT_ID\n");
+        log_text("M3_LIFECYCLE_REPLACEMENT_RAN\n");
+        finish_task();
+    }
+    switch (running) {
+    case 0:
+        wait_for_exit(identities[1], false);
+        if (!htmlk_task_send_handle(&tasks, 0, identities[3], 777))
+            fail("M3_LIFECYCLE_WAKE_FAILED\n");
+        log_text("M3_LIFECYCLE_JOIN_COMPLETE\n");
+        break;
+    case 1:
+        wait_for_exit(identities[2], true);
+        log_text("M3_LIFECYCLE_JOIN_CANCELLED\n");
+        break;
+    case 2:
+        if (htmlk_task_join(&tasks, 2, identities[0]))
+            fail("M3_LIFECYCLE_CYCLE_ACCEPTED\n");
+        log_text("M3_LIFECYCLE_CYCLE_REJECTED\n");
+        (void)receive_or_wait();
+        fail("M3_LIFECYCLE_CANCELLED_RESUMED\n");
+    case 3:
+        if (receive_or_wait() != 777)
+            fail("M3_LIFECYCLE_BAD_WAKE\n");
+        log_text("M3_LIFECYCLE_SURVIVOR_RAN\n");
+        break;
+    default:
+        fail("M3_LIFECYCLE_BAD_ID\n");
+    }
+    finish_task();
+}
+
 __attribute__((noreturn))
 static void job_worker_entry(void) {
     volatile uint64_t local = running;
@@ -204,6 +259,7 @@ static void job_worker_entry(void) {
 __attribute__((noreturn))
 static void task_entry(void) {
 #ifdef HTMLK_M3_JOB_WORKER
+    if (lifecycle_mode) lifecycle_entry();
     if (active_jobs != 0) job_worker_entry();
 #endif
 #ifdef HTMLK_M4_TASK_NEGATIVE_TEST
@@ -252,8 +308,8 @@ void htmlk_m4_task_probe(void) {
         fail("M4_TASK_CREATE_FAILED\n");
 #ifdef HTMLK_M4_TASK_NEGATIVE_TEST
     if (htmlk_task_create(&tasks, 0) ||
-        htmlk_task_create(&tasks, HTMLK_M4_MAX_TASKS) ||
-        htmlk_task_run(&tasks, HTMLK_M4_MAX_TASKS) ||
+        htmlk_task_create(&tasks, HTMLK_M4_DEFAULT_TASKS) ||
+        htmlk_task_run(&tasks, HTMLK_M4_DEFAULT_TASKS) ||
         htmlk_task_all_done(&tasks))
         fail("M4_TASK_NEGATIVE_ACCEPTED\n");
     log_text("M4_TASK_NEGATIVE_REJECTED\n");
@@ -290,7 +346,7 @@ void htmlk_m4_task_probe(void) {
     if (!htmlk_task_all_done(&tasks) || tasks.ready.count != 0)
         fail("M4_TASK_REAP_STALLED\n");
     log_text("M4_TASK_REUSE_OK\n");
-    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+    for (unsigned id = 0; id < HTMLK_M4_DEFAULT_TASKS; ++id) {
         saved_sp[id] = 0;
         if (!htmlk_task_reap(&tasks, id) || !htmlk_task_create(&tasks, id))
             fail("M4_MAILBOX_CREATE\n");
@@ -312,6 +368,88 @@ void htmlk_m4_task_probe(void) {
 #endif
 
 #ifdef HTMLK_M3_JOB_WORKER
+static void lifecycle_probe(struct htmlk_heap *heap) {
+    const uint32_t baseline = heap->frames->live;
+    if (!htmlk_heap_idle(heap) ||
+        baseline > HTMLK_POOL_PAGES - HTMLK_M4_MAX_TASKS)
+        fail("M3_LIFECYCLE_CAPACITY\n");
+    /* Fail after three stack allocations, not just after the first.
+     * All three partial contexts must roll back before any task starts. */
+    uint64_t *pressure[HTMLK_HEAP_MAX_FRAMES];
+    unsigned count = HTMLK_POOL_PAGES - baseline - (HTMLK_M4_MAX_TASKS - 1U);
+    for (unsigned i = 0; i < count; ++i) {
+        pressure[i] = htmlk_kalloc(heap, HTMLK_HEAP_MAX_PAYLOAD, 16);
+        if (!pressure[i]) fail("M3_LIFECYCLE_PRESSURE\n");
+    }
+    if (allocate_worker_stacks(heap, HTMLK_M4_MAX_TASKS) ||
+        htmlk_heap_live_blocks(heap) != count ||
+        heap->frames->live != baseline + count || !htmlk_heap_validate(heap))
+        fail("M3_LIFECYCLE_ROLLBACK\n");
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id)
+        if (contexts[id].base || saved_sp[id]) fail("M3_LIFECYCLE_ROLLBACK_CONTEXT\n");
+    while (count > 0)
+        if (!htmlk_kfree(heap, pressure[--count])) fail("M3_LIFECYCLE_PRESSURE_FREE\n");
+    if (!htmlk_heap_idle(heap) ||
+        !allocate_worker_stacks(heap, HTMLK_M4_MAX_TASKS) ||
+        !htmlk_task_model_init_capacity(&tasks, HTMLK_M4_MAX_TASKS) ||
+        htmlk_heap_live_blocks(heap) != HTMLK_M4_MAX_TASKS ||
+        htmlk_heap_live_payload(heap) != HTMLK_M4_MAX_TASKS * WORKER_STACK_BYTES)
+        fail("M3_LIFECYCLE_ALLOC\n");
+    log_text("M3_LIFECYCLE_ALLOC_ROLLBACK_OK\n");
+    lifecycle_mode = true;
+    replacement_mode = false;
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+        if (!htmlk_task_create(&tasks, id)) fail("M3_LIFECYCLE_CREATE\n");
+        identities[id] = htmlk_task_handle(&tasks, id);
+        init_stack(id);
+    }
+    for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
+        int next = htmlk_task_next(&tasks);
+        if (next < 0) break;
+        if (!dispatch((unsigned)next)) fail("M3_LIFECYCLE_DISPATCH\n");
+    }
+    if (htmlk_task_schedule(&tasks) != HTMLK_SCHEDULE_STALLED ||
+        tasks.state[0] != HTMLK_TASK_JOINING || tasks.state[1] != HTMLK_TASK_JOINING ||
+        tasks.state[2] != HTMLK_TASK_WAITING || tasks.state[3] != HTMLK_TASK_WAITING ||
+        !htmlk_task_cancel(&tasks, identities[2]) ||
+        htmlk_task_cancel(&tasks, identities[2]) || htmlk_task_reap(&tasks, 2))
+        fail("M3_LIFECYCLE_STALL_CANCEL\n");
+    log_text("M3_LIFECYCLE_STALL_RECOVERED\n");
+    for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
+        int next = htmlk_task_next(&tasks);
+        if (next < 0) break;
+        if (!dispatch((unsigned)next)) fail("M3_LIFECYCLE_DISPATCH\n");
+    }
+    if (!htmlk_task_all_done(&tasks) || htmlk_task_schedule(&tasks) != HTMLK_SCHEDULE_IDLE ||
+        !htmlk_task_reap(&tasks, 2)) fail("M3_LIFECYCLE_JOIN_STALLED\n");
+
+    /* Retire the cancelled context on the scheduler stack, return its
+     * allocation, then create a new generation in the same slot. */
+    saved_sp[2] = 0;
+    if (!htmlk_kfree(heap, contexts[2].base)) fail("M3_LIFECYCLE_FREE\n");
+    contexts[2] = (struct htmlk_task_stack){0};
+    uint64_t *base = htmlk_kalloc(heap, WORKER_STACK_BYTES, 16);
+    if (!base || !htmlk_task_create(&tasks, 2)) fail("M3_LIFECYCLE_RECREATE\n");
+    contexts[2] = (struct htmlk_task_stack){base, WORKER_STACK_BYTES / sizeof(uint64_t)};
+    const uint64_t fresh = htmlk_task_handle(&tasks, 2);
+    if (!fresh || fresh == identities[2] || htmlk_task_cancel(&tasks, identities[2]))
+        fail("M3_LIFECYCLE_STALE_ACCEPTED\n");
+    replacement_mode = true;
+    init_stack(2);
+    if (!dispatch(2) || !htmlk_task_all_done(&tasks))
+        fail("M3_LIFECYCLE_REPLACEMENT_FAILED\n");
+    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+        if (!htmlk_task_reap(&tasks, id)) fail("M3_LIFECYCLE_REAP\n");
+        saved_sp[id] = 0;
+        if (!htmlk_kfree(heap, contexts[id].base)) fail("M3_LIFECYCLE_FREE\n");
+        contexts[id] = (struct htmlk_task_stack){0};
+    }
+    lifecycle_mode = replacement_mode = false;
+    if (!htmlk_heap_idle(heap) || !htmlk_heap_validate(heap) ||
+        heap->frames->live != baseline) fail("M3_LIFECYCLE_LEAK\n");
+    log_text("M3_LIFECYCLE_OK\n");
+}
+
 /* The caller owns an initialized, idle heap. The two dynamically backed
  * stacks run only in the opt-in heap probe, with interrupts disabled. */
 void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
@@ -323,14 +461,14 @@ void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
     /* Leave room for one stack but not two; a partial creation must roll
      * back the first stack on the scheduler's original stack. */
     uint64_t *pressure[HTMLK_HEAP_MAX_FRAMES];
-    if (baseline > HTMLK_POOL_PAGES - HTMLK_M4_MAX_TASKS)
+    if (baseline > HTMLK_POOL_PAGES - HTMLK_M4_DEFAULT_TASKS)
         fail("M3_JOB_STACK_CAPACITY\n");
     unsigned count = HTMLK_POOL_PAGES - baseline - 1U;
     for (unsigned i = 0; i < count; ++i) {
         pressure[i] = htmlk_kalloc(heap, HTMLK_HEAP_MAX_PAYLOAD, 16);
         if (!pressure[i]) fail("M3_JOB_STACK_OOM_SETUP\n");
     }
-    if (allocate_worker_stacks(heap) ||
+    if (allocate_worker_stacks(heap, HTMLK_M4_DEFAULT_TASKS) ||
         contexts[0].base || contexts[1].base ||
         htmlk_heap_live_blocks(heap) != count ||
         heap->frames->live != baseline + count || !htmlk_heap_validate(heap))
@@ -338,14 +476,14 @@ void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
     while (count > 0)
         if (!htmlk_kfree(heap, pressure[--count]))
             fail("M3_JOB_STACK_OOM_DRAIN\n");
-    if (!htmlk_heap_idle(heap) || !allocate_worker_stacks(heap) ||
+    if (!htmlk_heap_idle(heap) || !allocate_worker_stacks(heap, HTMLK_M4_DEFAULT_TASKS) ||
         !only_worker_stacks(heap) || contexts[0].base == contexts[1].base)
         fail("M3_JOB_STACK_ALLOC_FAILED\n");
     log_text("M3_JOB_STACK_ALLOC_OK\n");
     struct htmlk_job_queue jobs = { .pool.heap = heap };
     active_jobs = &jobs;
     htmlk_task_model_init(&tasks);
-    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+    for (unsigned id = 0; id < HTMLK_M4_DEFAULT_TASKS; ++id) {
         if (!htmlk_task_create(&tasks, id)) fail("M3_JOB_WORKER_CREATE\n");
         init_stack(id);
     }
@@ -359,7 +497,7 @@ void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
     if (dispatch(0)) fail("M3_JOB_STACK_BAD_GUARD_ACCEPTED\n");
     contexts[0].base[0] ^= 1U;
     if (!htmlk_task_model_valid(&tasks) || htmlk_task_next(&tasks) != 0 ||
-        tasks.ready.count != HTMLK_M4_MAX_TASKS)
+        tasks.ready.count != HTMLK_M4_DEFAULT_TASKS)
         fail("M3_JOB_STACK_REJECTION_MUTATED_STATE\n");
     log_text("M3_JOB_STACK_DISPATCH_REJECT_OK\n");
     for (unsigned count = 0; count < MAX_DISPATCH; ++count) {
@@ -372,7 +510,7 @@ void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
         fail("M3_JOB_WORKER_LEAK_OR_STALL\n");
     /* Explicit corruption and out-of-range controls exercise the exact
      * predicate used by dispatch, without jumping onto damaged memory. */
-    for (unsigned id = 0; id < HTMLK_M4_MAX_TASKS; ++id) {
+    for (unsigned id = 0; id < HTMLK_M4_DEFAULT_TASKS; ++id) {
         if (!htmlk_stack_saved_ok(&contexts[id], saved_sp[id]) ||
             htmlk_stack_saved_ok(&contexts[id], contexts[id].base) ||
             htmlk_stack_saved_ok(&contexts[id],
@@ -395,5 +533,6 @@ void htmlk_m3_job_worker_probe(struct htmlk_heap *heap) {
     active_jobs = 0;
     log_text("M3_JOB_STACK_GUARD_FREE_OK\n");
     log_text("M3_JOB_WORKER_OK\n");
+    lifecycle_probe(heap);
 }
 #endif

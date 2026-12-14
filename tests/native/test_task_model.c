@@ -131,7 +131,103 @@ static void stack_contract(void) {
     assert(memory[10] == 0 && memory[62] == 456 && memory[63] == 123);
 }
 
+static void lifecycle_contract(void) {
+    struct htmlk_task_model m;
+    bool cancelled = false;
+    assert(!htmlk_task_model_init_capacity(&m, 0));
+    assert(!htmlk_task_model_init_capacity(&m, 5));
+    assert(htmlk_task_model_init_capacity(&m, 4));
+    assert(htmlk_task_schedule(&m) == HTMLK_SCHEDULE_IDLE);
+    for (unsigned i = 0; i < 4; ++i) assert(htmlk_task_create(&m, i));
+    uint64_t h0 = htmlk_task_handle(&m, 0), h1 = htmlk_task_handle(&m, 1);
+    uint64_t h2 = htmlk_task_handle(&m, 2), h3 = htmlk_task_handle(&m, 3);
+    assert(h0 == 4 && h1 == 5 && h2 == 6 && h3 == 7);
+    assert(!htmlk_task_create(&m, 4));
+    assert(htmlk_task_run(&m, 0));
+    assert(htmlk_task_schedule(&m) == HTMLK_SCHEDULE_RUNNING);
+    assert(!htmlk_task_join(&m, 0, h0));
+    assert(!htmlk_task_join(&m, 0, 0));
+    assert(!htmlk_task_cancel(&m, h1));
+    assert(htmlk_task_join(&m, 0, h1));
+    assert(htmlk_task_run(&m, 1));
+    assert(htmlk_task_send_handle(&m, 1, h0, 99));
+    assert(m.state[0] == HTMLK_TASK_JOINING);
+    assert(htmlk_task_join(&m, 1, h2));
+    assert(htmlk_task_run(&m, 2));
+    assert(!htmlk_task_join(&m, 2, h0));
+    assert(htmlk_task_wait(&m, 2));
+    assert(htmlk_task_run(&m, 3));
+    assert(htmlk_task_join(&m, 3, h2));
+    assert(htmlk_task_schedule(&m) == HTMLK_SCHEDULE_STALLED);
+    assert(htmlk_task_cancel(&m, h2));
+    assert(!htmlk_task_cancel(&m, h2));
+    assert(!htmlk_task_reap(&m, 2));
+    assert(htmlk_task_next(&m) == 1);
+    assert(htmlk_task_run(&m, 1));
+    assert(!htmlk_task_join_result(&m, 1, h3, &cancelled));
+    assert(!htmlk_task_join_result(&m, 1, h2, NULL));
+    assert(htmlk_task_join_result(&m, 1, h2, &cancelled) && cancelled);
+    assert(htmlk_task_complete(&m, 1));
+    assert(!htmlk_task_reap(&m, 2)); /* other waiter still owns the result */
+    assert(htmlk_task_run(&m, 3));
+    assert(htmlk_task_join_result(&m, 3, h2, &cancelled) && cancelled);
+    assert(htmlk_task_complete(&m, 3));
+    assert(htmlk_task_reap(&m, 2));
+    assert(htmlk_task_create(&m, 2));
+    uint64_t fresh = htmlk_task_handle(&m, 2);
+    assert(fresh == 10);
+    assert(!htmlk_task_cancel(&m, h2));
+    assert(htmlk_task_run(&m, 0));
+    assert(!htmlk_task_send_handle(&m, 0, h2, 55));
+    assert(htmlk_task_send_handle(&m, 0, fresh, 55));
+    assert(htmlk_task_join_result(&m, 0, h1, &cancelled) && !cancelled);
+    uint64_t value = 0;
+    assert(htmlk_task_receive(&m, 0, &value) && value == 99);
+    assert(htmlk_task_join(&m, 0, h3)); /* already completed */
+    assert(m.state[0] == HTMLK_TASK_RUNNING);
+    assert(htmlk_task_join_result(&m, 0, h3, &cancelled) && !cancelled);
+    assert(htmlk_task_complete(&m, 0));
+    assert(htmlk_task_cancel(&m, fresh)); /* READY cancellation removes queue entry */
+    assert(m.ready.count == 0 && m.inbox[2].count == 0);
+    assert(htmlk_task_schedule(&m) == HTMLK_SCHEDULE_IDLE);
+    assert(htmlk_task_all_done(&m));
+    assert(htmlk_task_reap(&m, 2));
+    m.generation[2] = HTMLK_TASK_MAX_GENERATION - 1;
+    assert(htmlk_task_create(&m, 2));
+    fresh = htmlk_task_handle(&m, 2);
+    assert(fresh == (UINT64_MAX & ~UINT64_C(1)));
+    assert(htmlk_task_cancel(&m, fresh));
+    assert(htmlk_task_reap(&m, 2));
+    assert(!htmlk_task_create(&m, 2));
+    assert(htmlk_task_handle(&m, 2) == 0);
+    assert(htmlk_task_model_valid(&m));
+    assert(htmlk_task_model_init_capacity(&m, 2));
+    assert(htmlk_task_create(&m, 0));
+    assert(htmlk_task_create(&m, 1));
+    h0 = htmlk_task_handle(&m, 0);
+    h1 = htmlk_task_handle(&m, 1);
+    assert(htmlk_task_run(&m, 0));
+    assert(htmlk_task_join(&m, 0, h1));
+    assert(htmlk_task_run(&m, 1));
+    assert(htmlk_task_wait(&m, 1));
+    assert(htmlk_task_cancel(&m, h0)); /* JOINING cancellation drops dependency */
+    assert(htmlk_task_cancel(&m, h1));
+    assert(htmlk_task_reap(&m, 1));
+    assert(htmlk_task_reap(&m, 0));
+    assert(htmlk_task_schedule(&m) == HTMLK_SCHEDULE_IDLE);
+    assert(htmlk_task_create(&m, 0));
+    assert(htmlk_task_create(&m, 1));
+    assert(htmlk_task_run(&m, 0));
+    assert(htmlk_task_join(&m, 0, htmlk_task_handle(&m, 1)));
+    assert(htmlk_task_run(&m, 1));
+    assert(htmlk_task_wait(&m, 1));
+    m.state[1] = HTMLK_TASK_JOINING;
+    m.joining[1] = (m.generation[0] << 2);
+    assert(htmlk_task_schedule(&m) == HTMLK_SCHEDULE_INVALID);
+}
+
 int main(void) {
+    lifecycle_contract();
     stack_contract();
     mailbox_contract();
     struct htmlk_task_model m;
