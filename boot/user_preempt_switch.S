@@ -86,4 +86,42 @@ htmlk_m4_d1_switch_from_fault:
 htmlk_m4_d1_spurious:
     iretq /* architectural APIC spurious vector: NO EOI */
 .size htmlk_m4_d1_spurious, .-htmlk_m4_d1_spurious
+#ifdef HTMLK_M5_DUAL_HKEX
+.global htmlk_m5_dual_syscall_entry
+.type htmlk_m5_dual_syscall_entry,@function
+htmlk_m5_dual_syscall_entry:
+    pushq %rax
+    pushq %rbx
+    pushq %rcx
+    pushq %rdx
+    pushq %rsi
+    pushq %rdi
+    pushq %rbp
+    pushq %r8
+    pushq %r9
+    pushq %r10
+    pushq %r11
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    cld
+    movq %rsp,%rdi
+    andq $-16,%rsp
+    call htmlk_m5_dual_syscall
+    testq %rax,%rax
+    jz .Ld1_done
+    movq %rax,%rsp
+    jmp .Ld1_iret
+.size htmlk_m5_dual_syscall_entry,.-htmlk_m5_dual_syscall_entry
+.global htmlk_m5_dual_resume
+.type htmlk_m5_dual_resume,@function
+htmlk_m5_dual_resume:
+    cli
+    testq %rdi,%rdi
+    jz .Ld1_done
+    movq %rdi,%rsp
+    jmp .Ld1_iret
+.size htmlk_m5_dual_resume,.-htmlk_m5_dual_resume
+#endif
 .section .note.GNU-stack,"",@progbits

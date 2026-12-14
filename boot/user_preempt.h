@@ -25,4 +25,11 @@ extern const unsigned char htmlk_m4_d1_a_loop[], htmlk_m4_d1_b_loop[];
 #ifdef HTMLK_M4_D2_FAULT
 extern const unsigned char htmlk_m4_d1_a_fault[];
 #endif
+#ifdef HTMLK_M5_DUAL_HKEX
+void htmlk_m5_dual_syscall_entry(void);
+struct htmlk_m4_d1_irq_frame *htmlk_m5_dual_syscall(struct htmlk_m4_d1_irq_frame *);
+bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
+                        uint64_t ss,uint64_t flags,uint64_t error);
+__attribute__((noreturn)) void htmlk_m5_dual_resume(struct htmlk_m4_d1_irq_frame *);
+#endif
 #endif

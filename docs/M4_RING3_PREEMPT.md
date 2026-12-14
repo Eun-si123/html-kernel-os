@@ -166,3 +166,11 @@ still does not launch arbitrary ROMFS HKEX concurrently. Loading two
 independently selected HKEX images into live scheduled tasks, shared syscall
 dispatch, per-task architectural state and arbitrary offender retirement
 remain separate work.
+
+
+## M5 dual-ROMFS HKEX execution (opt-in follow-on)
+
+The independent two-image gate is now implemented separately from the
+fixed M4-D1/D2 payloads. See [M5 dual HKEX](M5_DUAL_HKEX.md). The
+original M4-D modes and the ordinary single-program M5 console are
+unchanged.

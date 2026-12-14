@@ -203,6 +203,9 @@ __attribute__((interrupt)) static void vector_5(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_6(struct interrupt_frame *f) {
+#ifdef HTMLK_M5_DUAL_HKEX
+    (void)htmlk_m5_dual_fault(6U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
+#endif
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
     if ((f->cs & 3U) == 3U &&
         htmlk_m5_accept_user_fault(6U, f->rip, f->cs, f->rflags,
@@ -226,6 +229,9 @@ __attribute__((interrupt)) static void vector_6(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_7(struct interrupt_frame *f) {
+#ifdef HTMLK_M5_DUAL_HKEX
+    (void)htmlk_m5_dual_fault(7U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
+#endif
     panic(7, f->rip, 0);
 }
 
@@ -256,6 +262,9 @@ __attribute__((interrupt)) static void vector_12(struct interrupt_frame *f, unsi
 }
 
 __attribute__((interrupt)) static void vector_13(struct interrupt_frame *f, unsigned long code) {
+#ifdef HTMLK_M5_DUAL_HKEX
+    (void)htmlk_m5_dual_fault(13U,(uintptr_t)f,f->cs,f->ss,f->rflags,(uint64_t)code);
+#endif
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
     if ((f->cs & 3U) == 3U &&
         htmlk_m5_accept_user_fault(13U, f->rip, f->cs, f->rflags,
@@ -294,6 +303,9 @@ __attribute__((interrupt)) static void vector_13(struct interrupt_frame *f, unsi
 }
 
 __attribute__((interrupt)) static void vector_14(struct interrupt_frame *f, unsigned long code) {
+#ifdef HTMLK_M5_DUAL_HKEX
+    (void)htmlk_m5_dual_fault(14U,(uintptr_t)f,f->cs,f->ss,f->rflags,(uint64_t)code);
+#endif
 #ifdef HTMLK_M3_IST_STACK
     uint64_t current_rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(current_rsp));
@@ -531,6 +543,12 @@ void htmlk_idt_install(void) {
         panic(13, 0, 0);
     }
     idt[0x80U].type_attributes = 0xeeU; /* DPL3 interrupt gate, CPL switch uses TSS.RSP0 */
+#endif
+#ifdef HTMLK_M5_DUAL_HKEX
+    if (!htmlk_idt_gate_make(&idt[0x80U],
+            (uint64_t)(uintptr_t)&htmlk_m5_dual_syscall_entry,cs))
+        panic(13,0,0);
+    idt[0x80U].type_attributes=0xeeU;
 #endif
     const struct idtr pointer = { (uint16_t)(sizeof(idt) - 1), (uint64_t)(uintptr_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(pointer) : "memory");
