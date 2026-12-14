@@ -75,3 +75,59 @@ HTMLK kernel, missing/corrupted second-image preflight and incompatible
 builder modes. Both tasks' exact output/retirement and final kernel output
 are asserted. The existing M4-D1 CI entry also runs this gate. No
 compiler changes or change to default boot.
+
+
+## Interactive single and paired launches
+
+The opt-in `--dual-console` flag (requires `--dual-hkex`) starts the
+existing real UART console instead of automatically running the two fixed
+ROMFS paths. It shares the numeric-only dual scheduler, not the legacy
+single-program loader's expanded text ABI. The console supports:
+
+    run /app.hke
+    runpair /app-a.hke /app-b.hke
+    status
+    history
+    inspect 1
+
+Both paths are canonical ROMFS names, each at most 63 bytes; this profile
+uses a 144-byte line buffer. Repeated paths mean independent processes,
+not shared address spaces. Both images must pass preflight before either
+is dispatched. Missing or malformed images reject the whole request
+without consuming any completion IDs. The console remains synchronous:
+it accepts the next command after all jobs in the current request retire.
+
+The resource manager retains its generation/ownership lifetime across
+requests, checks that the preceding registry is idle, and clears only
+per-run state. Each retirement snapshots the real exit reason, accepted
+report count, verified timer deliveries and successfully released frames.
+The console commits records in actual completion order after the batch
+returns, preserving the existing eight-record history and cumulative
+status format. It reserves enough sequence space before executing a batch.
+
+The timer is masked and stopped between requests. Before arming a new
+timer, the scheduler checks the vector 0x40 IRR bit; if a preceding
+request left a pending vector, its first delivery is acknowledged on
+the trusted user-entry stack without charging a new task, then the
+timer is armed. The kernel does not briefly enable IRQs on its main
+stack. The repeated-run tests verify budgets; they do not force a
+pending-vector race in every boot. A separate local instrumented copy
+of this candidate generated an actual pending vector by starting a
+short one-shot timer with IF=0, waiting for the IRR bit, and stopping
+the timer before the unmodified drain decision. All 15 batch entries
+drained the real vector exactly once and all 27 completion records
+still matched. That instrumentation is not included in the runtime or CI. APIC/PIC configuration is still not
+fully restored. No new background shell, kill or wait command is implied.
+
+Example build (use trusted, prebuilt numeric HKEX files in the ROMFS):
+
+    python3 scripts/build_boot.py --exception-idt --tss-ist --test-exit --user-preempt-probe --dual-hkex --dual-console --romfs-root /path/to/romfs --out build/dual-console.iso
+
+The dedicated UART gate `python3 scripts/test_m5_dual_console.py`
+runs three boots with five repeated single/pair requests each, nine
+completions per boot, independent duplicate-image runs, invalid batch
+rejection, a fault with a live peer, timeout accounting, native HTMLK
+execution, history eviction and matching COM1/debugcon records. An idle
+boot proves the mode does not auto-dispatch. The existing M4-D1 CI gate
+invokes it without changing the workflow. Host O0/O3 UBSan parser checks
+exercise both legacy and dual modes including maximum-length path pairs.

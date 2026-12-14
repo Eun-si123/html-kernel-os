@@ -65,6 +65,43 @@ static void history_contract(void) {
 }
 int main(void) {
     history_contract();
+    char first[64]="unchanged",second[64]="untouched";
+    assert(!htmlk_console_parse_pair("/a /../b",first,second));
+    assert(strcmp(first,"unchanged")==0 && strcmp(second,"untouched")==0);
+    assert(!htmlk_console_parse_pair("/a  /b",first,second));
+    assert(!htmlk_console_parse_pair("/a /b ",first,second));
+    assert(!htmlk_console_parse_pair("/a",first,second));
+    assert(!htmlk_console_parse_pair(NULL,first,second));
+    assert(!htmlk_console_parse_pair("/a /b",first,first));
+    assert(htmlk_console_parse_pair("/a /a",first,second));
+    assert(strcmp(first,"/a")==0 && strcmp(second,"/a")==0);
+    char pair[128];
+    pair[0]='/'; pair[63]=' '; pair[64]='/'; pair[127]=0;
+    for(unsigned i=1;i<63;++i) pair[i]='a';
+    for(unsigned i=65;i<127;++i) pair[i]='b';
+    assert(htmlk_console_parse_pair(pair,first,second));
+    assert(strlen(first)==63 && strlen(second)==63);
+    pair[63]='a';
+    assert(!htmlk_console_parse_pair(pair,first,second));
+#ifdef HTMLK_M5_DUAL_CONSOLE
+    check("runpair /a /b",HTMLK_CONSOLE_RUNPAIR,"/a /b");
+    check("runpair /a /a",HTMLK_CONSOLE_RUNPAIR,"/a /a");
+    check("runpair",HTMLK_CONSOLE_BAD_PATH,0);
+    check("runpair /a /b /c",HTMLK_CONSOLE_BAD_PATH,0);
+    check("runpair /a  /b",HTMLK_CONSOLE_BAD_PATH,0);
+    pair[63]=' ';
+    struct htmlk_console_line line;
+    htmlk_console_line_clear(&line);
+    for(const char *prefix="runpair ";*prefix;++prefix)
+        assert(htmlk_console_line_feed(&line,(uint8_t)*prefix)==HTMLK_CONSOLE_WAIT);
+    for(unsigned i=0;i<127;++i)
+        assert(htmlk_console_line_feed(&line,(uint8_t)pair[i])==HTMLK_CONSOLE_WAIT);
+    assert(htmlk_console_line_feed(&line,'\r')==HTMLK_CONSOLE_READY);
+    assert(htmlk_console_parse(line.bytes).kind==HTMLK_CONSOLE_RUNPAIR);
+#else
+    check("runpair /a /b",HTMLK_CONSOLE_UNKNOWN,0);
+#endif
+
     uint64_t id = 42;
     assert(htmlk_console_parse_sequence("18446744073709551615", &id) && id == UINT64_MAX);
     assert(!htmlk_console_parse_sequence("18446744073709551616", &id) && id == UINT64_MAX);
