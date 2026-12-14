@@ -50,16 +50,20 @@ if __package__:
     from .language import (
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
-        UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
-        STRUCT_VALUE_BACKEND_ONLY, struct_value_as_number, validate_name,
+        MAX_STRUCT_DEPTH, UINT64_MAX, estimate_bounds, fail, parse, set_target,
+        leaf_not_struct_error, struct_details, struct_path_error,
+        STRUCT_VALUE_BACKEND_ONLY,
+        struct_value_as_number, validate_name,
     )
     from .numeric_types import INTEGER_TYPE_SET
 else:
     from language import (
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, Program,
-        UINT64_MAX, estimate_bounds, fail, parse, set_target, struct_details,
-        STRUCT_VALUE_BACKEND_ONLY, struct_value_as_number, validate_name,
+        MAX_STRUCT_DEPTH, UINT64_MAX, estimate_bounds, fail, parse, set_target,
+        leaf_not_struct_error, struct_details, struct_path_error,
+        STRUCT_VALUE_BACKEND_ONLY,
+        struct_value_as_number, validate_name,
     )
     from numeric_types import INTEGER_TYPE_SET
 
@@ -124,6 +128,9 @@ class StructType:
             if field == name:
                 return index
         raise KeyError(name)
+
+    def leaf_paths(self) -> tuple[str, ...]:
+        return tuple(field for field, _type in self.fields)
 
 
 TypeRef = Type | ArrayType | StructType
@@ -650,6 +657,41 @@ def conversion_rule(source: Type, target: Type) -> ConversionRule:
     raise ValueError(f"no integer conversion {source} -> {target}")
 
 
+def _check_set_path(node: Node, fields: dict, struct_name: str, path: str,
+                    base: str) -> None:
+    """Reject a ``<set>`` member path the flattened table cannot store.
+
+    The generated-C path reports an intermediate member as a whole struct value
+    and a leaf used as a struct as "not a struct"; this IR agrees on the second
+    message and refuses the first by name (HK213_STRUCT_VALUE).
+    """
+    current = ""
+    parts = path.split(".")
+    for depth, part in enumerate(parts):
+        current = part if not current else f"{current}.{part}"
+        if current in fields:
+            if depth != len(parts) - 1:
+                fail(node, leaf_not_struct_error(struct_name, current,
+                                                 fields[current].value, base))
+            return
+        if _nested_member(fields, current):
+            if depth != len(parts) - 1:
+                continue
+            fail(node, STRUCT_VALUE_BACKEND_ONLY)
+        return
+
+
+def _nested_member(paths, path: str) -> bool:
+    """True when ``path`` names an intermediate struct member, not a field.
+
+    The IR carries one flattened slot table, so an intermediate member such as
+    ``p.inner`` appears only as the prefix of its leaves (``inner.x``). Reading
+    or writing it as a whole value is exactly the aggregate this IR refuses.
+    """
+    prefix = path + "."
+    return any(name.startswith(prefix) for name in paths)
+
+
 class _Lowerer:
     """Lower one parsed ``Program`` into ``ProgramIR``."""
 
@@ -658,6 +700,11 @@ class _Lowerer:
         self.target = target
         self.source = source
         self.functions: dict[str, FunctionDef] = program.functions
+        # A value struct reaches the IR as its flattened leaf table: one
+        # ordered 8-byte slot per integer field, each named by its dotted member
+        # path. Nesting is expanded once by the front end (M2-UX24), so the IR
+        # schema, the direct machine-code backends and the browser backend keep
+        # exactly one aggregate shape.
         self.structs = {
             name: StructType(name, tuple((field, Type(typ))
                                          for field, typ in definition.fields))
@@ -870,7 +917,8 @@ class _Lowerer:
                     fail(node, STRUCT_VALUE_BACKEND_ONLY)
                 fields = element.field_types
                 if field not in fields:
-                    fail(node, f"struct {element.name} has no field {field!r}")
+                    _check_set_path(node, fields, element.name, field, f"{base}[index]")
+                    fail(node, struct_path_error(element, field))
                 index = self._lower_index_source(index_source, node,
                                                  binding.type.length)
                 value = self._lower_expr(node.attrs["value"], node,
@@ -888,7 +936,8 @@ class _Lowerer:
                                f'needs <let name="{base}" type="StructName"/>')
                 fields = binding.type.field_types
                 if field not in fields:
-                    fail(node, f"struct {binding.type.name} has no field {field!r}")
+                    _check_set_path(node, fields, binding.type.name, field, base)
+                    fail(node, struct_path_error(binding.type, field))
                 value = self._lower_expr(node.attrs["value"], node,
                                          expected=fields[field])
                 return SetFieldIR(pos, scope, weight, binding, field,
@@ -997,16 +1046,24 @@ class _Lowerer:
 
     def _field_info(self, item: ast.Attribute, node: Node
                     ) -> tuple[Binding, str, Type, int, ExprIR | None, StructType | None]:
-        """Resolve ``name.field`` or ``name[index].field``.
+        """Resolve ``name.field``, ``name.inner.field`` or ``name[index].field``.
 
-        Returns (binding, field, field type, slot, index expression or None,
-        struct type). The index is built here so a struct array element field
-        obeys the canonical index rule and static bounds check.
+        Returns (binding, dotted member path, field type, slot, index
+        expression or None, struct type). One dotted path is walked through the
+        declared member table, so a nested field is one flattened slot exactly
+        like a flat one; the index is built here so a struct array element
+        field obeys the canonical index rule and static bounds check.
         """
-        if isinstance(item.value, ast.Name):
-            base, index_ast = item.value.id, None
-        elif isinstance(item.value, ast.Subscript):
-            subscript = item.value
+        parts: list[str] = []
+        head: ast.AST = item
+        while isinstance(head, ast.Attribute):
+            parts.append(head.attr)
+            head = head.value
+        parts.reverse()
+        if isinstance(head, ast.Name):
+            base, index_ast = head.id, None
+        elif isinstance(head, ast.Subscript):
+            subscript = head
             if not isinstance(subscript.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
             base, index_ast = subscript.value.id, subscript.slice
@@ -1032,11 +1089,28 @@ class _Lowerer:
         if struct_type is None:
             fail(node, f"variable {base!r} is not a struct; field access needs "
                        f'<let name="{base}" type="StructName"/>')
+        if len(parts) > MAX_STRUCT_DEPTH:
+            fail(node, f"{base}.{'.'.join(parts)} nests deeper than "
+                       f"{MAX_STRUCT_DEPTH} struct levels")
+        shown = base if index is None else f"{base}[index]"
         fields = struct_type.field_types
-        if item.attr not in fields:
-            fail(node, f"struct {struct_type.name} has no field {item.attr!r}")
-        return (binding, item.attr, fields[item.attr],
-                struct_type.field_index(item.attr), index, struct_type)
+        path = ""
+        for depth, part in enumerate(parts):
+            path = part if not path else f"{path}.{part}"
+            if path in fields:
+                if depth != len(parts) - 1:
+                    fail(node, leaf_not_struct_error(struct_type.name, path,
+                                                     fields[path].value, shown))
+                break
+            if _nested_member(fields, path):
+                # An intermediate struct member: descend while components
+                # remain, but a whole nested value is not carried by this IR.
+                if depth != len(parts) - 1:
+                    continue
+                fail(node, STRUCT_VALUE_BACKEND_ONLY)
+            fail(node, struct_path_error(struct_type, path))
+        return (binding, path, fields[path],
+                struct_type.field_index(path), index, struct_type)
 
     def _checked_index_ir(self, index: ExprIR, node: Node, length: int) -> ExprIR:
         """Apply the one documented index rule and static bounds check."""

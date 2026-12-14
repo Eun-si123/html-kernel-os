@@ -64,8 +64,9 @@ KERNEL_EXAMPLES = (
     "framebuffer-kernel.html", "functions-kernel.html",
     "human-agent-hello.html", "kernel.html", "m2-exercises-kernel.html",
     "math-kernel.html", "scoped-functions-kernel.html",
-    "signed-bits-kernel.html", "structs-kernel.html", "switch-structs-kernel.html",
-    "u32-kernel.html", "while-kernel.html",
+    "nested-structs-kernel.html", "signed-bits-kernel.html",
+    "structs-kernel.html", "switch-structs-kernel.html", "u32-kernel.html",
+    "while-kernel.html",
 )
 
 SERIAL_INIT_WRITES = ((0x3F9, 0x00), (0x3FB, 0x80), (0x3F8, 0x03),

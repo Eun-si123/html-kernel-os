@@ -1,6 +1,6 @@
 # M2 HTML Kernel language — implemented subset (2026-11-23)
 
-**Status:** source-to-native-C for both kernel and unprivileged Linux process. Existing M1/M2 baseline verified by CI, pure user-defined function extension verified locally and in GitHub CI on x86-64 QEMU BIOS and Linux, plus one Chromium browser run. Overall M2 remains **IN PROGRESS**: typed u32/u64/i32/i64 variables and functions, safe fixed-width arithmetic, bitwise unsigned operations, scoped locals, if/else, bounded loops with break/continue, checked fixed-size local arrays and a bounded **static file module** system (`<import>`) work, and the same typed source also compiles to a separate Ring 3 user program with bounded numeric or printable-ASCII reports (M5-F1/F2/F3); recursion, structs, safe memory APIs, dynamic input and wider diagnostics remain unimplemented. See [STATUS.md](STATUS.md) for current CI evidence.
+**Status:** source-to-native-C for both kernel and unprivileged Linux process. Existing M1/M2 baseline verified by CI, pure user-defined function extension verified locally and in GitHub CI on x86-64 QEMU BIOS and Linux, plus one Chromium browser run. Overall M2 remains **IN PROGRESS**: typed u32/u64/i32/i64 variables and functions, safe fixed-width arithmetic, bitwise unsigned operations, scoped locals, if/else, bounded loops with break/continue, checked fixed-size local arrays and a bounded **static file module** system (`<import>`) work, and the same typed source also compiles to a separate Ring 3 user program with bounded numeric or printable-ASCII reports (M5-F1/F2/F3); recursion, safe memory APIs, dynamic input and wider diagnostics remain unimplemented. See [STATUS.md](STATUS.md) for current CI evidence.
 
 This is an **HTML-shaped programming language**, not general HTML. Build-time Python parses and validates a small grammar; it never evaluates source expressions as Python code.
 
@@ -127,6 +127,20 @@ one 8-byte stack slot holding its canonical value form (unsigned zero-extended,
 signed sign-extended). The generated C declares the matching C struct, and the
 direct x86-64 backend uses the same slot layout, so both paths address `p.x`
 identically.
+
+A field type may also name **another declared struct** (M2-UX24), so a value
+struct nests by value: `<struct name="Rect"><field name="tl" type="Point"/>…`
+and `r.tl.x` reads or writes one integer field of the nested member. The nesting
+is flattened once, in the document pass, to one 8-byte slot per integer field in
+declaration order, named by its dotted path (`tl.x`); generated C, the typed IR,
+the direct machine code and the browser backend all read that one table, so a
+nested field costs exactly what a flat field costs. A struct holds at most 8
+slots after expansion and nests at most 4 levels deep; a member of an undeclared
+struct, a struct that contains itself, a path that walks through an integer field
+and two paths that flatten to one slot name are positioned compile errors. Access
+always ends at one integer field: a whole *nested* member (`r.tl` as a value) is
+refused with the repair in the message. See
+[M2 nested structs](M2_NESTED_STRUCTS.md).
 
 Structs are **values, not references**: there is no struct literal, comparison,
 pointer, alias or heap allocation. A struct crosses a function boundary by

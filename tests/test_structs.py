@@ -347,9 +347,9 @@ INVALID: list[tuple[str, str, str]] = [
      kernel('<let name="p" type="Point"/><set name="p" value="1"/>'
             '<print value="p.x"/>'),
      r"expected a whole Point value but got literal"),
-    ("nested field access",
+    ("field access through an integer field",
      kernel('<let name="p" type="Point"/><print value="p.x.y"/>'),
-     r"only a struct variable field \(name\.field\) or a struct array element field"),
+     r"field 'x' of struct Point is i64, not a struct; p\.x has no fields"),
     ("field type mismatch",
      kernel('<let name="p" type="Point"/><set name="p.x" value="u64(3)"/>'
             '<print value="p.x"/>'),

@@ -1,0 +1,45 @@
+<!-- M2-UX24: a value struct nests another value struct by value. `Rect` is
+     declared before `Point` on purpose: the member type is resolved once the
+     whole document is read, and both structs flatten to one 8-byte slot per
+     integer field, so `r.br.x` is one checked slot on every target. -->
+<kernel arch="x86_64">
+  <struct name="Rect">
+    <field name="tl" type="Point"/>
+    <field name="br" type="Point"/>
+  </struct>
+  <struct name="Point">
+    <field name="x" type="i64"/>
+    <field name="y" type="i64"/>
+  </struct>
+  <function name="width" params="r:Rect" returns="i64">
+    <return value="r.br.x - r.tl.x"/>
+  </function>
+  <function name="height" params="r:Rect" returns="i64">
+    <return value="r.br.y - r.tl.y"/>
+  </function>
+  <function name="area" params="r:Rect" returns="i64">
+    <!-- The parameter is a copy: writing r.br.x here never changes the caller. -->
+    <set name="r.br.x" value="r.tl.x"/>
+    <return value="0"/>
+  </function>
+  <onboot>
+    <print>Nested value structs!</print>
+    <let name="r" type="Rect"/>
+    <set name="r.tl.x" value="i64(2)"/>
+    <set name="r.tl.y" value="i64(3)"/>
+    <set name="r.br.x" value="i64(8)"/>
+    <set name="r.br.y" value="i64(9)"/>
+    <print value="width(r)"/>
+    <print value="height(r)"/>
+    <print value="width(r) * height(r)"/>
+    <print value="area(r)"/>
+    <print value="r.br.x"/>
+    <array name="rects" type="Rect" length="3"/>
+    <let name="i" type="u64" value="2"/>
+    <set name="rects[i].br.x" value="i64(20)"/>
+    <set name="rects[i].tl.y" value="i64(5)"/>
+    <print value="rects[i].br.x - rects[i].tl.y"/>
+    <print value="rects[0].br.x"/>
+    <halt/>
+  </onboot>
+</kernel>

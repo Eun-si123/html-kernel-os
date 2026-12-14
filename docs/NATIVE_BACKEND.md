@@ -81,6 +81,13 @@ records therefore needs 4096 bytes before any other locals. The backend checks
 a dynamic row index before multiplying by the field count. It then adds the
 field displacement. The same rule applies to reads and writes.
 
+A value struct that nests another value struct changes nothing here. The front
+end flattens the nesting to one slot per integer field and hands this backend a
+field list of those leaves, so `r.tl.x` is slot 2 of a four-slot `Rect` and the
+row stride of `Rect[]` is four. [M2-UX24](M2_NESTED_STRUCTS.md) records the
+refusals the declaration pass owns (unknown member type, a cycle, more than four
+levels, more than eight slots).
+
 A private HTMLK call passes each struct variable's address in one integer
 argument register. Before executing the body the callee copies every field
 into its own frame. Passing one variable twice produces independent values.

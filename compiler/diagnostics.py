@@ -18,7 +18,8 @@ from .language import (
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
     MAX_SWITCH_CASES,
     MAX_ARRAY_DECLS, MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
-    MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, source_size_error,
+    MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, MAX_STRUCT_DEPTH,
+    source_size_error,
 )
 
 LOCATION = re.compile(r"^line (?P<line>[0-9]+), column (?P<column>[0-9]+): (?P<message>.*)$", re.S)
@@ -105,6 +106,39 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'A whole struct value is carried by the generated-C path: build or run '
             'without --native (htmlk build/run), or read and write one field '
             '(p.field, p[index].field) which every backend lowers.')
+    if "cannot contain itself by value" in message:
+        return "HK202_TYPE", (
+            'Write the inner members as integer fields (type="i64") instead of the '
+            'struct itself; a value struct nests as its fields\' 8-byte slots, so a '
+            'cycle would have no finite size.')
+    if "structs deep; a value struct may nest at most" in message:
+        return "HK202_TYPE", (
+            f'Flatten one level: declare the deepest value with integer fields, or '
+            f'read the leaf you actually need. Nesting is limited to {MAX_STRUCT_DEPTH} '
+            'levels because every level costs its own 8-byte slots.')
+    if "field slots once nested structs are expanded" in message:
+        return "HK202_TYPE", (
+            'Count the leaves, not the members: every integer field of every nested '
+            'struct is one slot, so keep the expanded struct at eight fields or fewer '
+            '(for example two Point fields instead of five).')
+    if "would share the generated slot name" in message:
+        return "HK202_TYPE", (
+            'Rename one of the fields: the flattened layout joins a nested path with '
+            '"__", so a literal field named like a nested path would address the same slot.')
+    if "has no field" in message:
+        return "HK202_TYPE", (
+            'Read or write one member path that starts at the variable and ends at an '
+            'integer field: p.x, p.inner.x or p[index].inner.x. The message lists every '
+            'field the flattened struct declares.')
+    if "is a whole struct" in message and "member, not one field" in message:
+        return "HK202_TYPE", (
+            'Write the leaf fields instead (r.tl.x = ...); a whole nested struct value '
+            'is copied only from a variable, an array element or a call that returns '
+            'that struct type.')
+    if "not a struct;" in message and "has no fields" in message:
+        return "HK202_TYPE", (
+            'Stop the path at the integer field: only a member whose type is another '
+            'declared <struct> has fields of its own.')
     near = ARRAY_LIMIT.search(message) or ARRAY_LENGTH_LIMIT.search(message)
     if near:
         count = near.groupdict().get("count") or near.groupdict().get("size")
@@ -388,6 +422,7 @@ def describe() -> dict[str, Any]:
             "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
             "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields, at most 16 structs). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: a struct is passed by value (params=\"p:Point\", the argument is a struct variable), returned by value (returns=\"Point\") and copied whole (<let name=\"q\" type=\"Point\" value=\"p\"/>, <set name=\"q\" value=\"p\"/>, <set name=\"pts[i]\" value=\"p\"/>); there is no struct literal, pointer or comparison yet.",
+            "A value struct nests by value: a <field type=\"Point\"> may name another declared <struct>, and the compiler flattens the nesting to one 8-byte slot per integer field, in declaration order. Read and write the whole member path - r.tl.x, pts[i].tl.x, <set name=\"r.tl.x\" value=\"...\"/> - so a nested field costs exactly what a flat field costs. Because that flattened table is the only layout, every backend reads the same slots: generated C, the typed IR, the direct machine code and the browser. A struct holds at most 8 slots after expansion and nests at most 4 levels deep, and a struct that contains itself (a cycle) is refused because it has no finite slot table.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
             "A flat branch chain writes <if>...</if> then <elseif test=\"...\">...</elseif> (alias <elif>) at the same level and at most one final <else>; it lowers to the same nested tree as <else><if>, so chains cost no nesting depth.",
             "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",

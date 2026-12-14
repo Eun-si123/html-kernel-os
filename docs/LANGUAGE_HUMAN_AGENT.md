@@ -919,6 +919,49 @@ program by name with `HK213_STRUCT_VALUE` — check the direct path with
 
 [Implementation, limits and the one gap](M2_LANGUAGE_CONTRACT.md).
 
+## M2-UX24 nested value structs (development branch)
+
+A declared `<struct>` can be a `<field>` type, so a value type composes by value:
+
+```html
+<struct name="Rect">
+  <field name="tl" type="Point"/>
+  <field name="br" type="Point"/>
+</struct>
+<struct name="Point">
+  <field name="x" type="i64"/>
+  <field name="y" type="i64"/>
+</struct>
+<let name="r" type="Rect"/>
+<set name="r.br.x" value="i64(8)"/>
+<print value="r.br.x - r.tl.x"/>
+<array name="rects" type="Rect" length="3"/>
+<set name="rects[i].br.x" value="i64(20)"/>
+```
+
+- The member type is resolved after the whole document is read, so a struct may
+  be declared after the one that nests it.
+- Access writes the whole member path: `r.tl.x`, `pts[i].tl.x`,
+  `<set name="r.tl.x" value="..."/>`. It always ends at **one integer field**.
+- The nesting is flattened once to one 8-byte slot per integer field, named by
+  its dotted path, and every backend reads that one table: generated C
+  (`htmlk_f_tl__x`), the typed IR, the direct N2/N3/N4 machine code and the
+  browser `/live/` backend. No limit moved: 8 slots after expansion, 4 levels
+  deep, 16 structs.
+- A member of an undeclared struct, a struct that contains itself, a path that
+  walks through an integer field and two paths that flatten to one slot name are
+  positioned compile errors. A whole **nested** member value (`r.tl`) is
+  refused with the repair in the message, because only the generated-C path
+  carries a whole struct value and only from a variable, an array element or a
+  call.
+
+```sh
+python3 scripts/htmlk.py run examples/nested-structs-kernel.html          # generated C
+python3 scripts/htmlk.py run examples/nested-structs-kernel.html --native # direct ELF
+```
+
+[Implementation, refusals and evidence](M2_NESTED_STRUCTS.md).
+
 ## M2-UX22 pre-flight brief and near-limit hints (Issue #104, #209, #210)
 
 The error catalog explains a code *after* a refusal. The recorded agent failures in

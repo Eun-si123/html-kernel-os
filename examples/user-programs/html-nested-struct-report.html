@@ -1,0 +1,25 @@
+<!-- M2-UX24: nested value structs on the Ring3/browser path. The browser-built
+     HKEX and the generated-C HKEX must report the same numbers: both read one
+     8-byte slot per flattened field (Point.x is slot 0 of inner.x). -->
+<program>
+  <struct name="Point">
+    <field name="x" type="i64"/>
+    <field name="y" type="i64"/>
+  </struct>
+  <struct name="Rect">
+    <field name="tl" type="Point"/>
+    <field name="br" type="Point"/>
+  </struct>
+  <main>
+    <let name="r" type="Rect"/>
+    <set name="r.tl.x" value="i64(-3)"/>
+    <set name="r.tl.y" value="i64(4)"/>
+    <set name="r.br.x" value="i64(7)"/>
+    <set name="r.br.y" value="i64(-9)"/>
+    <print value="r.br.x - r.tl.x"/>
+    <print value="r.tl.x * r.br.y"/>
+    <print value="r.br.x + r.br.y"/>
+    <print>nested struct</print>
+    <halt/>
+  </main>
+</program>
