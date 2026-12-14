@@ -980,8 +980,10 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
                 materialised = compile_source(source)
             # SETcc (3) + MOVZX EAX,AL (3) + TEST RAX,RAX (3) around the same CMP.
             self.assertEqual(len(materialised.text) - len(fused.text), 9)
-            # The unsigned "not below" exit replaces SETB+MOVZX+TEST+JZ.
-            self.assertIn(bytes.fromhex("4839c80f83"), fused.text)
+            # The unsigned "not below" exit replaces SETB+MOVZX+TEST+JZ, and
+            # N2.14 emits that reachable branch in the two-byte rel8 form.
+            self.assertIn(bytes.fromhex("4839c873"), fused.text)
+            self.assertNotIn(bytes.fromhex("4839c80f83"), fused.text)
             self.assertIn(bytes.fromhex("0f92"), materialised.text)
             self.assertNotIn(bytes.fromhex("0f92"), fused.text)
 
@@ -1652,7 +1654,9 @@ class NativeConstantEncodingTests(unittest.TestCase):
 
     def test_a_constant_subtree_reaches_the_image_as_one_move(self):
         image = compile_source(program('<print value="(2 + 3) * 4"/>'))
-        self.assertIn(bytes.fromhex("48 c7 c0 14 00 00 00"), image.text)  # MOV RAX,20
+        # N2.14 encodes MOV r64, 20 in the five-byte zero-extending r32 form.
+        self.assertIn(bytes.fromhex("b8 14 00 00 00"), image.text)          # MOV EAX,20
+        self.assertNotIn(bytes.fromhex("48 c7 c0 14 00 00 00"), image.text)  # not imm32-to-r64
         self.assertNotIn(bytes.fromhex("48 6b"), image.text)              # no IMUL imm8
         folded = compile_source(program('<print value="1000 / 7 * 3"/>'))
         self.assertNotIn(bytes.fromhex("48 f7 f9"), folded.text)          # no IDIV
