@@ -411,6 +411,8 @@ def describe() -> dict[str, Any]:
             "array_declarations": MAX_ARRAY_DECLS,
             "functions": MAX_FUNCTIONS, "function_parameters": MAX_FUNCTION_ARGS,
             "function_depth": MAX_FUNCTION_DEPTH,
+            "structs": MAX_STRUCTS, "struct_slots": MAX_STRUCT_FIELDS,
+            "struct_nesting": MAX_STRUCT_DEPTH,
             "module_files": modules.MAX_MODULES,
             "module_depth": modules.MAX_MODULE_DEPTH,
             "module_path_bytes": modules.MAX_PATH_BYTES,
