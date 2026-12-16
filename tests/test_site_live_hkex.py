@@ -291,7 +291,7 @@ class PageWiringTests(unittest.TestCase):
         self.assertNotIn('브라우저 게스트에 넣어 실행하는 경로는 아직 없어', self.html)
         self.assertNotIn('브라우저 게스트에 넣어 실행하는 경로는 아직 없어',
                          (SITE / 'live' / 'compile.mjs').read_text(encoding='utf-8'))
-        self.assertIn('원본 ISO 파일은 디스크에서 바뀌지 않아', self.html)
+        self.assertIn('원본 ISO 파일은 디스크에서 바뀌지 않습니다', self.html)
 
     def test_module_is_fail_closed_source(self):
         for code in ('HKI_HKEX_CHECKSUM', 'HKI_ROMFS_RECORD', 'HKI_NO_SPACE',

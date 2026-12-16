@@ -39,7 +39,7 @@ export function setupEditor(doc = document) {
     if (!state.valid) {
       status.textContent = `이 파일은 ${SOURCE_LIMIT}바이트 ROMFS 제한을 초과했거나 비어 있어. 저장 불가.`;
     } else {
-      status.textContent = '편집한 HTML은 아직 컴파일되지 않았어. 먼저 파일로 저장해.';
+      status.textContent = '편집한 코드는 아래에서 컴파일하거나 HTML 파일로 저장할 수 있습니다.';
     }
   }
   editor.addEventListener('input', refresh);

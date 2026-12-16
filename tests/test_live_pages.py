@@ -100,7 +100,7 @@ class LivePagesTests(unittest.TestCase):
         # M2-UX7-E replaced the old "cannot run it" sentence with the in-memory
         # ROMFS patch panel; the page must still say no ISO is generated.
         self.assertIn('생성한 HKEX를 실제 게스트에서 실행', html)
-        self.assertIn('원본 ISO 파일은 디스크에서 바뀌지 않아', html)
+        self.assertIn('원본 ISO 파일은 디스크에서 바뀌지 않습니다', html)
         self.assertNotIn('innerHTML', browser_compiler)
 
         self.assertIn('브라우저 메모리에서만 실행', html)

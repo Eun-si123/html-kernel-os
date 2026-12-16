@@ -45,7 +45,7 @@
   border: 1px solid var(--rule-ink);
   background: var(--surface);
   color: var(--ink);
-  font: 12.5px/1.7 var(--mono);
+  font: 14px/1.7 var(--mono);
   tab-size: 2;
   white-space: pre;
   overflow: auto;
@@ -225,7 +225,7 @@
   padding: 12px;
   border: 1px solid var(--code-rule);
   background: var(--code-deep);
-  color: #b4e6c2;
+  color: var(--code-ink);
   font: 11.5px/1.65 var(--mono);
   white-space: pre-wrap;
   overflow: auto;
@@ -256,34 +256,34 @@
 }
 .console h3 small { margin-left: auto; font: 10px var(--mono); color: var(--code-muted); }
 .console .section-id { color: var(--code-muted); text-transform: uppercase; }
-.console .section-id span { color: var(--code-muted); opacity: 0.65; }
+.console .section-id span { color: var(--code-muted); }
 .console-note { padding: 10px 14px; border-top: 1px solid var(--code-rule); font: 10.5px/1.6 var(--mono); color: var(--code-muted); }
 
-.vga { display: flex; align-items: center; justify-content: center; min-height: 340px; overflow: hidden; background: #050806; }
+.vga { display: flex; align-items: center; justify-content: center; min-height: 340px; overflow: hidden; background: var(--code-deep); }
 .vga > canvas, .vga > div { max-width: 100%; object-fit: contain; }
 .vga canvas{width:100%;max-width:100%;height:auto;aspect-ratio:4/3}
-.vga:fullscreen { width: 100vw; height: 100vh; background: #050806; }
+.vga:fullscreen { width: 100vw; height: 100vh; background: var(--code-deep); }
 .vga:fullscreen canvas { width: min(100vw, calc(100vh * 4 / 3)); height: auto; max-height: 100vh; }
 
 .terminal {
   height: 340px;
   margin: 0;
   padding: 14px;
-  background: #09120d;
-  color: #b1efc4;
+  background: var(--code-deep);
+  color: var(--code-ink);
   font: 12.5px/1.65 var(--mono);
   white-space: pre-wrap;
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.command-form { display: flex; align-items: center; gap: 9px; padding: 8px; border-top: 1px solid var(--code-rule); background: #1b2620; }
-.command-form label { font: 700 16px var(--mono); color: #9ce4b0; }
-.command-form input { flex: 1; min-width: 0; padding: 8px 3px; border: 0; background: transparent; color: #e4f8e9; font: 12.5px var(--mono); outline: none; }
-.command-form input:focus-visible { outline: 2px solid #a7dbb7; }
-.command-form button { padding: 9px; border: 0; background: #b5e5c3; color: #153c25; font-size: 11.5px; font-weight: 800; cursor: pointer; }
-.quick { display: flex; flex-wrap: wrap; gap: 5px; padding: 9px; border-top: 1px solid var(--code-rule); background: #1b2620; }
-.quick button { padding: 6px 7px; border: 1px solid #42594a; background: transparent; color: #c6e6d0; font: 10.5px var(--mono); cursor: pointer; }
-.quick button:hover:not(:disabled) { background: #2a4230; }
+.command-form { display: flex; align-items: center; gap: 9px; padding: 8px; border-top: 1px solid var(--code-rule); background: var(--code-bg); }
+.command-form label { font: 700 16px var(--mono); color: var(--code-pass); }
+.command-form input { flex: 1; min-width: 0; padding: 8px 3px; border: 0; background: transparent; color: var(--code-ink); font: 12.5px var(--mono); outline: none; }
+.command-form input:focus-visible { outline: 2px solid var(--code-pass); }
+.command-form button { padding: 9px; border: 0; background: var(--code-ink); color: var(--code-deep); font-size: 11.5px; font-weight: 800; cursor: pointer; }
+.quick { display: flex; flex-wrap: wrap; gap: 5px; padding: 9px; border-top: 1px solid var(--code-rule); background: var(--code-bg); }
+.quick button { padding: 6px 7px; border: 1px solid var(--code-rule); background: transparent; color: var(--code-ink); font: 10.5px var(--mono); cursor: pointer; }
+.quick button:hover:not(:disabled) { background: var(--code-rule); }
 
 .evidence {
   display: flex;
@@ -342,7 +342,34 @@
 /* Instrument-panel text is light on a dark ground; only the solid accent
    button needs its foreground flipped for the dark scheme. */
 @media(prefers-color-scheme:dark) {
-  .controls .primary { background: var(--ink); color: #15201a; }
-  .controls .primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #15201a; }
+  .controls .primary { background: var(--ink); color: var(--paper); }
+  .controls .primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--paper); }
   .console, .vga, .terminal, .journal-output { border-color: var(--code-rule); }
+}
+
+.compile-link, #browser-compile, #browser-run-guest:enabled {
+  display: inline-block;
+  padding: 9px 16px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 13px;
+  font-weight: 600;
+}
+.compile-link:hover, #browser-compile:hover, #browser-run-guest:enabled:hover { background: var(--accent-dark); }
+#html-editor { background: var(--code-bg); color: var(--code-ink); }
+#html-editor:focus-visible { outline-color: var(--rule-ink); }
+.editor-input, .editor-guide { padding: clamp(14px,1.8vw,28px); }
+.fold-body p, .editor-guide ol, .editor-guide #editor-status { font-size: 13px; }
+.fold-panel > summary { font-size: 15px; padding-block: 16px; }
+.fold-panel[open] > summary { background: var(--sunken); }
+.fold-body { padding: clamp(14px,1.8vw,28px); }
+.fold-body p + p { margin-top: 8px; }
+#machine button, #machine .controls a, #author button, .compile-link { border-radius: 5px; }
+
+.editor-guide code, .fold-body code, .diagnostic-list li, .details code { overflow-wrap: anywhere; }
+.editor-guide, .fold-body, .details, .local-import { overflow-wrap: anywhere; }
+.console { --accent: white; }
+@media (max-width: 600px) {
+  #html-editor { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .editor-actions output { flex-basis: 100%; }
 }
