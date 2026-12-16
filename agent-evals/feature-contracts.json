@@ -116,6 +116,7 @@
         "site/index.html",
         "site/styles.css",
         "site/app.js",
+        "site/navigation.js",
         "site/play.html",
         "site/play.js",
         "site/play.css"
@@ -124,6 +125,7 @@
         "tests/test_site.py"
       ],
       "fieldEvidence": [
+        "scripts/check_site_browser.py",
         "docs/VALIDATION.md"
       ]
     },
