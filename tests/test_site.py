@@ -1,4 +1,5 @@
 """Static website smoke tests. These are NOT browser or kernel execution tests."""
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ class PageParser(HTMLParser):
         self.anchors = []
         self.scripts = []
         self.stylesheets = []
+        self.images = []
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if "id" in a:
@@ -25,6 +27,10 @@ class PageParser(HTMLParser):
             self.references.append(a["aria-controls"])
         if tag == "a" and "href" in a:
             self.anchors.append((a["href"], a.get("target"), a.get("rel", "")))
+        if tag == "img":
+            self.images.append(a["src"])
+        if tag == "source" and "srcset" in a:
+            self.images.extend(item.split()[0] for item in a["srcset"].split(","))
         if tag == "script" and "src" in a:
             self.scripts.append(a["src"])
         if tag == "link" and a.get("rel") == "stylesheet":
@@ -96,7 +102,7 @@ class SiteTests(unittest.TestCase):
 
     def test_assets_exist_and_js_syntax_can_be_checked(self):
         self.assertIn("./app.js", self.parser.scripts)
-        self.assertIn("./styles.css?v=20261212-workbench1", self.parser.stylesheets)
+        self.assertIn("./styles.css?v=20261216-architecture1", self.parser.stylesheets)
         for asset in self.parser.scripts + self.parser.stylesheets:
             asset_path = asset.split("?", 1)[0]
             self.assertTrue((SITE / asset_path).is_file(), asset)
@@ -112,7 +118,7 @@ class SiteTests(unittest.TestCase):
         self.assertIn("QEMU 로컬 검증 성공", self.html)
         self.assertIn("READ-ONLY PREVIEW", self.html)
         self.assertIn("./play.html", self.html)
-        self.assertIn("실기기 부팅은 아직 구현·검증되지 않았어", self.html)
+        self.assertIn("실기기 부팅은 아직 구현·검증되지 않았습니다", self.html)
         self.assertIn("공개 M5 웹 실행실", self.html)
         for name in ("M3", "M4", "M5", "M6"):
             self.assertIn(f'<span class="milestone-no">{name}</span>', self.html)
@@ -199,9 +205,9 @@ class SiteTests(unittest.TestCase):
             self.assertIn(f'value="{key}"', lab)
         for text in ("--paper:", "--ink:", "focus-visible", "prefers-reduced-motion:reduce"):
             self.assertIn(text, css)
-        self.assertIn('href="./styles.css?v=20261212-workbench1"', home)
-        self.assertIn('href="./styles.css?v=20261212-workbench1"', lab)
-        self.assertIn('href="./play.css?v=20261212-workbench1"', lab)
+        self.assertIn('href="./styles.css?v=20261216-architecture1"', home)
+        self.assertIn('href="./styles.css?v=20261216-architecture1"', lab)
+        self.assertIn('href="./play.css?v=20261216-architecture1"', lab)
         self.assertIn("@media(max-width:480px)", lab_css)
         self.assertIn("aspect-ratio: 4/3", lab_css)
         self.assertIn("object-fit: contain", lab_css)
@@ -223,7 +229,7 @@ class SiteTests(unittest.TestCase):
         self.assertIn('color-scheme: light;', css)
         self.assertIn('@media (prefers-color-scheme: dark)', css)
         self.assertIn('color-scheme: dark;', css)
-        self.assertIn('--paper: #151a17;', css)
+        self.assertIn('--paper: #0b0b0e;', css)
         self.assertIn('.lab-status-bar', css)
         boot_css = (SITE / "play.css").read_text(encoding="utf-8")
         # The lab chrome (status bar, panes) now takes its dark surfaces from the
@@ -232,7 +238,35 @@ class SiteTests(unittest.TestCase):
         # reintroduce a hard-coded light surface that would beat the tokens.
         self.assertNotIn('background:#efede5', boot_css)
         self.assertIn('var(--sunken)', boot_css)
-        self.assertIn('play.css?v=20261212-workbench1', lab)
+        self.assertIn('play.css?v=20261216-architecture1', lab)
+
+    def test_cover_uses_the_compiler_starter_and_recorded_boot_output(self):
+        starter = (ROOT / "examples/starters/hello.html").read_text(encoding="utf-8")
+        code = re.search(r'<pre class="sample"[^>]*><code>(.*?)</code>', self.html, re.S)
+        self.assertIsNotNone(code)
+        self.assertEqual(unescape(code.group(1)), starter[starter.index("<program>"):].strip())
+        kernel = (ROOT / "examples/kernel.html").read_text(encoding="utf-8")
+        output = "\n".join(re.findall(r"<print>(.*?)</print>", kernel))
+        self.assertIn(f"<code>{output}</code>", self.html)
+
+    def test_site_fragment_links_and_images_resolve_in_the_pages_subdirectory(self):
+        pages = {}
+        for path in ("index.html", "play.html", "live/index.html"):
+            parser = PageParser()
+            parser.feed((SITE / path).read_text(encoding="utf-8"))
+            pages["/html-kernel-os/" + path] = parser
+        for path, parser in pages.items():
+            for href, _, _ in parser.anchors:
+                url = urlsplit(urljoin("https://site.test" + path, href))
+                if url.netloc == "site.test" and url.fragment:
+                    target = url.path + "index.html" if url.path.endswith("/") else url.path
+                    self.assertIn(target, pages)
+                    self.assertIn(url.fragment, pages[target].ids, href)
+            for image in parser.images:
+                url = urlsplit(urljoin("https://site.test" + path, image))
+                self.assertEqual(url.netloc, "site.test")
+                self.assertTrue(url.path.startswith("/html-kernel-os/assets/"))
+                self.assertTrue((SITE / url.path.removeprefix("/html-kernel-os/")).is_file())
 
     def test_copy_button_and_tabs_have_handlers(self):
         js = (SITE / "app.js").read_text(encoding="utf-8")

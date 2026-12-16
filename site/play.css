@@ -38,7 +38,7 @@
   height: 46px;
   padding: 10px 34px 10px 12px;
   border: 1px solid var(--rule-ink);
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
   font: 500 13px/1.5 var(--sans);
@@ -78,7 +78,7 @@
   min-height: 34px;
   padding: 4px 8px;
   border: 1px solid var(--rule-ink);
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
 }
@@ -123,8 +123,8 @@
   aspect-ratio: 4/3;
   max-height: 54vh;
   overflow: hidden;
-  background: #050908;
-  color: #cbd7ce;
+  background: var(--code-deep);
+  color: var(--code-ink);
 }
 .emulator-screen > canvas {
   position: absolute;
@@ -136,7 +136,7 @@
   image-rendering: pixelated;
 }
 .emulator-screen > div { position: absolute; inset: 0; overflow: hidden; max-width: 100%; pointer-events: none; }
-.emulator-screen:fullscreen { width: 100vw; height: 100vh; max-height: none; aspect-ratio: auto; background: #050908; }
+.emulator-screen:fullscreen { width: 100vw; height: 100vh; max-height: none; aspect-ratio: auto; background: var(--code-deep); }
 .emulator-screen:fullscreen > canvas { object-fit: contain; }
 
 .boot-output {
@@ -145,7 +145,7 @@
   margin: 0;
   padding: 18px;
   background: var(--code-deep);
-  color: #b9e0b0;
+  color: var(--code-ink);
   font: 12px/1.8 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
