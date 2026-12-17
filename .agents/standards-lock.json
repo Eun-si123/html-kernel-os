@@ -1,18 +1,19 @@
 {
-  "block_sha256": "34ea092c1f53d1c699514f78ad5d6ea80970f570164daef4103d63bb001a3d9e",
+  "block_sha256": "80bf26e551a98fdfbb1798ca987b10c204b1472115cab2b6b1fd41fec131021e",
   "files": {
     ".agents/check_standards.py": "3e3e71bcd12b72b7d5ee8d48f17b81e6b8063b1d6e05aa41de42a0ac54cade2d",
     ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
+    ".agents/skills/owner-content-writing/SKILL.md": "2ade9c793b5c0b5b529f15b34f0b2ae51d370bf49dea0b93c70c63aad223ce16",
     ".agents/skills/owner-diagnose/SKILL.md": "6c5f730fdde716b3db786078116cb03821ba00acd2ee367657c5424e8a5d9258",
     ".agents/skills/owner-handoff/SKILL.md": "a630d47d54916708f99be26be40ecdf082a0c21b69698d2c4a66e59fdfb9c551",
     ".agents/skills/owner-implement/SKILL.md": "46d01f56762b4e661f849ab84203bb5e1d8e2b7f3d3c2823f7406bdbcc8853e9",
     ".agents/skills/owner-review/SKILL.md": "24d0e0c4bc3ce14aafdf274b2273987a75a41ee4fdb82dd3b80990e473f4769c",
     ".agents/skills/owner-spec-drift/SKILL.md": "750f17490ec2e9563119a4ad662d815245aae2aa60a054aa9ba951bcb9c79ba2",
     ".agents/skills/owner-testing/SKILL.md": "318d372228048714220ae5161ef26e3a23c3dfaa41d0bab08bb141b799e8d5c5",
-    ".agents/skills/owner-ux/SKILL.md": "e9f8a9daa02054878ec524657cb774548a948aa0a8126115bf7b8e8eec449d9d",
+    ".agents/skills/owner-ux/SKILL.md": "b06b18b17490e3ad396b1a04d42db9ffdc4795d42b807d4a77971829af0d2eae",
     ".agents/skills/reserve-low-level/SKILL.md": "e3c4b69e7f412dfe32839d88f48646732be279aeae7bb47ec677ac50be5bfcca"
   },
   "max_agents_chars": 16000,
-  "revision": "c64a4f415dea7ba6e66edc4f78143a96abf4995f",
+  "revision": "99cb92b95dd13fd141a7cf05e04a2541d82ff1d3",
   "schema": 1
 }

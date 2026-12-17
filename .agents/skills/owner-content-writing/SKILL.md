@@ -1,0 +1,19 @@
+---
+name: owner-content-writing
+description: Write or audit user-facing UI copy, websites, localization and technical documentation for clear natural language, consistent product voice and verified claims; skip unrelated implementation.
+---
+
+# owner-content-writing
+
+Use for substantive copy, localization, documentation readability, or a requested content audit. For routine code changes without user-visible text, skip this skill. Follow the product's audience, glossary and voice; if absent, choose a consistent register appropriate to the surface. Do not impose another brand's voice or a universal word blacklist.
+
+## Establish facts and inventory
+Read canonical specifications, current implementation, tests and dated evidence before changing technical claims. Distinguish supported, planned, experimental and unverified behavior; separate source, compiled artifact, emulated execution, hardware and deployment. Preserve exact identifiers, commands, error codes, quantities, units, conditions, dates, evidence links, privacy/security constraints and quotes. Flag discrepancies and correct only with verified evidence; for a style-only request preserve the claim and report the discrepancy separately.
+For a full interface audit, inventory routes and locale resources, static markup, client-rendered strings, labels, accessible names, titles and metadata, dialogs, empty/loading/error/success states, recovery hints, notifications and help. Include dynamic templates, interpolation, plural forms and text in images when relevant. Distinguish UI text from machine-facing protocol or diagnostic contracts. Do not replace literal identifiers or change behavior to satisfy style.
+
+## Edit for the reader
+Start with the task, outcome or actionable fact. Prefer concrete verbs and ordinary words; remove inflated significance, filler, chatbot asides, stacked qualifiers and duplicate explanations when they add no information. Preserve uncertainty and limitations where consequential, and put each near the decision it affects. Use meaningful headings; avoid decorative labels, arbitrary summaries and sales claims. Keep developer terminology in its established form when translation would obscure it; define unfamiliar terms once. For Korean, choose a consistent register (e.g. 합니다 or 해요 for UI, 한다 for appropriate reference docs), use consistent names and spacing, avoid unnecessary honorifics, literal translation, redundant passive constructions and mixed endings. Legitimate code, quotes, labels and technical terms are exceptions. For English, prefer direct readable prose without mechanical punctuation bans or artificially casual phrasing.
+Buttons name the action; status messages state what happened; errors identify the problem and affected scope, then a concrete recovery when known. Avoid blaming the user, vague success claims and repeated reassurance. Destructive or privacy-sensitive actions must retain consequences and required confirmation. Keep concise labels distinct from longer explanations.
+
+## Verify and maintain
+Compare revised claims against source/evidence and original meaning. Check representative rendering, accessible names, screen reader status semantics, narrow widths, truncation and meaningful interaction states using existing tools. For large audits record scope and uncovered paths. Check links, locale keys, placeholders and tests that assert copy or machine contracts. Prefer project-local glossary/style examples and small deterministic checks for real invariants; heuristic wording checks are review signals, not proof of quality. Do not introduce global rewrite hooks, mandatory humanizer passes, external network dependencies or fake authorship. Do not optimize for AI-detection scores. Use owner-ux for interaction or visual changes and owner-docs for canonical documentation maintenance only as needed.
