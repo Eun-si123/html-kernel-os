@@ -13,6 +13,9 @@ reviews:
   ultrareview: disabled
   auto_ultrareview: disabled
   ignore:
+    # Preserve explicit PR-comment reviews; suppress automatic reviews on all source branches.
+    head_branches:
+      - "**"
     max_changed_lines: 2500
   custom_instructions: |
     Report concrete correctness or regression findings with an affected path
