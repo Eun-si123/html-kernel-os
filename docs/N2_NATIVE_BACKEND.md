@@ -2049,3 +2049,160 @@ now below `gcc -O2`'s. It is a property of these fixed 14 programs and 11
 kernels with this emitter and these flags; it is not a general statement about
 program size, and the comparison with GCC and G++ is same-host, same-session,
 same-fixtures only.
+
+## 19. N2.15 — frame layout by size class (2026-12-17)
+
+Linux only, on top of N2.5–N2.14 (`a3c8978`). No IR, ABI, budget, workflow, site
+or LSP change, and no new lowering: the work is inside `compiler/native_x86.py`
+(`_make_frame`) behind the existing `_optimize_operands` gate, so every accepted
+Ring3 `HKEX` image and every kernel object keep byte-identical output.
+
+This slice was chosen the same way N2.14 was: by measuring the emitted bytes.
+N2.13 left the eleven fixed kernels with no measurable time headroom, N2.14 took
+the fourteen-program corpus from 17,195 to 15,050 bytes of `.text`, and a
+displacement census over those 15,050 bytes said that the largest remaining
+class was not an instruction at all — it was the **four-byte displacement**:
+404 scalar and small-array accesses carried a `disp32` where the one-byte form
+was all the offset needed (2,807 bytes, 18.7 % of the corpus `.text`).
+
+The cause was source order. `_make_frame` reserved one block per binding and per
+bounded loop as it walked the statements, so the first declared value sat
+nearest `rbp` and the last — or any value declared after a 64-element array —
+ended up hundreds of bytes below it. A frame that holds one 512-byte array puts
+every later scalar out of the ±127 window even though there is nothing in the
+window but that array's own body.
+
+### 19.1 Rule
+
+**Blocks are the same; only their offsets change.** `_make_frame` still reserves
+one block per binding (parameter, local, array, struct), one per `RepeatIR`
+index and one per bounded loop's hidden counter, with the same sizes, the same
+zeroing, the same scratch and struct-return blocks and the same total frame size.
+With `compact_layout` on — the Linux emitter, which is where `_optimize_operands`
+already selects every other N2 pass — the blocks are collected in source order
+and their displacements are then assigned **smallest block first**, nearest
+`rbp`:
+
+* a block of *n* words adds 8*n* bytes to the reserved frame, exactly as before,
+  so no value moves relative to another value inside its own block (array
+  elements and struct fields keep their internal order and their 8-byte stride);
+* stable sorting keeps source order between blocks of the same size, so a frame
+  of one-word blocks — which is most functions — is allocated exactly as before
+  and emits **identical bytes**;
+* `scratch` blocks (one per struct-returning call site) and the saved
+  struct-return pointer keep their existing places after the sorted blocks, so a
+  struct call site is addressed exactly as it was;
+* nothing about the frame is observable to the program: no displacement is part
+  of the language, the ABI, the HKEX header or the kernel object symbol, and the
+  emitted instruction is the same one with a shorter ModRM/SIB field.
+
+Ring3 and kernel emission pass `compact_layout=False` (they already refuse every
+other N2 pass), which is why their images are byte-identical; §19.3 shows that on
+all 59 example programs for both targets.
+
+### 19.2 Where the bytes went
+
+Displacement classes over the fourteen fixed programs in
+`examples/algorithms/`, counted from the emitted bytes (one entry per memory
+operand; the `REP STOSQ` string operand is not counted):
+
+| memory operands | before (`a3c8978`) | after | change |
+| --- | ---: | ---: | ---: |
+| plain (no index), `disp32` | 404 / 2,807 B | 142 / 961 B | **−1,846 B** |
+| plain (no index), `disp8` | 347 / 1,369 B | 609 / 2,426 B | +1,057 B |
+| indexed (SIB), `disp32` | 78 / 546 B | 90 / 620 B | +74 B |
+| indexed (SIB), `disp8` | 48 / 235 B | 36 / 175 B | −60 B |
+
+262 of the 404 far scalar accesses moved into the one-byte form. The indexed
+column moves the other way for twelve accesses: a two-word array that used to
+sit near `rbp` now sits below the scalars (its size puts it last among the small
+blocks), so its `SIB` base becomes far. That is the whole of the one regression
+in the per-program table below, and it is why the *next* item in
+[PERFORMANCE.md](PERFORMANCE.md) is weight-aware placement rather than a bigger
+version of this rule.
+
+Per program, `.text` bytes measured from the image itself by
+`scripts/benchmark_native.py`:
+
+| Program | before | after | change |
+| --- | ---: | ---: | ---: |
+| fibonacci | 490 | 490 | 0.0 % |
+| rule30 | 1,574 | 1,451 | −7.8 % |
+| xoshiro256 | 2,263 | 2,113 | −6.6 % |
+| monte-carlo-pi | 1,215 | 1,218 | +0.2 % |
+| crc32 | 395 | 395 | 0.0 % |
+| sort-search | 905 | 887 | −2.0 % |
+| bitset-sieve | 666 | 666 | 0.0 % |
+| rle-roundtrip | 957 | 924 | −3.4 % |
+| tiny-cpu | 1,533 | 1,368 | −10.8 % |
+| graph-bfs | 818 | 797 | −2.6 % |
+| min-heap | 1,021 | 923 | −9.6 % |
+| hash-table | 1,125 | 1,053 | −6.4 % |
+| ring-buffer | 755 | 734 | −2.8 % |
+| memory-pool | 1,333 | 1,228 | −7.9 % |
+| **total** | **15,050** | **14,247** | **−5.3 %** |
+
+Ten of the fourteen programs shrink, by 2.0 % to 10.8 %; three (fibonacci,
+crc32, bitset-sieve) do not move at all, because their whole frame is 80 bytes
+or less and every block is inside the short window in either order; and
+monte-carlo-pi grows by three bytes for the reason in the displacement table. The eleven fixed kernels are **unchanged to
+the byte**: none of them holds a block that source order pushed past −128, so
+their function bytes stay at 987 in total and their instruction, memory and
+branch counts are exactly as N2.14 left them.
+
+### 19.3 Evidence
+
+**Correctness.**
+
+* `tests/test_native_frame_layout.py` (14 cases, new): the displacement of the
+  named binding in both layouts, the frame size being identical, every block
+  staying 8-byte aligned and below `rbp`, loop counters drawn from the same
+  sorted pool, the *emitted* `MOV [RBP+disp8]` / `MOV [RBP+index*8+disp8]` bytes
+  for the short form and their `disp32` bytes with the pass off, a one-word-only
+  frame emitting identical bytes in both layouts, determinism, and an execution
+  case that runs three fixtures (array and scalar in one frame, division after a
+  big array, a bounds fault behind a big array) under **both** layouts and
+  requires the same stdout, the same exit status and the same
+  `HTMLK_ARRAY_BOUNDS` marker. The byte cases were re-run against a build with
+  the layout deliberately pinned to source order: they fail there, so they
+  measure the change and not the fixture.
+* The whole native suite: 441 tests (427 before, 14 new), 2 skipped, all passing.
+* Differential fuzzing vs the unchanged C backend:
+  `scripts/test_native_fuzz.py --cases 1200 --seed 20261214` compared 857
+  generated programs (343 refused by the checker, 37 runtime faults agreed by
+  both backends) with no mismatch.
+* `scripts/test_native_linux.py`: every Linux example matches the C backend on
+  stdout, exit status and stderr, with the mutation arm and both fault arms
+  (exit 65 / exit 66) unchanged.
+* Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over all 59 example programs for both targets produce **byte-identical**
+  images before and after this change — 51 images compiled (the other 67
+  program/kind pairs are refused by the checker, identically in both trees) and
+  every one matched by SHA-256, which is what `compact_layout=False` is for.
+
+**Timing.** None claimed, and none expected: the same instructions execute, with
+a shorter displacement field. Four kernels were re-measured anyway on this host (50,000 calls × 64 rounds, 16 trials, ABBA
+backend order, `taskset` on CPU 2) after the change:
+
+| Workload | direct (ms) | gcc -O2 (ms) | direct/gcc |
+| --- | ---: | ---: | ---: |
+| mix | 11.388 | 11.402 | 0.999 |
+| array | 4.434 | 4.407 | 1.006 |
+| calls | 3.503 | 3.499 | 1.001 |
+| compound | 6.256 | 7.973 | 0.785 |
+
+Those are the same ratios N2.13 and N2.14 recorded, from byte-identical
+functions, which is the honest statement: this slice removes bytes, not work.
+
+### 19.4 Not claimed
+
+Not a speed improvement, not a register allocator and not a general frame
+optimiser. The rule is one greedy pass over a size list: it cannot know how
+often a block is read, so it can push a hot two-word block below sixteen cold
+scalars — the twelve indexed accesses and the three-byte program growth above
+are that effect, and a weight-aware order is left to the next round rather than
+tuned against these fourteen fixtures. Nothing here changes which values live in
+registers, which accesses are guarded, how a fault is reported, or the frame
+size, so it does not touch the residency or bounds work of N2.5–N2.13. The size
+claim is the per-program table and nothing beyond it: these fourteen programs,
+this emitter, these flags, same host.

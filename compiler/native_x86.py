@@ -1807,8 +1807,16 @@ def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False,
                 inline_functions: dict | None = None,
                 call_free: bool = False,
-                struct_return: bool = False) -> _Frame:
-    """Reserve a slot per binding and per bounded loop, in source order.
+                struct_return: bool = False,
+                compact_layout: bool = False) -> _Frame:
+    """Reserve a slot per binding and per bounded loop.
+
+    By default the slots follow source order. ``compact_layout`` assigns the
+    displacements by size class instead -- smallest block nearest rbp -- so the
+    one-byte displacement form reaches the scalars, the loop counters and the
+    small arrays, and only the large array blocks keep a four-byte displacement
+    (N2.15). The blocks, their sizes and the frame size are the same either
+    way; only their offsets differ.
 
     ``call_free`` lets the homes come from the caller-saved pool instead of the
     callee-saved one, which removes the frame's own push/pop for a function
@@ -1871,13 +1879,27 @@ def _make_frame(statements: tuple, params: tuple = (),
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
     top = 0
+    # Blocks in source order: (bytes, kind, key). ``compact_layout`` collects
+    # them and assigns the displacements afterwards, by size class.
+    blocks: list[tuple[int, str, object]] = []
+
+    def place(size: int, kind: str, key: object) -> None:
+        nonlocal top
+        if compact_layout:
+            blocks.append((size, kind, key))
+            return
+        top += size
+        if kind == "slot":
+            slots[key] = -top
+        else:
+            temps[key] = -top
+
     for binding in params:
         if registers is not None and binding.id in registers:
             continue
         if coalesced is not None and params[coalesced[0]].id == binding.id:
             continue
-        top += 8 * _slot_count(binding.type)
-        slots[binding.id] = -top
+        place(8 * _slot_count(binding.type), "slot", binding.id)
 
     def walk(nodes) -> None:
         nonlocal top
@@ -1894,21 +1916,28 @@ def _make_frame(statements: tuple, params: tuple = (),
                     homed = (len(homes) == node.binding.type.length
                              and all(home is not None for home in homes))
                 if not homed:
-                    top += 8 * _slot_count(node.binding.type)
-                    slots[node.binding.id] = -top
+                    place(8 * _slot_count(node.binding.type), "slot",
+                          node.binding.id)
             elif isinstance(node, RepeatIR) and node.index is not None:
-                top += 8
-                slots[node.index.id] = -top
+                place(8, "slot", node.index.id)
             if isinstance(node, IfIR):
                 walk(node.body)
                 walk(node.alternative)
             elif isinstance(node, (RepeatIR, WhileIR)):
                 if counters is None or id(node) not in counters:
-                    top += 8
-                    temps[id(node)] = -top
+                    place(8, "temp", id(node))
                 walk(node.body)
 
     walk(statements)
+    for size, kind, key in sorted(blocks, key=lambda block: block[0]):
+        # Nearest rbp first for the smallest blocks: a one-byte displacement
+        # reaches 128 bytes below rbp, so scalars, loop counters and small
+        # arrays take the disp8 form and only the big array blocks keep disp32.
+        top += size
+        if kind == "slot":
+            slots[key] = -top
+        else:
+            temps[key] = -top
     scratch: dict[int, int] = {}
     for call_id, count in _struct_call_sites(statements).items():
         top += 8 * count
@@ -2889,7 +2918,8 @@ class _CodeGen:
         asm = self.asm
         frame = _make_frame(self.program.entry,
                             register_locals=self._optimize_operands,
-                            inline_functions=self._inline_functions)
+                            inline_functions=self._inline_functions,
+                            compact_layout=self._optimize_operands)
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
         # The process entry never returns to a caller, so its own use of the
@@ -3021,7 +3051,8 @@ class _CodeGen:
                             register_locals=self._optimize_operands,
                             inline_functions=self._inline_functions,
                             call_free=call_free,
-                            struct_return=struct_return)
+                            struct_return=struct_return,
+                            compact_layout=self._optimize_operands)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(

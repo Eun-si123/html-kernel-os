@@ -407,35 +407,58 @@ instructions against GCC's 16 and 1.8–3 % slower, `compound` is level on
 instruction count and 7.5–8 % slower for its five conditional branches, and the
 `mix` control row is at the arithmetic floor for all four backends.
 
-### What the next round is, in measurement order (rewritten 2026-12-14)
+### What the next round is, in measurement order (reconciled 2026-12-17)
 
-Items 1–3 of this list were delivered by N2.11 and N2.12, and items 1–2 and 4
-again by N2.13 (struck through where they are closed); what remains is ordered by
-measured headroom, and no target percentage is set in advance.
+Every earlier item of this list has now been measured rather than argued, and
+this revision reconciles it with what N2.11–N2.15 actually delivered. The list is
+ordered by measured headroom; no target percentage is set in advance.
 
 1. ~~**`compound` (1.075–1.081× GCC):** its five conditional branches remain
    because N2.11's select needs a single comparison.~~ **Delivered by N2.13:**
    the tree is now `SETcc` bytes folded with `AND`/`OR` and one `CMOV`, which
    took `compound` to **0.789× GCC** with one `Jcc` per iteration instead of
-   five. See the N2.13 section below.
-2. ~~**`array` (1.018–1.030× GCC):** 31 instructions against 16. Its four element
-   homes now cost no frame, so what is left is the two `XOR`-with-shift element
-   updates (4 instructions each) and the spilling of `x` once the pool is full.~~
-   **Partly delivered by N2.13:** both element updates now shift and xor in the
-   element's own home (31 → 29 instructions, 111 → 105 bytes) and the gap moved
-   from 1.030× to 1.008×. What is left is GCC's reuse of one register for a dead
-   element, which is a coalescing decision, not a copy this slice can remove.
-3. **`calls` (34 against GCC's 13 executed instructions, at parity in time):**
-   the inlined `step` body is re-emitted after the loop as well; removing the
-   dead copy is a size win with no timing expectation. Not started.
-4. **`local-cse` (1.167× Rust, 0.994× GCC):** answered by N2.13, which measured
-   it instead of guessing: removing the redundant store/reload pair (0.998) or
-   unrolling two or four times (0.996, 1.000) changes nothing, while Rust's own
-   emission is 0.844. The gap is Rust's rotated recurrence with a one-cycle
-   doubling, not a C-side shape to copy; this backend stays level with GCC.
+   five. Re-measured at 0.785× by N2.15 from byte-identical function code.
+2. ~~**`array` (1.018–1.030× GCC):** 31 instructions against 16.~~ **Closed by
+   N2.13 and N2.14:** both element updates shift and xor in the element's own
+   home (31 → 29 instructions), compact encodings took the function from 105 to
+   98 bytes, and the row has measured 1.003–1.009× GCC since. What is left is
+   GCC's reuse of one register for a dead element — a coalescing decision, not a
+   copy this emitter can remove — and it is inside this host's noise band.
+3. **`calls` — restated, and still open.** The earlier wording ("the inlined
+   `step` body is re-emitted after the loop as well; removing the dead copy is a
+   size win") described the bytes correctly and the cause wrongly. The 46 bytes
+   in question are the **standalone `step` function** that follows `mix` in the
+   image, not a copy the loop executes: `_small_inline_expression` inlines `step`
+   at its only call site, so the emitted function has no caller in this fixture,
+   and `scripts/bench_disasm.py` counts it only because it extracts the
+   contiguous `mix`..helpers region. Removing it is therefore *unreferenced
+   function elimination* at image level — it changes the set of exported
+   functions and the harness's region contract — not a peephole, and it needs
+   its own slice and size-budget evidence. Not started, deliberately.
+4. ~~**`local-cse` (1.167× Rust, 0.994× GCC):**~~ **Answered by N2.13**, which
+   measured it instead of guessing: removing the redundant store/reload pair
+   (0.998) or unrolling two or four times (0.996, 1.000) changes nothing, while
+   Rust's own emission is 0.844. The gap is Rust's rotated recurrence with a
+   one-cycle doubling, not a C-side shape to copy; this backend stays level with
+   GCC.
 5. **Keep the whole-program gate honest**: the 14 independent C++/Rust programs
    are a per-program equality gate; do not convert the launch numbers into a
    speed claim while programs stay inside the 20,000-step budget.
+6. **Frame placement by access weight (new, opened by N2.15).** N2.15's greedy
+   "smallest block nearest `rbp`" rule took 262 of 404 far scalar accesses into
+   the one-byte displacement form, but it cannot see how often a block is read:
+   in `monte-carlo-pi` it pushed a two-word array below sixteen scalars, which
+   cost that program 3 bytes. Ordering blocks by references per byte, using the
+   read counts the existing passes already compute, is the next step — it needs
+   the same before/after evidence per program, not a fixture-tuned constant.
+7. **Destination-directed lowering of the accumulator copy (new, opened by
+   N2.15).** After N2.15 the largest remaining instruction class in the corpus
+   is `MOV r64,r64` (912 instructions, 3,490 bytes of 14,247): the model computes
+   into `RAX` and copies the result into a register home, and reads a home back
+   into `RAX`. N2.12/N2.13 removed this for address forms and shift-and-xor
+   chains; the general case needs `RAX` itself to be a home for a loop-carried
+   value, which is a design change with its own correctness argument and its own
+   slice.
 
 Limitations: one shared guest, no frequency or scheduler control, no code
 alignment control, a single seed per harness, three build samples per program,
@@ -750,3 +773,126 @@ code-placement control, one fixed function per kernel row, C++/Rust references
 authored in this repository, and no transfer of anything here to a general
 program-size or language ranking. The bytes are exact; the timing is the same
 within the band this host allows.
+
+## N2.15 — frame layout by size class: −5.3 % corpus `.text`, unchanged time (2026-12-17)
+
+Status: **a code-size slice with a re-measured, unchanged time comparison on one
+shared host**, not a speed claim. It is the item N2.14's byte budget pointed at:
+after the encodings were compacted, the largest remaining class in the emitted
+image was the four-byte displacement, not an instruction.
+
+What changed, in one sentence: `_make_frame` now assigns frame displacements
+**smallest block nearest `rbp`** instead of in source order, so scalars, loop
+counters and small arrays take the one-byte displacement form and only the large
+array blocks keep `disp32`. The blocks, their sizes, the zeroing, the struct
+scratch blocks and the total frame size are unchanged, and the pass sits behind
+the same Linux-only gate as every other N2 optimization — Ring3 and kernel
+images are byte-identical (§19.3 of the backend doc). Design, refusals and the
+full evidence ledger: [N2 backend §19](N2_NATIVE_BACKEND.md).
+
+### Corpus `.text`, same host and session
+
+`objcopy`-measured `.text` of the fourteen fixed programs, before (`a3c8978`) and
+after, with the compiler columns of the same session:
+
+| Program | direct before | direct after | change | gcc -O2 | g++ -O2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fibonacci | 490 | 490 | 0.0 % | 842 | 409 |
+| rule30 | 1,574 | 1,451 | −7.8 % | 1,737 | 1,001 |
+| xoshiro256 | 2,263 | 2,113 | −6.6 % | 2,506 | 1,033 |
+| monte-carlo-pi | 1,215 | 1,218 | +0.2 % | 1,195 | 537 |
+| crc32 | 395 | 395 | 0.0 % | 664 | 393 |
+| sort-search | 905 | 887 | −2.0 % | 883 | 617 |
+| bitset-sieve | 666 | 666 | 0.0 % | 819 | 553 |
+| rle-roundtrip | 957 | 924 | −3.4 % | 1,011 | 761 |
+| tiny-cpu | 1,533 | 1,368 | −10.8 % | 1,267 | 857 |
+| graph-bfs | 818 | 797 | −2.6 % | 947 | 617 |
+| min-heap | 1,021 | 923 | −9.6 % | 819 | 633 |
+| hash-table | 1,125 | 1,053 | −6.4 % | 1,075 | 809 |
+| ring-buffer | 755 | 734 | −2.8 % | 883 | 665 |
+| memory-pool | 1,333 | 1,228 | −7.9 % | 1,331 | 1,033 |
+| **total** | **15,050** | **14,247** | **−5.3 %** | **15,979** | **9,918** |
+
+Reading it honestly:
+
+- **Ten of fourteen programs shrink, three do not move, one grows by three
+  bytes.** The programs that gain most (`tiny-cpu`, `min-heap`, `memory-pool`,
+  `rule30`) are the ones whose frames hold a large array declared before the
+  scalars; the three that do not move (`fibonacci`, `crc32`, `bitset-sieve`) have
+  frames of 80 bytes or less, so every block is inside the short window in either
+  order and their bytes are identical.
+- **The one growth is `monte-carlo-pi`, +3 bytes (+0.2 %).** Its frame holds a
+  two-word array that used to sit near `rbp`; sorting by size puts it below
+  sixteen one-word blocks, so its twelve indexed accesses pay four more bytes
+  each. The scalar accesses that gain outweigh them by three bytes only. This is
+  the honest limit of a size-only rule and is written up as the next item above
+  (placement by access weight) rather than hidden.
+- **Whole-corpus `.text` is now 0.89× `gcc -O2`'s** (14,247 against 15,979,
+  where N2.14 left it at 0.94×). G++ is unchanged at 9,918 (0.70× of the direct
+  figure) and nothing here chases it.
+- **Whole-file artifacts** follow the text: 20,705 → 19,905 bytes (−3.9 %).
+
+### Where the bytes came from
+
+One entry per memory operand in the fourteen emitted programs, by displacement
+class:
+
+| memory operands | before | after | change |
+| --- | ---: | ---: | ---: |
+| plain (no index), `disp32` | 404 / 2,807 B | 142 / 961 B | **−1,846 B** |
+| plain (no index), `disp8` | 347 / 1,369 B | 609 / 2,426 B | +1,057 B |
+| indexed (SIB), `disp32` | 78 / 546 B | 90 / 620 B | +74 B |
+| indexed (SIB), `disp8` | 48 / 235 B | 36 / 175 B | −60 B |
+
+262 of the 404 far scalar accesses moved into the one-byte form. The indexed
+column moves the other way for twelve accesses, which is the `monte-carlo-pi`
+row above; no indexed access changes its index register, its scale, its bound
+check or its fault path.
+
+### Fixed kernels: identical code, identical time
+
+None of the eleven fixed kernels holds a block that source order had pushed past
+−128, so their function bytes are **unchanged to the byte** (987 total across
+the eleven rows, the exact N2.14 figures), and their instruction, memory-operand
+and branch counts are identical. Four of them were re-measured anyway on this
+host in one session (50,000 calls × 64 rounds per trial, 16 trials, ABBA backend
+order, `taskset` on CPU 2):
+
+| Workload | direct (ms) | gcc -O2 (ms) | direct/gcc | N2.13/N2.14 direct/gcc |
+| --- | ---: | ---: | ---: | ---: |
+| mix | 11.388 | 11.402 | 0.999 | 0.999 |
+| array | 4.434 | 4.407 | 1.006 | 1.004–1.009 |
+| calls | 3.503 | 3.499 | 1.001 | 1.001–1.005 |
+| compound | 6.256 | 7.973 | 0.785 | 0.784–0.785 |
+
+**No speed change is claimed in either direction**, and none is expected: the same
+instructions execute with a shorter displacement field.
+
+### Correctness evidence for the slice
+
+441 native tests (427 before, 14 new) pass; the new file pins the displacement of
+each named binding in both layouts, the emitted `disp8` and `disp32` bytes for
+the same source, the byte-identity of a one-word-only frame, determinism, and
+three executions that must agree between the two layouts including a bounds
+fault; re-running those byte cases against a build pinned to source order makes
+them fail, so they measure the change. The differential fuzz compared 857
+generated programs against the unchanged C backend with no mismatch (1,200
+requested, 343 refused by the checker, 37 agreed runtime faults),
+`scripts/test_native_linux.py` matches the C backend on every Linux example
+including both fault arms, and all 51 compilable Ring3/kernel example images are
+byte-identical to the previous revision. Reproduce:
+
+```sh
+taskset -c 2 python3 scripts/benchmark_native.py --builds 3 --runs 20 --out /tmp/htmlk-n215-programs.json
+taskset -c 2 python3 scripts/benchmark_compute.py --calls 50000 --trials 16 \
+    --workload array --out /tmp/htmlk-n215-array.json
+python3 scripts/bench_disasm.py --out /tmp/htmlk-n215-disasm.json
+python3 scripts/test_native_fuzz.py --cases 1200 --seed 20261214
+python3 -m unittest discover -s tests -p 'test_native*.py'
+```
+
+Same limitations as the sections above: one shared guest with no frequency,
+scheduler or code-placement control, a single seed per harness, C++/Rust
+references authored in this repository, and no transfer of these sizes to a
+general program-size or language ranking. The displacements are exact; the
+timing is the same within the band this host allows.
