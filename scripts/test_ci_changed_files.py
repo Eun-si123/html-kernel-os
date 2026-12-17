@@ -1,12 +1,14 @@
 """Regression tests for fail-open docs-only CI change classification."""
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from scripts.ci_changed_files import needs_heavy_validation
+from scripts.ci_changed_files import main, needs_heavy_validation, site_verification_only
 
 
 class ChangeScopeTests(unittest.TestCase):
@@ -122,6 +124,86 @@ class ChangeScopeTests(unittest.TestCase):
         self.git("checkout", "--detach", self.base)
         other = self.commit("docs/other.md", "other branch\n")
         self.assertTrue(needs_heavy_validation("pull_request", other, head, "", self.repo))
+
+    INDEX = "<html>\n<head>\n<meta charset=\"utf-8\">\n</head>\n<body>Hello</body>\n</html>\n"
+    TAG = '<meta name="google-site-verification" content="SyntheticGoogleFixture_123456" />\n'
+
+    def _tagged(self):
+        return self.INDEX.replace("</head>", self.TAG + "</head>")
+
+    def _site_base(self):
+        return self.commit("site/index.html", self.INDEX)
+
+    def _classified(self, base, head):
+        return site_verification_only("pull_request", base, head, "", self.repo)
+
+    def test_exact_metadata_add_or_replacement_is_fast_without_disabling_codeql(self):
+        base = self._site_base()
+        head = self.commit("site/index.html", self._tagged())
+        self.assertTrue(self._classified(base, head))
+        self.assertTrue(site_verification_only("push", "", head, base, self.repo))
+        self.assertTrue(needs_heavy_validation("pull_request", base, head, "", self.repo))
+        replacement = self._tagged().replace("123456", "654321")
+        end = self.commit("site/index.html", replacement)
+        self.assertTrue(self._classified(head, end))
+
+    def test_other_homepage_edits_or_other_files_still_require_full(self):
+        base = self._site_base()
+        head = self.commit("site/index.html", self._tagged().replace("Hello", "Goodbye"))
+        self.assertFalse(self._classified(base, head))
+        head = self.commit("site/index.html", self._tagged())
+        head = self.commit("sample.py", "print(2)\n")
+        self.assertFalse(self._classified(base, head))
+
+    def test_meta_in_body_comment_or_duplicate_is_not_fast(self):
+        base = self._site_base()
+        candidates = [
+            self.INDEX.replace("<body>Hello", "<body>\n" + self.TAG + "Hello"),
+            self.INDEX.replace("</head>", "<!--\n" + self.TAG + "-->\n</head>"),
+            self.INDEX.replace("</head>", self.TAG * 2 + "</head>"),
+            self._tagged().replace(" />", ' data-other="x" />'),
+            self.INDEX.replace("</head>", '<script>\n' + self.TAG + '</script>\n</head>'),
+        ]
+        for index in candidates:
+            with self.subTest(index=index):
+                self.git("checkout", "--detach", base)
+                head = self.commit("site/index.html", index)
+                self.assertFalse(self._classified(base, head))
+
+    def test_new_deleted_symlink_or_mode_changed_homepage_is_not_fast(self):
+        base = self._site_base()
+        tagged = self.commit("site/index.html", self._tagged())
+        self.assertFalse(self._classified(self.base, tagged))
+        self.assertFalse(self._classified(tagged, base))
+        self.git("update-index", "--chmod=+x", "site/index.html")
+        self.git("commit", "-qm", "mark executable")
+        head = self.git("rev-parse", "HEAD")
+        self.assertFalse(self._classified(base, head))
+        p = self.repo / "site/index.html"
+        p.unlink()
+        p.symlink_to("../README.md")
+        self.git("add", "site/index.html")
+        self.git("commit", "-qm", "replace homepage with symlink")
+        self.assertFalse(self._classified(base, self.git("rev-parse", "HEAD")))
+
+    def test_missing_divergent_or_manually_selected_route_is_not_fast(self):
+        base = self._site_base()
+        head = self.commit("site/index.html", self._tagged())
+        self.assertFalse(self._classified("0" * 40, head))
+        self.assertFalse(site_verification_only("workflow_dispatch", base, head, "", self.repo))
+        self.git("checkout", "--detach", base)
+        other = self.commit("README.md", "a different branch\n")
+        self.assertFalse(self._classified(other, head))
+
+    def test_workflow_outputs_preserve_security_flag_and_select_narrow_site_lane(self):
+        base = self._site_base()
+        head = self.commit("site/index.html", self._tagged())
+        out = Path(self.temp.name) / "outputs.txt"
+        env = {"GITHUB_OUTPUT": str(out), "GITHUB_EVENT_NAME": "pull_request",
+               "PR_BASE_SHA": base, "PR_HEAD_SHA": head}
+        with patch.dict(os.environ, env), patch.object(Path, "cwd", return_value=self.repo):
+            main()
+        self.assertEqual(out.read_text(), "heavy=true\nvalidation_lane=site-verification\n")
 
 
 if __name__ == "__main__":
