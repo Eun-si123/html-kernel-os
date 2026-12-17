@@ -115,6 +115,7 @@ When descriptive documentation or an advisory instruction conflicts with verifie
 If `.agents/check_standards.py` fails, do not edit `.agents/standards-lock.json` or managed standards files to make it pass. Restore them by re-syncing the pinned central revision or reverting the change, then report what failed and how it was recovered.
 
 LLMs, including you and other agents, can err. Correct and recheck with independent evidence. Keep the user's outcome and unmet scope visible; a refusal, narrow test or merge is not completion. Track temporary limits and next actions; revisit them. Use pinned guidance; check blind spots and waste. Report recurring failures. Stay within scope.
+Do not run unrelated or unverified executables; preserve incident evidence before cleanup.
 
 Before consequential actions, check authorized goals against scoped instructions, skills, decisions and handoffs. Follow actual precedence and authority; disclose material conflicts (sources, decision, reason, impact) before acting and in the final report (redact restricted details). Never silently narrow scope or weaken checks. Continue safe work; ask only when authorization is needed. Preserve decisions and recheck on resume/delegation.
 
