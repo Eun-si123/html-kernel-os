@@ -28,7 +28,7 @@ Research and the decision record are in
 | [../compiler/native_x86.py](../compiler/native_x86.py) | `build_kernel_object` / `compile_kernel_source` / `compile_kernel_program`, the `--target kernel` CLI and `--qemu-test-exit`, the ring-0 emission profile, and the ELF64 `ET_REL` packager (`_encode_kernel_object`) |
 | [../scripts/build_boot.py](../scripts/build_boot.py) | `--kernel-native`: emit `html_kernel.o` with the native backend instead of `compiler/htmlk.py` + `gcc`, then link and package the ISO exactly as before |
 | [../tests/test_native_kernel.py](../tests/test_native_kernel.py) | 31 host tests: container shape, symbol table, relocations, code shape, port I/O, fault markers, determinism, attestation, fail-closed refusals, external `readelf`/`objdump`/`ld` read-back, and the CLI |
-| [../scripts/test_native_kernel.py](../scripts/test_native_kernel.py) | The real QEMU proof: 13 kernel examples + a changed source + both fault paths, native vs C, including a check that the booted `kernel.elf` contains the emitted `.text` |
+| [../scripts/test_native_kernel.py](../scripts/test_native_kernel.py) | The real QEMU proof: 17 kernel examples + a changed source + three fault cases, native vs C, including a check that the booted `kernel.elf` contains the emitted `.text` |
 
 ```sh
 # Direct machine code -> relocatable kernel object, no C anywhere in the path:
@@ -93,11 +93,11 @@ a local `.rodata` object, and the blob's bytes must equal the source line.
 | --- | --- | --- |
 | The artifact is a real relocatable ELF64 object, not an executable or a blob | `readelf -h` reports `REL (Relocatable file)` / x86-64 with no program headers; `readelf -S` shows `.text/.rela.text/.rodata/.note.GNU-stack/.symtab/.strtab/.shstrtab`; the test suite re-parses all of it independently | source + host tests + external tool |
 | The link actually happens and resolves the relocations | `ld -r` accepts the object together with a stub that calls `kernel_main`; `readelf -s` shows it defined and global | external tool |
-| A real CPU boots the kernel this object defines | `scripts/test_native_kernel.py`: 13 `examples/*.html` kernel programs built twice (native object vs generated C), each in a real Limine BIOS ISO, booted in QEMU with the debugcon trace and isa-debug-exit; **identical** text and status (exit 33) every time | real CPU, QEMU, differential |
+| A real CPU boots the kernel this object defines | `scripts/test_native_kernel.py`: 17 `examples/*.html` kernel programs built twice (native object vs generated C), each in a real Limine BIOS ISO, booted in QEMU with the debugcon trace and isa-debug-exit; **identical** text and status (exit 33) every time | real CPU, QEMU, differential |
 | The booted kernel runs *these* bytes | the linked `kernel.elf`'s `.text` (extracted with `objcopy`) contains the emitted code, with only the four relocated bytes per literal allowed to differ | real artifact read-back |
 | The program drives the output, the build does not | changing `Hello from HTML Kernel!` changes the object bytes and the ISO's serial trace (`Changed source, native object boot!`) on both backends | real CPU, QEMU, source mutation |
 | Faults are the language's, not silent values | a runtime zero divisor and a dynamic out-of-range index each produce the C kernel's marker and status (exit 35 / 37) on both backends | real CPU, QEMU, differential |
-| Every kernel example's literal text, values, `while`/`if`/functions/arrays match C | the same 13 programs above, byte-identical traces (`m2-exercises-kernel.html` 39 bytes … `signed-bits-kernel.html` 181 bytes) | real CPU, QEMU, differential |
+| Every kernel example's literal text, values, `while`/`if`/functions/arrays match C | the same 17 programs above, byte-identical traces (`m2-exercises-kernel.html` 39 bytes … `signed-bits-kernel.html` 181 bytes) | real CPU, QEMU, differential |
 | Determinism and provenance | two builds of one source are byte-identical; `source_sha256` is the exact source digest and is embedded in `.rodata` | host tests |
 | Fail-closed boundaries | a Linux/Ring3 program, a `<program>` root, a `<halt code>`, an over-long literal and an unknown IR node are refused with a diagnostic; `--kernel-native --video-console` is refused before a build starts | host tests + build-time denial |
 

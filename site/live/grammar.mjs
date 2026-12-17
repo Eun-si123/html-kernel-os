@@ -37,12 +37,12 @@ export function matchingTags(schema, query) {
 
 export async function loadGrammar(fetchFn = fetch) {
   const response = await fetchFn(SCHEMA_URL, {cache:'no-store',credentials:'omit'});
-  if (!response.ok) throw Error(`문법 자료를 불러오지 못했어 (HTTP ${response.status}).`);
+  if (!response.ok) throw Error(`문법 목록 요청 실패 (HTTP ${response.status})`);
   const source = await response.text();
   if (new TextEncoder().encode(source).byteLength > MAX_SCHEMA_BYTES)
-    throw Error('문법 자료가 허용 크기(16KiB)를 초과했어.');
+    throw Error('문법 목록 크기 제한(16 KiB) 초과');
   const grammar = JSON.parse(source);
-  if (!verifyGrammar(grammar)) throw Error('지원하지 않는 HTMLK 문법 자료 형식이야.');
+  if (!verifyGrammar(grammar)) throw Error('지원하지 않는 문법 형식');
   return grammar;
 }
 
@@ -71,22 +71,24 @@ export function setupGrammar(doc = document, fetchFn = fetch) {
       nodes.append(entry);
     }
     list.replaceChildren(nodes);
-    status.textContent = `${tags.length} / ${Object.keys(schema.tags).length} 태그 · ` +
-      '실제 Python 컴파일러에서 생성한 읽기 전용 문법표';
+    status.textContent = `태그 ${tags.length}개 / 전체 ${Object.keys(schema.tags).length}개 · ` +
+      (tags.length ? '컴파일러 문법 기준' : '검색어를 바꿔 보세요.');
   }
   input.addEventListener('input', render);
   // Defer first fetch until a visitor deliberately opens this reference.
   // Native code execution, ROMFS and the editor never depend on metadata.
   details.addEventListener('toggle', async () => {
     if (!details.open || schema) return;
-    status.textContent = '기존 컴파일러 문법 자료를 불러오는 중…';
+    status.textContent = '문법 목록 불러오는 중…';
     try {
       schema = await loadGrammar(fetchFn);
       render();
     } catch (error) {
-      status.textContent = String(error?.message || error);
+      const reason = error instanceof SyntaxError ? '문법 데이터 형식 오류' :
+        error instanceof TypeError ? '문법 목록을 불러올 수 없습니다' : String(error?.message || error);
+      status.textContent = reason + ' · 접었다 펼치면 다시 시도합니다.';
     }
   });
-  status.textContent = '문법표를 펼치면 실제 컴파일러의 지원 태그를 불러와.';
+  status.textContent = '목록을 펼치면 태그와 속성을 불러옵니다.';
 }
 if (typeof document !== 'undefined') setupGrammar(document);

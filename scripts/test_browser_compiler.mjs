@@ -48,7 +48,7 @@ test('HTML editor reset notifies compiler controller to revoke stale C',()=>{
   const editor=fs.readFileSync('site/live/editor.mjs','utf8');
   assert.ok(editor.includes("editor.dispatchEvent(new Event('input', {bubbles:true}))"));
   assert.ok(fs.readFileSync('site/live/index.html','utf8').includes('id="browser-compiler"'));
-  assert.ok(fs.readFileSync('site/live/index.html','utf8').includes('ISO 생성 아님'));
+  assert.ok(fs.readFileSync('site/live/index.html','utf8').includes('새 ISO를 만들지 않고'));
 });
 
 

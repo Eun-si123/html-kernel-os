@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
-<meta name="description" content="HTML 코드로 만든 실제 Ring3 프로그램과 x86-64 커널을 브라우저에서 부팅하는 M5 실행실.">
-<title>M5 실행실 — HTML Kernel OS</title>
+<meta name="description" content="M5 Live에서 HTMLK를 C와 x86-64 HKEX로 컴파일하고 가상 PC의 Ring 3에서 실행해 보세요. 직접 빌드한 ISO를 부팅하고 COM1 셸에서 결과를 확인할 수 있습니다.">
+<title>M5 Live — HTML Kernel OS</title>
 <link rel="icon" href="../assets/cpu.svg" type="image/svg+xml">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="../assets/newsreader.woff2">
 <script src="../navigation.js" defer></script>
-<link rel="stylesheet" href="../styles.css?v=20261216-architecture1">
-<link rel="stylesheet" href="./live.css?v=20261216-architecture1">
+<link rel="stylesheet" href="../styles.css?v=20261216-workbench2">
+<link rel="stylesheet" href="./live.css?v=20261216-workbench2">
 <script type="module" src="./live.js"></script>
 <script type="module" src="./editor.mjs"></script>
 <script type="module" src="./grammar.mjs"></script>
@@ -22,17 +22,17 @@
 <div class="shell">
   <header class="topbar">
     <a class="brand" href="../index.html" aria-label="HTML Kernel OS 홈">HTMLK</a>
-    <nav class="nav" id="site-nav" aria-label="주 메뉴" lang="en">
-      <a href="../index.html">Overview</a>
+    <nav class="nav" id="site-nav" aria-label="주 메뉴">
+      <a href="../index.html">개요</a>
       <a href="../live/" aria-current="page">M5 Live</a>
       <a href="../play.html">Boot Lab</a>
-      <a href="../index.html#code">Source</a>
-      <a href="../index.html#benchmarks">Benchmarks</a>
-      <a href="../index.html#docs">Docs</a>
+      <a href="../index.html#code">코드 예제</a>
+      <a href="../index.html#benchmarks">벤치마크</a>
+      <a href="../index.html#docs">문서</a>
     </nav>
     <div class="utilities">
       <a class="github" href="https://github.com/Eun-si123/html-kernel-os" aria-label="GitHub 저장소"><img src="../assets/github.svg" alt="" width="18" height="18"></a>
-      <a class="pill" href="../live/#machine">게스트 열기 <img src="../assets/arrow-right.svg" alt="" width="18" height="18"></a>
+      <a class="pill" href="../live/#machine">가상 PC <img src="../assets/arrow-right.svg" alt="" width="18" height="18"></a>
       <button class="menu" type="button" aria-label="메뉴" aria-controls="site-nav" aria-expanded="false" hidden><img src="../assets/list.svg" alt="" width="18" height="18"><img src="../assets/x.svg" alt="" width="18" height="18"></button>
     </div>
   </header>
@@ -40,9 +40,9 @@
   <main id="main">
     <section class="page-head" aria-labelledby="live-title">
       <div>
-        <p class="eyebrow">HTMLK / M5 실행실</p>
+        <p class="eyebrow">HTMLK / 사용자 프로그램</p>
         <h1 id="live-title" lang="en">M5 Live</h1>
-        <p class="lede">브라우저에서 HTMLK를 컴파일하고 가상 PC에서 Ring 3 프로그램을 실행합니다. 새 ISO가 필요하면 로컬에서 빌드하세요.</p>
+        <p class="lede">HTMLK 코드를 편집하고 가상 PC에서 Ring 3 프로그램으로 실행하세요. 직접 빌드한 ISO도 부팅할 수 있습니다.</p>
         <div class="actions">
           <a class="text-link" href="#browser-compiler">브라우저 컴파일러 <img src="../assets/arrow-down.svg" alt="" width="18" height="18"></a>
           <a class="text-link" href="#machine">가상 PC <img src="../assets/arrow-down.svg" alt="" width="18" height="18"></a>
@@ -53,102 +53,102 @@
 
     <section class="section" id="author" aria-labelledby="editor-title">
       <div class="section-head">
-        <p class="section-id">01 / 코드 <span>write source</span></p>
+        <p class="section-id">01 / <span>Editor</span></p>
         <h2 id="editor-title">HTMLK 편집기</h2>
-        <p class="lede">브라우저에서 HTML형 언어 코드를 작성하고 아래 컴파일러로 C와 x86-64 HKEX를 생성하세요. <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_HUMAN_AGENT.md">언어 문법 ↗</a></p>
+        <p class="lede">예제의 2026을 다른 값으로 바꿔 보세요. 컴파일 후 HKEX를 실행하면 바꾼 값이 출력됩니다. <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_HUMAN_AGENT.md">언어 문법 ↗</a></p>
       </div>
       <div class="editor-grid">
-        <div class="editor-input"><label for="html-editor">SOURCE / HTML KERNEL LANGUAGE</label>
-          <textarea id="html-editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="editor-bytes editor-status" rows="12"></textarea>
-          <div class="editor-actions"><a class="compile-link" href="#browser-compiler">컴파일러 열기 ↓</a><output id="editor-bytes" for="html-editor">UTF-8 검사 전</output>
-            <button id="editor-save" type="button">HTML 파일 저장</button>
-            <button id="editor-reset" type="button">예제 초기화</button></div></div>
-        <div class="editor-guide"><h3>로컬에서 ISO 빌드하기</h3>
-          <ol><li>이 편집기에서 HTML형 프로그램 작성 후 <b>HTML 파일 저장</b></li>
-            <li>GitHub 저장소를 받은 PC에서 아래 <b>ISO 빌드</b> 명령 실행</li>
-            <li>생성된 <code>build/my-html-os/html-kernel-live.iso</code>를 아래 <b>내 빌드 ISO</b>로 선택하고, 원본 HTML도 함께 선택</li>
-            <li>ISO 부팅 → <code>cat /source.html</code>로 원본 확인 → <code>run /apps/hello.hke</code>로 CPU 실행</li></ol>
-          <p class="editor-command-caption">저장소 루트에서 실행하는 명령 (웹에서 실행되지 않음)</p>
+        <div class="editor-input"><label for="html-editor">HTMLK 소스</label>
+          <output id="editor-bytes" for="html-editor">UTF-8 검사 전</output>
+          <textarea id="html-editor" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="editor-bytes editor-status" rows="9"></textarea>
+          <div class="editor-actions"><a class="compile-link" href="#browser-compiler">컴파일러로 이동 ↓</a>
+            <button id="editor-save" type="button">소스 저장 (.html)</button>
+            <button id="editor-reset" type="button">예제 복원</button></div>
+          <p id="editor-status" role="status">편집기 준비 중…</p>
+        </div>
+        <div class="editor-guide"><h3>로컬에서 ISO 빌드</h3>
+          <ol><li>소스를 저장하고 <code>htmlk-program.html</code>을 저장소 루트에 넣습니다.</li>
+            <li>저장소 루트에서 아래 명령을 실행합니다. GCC, xorriso, Limine이 필요합니다.</li>
+            <li><a class="inline-link" href="#machine">가상 PC</a>에서 <code>build/my-html-os/html-kernel-live.iso</code>와 원본 소스를 선택합니다.</li>
+            <li>부팅 후 <code>cat /source.html</code>로 원본을 대조하고 <code>run /apps/hello.hke</code>로 실행합니다.</li></ol>
+          <p class="editor-command-caption">ISO 빌드 명령</p>
           <code id="editor-command" class="editor-command">빌드 명령 불러오는 중…</code>
           <button id="editor-copy" type="button">빌드 명령 복사</button>
-          <p id="editor-status" role="status" aria-live="polite">소스 편집 준비 중…</p></div>
+          <span id="build-copy-status" role="status"></span></div>
       </div>
       <details id="grammar-guide" class="fold-panel">
-        <summary>지원되는 HTML Kernel 언어 태그·속성 보기 <span>실제 컴파일러 정의 기반</span></summary>
-        <div class="fold-body"><p>컴파일러의 문법 표에서 생성한 태그와 속성을 검색합니다. 표현식과 타깃별 제약은 컴파일할 때 검사합니다.</p>
-          <p>단일 파일 편집기에서는 <code>&lt;import&gt;</code>를 사용하면 <code>HK230_IMPORT</code>가 발생합니다. 여러 파일을 함께 쓰려면 로컬 CLI에서 <code>htmlk check</code> 또는 <code>htmlk build</code>를 실행하세요.</p>
+        <summary>HTMLK 문법 검색 <span>태그와 속성</span></summary>
+        <div class="fold-body"><p>컴파일러 정의에서 추출한 태그와 속성입니다. 표현식과 타깃별 제약은 컴파일할 때 검사합니다.</p>
+          <p>브라우저에서는 파일 하나만 컴파일할 수 있습니다. <code>&lt;import&gt;</code>를 사용하면 <code>HK230_IMPORT</code> 오류가 발생합니다. 여러 파일은 로컬에서 <code>htmlk check</code> 또는 <code>htmlk build</code>로 처리하세요.</p>
           <label for="grammar-search">태그·속성·허용 위치 검색 <input id="grammar-search" type="search" placeholder="예: print, value, main" autocomplete="off"></label>
-          <p id="grammar-status" role="status" aria-live="polite">문법 데이터 준비 중…</p>
-          <ul id="grammar-list" class="grammar-list" aria-label="HTML Kernel 문법 참조"></ul>
-          <p><a href="../htmlk-language.json">에이전트용 원본 JSON 열기</a> · <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_LANGUAGE_CONTRACT.md">완전한 언어 규칙 및 제약</a></p></div>
+          <p id="grammar-status" role="status" aria-live="polite">문법 목록 대기 중</p>
+          <ul id="grammar-list" class="grammar-list" aria-label="HTMLK 태그와 속성"></ul>
+          <p><a href="../htmlk-language.json">문법 원본 JSON</a> · <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M2_LANGUAGE_CONTRACT.md">언어 규칙과 제약</a></p></div>
       </details>
       <details id="browser-compiler" class="fold-panel" open>
-        <summary>브라우저 컴파일러 · C / x86-64 HKEX <span>WebAssembly · ISO 생성 아님 · 메모리 내 ROMFS 패치</span></summary>
+        <summary>브라우저 컴파일러 <span>C / x86-64 HKEX</span></summary>
         <div class="fold-body">
-          <p>컴파일이나 서식 정리를 요청하면 외부 CDN에서 Pyodide를 불러와 Web Worker에서 저장소의 Python 컴파일러를 실행합니다. 이 정적 사이트는 소스를 서버로 전송하지 않습니다. 외부 코드에 의존하므로 민감한 소스는 로컬에서 작업하세요.</p>
-          <p>CLI와 같은 모듈을 사용합니다. <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/htmlk_fmt.py">서식 정리 소스 ↗</a> · <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/htmlk_explain.py">오류 해설 소스 ↗</a></p>
-          <div class="browser-compiler-actions"><button id="browser-compile" type="button">실제 HTMLK → C 컴파일</button><button id="browser-save-c" type="button" disabled>생성된 C 저장</button><button id="browser-save-hkex" type="button" disabled>생성된 x86-64 HKEX 저장</button></div>
-          <div class="browser-compiler-actions browser-format-actions"><button id="browser-format" type="button">소스 서식 정리 (fmt)</button><button id="browser-format-undo" type="button" disabled>서식 되돌리기</button></div>
-          <p id="browser-format-status" class="browser-format-status" role="status" aria-live="polite">서식 정리는 구문 트리와 생성 C의 해시가 동일한 경우에만 소스를 변경합니다.</p>
-          <p id="browser-compile-status" role="status" aria-live="polite">컴파일러 준비 전</p>
-          <pre id="browser-compiler-output" role="region" aria-label="실제 컴파일러 진단 또는 생성된 C 코드" tabindex="0"></pre>
-          <p id="browser-hkex-status" class="browser-hkex-status" role="status" aria-live="polite">기계어 생성도 버튼을 누른 뒤에만 실행돼.</p>
-          <p>HKEX 이미지는 위치 독립 코드와 레지스터 기반 <code>int 0x80</code> ABI를 사용합니다. 기계어 목록과 진단은 아래에서 확인할 수 있습니다.</p>
-          <section class="guest-run" aria-labelledby="guest-run-title">
-            <h3 id="guest-run-title">생성한 기계어를 실제 게스트에서 실행 <span>in-memory ROMFS patch · real COM1</span></h3>
-            <p class="guest-run-lede">공개 ISO의 메모리 사본에서 <code>/apps/hello.hke</code>만 교체합니다. v86으로 부팅한 뒤 COM1에 <code>run /apps/hello.hke</code>를 전송합니다. <strong>원본 ISO 파일은 디스크에서 바뀌지 않습니다.</strong></p>
-            <div class="browser-compiler-actions"><button id="browser-run-guest" type="button" disabled>생성한 HKEX를 실제 게스트에서 실행</button><button id="browser-run-stop" type="button" disabled>게스트 정지</button></div>
-            <p id="browser-run-status" role="status" aria-live="polite">컴파일을 먼저 하면 실행 버튼이 켜져.</p>
-            <pre id="browser-run-evidence" class="guest-run-evidence" role="region" aria-label="게스트 실행 근거" tabindex="0">게스트를 실행하면 ISO 패치 위치·해시·실제 COM1 마커를 여기에 남겨.</pre>
-          </section>
-          <section class="machine-listing" aria-labelledby="machine-listing-title">
-            <h3 id="machine-listing-title">실제 기계어 해독 목록 <span>decoded bytes · not execution</span></h3>
-            <p class="machine-listing-lede">생성된 <strong>실제 바이트</strong>를 한 명령씩 해독해. 지원하지 않는 인코딩을 만나면 추측하지 않고 목록 전체를 거부해. 목록은 실행 결과가 아니야.</p>
-            <p id="browser-listing-status" role="status" aria-live="polite">기계어 목록 준비 전</p>
-            <pre id="browser-listing" class="machine-listing-view" role="region" aria-label="생성된 x86-64 기계어 해독 목록" tabindex="0">컴파일하면 생성된 실제 바이트를 해독해 여기에 보여줘.</pre>
-            <div class="browser-compiler-actions"><button id="browser-save-listing" type="button" disabled>해독 목록 저장</button><button id="browser-reproduce" type="button">로컬 재현 명령 복사</button></div>
-            <code id="browser-reproduce-command" class="editor-command"></code>
-            <ol id="browser-diagnostics" class="diagnostic-list" aria-label="컴파일러 진단·해설과 원본 위치"></ol>
-          </section>
+          <p>컴파일이나 서식 정리를 요청하면 외부 CDN에서 Pyodide를 불러와 브라우저에서 Python 컴파일러를 실행합니다. 이 정적 사이트는 소스를 서버로 보내지 않습니다. 민감한 코드는 로컬에서 작업하세요.</p>
+          <div class="compiler-toolbar">
+            <div class="browser-compiler-actions"><button id="browser-compile" type="button">컴파일</button><button id="browser-save-c" type="button" disabled>C 저장</button><button id="browser-save-hkex" type="button" disabled>HKEX 저장</button></div>
+            <div class="browser-compiler-actions browser-format-actions"><button id="browser-format" type="button">서식 정리</button><button id="browser-format-undo" type="button" disabled>서식 되돌리기</button></div>
+          </div>
+          <p id="browser-format-status" class="browser-format-status" role="status" aria-live="polite">서식 정리 전후의 구문 트리와 생성된 C 코드의 해시가 일치할 때만 변경 사항을 적용합니다.</p>
+          <p id="browser-compile-status" role="status" aria-live="polite">컴파일 대기 중</p>
+          <ol id="browser-diagnostics" class="diagnostic-list" aria-label="컴파일러 진단·해설과 원본 위치"></ol>
+          <pre id="browser-compiler-output" role="region" aria-label="컴파일 오류 또는 생성된 C 코드" tabindex="0"></pre>
+          <p id="browser-hkex-status" class="browser-hkex-status" role="status"></p>
+          <p>HKEX는 Ring 3용 실행 파일 형식입니다. 생성된 코드는 위치에 독립적이며 시스템 호출에 <code>int 0x80</code>을 사용합니다.</p>
+          <div class="compiler-results">
+            <section class="guest-run" aria-labelledby="guest-run-title">
+              <h3 id="guest-run-title">가상 PC에서 실행 <span>Ring 3</span></h3>
+              <p class="guest-run-lede">새 ISO를 만들지 않고 메모리에서 기본 ISO의 <code>/apps/hello.hke</code>를 교체합니다. 원본 ISO 파일은 디스크에서 바뀌지 않습니다. 부팅 후 <code>run /apps/hello.hke</code>를 자동으로 실행합니다.</p>
+              <div class="browser-compiler-actions"><button id="browser-run-guest" type="button" disabled>HKEX 실행</button><button id="browser-run-stop" type="button" disabled>가상 PC 정지</button><a class="inline-link" href="#machine">가상 PC로 이동 ↓</a></div>
+              <p id="browser-run-status" role="status" aria-live="polite">HKEX를 생성하면 실행할 수 있습니다.</p>
+              <pre id="browser-run-evidence" class="guest-run-evidence" role="region" aria-label="ISO 변경 내역과 실행 기록" tabindex="0"></pre>
+            </section>
+            <section class="machine-listing" aria-labelledby="machine-listing-title">
+              <h3 id="machine-listing-title">기계어 목록 <span>x86-64</span></h3>
+              <p class="machine-listing-lede">HKEX의 바이트를 명령어 단위로 해독한 목록입니다. 실행 기록과는 다릅니다. 지원하지 않는 인코딩이 있으면 전체 목록을 표시하지 않습니다.</p>
+              <p id="browser-listing-status" role="status" aria-live="polite">HKEX 생성 대기 중</p>
+              <pre id="browser-listing" class="machine-listing-view" role="region" aria-label="x86-64 명령어 목록" tabindex="0"></pre>
+              <div class="browser-compiler-actions"><button id="browser-save-listing" type="button" disabled>목록 저장</button><button id="browser-reproduce" type="button" disabled>로컬 재현 명령 복사</button></div>
+              <code id="browser-reproduce-command" class="editor-command"></code>
+            </section>
+          </div>
+          <p class="compiler-links"><a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/htmlk_fmt.py">서식 정리 구현 ↗</a> · <a class="inline-link" href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/htmlk_explain.py">오류 해설 구현 ↗</a></p>
         </div></details>
     </section>
 
-    <section class="section" id="machine" aria-label="실제 가상 PC">
+    <section class="section" id="machine" aria-label="가상 PC">
       <div class="section-head">
-        <p class="section-id">02 / 실행 <span>emulated x86-64 pc</span> <span class="state" id="state" role="status" aria-live="polite">NOT STARTED</span></p>
-        <h2>Emulated x86-64 PC</h2>
-        <p class="lede">기본 ISO를 부팅하거나 직접 빌드한 ISO를 선택하세요. 편집한 코드를 실행하려면 <a class="inline-link" href="#browser-compiler">브라우저 컴파일러</a>의 게스트 실행 버튼을 사용하세요.</p>
+        <p class="section-id">02 / <span>Machine</span></p>
+        <h2>가상 PC</h2>
+        <p class="lede">부팅할 ISO를 선택하세요. 편집 중인 코드는 <a class="inline-link" href="#browser-compiler">브라우저 컴파일러</a>에서 HKEX로 실행하세요.</p>
       </div>
-      <div class="controls"><button id="start" class="primary" type="button">실제 ISO 부팅</button><button id="stop" type="button" disabled>CPU 정지</button><button id="fullscreen" type="button">VGA 확대</button><a href="../html-kernel-live.iso" download>ISO 내려받기</a></div>
       <section class="local-import" aria-labelledby="local-import-title">
-        <div><h3 id="local-import-title">내 HTML 프로그램 부팅</h3><p>로컬 컴파일러로 HTML을 네이티브 ISO로 만든 뒤 여기서 파일을 선택해. 업로드하거나 서버에서 빌드하지 않고 <strong>내 브라우저 메모리에서만 실행</strong>해.</p></div>
-        <div class="local-fields"><label for="local-iso">내 빌드 ISO <input id="local-iso" type="file" accept=".iso,application/octet-stream,application/x-iso9660-image"></label>
-          <label for="local-html">같은 원본 HTML (선택) <input id="local-html" type="file" accept=".html,text/html"></label></div>
-        <p id="local-import-state" class="local-state" role="status">기본 모드 · 공개된 검증 ISO를 부팅해.</p>
-        <details><summary>직접 만든 HTML을 실행하려면?</summary>
-          <p>저장소를 받은 PC에서 <code>python3 scripts/build_live_site.py --source 내프로그램.html --out-dir build/custom-live</code>로 빌드하고 생성된 <code>html-kernel-live.iso</code>와 원본 HTML을 이곳에서 골라 줘. GCC·xorriso·Limine 빌드 도구가 필요해. <strong>파일 선택은 컴파일이 아니야.</strong> ISO의 내부 HTML 일치는 <code>cat /source.html</code>로 직접 검증해.</p></details>
+        <div><h3 id="local-import-title">부팅 이미지</h3><p>파일을 선택하지 않으면 기본 ISO로 부팅합니다. 로컬 파일은 브라우저 메모리에서만 처리합니다. 신뢰하는 ISO만 선택하세요.</p></div>
+        <div class="local-fields"><label for="local-iso">로컬 ISO (64 KiB~16 MiB) <span class="file-pick">ISO 선택</span><input id="local-iso" type="file" accept=".iso,application/octet-stream,application/x-iso9660-image"></label>
+          <label for="local-html">대조할 HTMLK 소스 (선택) <span class="file-pick">소스 선택</span><input id="local-html" type="file" accept=".html,text/html"></label></div>
+        <button type="button" id="clear-files" hidden>기본 ISO로 전환</button>
+        <p id="local-import-state" class="local-state" role="status">기본 ISO 선택됨</p>
+        <details><summary>다른 이름으로 저장한 소스 빌드</summary>
+          <p>저장소 루트에서 <code>python3 scripts/build_live_site.py --source 내프로그램.html --out-dir build/custom-live</code>을 실행하세요. <code>build/custom-live/html-kernel-live.iso</code>와 원본을 함께 선택하면 부팅 후 <code>cat /source.html</code>로 내용을 대조할 수 있습니다.</p></details>
       </section>
-      <section class="journal-panel" aria-labelledby="journal-title">
-        <div class="journal-header"><div><span class="section-id">부팅 기록 <span>live / boot trace</span></span><h3 id="journal-title">BIOS부터 실제 부팅 기록</h3></div><span id="journal-status" role="status">기록 대기 중</span></div>
-        <pre id="journal-output" tabindex="0" class="journal-output" role="log" aria-live="off">CPU 부팅 전</pre>
-        <div class="journal-controls"><button type="button" id="journal-play">처음부터 다시 보기</button><button type="button" id="journal-pause" disabled>일시 정지</button><button type="button" id="journal-step" disabled>한 단계</button>
-          <label for="journal-speed">재생 속도 <select id="journal-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
-          <label for="journal-position">기록 위치 <input id="journal-position" type="range" min="0" max="0" value="0" aria-label="기록 재생 위치"></label></div>
-        <p class="journal-note">실제 <strong>VGA BIOS 화면 이벤트와 CPU COM1 UART 바이트</strong>를 브라우저에서 받은 순서로 기록해. 재생은 <strong>기록 화면만</strong> 느리게 보여주며 실제 VM CPU 속도를 변경하지 않아. SeaBIOS·Limine은 네이티브 부트 구성요소이며 HTML 자체가 아니야.</p>
-      </section>
-      <div class="lab-status-bar"><span class="lab-status-label">SESSION</span><p class="lab-status" id="message" role="status" aria-live="polite">부팅하면 ISO·HTML SHA-256 확인 후 실제 가상머신을 시작해.</p></div>
+      <div class="controls"><button id="start" class="primary" type="button">부팅 시작</button><button id="stop" type="button" disabled>정지</button><button id="fullscreen" type="button">전체 화면</button><a href="../html-kernel-live.iso" download>기본 ISO 내려받기 ↓</a></div>
+      <div class="lab-status-bar"><span class="state" id="state">대기 중</span><p class="lab-status" id="message" role="status" aria-labelledby="state">부팅을 시작하면 셸에서 명령을 입력할 수 있습니다.</p></div>
       <div class="columns">
         <section class="console" aria-label="VGA 화면 출력">
-          <h3><span class="section-id">02.A <span>vga / bios</span></span>실제 화면 출력</h3>
+          <h3><span class="section-id">01 / VGA</span>가상 PC 화면</h3>
           <div id="screen_container" class="vga" tabindex="0"><div style="white-space:pre;font:14px monospace;line-height:14px"></div><canvas style="display:none"></canvas></div>
           <p class="console-note">128 MiB RAM · 단일 CPU · CD-ROM · 게스트 네트워크 없음</p>
         </section>
         <section class="console" aria-label="COM1 UART 출력">
-          <h3><span class="section-id">02.B <span>com1 / uart</span></span>CPU가 보낸 바이트 <small>0x3F8</small></h3>
-          <pre id="terminal" tabindex="0" class="terminal" role="log" aria-live="off">실제 커널의 시리얼 출력을 기다리는 중…</pre>
+          <h3><span class="section-id">02 / COM1</span>커널 출력 <small>0x3F8</small></h3>
+          <pre id="terminal" tabindex="0" class="terminal" role="log" aria-live="off">COM1 출력 대기 중</pre>
           <form id="command-form" class="command-form" autocomplete="off">
-            <label for="command">$</label><input id="command" maxlength="88" disabled placeholder="부팅 완료 후 입력: help" aria-label="가상 COM1에 전송할 명령" spellcheck="false" autocapitalize="off" autocomplete="off">
-            <button id="send" type="submit" disabled>입력 ↵</button></form>
+            <label for="command">$</label><input id="command" maxlength="88" disabled placeholder="명령 입력 (예: help)" aria-label="가상 COM1에 전송할 명령" spellcheck="false" autocapitalize="off" autocomplete="off">
+            <button id="send" type="submit" disabled>전송 ↵</button></form>
           <div class="quick">
             <button type="button" data-command="help" disabled>help</button>
             <button type="button" data-command="ls" disabled>ls</button>
@@ -158,42 +158,50 @@
             <button type="button" data-command="exit" disabled>exit</button></div>
         </section>
       </div>
-      <div class="evidence"><span id="romfs-match">ISO 내부 HTML: 커널 읽기 전</span><span id="iso-hash">ISO SHA-256: 검증 전</span><span id="source-hash">HTML SHA-256: 검증 전</span><span id="boot-event">BIOS 대기 중</span></div>
+      <section class="journal-panel" aria-labelledby="journal-title">
+        <div class="journal-header"><h3 id="journal-title">부팅 기록</h3><span id="journal-status">기록 대기 중</span></div>
+        <pre id="journal-output" tabindex="0" class="journal-output" role="log" aria-live="off">부팅 대기 중</pre>
+        <div class="journal-controls"><button type="button" id="journal-play">처음부터 재생</button><button type="button" id="journal-pause" disabled>일시 정지</button><button type="button" id="journal-step" disabled>한 단계</button><button type="button" id="journal-follow" disabled>실시간 보기</button>
+          <label for="journal-speed">재생 속도 <select id="journal-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+          <label for="journal-position">기록 위치 <input id="journal-position" type="range" min="0" max="0" value="0" aria-label="기록 재생 위치"></label></div>
+        <p class="journal-note">VGA 화면과 COM1 출력을 브라우저에서 받은 순서로 재생합니다. 재생 속도와 위치는 가상 CPU의 동작에 영향을 주지 않습니다.</p>
+      </section>
+      <div class="evidence"><span id="romfs-match">ROMFS 원본 대조 전</span><span id="iso-hash">ISO SHA-256 계산 전</span><span id="source-hash">소스 SHA-256 계산 전</span><span id="boot-event">BIOS 대기 중</span></div>
     </section>
 
     <section class="section" id="evidence-source" aria-labelledby="source-title">
       <div class="section-head">
-        <p class="section-id">03 / 근거 <span>source &amp; path</span></p>
-        <h2 id="source-title">ISO에 포함된 소스</h2>
-        <p class="lede">빌드 시 읽기 전용 ROMFS의 <code>/source.html</code>에 저장한 원본입니다. 브라우저에서 HKEX를 교체해도 이 파일의 내용은 유지됩니다. <a class="inline-link" href="../examples/user-programs/html-u64-report.html">원본 보기 ↗</a></p>
+        <p class="section-id">03 / <span>Source</span></p>
+        <h2 id="source-title">대조용 HTMLK 소스</h2>
+        <p class="lede">기본 ISO의 원본 또는 직접 선택한 파일입니다. 부팅 후 <code>cat /source.html</code>을 실행하면 읽기 전용 ROMFS의 원본과 바이트 단위로 대조합니다. HKEX를 교체해도 <code>/source.html</code>은 그대로입니다. <a class="inline-link" href="../examples/user-programs/html-u64-report.html">기본 소스 보기 ↗</a></p>
       </div>
       <div class="details">
-        <section><pre id="source" class="source" tabindex="0">원본 HTML을 불러오는 중…</pre></section>
+        <section><pre id="source" class="source" tabindex="0">소스 불러오는 중…</pre></section>
         <section>
-          <h3 class="pipeline-title">실행 경로</h3>
-          <ol class="pipeline"><li><b>HTML source</b><span>&lt;print&gt;와 &lt;halt&gt;로 행동 작성</span></li>
-            <li><b>Compiler</b><span>빌드 시 HTML → C → 네이티브 ELF → HKEX</span></li>
-            <li><b>Boot</b><span>WASM x86-64 에뮬레이터에서 SeaBIOS → Limine</span></li>
-            <li><b>Ring 3</b><span>ROMFS 실행 파일을 사용자 전용 페이지로 로드</span></li>
-            <li><b>COM1</b><span>실제 CPU syscall 출력·종료 코드·메모리 회수</span></li></ol>
+          <h3 class="pipeline-title">기본 ISO의 실행 경로</h3>
+          <ol class="pipeline"><li><b>HTMLK</b><span>출력할 값과 종료 지점 정의</span></li>
+            <li><b>빌드</b><span>HTMLK → C → ELF → HKEX</span></li>
+            <li><b>부팅</b><span>v86에서 SeaBIOS와 Limine 실행</span></li>
+            <li><b>Ring 3</b><span>ROMFS의 프로그램을 사용자 메모리에 적재</span></li>
+            <li><b>COM1</b><span>출력값과 종료 코드, 메모리 회수 기록 수신</span></li></ol>
         </section>
       </div>
-      <p class="note">이 브라우저용 빌드는 x2APIC 타임아웃 없이 작동해. 오류가 있는 프로그램이 멈출 가능성이 있으며, 범용 앱·하드웨어 보안이나 실기기 호환성을 보장하지 않아. <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_HTML_U64_OUTPUT.md">기술 검증 ↗</a> · <a href="../v86-LICENSE.txt">v86 라이선스 ↗</a></p>
+      <p class="note">브라우저용 커널은 x2APIC 타임아웃 없이 실행됩니다. 프로그램이 응답하지 않으면 가상 PC를 정지하세요. 실기기 호환성은 검증하지 않았습니다. <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/docs/M5_HTML_U64_OUTPUT.md">검증 방법 ↗</a> · <a href="../v86-LICENSE.txt">v86 라이선스 ↗</a></p>
     </section>
   </main>
 
   <footer class="footer">
     <div class="footer-identity">
       <a class="brand" href="../index.html" aria-label="HTML Kernel OS 홈">HTMLK</a>
-      <div><strong>HTML Kernel OS</strong><span>Native execution experiment · Read-only ISO<br>게스트 네트워크 없음 · 서버 실행 없음</span></div>
+      <div><strong>HTML Kernel OS</strong><span>HTML Kernel Language<br>x86-64 · Linux / Ring 3 / Kernel</span></div>
     </div>
     <nav class="footer-col" aria-label="사이트">
       <h3>사이트</h3>
       <ul>
-        <li><a href="../index.html">프로젝트</a></li>
-        <li><a href="../play.html">부팅 체험실</a></li>
+        <li><a href="../index.html">개요</a></li>
+        <li><a href="../play.html">Boot Lab</a></li>
         <li><a href="../play.html#catalog">부팅 이미지 8종</a></li>
-        <li><a href="./">M5 실행실</a></li>
+        <li><a href="./">M5 Live</a></li>
       </ul>
     </nav>
     <nav class="footer-col" aria-label="문서">
