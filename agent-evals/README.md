@@ -47,3 +47,26 @@ chat-completions gateway. It integrates independent function grading and
 failure-preserving summaries with bounded repairs and local evidence files.
 See [runner contract](../docs/M2_MODEL_TRIALS.md). The HTTP fixture is not an
 actual model benchmark.
+
+## Grammar-constrained decoding (experimental, off by default)
+
+`comparison/htmlk.gbnf` is a GBNF grammar for HTMLK, generated from the
+compiler's own tables by `scripts/build_htmlk_gbnf.py` (`--check` fails on
+drift) and checked against real programs with `scripts/gbnf_match.py`, an
+independent GBNF recogniser that needs no model. The comparison runner passes it
+to an adapter with `--grammar-file`; nothing uses it unless that flag is given.
+`tests/test_htmlk_grammar.py` holds the acceptance corpus and the refusal cases.
+
+Constraints of this profile: it fixes tags, parents, attribute names and value
+shape, and it cannot type check, count limits or prove an answer. Comments are
+outside it (see the grammar section of
+[the comparison report](../docs/AGENT_LANGUAGE_COMPARISON.md#9-grammar-constrained-decoding-and-the-token-bug-fixed-at-the-source--2026-12-15)
+for the measured reason).
+
+## Static-check-only mode
+
+`--static-check-only` runs `htmlk.py check --json` on a generated candidate and
+nothing else: no build, no candidate process, no isolation claim. It exists for
+hosts without bubblewrap and it is HTMLK-only. The manifest records
+`mode: static-check-only` and the summary has no correctness field, so a
+static pass can never be read as a solved task.

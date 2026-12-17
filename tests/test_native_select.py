@@ -41,8 +41,20 @@ def loop_function(body):
             '<main><print value="mix(20261212)"/><halt/></main></program>')
 
 
+class Region(bytes):
+    """One emitted function's exact bytes, plus the branch sites it recorded.
+
+    ``branches`` holds ``(offset within the region, "jcc" | "jmp")`` for every
+    ``JMP``/``Jcc`` the assembler emitted, in final offsets. It exists so a
+    test can count branches without decoding bytes, while still checking that
+    the bytes at each offset really are that branch.
+    """
+
+    branches: tuple[tuple[int, str], ...] = ()
+
+
 def emitted(source, name="mix"):
-    """The exact bytes one emitted function occupies."""
+    """The exact bytes one emitted function occupies, with its branch sites."""
     ir = lower(source, target="linux")
     generator = _CodeGen(ir)
     generator.run()
@@ -50,13 +62,35 @@ def emitted(source, name="mix"):
     start = generator.asm._labels[generator._function_labels[name]]
     end = min((generator.asm._labels[item] for item in generator._helper_labels.values()),
               default=len(code))
-    return code[start:end]
+    region = Region(code[start:end])
+    region.branches = tuple((offset - start, kind) for offset, kind in generator.asm.branches
+                            if start <= offset < end)
+    return region
 
 
 def jump_counts(code):
-    """Near Jcc and JMP opcodes in one region, counted by their leading bytes."""
-    conditional = sum(code.count(bytes([0x0F, 0x80 | nibble])) for nibble in range(16))
-    return conditional, code.count(b"\xe9")
+    """Conditional branches and unconditional jumps in one region.
+
+    Counted from the branch sites recorded during emission, and each site is
+    checked against the bytes at its own offset, so a site cannot claim a
+    branch the region does not hold. A conditional branch is the long
+    ``0F 8x`` form or, after N2.14's branch relaxation, the two-byte ``7x``
+    form; an unconditional jump is ``E9`` or ``EB``. Both encodings are one
+    branch, which is what these tests are about.
+    """
+    conditional = jumps = 0
+    for offset, kind in code.branches:
+        if kind == "jcc":
+            long_form = code[offset] == 0x0F and 0x80 <= code[offset + 1] <= 0x8F
+            short_form = 0x70 <= code[offset] <= 0x7F
+            if not (long_form or short_form):
+                raise AssertionError(f"no Jcc at {offset:#x} of the emitted function")
+            conditional += 1
+        else:
+            if code[offset] not in (0xE9, 0xEB):
+                raise AssertionError(f"no JMP at {offset:#x} of the emitted function")
+            jumps += 1
+    return conditional, jumps
 
 
 def select_count(source, name="mix"):

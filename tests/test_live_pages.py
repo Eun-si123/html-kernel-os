@@ -65,7 +65,7 @@ class LivePagesTests(unittest.TestCase):
         self.assertIn('data-command="cat /source.html"', html)
         editor = (SITE/'editor.mjs').read_text()
         self.assertIn('<script type="module" src="./editor.mjs"></script>', html)
-        self.assertIn('브라우저에서 HTML형 언어 코드를 작성', html)
+        self.assertIn('HTMLK 소스', html)
         for marker in ('SOURCE_LIMIT = 4096','sourceBytes','sourceState','TextEncoder',
                        'EXPORT_FILENAME','URL.createObjectURL','anchor.download',
                        'BUILD_COMMAND','M2-UX4', 'setupEditor'):
@@ -76,16 +76,16 @@ class LivePagesTests(unittest.TestCase):
         self.assertIn('max-width:780px', css)
         guide = (SITE/'grammar.mjs').read_text()
         self.assertIn('<script type="module" src="./grammar.mjs"></script>',html)
-        self.assertIn('실제 컴파일러 정의 기반',html)
-        self.assertIn('에이전트용 원본 JSON 열기',html)
+        self.assertIn('컴파일러 정의에서 추출',html)
+        self.assertIn('문법 원본 JSON',html)
         for marker in ('verifyGrammar','matchingTags','loadGrammar',
                        'schema_version',"credentials:'omit'",'textContent'):
             self.assertIn(marker,guide)
         self.assertNotIn('innerHTML',guide)
         self.assertNotIn('eval(',guide)
         self.assertIn('<script type="module" src="./compile.mjs"></script>', html)
-        self.assertIn('실제 HTMLK → C 컴파일', html)
-        self.assertIn('ISO 생성 아님', html)
+        self.assertIn('C / x86-64 HKEX', html)
+        self.assertIn('새 ISO를 만들지 않고', html)
         browser_compiler = (SITE/'compile.mjs').read_text()
         wasm_worker = (SITE/'compiler-worker.mjs').read_text()
         for marker in ('new Worker(', 'worker.terminate()', 'formatDiagnostics',
@@ -96,14 +96,14 @@ class LivePagesTests(unittest.TestCase):
                        'generated_c_sha256'):
             self.assertIn(marker, wasm_worker)
         self.assertNotIn('M5_C_USER_VALUE=', wasm_worker)
-        self.assertIn('생성된 x86-64 HKEX 저장', html)
+        self.assertIn('HKEX 저장', html)
         # M2-UX7-E replaced the old "cannot run it" sentence with the in-memory
         # ROMFS patch panel; the page must still say no ISO is generated.
-        self.assertIn('생성한 HKEX를 실제 게스트에서 실행', html)
-        self.assertIn('원본 ISO 파일은 디스크에서 바뀌지 않아', html)
+        self.assertIn('HKEX 실행', html)
+        self.assertIn('원본 ISO 파일은 디스크에서 바뀌지 않습니다', html)
         self.assertNotIn('innerHTML', browser_compiler)
 
-        self.assertIn('브라우저 메모리에서만 실행', html)
+        self.assertIn('브라우저 메모리에서만 처리', html)
         self.assertIn('html-kernel-live.iso', html)
         self.assertIn('--source 내프로그램.html', html)
         for token in ('localIsoFile','localHtmlFile','arrayBuffer()',

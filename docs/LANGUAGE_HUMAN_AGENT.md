@@ -759,9 +759,15 @@ Rules an agent can rely on without reading the resolver:
 - **One declaration shape.** `<import path="./lib/math.html"/>` is self-closing,
   on one line, and a direct child of the `<kernel>`/`<program>` root. `path` is
   the only attribute. Anywhere else is `HK230_IMPORT`.
-- **One module shape.** A module file is the same function fragment
-  `htmlk bundle --library` takes: `<function>` exports plus its own `<import>`
-  declarations, and nothing else — no root, no entrypoint, no statement.
+- **One module shape.** A module file is a function fragment: `<function>`
+  exports plus its own `<import>` declarations, and nothing else — no root, no
+  entrypoint, no statement, no `<struct>` and no constant, so a module exports
+  scalar functions only. That is the fragment shape `htmlk bundle --library`
+  takes, except that a bundled library may not declare `<import>` (bundle
+  answers `HK230_IMPORT`): a bundle is already the one file an import would
+  compose. An array is never a function parameter, so array work (search, sort,
+  a bitset's words) stays in the program that declares the array and a module
+  wraps the per-element arithmetic.
 - **Bounded, deterministic resolution.** Imports expand in document order, each
   module at most once (a diamond import is fine), nesting at most 4 levels, at
   most 16 module files, composed source within the 128 KiB limit. A cycle is
@@ -785,6 +791,44 @@ Rules an agent can rely on without reading the resolver:
 `python3 -m unittest tests.test_modules -q` is the contract as tests: nested,
 repeated and diamond imports, generated C and native code identical to the
 single-file program, a diagnostic inside a module, and every refusal above.
+
+### Standard library: `examples/stdlib/`
+
+`examples/stdlib/bits.html` (u64 word bit operations: `bit_word`, `bit_mask`,
+`bit_test`, `bit_set`, `bit_clear`, `bit_flip`, `popcount`, `bitset_flags`,
+`rotl`, `rotr`) and `examples/stdlib/numeric.html` (`min_u`, `max_u`, `min_i`,
+`max_i`, `abs_i`, `clamp_u`, `clamp_i`, `div_ceil`, `is_pow2`, `next_pow2`,
+`log2_u`, `sat_add_u`, `sat_sub_u`) are ordinary modules, not a second language.
+They name once what the language forces on every caller instead of repeating it:
+there is no `u8` and no bit-array type, so a bitset wider than 64 flags is an
+array of u64 words and `bit_word(n)`/`bit_mask(n)` carry the `/ 64` and `% 64`
+pair; there is no `min`, `max` or `~`-style clamp operator, so `clamp_u`,
+`min_u` and `max_u` do; and `popcount` replaces a 64-step loop that every caller
+would otherwise write. `examples/stdlib/prime-flags.html` uses both modules for a
+128-flag sieve — two words instead of the one word that holds only 64 flags.
+
+```sh
+python3 scripts/htmlk.py run   examples/stdlib/prime-flags.html --native  # 31 1 2 10 15 128 "stdlib ok"
+python3 scripts/htmlk.py check examples/stdlib/prime-flags.html --json     # ok + the two resolved modules
+python3 scripts/htmlk.py bundle examples/stdlib/library-app.html \
+  --library examples/stdlib/bits.html --target user --out build/library-app.html
+python3 scripts/htmlk.py run   build/library-app.html --native             # 64 1 2 100 "library ok"
+```
+
+`examples/stdlib/library-app.html` is the same library with no import, because it
+is the app a bundle needs; the bundle is 3072 bytes at this revision, under the
+`/live/` editor's 4096-byte input, so that document also compiles in the browser
+workbench.
+
+Where a library can live follows from path confinement: a module path must stay
+inside the program's own directory tree, so `examples/stdlib/*.html` is
+importable by `examples/*.html` and by programs under `examples/stdlib/`, but
+not by a program in `examples/algorithms/` (`..` escapes are refused). Those
+programs, and the browser workbench (one in-memory document, no file system),
+use `bundle --library` instead — see the `library_bundle` row of
+[TARGET_PARITY.md](TARGET_PARITY.md). `python3 -m unittest tests.test_stdlib -q`
+runs every exported function on the direct Linux ELF and as a Ring3 HKEX on the
+kernel's page layout, comparing each value with an independently derived one.
 
 ## M2-UX20 flat branch chains (development branch)
 
@@ -994,6 +1038,45 @@ python3 -m unittest tests.test_nested_struct_values -v
 
 [Forms, lowering, refusals and evidence](M2_NESTED_STRUCTS.md#m2-ux25--a-whole-nested-member-is-one-value).
 
+## M2-UX27 a real `bool` type (development branch)
+
+A comparison already produced a condition; it can now be *stored*, passed,
+returned and read as one value of its own declared type instead of being
+rewritten as a 0/1 number by hand:
+
+```html
+<let name="n" value="7"/>
+<let name="big" type="bool" value="n &gt; 3"/>   <!-- a comparison is one bool -->
+<set name="big" value="false"/>                 <!-- assign a literal or a condition -->
+<if test="big"><print value="1"/></if>          <!-- read it as a condition -->
+<while test="not big" max="4">...</while>       <!-- and/or/not, == and != work too -->
+```
+
+- The declaration surfaces are the ones the integer types already use:
+  `<let type="bool">`, `<set>`, `params="ok:bool"`, `returns="bool"` and
+  `<field type="bool">` (read `p.ok`, write `<set name="p.ok" value="..."/>`, a
+  struct array element included). The literals are `true` and `false`, and both
+  are reserved words, so they can no longer name a binding.
+- Two flags compare with `==` and `!=` only (a condition has no order), and a
+  comparison result and a stored flag are the same kind of value, so
+  `<let name="b" type="bool" value="a == c"/>` and `test="b"` agree.
+- A bool is a condition, **not a number**, and every numeric use is refused by
+  name with `HK202_TYPE` and a repair hint rather than converted quietly:
+  `print value="flag"`, arithmetic/bitwise operators, ordering (`<`), a numeric
+  conversion (`u64(flag)`), a number where a bool belongs, and a bool array
+  element type. `<let name="flag" value="a == b"/>` (no declared type) still
+  refuses, and its hint now names `type="bool"` before the 0/1 recipe.
+- One representation on every backend: a bool is one canonical 8-byte slot
+  holding 1 (true) or 0 (false) — the slot a struct field already uses — so the
+  generated C prints `uint64_t`/`UINT64_C(1)`, the typed IR carries `Type.BOOL`,
+  the direct x86-64 backend and the browser HKEX lower the very same IR. The
+  same source prints the same bytes through generated C, the direct ELF and the
+  browser-built HKEX, and `compiler/native_x86.py` needed no change.
+
+```sh
+python3 -m unittest tests.test_bool_type -v
+```
+
 ## M2-UX22 pre-flight brief and near-limit hints (Issue #104, #209, #210)
 
 The error catalog explains a code *after* a refusal. The recorded agent failures in
@@ -1009,15 +1092,17 @@ python3 scripts/htmlk.py describe --brief --json # the same sheet as version-1 J
 
 - The sheet states the compiler's own constants (64-element arrays, 16 arrays,
   64-iteration loops, 20 000 estimated steps, 16 384 output bytes, the four integer
-  types), the condition/not-a-number boundary, the three entrypoints and three patterns
-  that `tests/test_agent_diagnostics.py` compiles **and runs**.
+  types plus `bool`), the condition/not-a-number boundary, the three entrypoints and
+  three patterns that `tests/test_agent_diagnostics.py` compiles **and runs**.
 - Near-limit refusals now name the request against the limit
   (`array length must be a decimal integer between 1 and 64 (got '101')`,
   `for … at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)`) and carry
   `HK301_BOUNDS` with the headroom and a concrete alternative (two u64 words for 128
   flags, two bounded loops for a longer range).
-- A comparison stored or printed is `HK202_TYPE` with the `<let flag 0>` / `<if><set
-  flag 1>` recipe instead of `HK100_COMPILE` with no hint.
+- A comparison stored or printed is `HK202_TYPE` whose hint offers both repairs:
+  `<let name="flag" type="bool" value="x > 3"/>` (one stored condition, M2-UX27) and
+  the `<let flag 0>` / `<if><set flag 1>` recipe — instead of `HK100_COMPILE` with no
+  hint.
 
 What it is **not**: the brief is a summary of constants the compiler already enforces,
 not a relaxed grammar; it cannot prove a program correct, and the five-language pilot in

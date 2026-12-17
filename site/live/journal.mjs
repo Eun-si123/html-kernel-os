@@ -109,11 +109,17 @@ export function createBootJournal(doc = document) {
     timer = null;
     playing = false;
   }
+  const follow = doc.getElementById('journal-follow');
+  follow?.addEventListener('click', () => {
+    cancel();
+    following = true;
+    updated();
+  });
   function display() {
     if (!output) return;
     const previousScroll = output.scrollTop;
     output.textContent = trace.formatted(cursor) ||
-      '실제 가상 PC의 첫 BIOS/VGA·COM1 이벤트를 기다리고 있어.';
+      'VGA와 COM1 기록 대기 중';
     position.max = String(trace.events.length);
     position.value = String(cursor);
     const label = following ? '실시간' : playing ? '기록 재생 중' : '기록 일시 정지';
@@ -121,7 +127,10 @@ export function createBootJournal(doc = document) {
       (trace.dropped ? ` · 기록 상한 도달 (${trace.dropped}건 제외)` : '');
     output.scrollTop = following || playing ? output.scrollHeight : previousScroll;
     pause.disabled = !playing;
-    step.disabled = !trace.events.length;
+    play.disabled = !trace.events.length;
+    step.disabled = cursor >= trace.events.length;
+    position.disabled = !trace.events.length;
+    if (follow) follow.disabled = following;
   }
   function updated() {
     if (following && !playing) cursor = trace.events.length;

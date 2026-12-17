@@ -77,6 +77,13 @@ def main() -> int:
             for tag, entry in schema["tags"].items():
                 print(f"  <{tag}> under {', '.join(entry['parents'])}; "
                       f"required {', '.join(entry['required_attributes']) or '(none)'}")
+            for tag, entry in schema["declarations"].items():
+                print(f"  <{tag} {' '.join(a + '=\"...\"' for a in entry['attributes'])}/> "
+                      "resolved before parsing under "
+                      f"{', '.join(entry['parents'])}")
+            aliases = ", ".join(f"<{alias}>=<{tag}>"
+                                for alias, tag in schema["tag_aliases"].items())
+            print("Alias spellings: " + aliases)
             print("Run --describe --json for all attributes, types and size limits.")
         return 0
     if args.input is None:

@@ -15,7 +15,10 @@ const CDN = 'https://cdn.jsdelivr.net/pyodide/v0.29.5/full/';
 const MAX_EDITOR_BYTES = 4096;
 const MAX_OUTPUT_BYTES = 131072;
 const MAX_IR_BYTES = 262144;
-const MAX_COMPILER_FILE_BYTES = 100000;
+/* Mirrors scripts/build_public_browser_compiler.py's MAX_COMPILER_FILE: one
+ * published compiler module is bounded by the 128 KiB source bound
+ * (language.MAX_SOURCE_BYTES), not by an unrelated round number. */
+const MAX_COMPILER_FILE_BYTES = 131072;
 const SCHEMA_VERSION = 2;
 /* M2-UX22: this list must equal scripts/build_public_browser_compiler.py's
  * COMPILER_FILES. `compiler.diagnostics` imports `compiler.modules` (M2-UX19),
@@ -225,7 +228,7 @@ self.onmessage = async event => {
       (action !== 'compile' && action !== 'format')) return;
   const bytes = new TextEncoder().encode(source);
   if (!bytes.length || bytes.length > MAX_EDITOR_BYTES) {
-    self.postMessage({type:'error',requestId,message:'소스 크기가 1..4096 UTF-8 바이트 범위를 벗어남'});
+    self.postMessage({type:'error',requestId,message:'소스 크기 제한 초과 또는 빈 파일 (UTF-8 기준 1~4,096바이트)'});
     return;
   }
   try {
@@ -294,6 +297,9 @@ self.onmessage = async event => {
     }
     self.postMessage({type:'result',requestId,action,...outcome});
   } catch (error) {
-    self.postMessage({type:'error',requestId,message:String(error?.message || error).slice(0,350)});
+    const message = error instanceof TypeError ?
+      '컴파일러를 불러오지 못했습니다. 연결 상태와 CDN 접근 권한을 확인하세요.' :
+      String(error?.message || error).slice(0,350);
+    self.postMessage({type:'error',requestId,message});
   }
 };

@@ -171,7 +171,7 @@ class SignedTests(unittest.TestCase):
 
     def test_reserved_type_names_not_function_declarations(self):
         for name in ("i32", "i64", "u32", "u64"):
-            self.reject('<print>hi</print>', "reserved numeric conversion",
+            self.reject('<print>hi</print>', "type names are reserved",
                         function(name, "n:i32", "i32", '<return value="n"/>'))
 
 

@@ -1,18 +1,16 @@
-# M5 Web-Live C — boot your own HTML-compiled native ISO in GitHub Pages
+# M5 Web-Live C — boot your own HTMLK ISO in GitHub Pages
 
 **Status:** experimental, source-owned opt-in extension to the existing
 M5 Web Live page. Local QEMU and isolated Chromium browser evidence
 must be checked separately; public deployment requires exact PR-head
 GitHub Actions, Gitleaks and Pages verification.
 
-## Why this is a genuine HTML-program workflow
+## Local image workflow
 
-GitHub Pages is a static site. It does NOT run Python/GCC or build ISO
-files when visitors edit a web textbox. The supported path instead reuses
-the repository's **real existing HTML-shaped compiler** on your PC to
-compile a native Ring3 user program into a read-only ROMFS BIOS ISO,
-then loads the **actual bytes of that generated ISO** into the pinned
-WASM x86-64 CPU emulator from your own browser.
+Build a native Ring 3 program into a read-only ROMFS on your own PC.
+M5 Live loads the ISO in v86. The separate [browser compiler](M2_BROWSER_HKEX.md)
+runs inside the browser and can replace an executable in a memory copy of
+the default ISO. Creating a new bootable image still requires the local toolchain.
 
 1. Download/clone the open-source repository, install its documented
    Python, GCC, binutils, xorriso and pinned Limine boot-tool prerequisites.
@@ -29,11 +27,12 @@ WASM x86-64 CPU emulator from your own browser.
    ```
 
 4. Open <https://eun-si123.github.io/html-kernel-os/live/>. Choose
-   `build/my-html-os/html-kernel-live.iso` in **내 빌드 ISO** and
-   choose the same `my-program.html` in **같은 원본 HTML**. The
+   `build/my-html-os/html-kernel-live.iso` in **로컬 ISO** and
+   choose the same `my-program.html` in **대조할 HTMLK 소스**. The
    browser computes SHA-256 of the selected ISO and raw user HTML;
    it does not upload their contents to any server or invoke a backend.
-   Clicking **실제 ISO 부팅** starts the actual guest CPU.
+   Clicking **부팅 시작** boots the image. After **정지**, select another file or
+   use **기본 ISO로 전환** to clear both inputs without losing editor changes.
 5. In the real UART shell run `cat /source.html` to read original
    user HTML bytes from the **booted guest's ROMFS**, and compare them
    byte-for-byte with the selected HTML file. Then

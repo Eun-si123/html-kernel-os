@@ -18,8 +18,8 @@
   border-bottom: 1px solid var(--rule);
   background: var(--sunken);
 }
-.workbench-head h2 { font: 700 12px/1.5 var(--mono); letter-spacing: 0; }
-.workbench-head h2 span { font-weight: 400; color: var(--muted); }
+.workbench-head h3 { font: 700 12px/1.5 var(--mono); letter-spacing: 0; }
+.workbench-head h3 span { font-weight: 400; color: var(--muted); }
 .workbench-head > span { font: 10px/1.4 var(--mono); letter-spacing: 0.03em; color: var(--muted); }
 
 .session-controls {
@@ -31,14 +31,14 @@
 }
 
 .demo-choice { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.demo-choice label { font: 700 11px/1.4 var(--mono); color: var(--ink-soft); }
+.demo-choice label { font: 700 13px/1.4 var(--mono); color: var(--ink-soft); }
 .demo-choice select {
   width: 100%;
   min-width: 0;
   height: 46px;
   padding: 10px 34px 10px 12px;
   border: 1px solid var(--rule-ink);
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
   font: 500 13px/1.5 var(--sans);
@@ -47,7 +47,7 @@
 }
 
 .lab-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
-.lab-controls .btn { min-height: 46px; padding: 10px 15px; font-size: 12px; gap: 7px; white-space: nowrap; }
+.lab-controls .btn { min-height: 46px; padding: 10px 15px; font-size: 13px; gap: 7px; white-space: nowrap; }
 
 /* --- session status bar (component lives in styles.css) ------------------ */
 .boot-latest {
@@ -72,13 +72,13 @@
 }
 .replay-context { display: flex; flex: 1 1 240px; flex-direction: column; gap: 2px; }
 .replay-context strong { font-size: 12px; font-weight: 700; color: var(--ink); }
-.replay-context span { font-size: 11px; line-height: 1.6; color: var(--muted); }
+.replay-context span { font-size: 12.5px; line-height: 1.6; color: var(--muted); }
 .replay-controls label { font: 700 11px/1.4 var(--mono); color: var(--ink-soft); }
 .replay-controls select {
   min-height: 34px;
   padding: 4px 8px;
   border: 1px solid var(--rule-ink);
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--surface);
   color: var(--ink);
 }
@@ -87,16 +87,16 @@
 
 /* --- panes: VGA screen and COM1 ------------------------------------------ */
 
-.lab-grid { display: grid; grid-template-columns: minmax(0,1fr); gap: 1px; background: var(--code-rule); border-top: 1px solid var(--code-rule); }
+.lab-grid { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(0,.9fr); gap: 1px; background: var(--code-rule); border-top: 1px solid var(--code-rule); }
 .lab-pane { min-width: 0; background: var(--code-deep); color: var(--code-ink); }
 .lab-pane h3 {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  min-height: 46px;
+  min-height: 60px;
   margin: 0;
-  padding: 10px 16px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--code-rule);
   font-size: 13px;
   font-weight: 650;
@@ -123,8 +123,8 @@
   aspect-ratio: 4/3;
   max-height: 54vh;
   overflow: hidden;
-  background: #050908;
-  color: #cbd7ce;
+  background: var(--code-deep);
+  color: var(--code-ink);
 }
 .emulator-screen > canvas {
   position: absolute;
@@ -136,16 +136,16 @@
   image-rendering: pixelated;
 }
 .emulator-screen > div { position: absolute; inset: 0; overflow: hidden; max-width: 100%; pointer-events: none; }
-.emulator-screen:fullscreen { width: 100vw; height: 100vh; max-height: none; aspect-ratio: auto; background: #050908; }
+.emulator-screen:fullscreen { width: 100vw; height: 100vh; max-height: none; aspect-ratio: auto; background: var(--code-deep); }
 .emulator-screen:fullscreen > canvas { object-fit: contain; }
 
 .boot-output {
-  height: 200px;
+  height: min(37vw,54vh);
   overflow: auto;
   margin: 0;
   padding: 18px;
   background: var(--code-deep);
-  color: #b9e0b0;
+  color: var(--code-ink);
   font: 12px/1.8 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -166,9 +166,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  min-height: 46px;
+  min-height: 60px;
   margin: 0;
-  padding: 10px 16px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--code-rule);
   font-size: 13px;
   font-weight: 650;
@@ -231,21 +231,21 @@
 .catalog-no { font: 700 12px/1.6 var(--mono); color: var(--accent); }
 .catalog-main { min-width: 0; }
 .catalog-main b { display: block; font-size: 14px; font-weight: 700; letter-spacing: -0.015em; word-break: keep-all; }
-.catalog-main span { display: block; font-size: 11.5px; line-height: 1.6; color: var(--muted); word-break: keep-all; }
-.catalog-main code { font: 10.5px var(--mono); color: var(--ink-soft); }
+.catalog-main span { display: block; font-size: 13px; line-height: 1.6; color: var(--muted); word-break: keep-all; }
+.catalog-main code { font: 12px var(--mono); color: var(--ink-soft); }
 .catalog-meta { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-start; }
 .catalog-actions { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
-.catalog-actions .btn { min-height: 34px; padding: 5px 10px; font: 600 11px var(--mono); gap: 4px; }
-.catalog-actions a { font: 600 11px var(--mono); border-bottom: 1px solid currentColor; padding-bottom: 2px; }
+.catalog-actions .btn { min-height: 40px; padding: 5px 10px; font: 600 13px var(--mono); gap: 4px; }
+.catalog-actions a { font: 600 13px var(--mono); padding: 12px 4px; text-decoration: underline; text-underline-offset: 5px; }
 .catalog-actions a:hover { color: var(--accent-dark); }
 
 /* --- verification scope -------------------------------------------------- */
 
-.scope-grid { max-width: 82ch; }
+.scope-grid { max-width: 90ch; }
 .scope-grid > div + div { margin-top: 14px; }
-.scope-grid h2 { font-size: clamp(26px, 2.8vw, 36px); font-weight: 770; line-height: 1.24; letter-spacing: -0.04em; word-break: keep-all; }
+.scope-grid p a { text-decoration: underline; text-underline-offset: 4px; }
 
-.scope-grid p { font-size: 13.5px; line-height: 1.9; color: var(--ink-soft); word-break: keep-all; }
+.scope-grid p { font-size: 15px; line-height: 1.9; color: var(--ink-soft); word-break: keep-all; }
 .scope-grid p + p { margin-top: 14px; }
 .scope-grid p strong { color: var(--ink); }
 .scope-links { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 20px; font: 12px/1.5 var(--mono); }
@@ -261,8 +261,13 @@
   .catalog-actions { grid-column: 2 / -1; justify-content: flex-start; }
 }
 
+@media(max-width:1000px) {
+  .replay-controls { display: grid; grid-template-columns: auto minmax(0,1fr) auto; }
+  .replay-context { grid-column: 1 / -1; }
+  .replay-controls select { min-width: 0; }
+}
 @media(max-width:800px) {
-  .trace-grid { grid-template-columns: minmax(0,1fr); }
+  .lab-grid, .trace-grid { grid-template-columns: minmax(0,1fr); }
   .boot-events { height: 176px; }
   .source-view { height: 210px; }
   .lab-pane:not(:last-child) { border-bottom: 1px solid var(--code-rule); }
@@ -279,9 +284,10 @@
   .replay-controls { padding: 12px; gap: 8px; }
   .lab-status-bar { padding: 12px; }
   .lab-pane h3 { padding: 10px 12px; }
-  .lab-pane h3 small { margin-left: 0; }
+  .lab-pane h3 small { margin-left: auto; }
+  .lab-pane:first-child h3 small { display: none; }
   .display-fullscreen { margin-left: auto; }
-  .boot-output { height: 160px; padding: 14px; font-size: 11px; }
+  .boot-output { height: 170px; padding: 14px; font-size: 12px; }
   .trace-panel h3 { padding: 10px 12px; }
   .trace-panel h3 small { width: 100%; margin-left: 0; }
   .boot-events { padding: 6px 10px; }
@@ -291,5 +297,6 @@
   .lab-footnote { padding: 12px; }
   .catalog-item { grid-template-columns: 26px minmax(0,1fr); gap: 6px 12px; }
   .catalog-meta, .catalog-actions { grid-column: 2; justify-content: flex-start; }
+  .catalog-main code { overflow-wrap: anywhere; }
   .emulator-screen { max-height: 40vh; }
 }

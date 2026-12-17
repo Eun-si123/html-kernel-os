@@ -6,6 +6,11 @@ signed range with a fully defined conversion (including INT_MIN).
 """
 INTEGER_TYPES = ("u32", "u64", "i32", "i64")
 INTEGER_TYPE_SET = frozenset(INTEGER_TYPES)
+#: The condition type. It is not an integer (no arithmetic, no width), but its
+#: canonical form is one 8-byte slot holding 1 (true) or 0 (false) — the same
+#: slot a struct field uses — so generated C, the typed IR, the direct machine
+#: code and the browser lay out the same bytes and agree by construction.
+BOOLEAN_TYPE = "bool"
 UNSIGNED_TYPES = frozenset(("u32", "u64"))
 SIGNED_TYPES = frozenset(("i32", "i64"))
 
@@ -15,6 +20,8 @@ def width(name: str) -> int:
 
 
 def c_type(name: str) -> str:
+    if name == BOOLEAN_TYPE:
+        return "uint64_t"  # one canonical 8-byte slot, never a C _Bool copy
     return ("int" if name.startswith("i") else "uint") + str(width(name)) + "_t"
 
 

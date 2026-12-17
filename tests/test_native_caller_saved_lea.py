@@ -38,8 +38,14 @@ def body_of(source, name="f"):
     return next(fn for fn in lower(source, target="linux").functions if fn.name == name)
 
 
+class Region(bytes):
+    """One emitted function's exact bytes, plus the branch sites it recorded."""
+
+    branches: tuple[tuple[int, str], ...] = ()
+
+
 def region(source, name="f"):
-    """The exact bytes one emitted function occupies."""
+    """The exact bytes one emitted function occupies, with its branch sites."""
     ir = lower(source, target="linux")
     generator = _CodeGen(ir)
     generator.run()
@@ -47,7 +53,10 @@ def region(source, name="f"):
     label = generator.asm._labels[generator._function_labels[name]]
     end = min((generator.asm._labels[item] for item in generator._helper_labels.values()),
               default=len(code))
-    return code[label:end]
+    region_ = Region(code[label:end])
+    region_.branches = tuple((offset - label, kind) for offset, kind in generator.asm.branches
+                             if label <= offset < end)
+    return region_
 
 
 def frame_of(source, name="f"):
@@ -371,7 +380,12 @@ class LeaEmitTests(unittest.TestCase):
                   '<return value="a[i] * 3 + 1"/></function>'
                   '<main><print value="f(0, 5)"/><halt/></main></program>')
         emitted = region(source)
-        self.assertIn(b"\x0F\x82", emitted)                 # JB to the fault path
+        # The bounds check is a JB to the fault path, in whichever encoding the
+        # assembler chose for that branch (N2.14 shrinks a reachable one to rel8).
+        guards = [offset for offset, kind in emitted.branches
+                  if kind == "jcc" and (emitted[offset] == 0x72
+                                        or emitted[offset:offset + 2] == b"\x0f\x82")]
+        self.assertTrue(guards, "the checked array read lost its JB guard")
 
 
 @unittest.skipUnless(HOST, "executes Linux x86-64 machine code")

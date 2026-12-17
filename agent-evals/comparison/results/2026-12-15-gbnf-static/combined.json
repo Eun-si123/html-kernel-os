@@ -1,0 +1,196 @@
+{
+  "gbnf": {
+    "mode": "static-check-only",
+    "model": "Qwen2.5-Coder-0.5B-Instruct Q4_K_M (llama.cpp b13171)",
+    "note": "Each task is a separate runner invocation; the totals are the sum of those runs, not a single harness run.",
+    "per_task": {
+      "fib-16": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 600,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1383,
+        "seconds": 55.64
+      },
+      "primes-under-50": {
+        "attempts": 1,
+        "cells": 1,
+        "completion_tokens": 36,
+        "final_static_pass": 1,
+        "final_static_rate": 1.0,
+        "first_attempt_static_pass": 1,
+        "first_attempt_static_rate": 1.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 570,
+        "seconds": 9.58
+      },
+      "print-1-2-3": {
+        "attempts": 1,
+        "cells": 1,
+        "completion_tokens": 40,
+        "final_static_pass": 1,
+        "final_static_rate": 1.0,
+        "first_attempt_static_pass": 1,
+        "first_attempt_static_rate": 1.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 563,
+        "seconds": 35.82
+      },
+      "sort-8": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 188,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1462,
+        "seconds": 11.35
+      },
+      "sum-1-to-10": {
+        "attempts": 1,
+        "cells": 1,
+        "completion_tokens": 54,
+        "final_static_pass": 1,
+        "final_static_rate": 1.0,
+        "first_attempt_static_pass": 1,
+        "first_attempt_static_rate": 1.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 557,
+        "seconds": 26.56
+      },
+      "sum-1-to-42": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 600,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1627,
+        "seconds": 42.75
+      }
+    },
+    "totals": {
+      "attempts": 9,
+      "cells": 6,
+      "completion_tokens": 1518,
+      "final_static_pass": 3,
+      "final_static_rate": 0.5,
+      "first_attempt_static_pass": 3,
+      "first_attempt_static_rate": 0.5,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 6162,
+      "seconds": 181.7
+    }
+  },
+  "unconstrained": {
+    "mode": "static-check-only",
+    "model": "Qwen2.5-Coder-0.5B-Instruct Q4_K_M (llama.cpp b13171)",
+    "note": "Each task is a separate runner invocation; the totals are the sum of those runs, not a single harness run.",
+    "per_task": {
+      "fib-16": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 73,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1452,
+        "seconds": 32.88
+      },
+      "primes-under-50": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 279,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1531,
+        "seconds": 18.32
+      },
+      "print-1-2-3": {
+        "attempts": 1,
+        "cells": 1,
+        "completion_tokens": 40,
+        "final_static_pass": 1,
+        "final_static_rate": 1.0,
+        "first_attempt_static_pass": 1,
+        "first_attempt_static_rate": 1.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 563,
+        "seconds": 19.75
+      },
+      "sort-8": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 193,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1461,
+        "seconds": 15.67
+      },
+      "sum-1-to-10": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 103,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1377,
+        "seconds": 188.8
+      },
+      "sum-1-to-42": {
+        "attempts": 2,
+        "cells": 1,
+        "completion_tokens": 103,
+        "final_static_pass": 0,
+        "final_static_rate": 0.0,
+        "first_attempt_static_pass": 0,
+        "first_attempt_static_rate": 0.0,
+        "infrastructure_error_cells": 0,
+        "mode": "static-check-only",
+        "prompt_tokens": 1377,
+        "seconds": 39.66
+      }
+    },
+    "totals": {
+      "attempts": 11,
+      "cells": 6,
+      "completion_tokens": 791,
+      "final_static_pass": 1,
+      "final_static_rate": 0.167,
+      "first_attempt_static_pass": 1,
+      "first_attempt_static_rate": 0.167,
+      "infrastructure_error_cells": 0,
+      "prompt_tokens": 7761,
+      "seconds": 315.08000000000004
+    }
+  }
+}

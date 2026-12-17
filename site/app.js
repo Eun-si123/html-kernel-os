@@ -28,7 +28,7 @@
       await navigator.clipboard.writeText(source);
       button.textContent = '복사 완료 ✓';
     } catch {
-      button.textContent = '복사 불가 (HTTPS 필요)';
+      button.textContent = '코드를 직접 선택해 복사하세요';
     }
     setTimeout(() => { button.textContent = '코드 복사'; }, 1800);
   });

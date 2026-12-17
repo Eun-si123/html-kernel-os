@@ -14,7 +14,9 @@ from typing import Any
 from .htmlk import compile_html
 from . import modules
 from .language import (
-    ALLOWED, CHILDREN, REQUIRED, INT_TYPES, CompileError, MAX_SOURCE_BYTES,
+    ALLOWED, CHILDREN, REQUIRED, TAG_ALIASES, INT_TYPES, SCALAR_TYPES,
+    CompileError,
+    MAX_SOURCE_BYTES,
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
     MAX_SWITCH_CASES,
     MAX_ARRAY_DECLS, MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
@@ -59,6 +61,12 @@ WORK_LIMIT = re.compile(r"estimated work exceeds 20000 steps \(worst case (?P<st
                         r"(?P<over>[0-9]+) over\)")
 BOOLEAN_AS_NUMBER = "expected number expression, got boolean"
 NUMBER_AS_CONDITION = "expected boolean expression, got number"
+BOOL_AS_NUMBER = "expected number expression, got bool"
+NUMBER_AS_BOOL = "expected bool expression, got number"
+BOOL_ORDER = "bool values are compared with == and != only"
+BOOL_NAME = "is a bool literal, not a name"
+BOOL_ARRAY = "is not an array element type"
+BOOL_CONVERSION = "conversion requires an integer; a bool is a condition"
 def _array_limit_hint(over: str) -> str:
     """The array limit, the headroom, and the two shapes that stay inside it."""
     return (f'One <array> holds at most 64 elements and a program declares at most 16 '
@@ -178,10 +186,45 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if BOOLEAN_AS_NUMBER in message:
         return "HK202_TYPE", (
             'A comparison is a condition, not a number: it belongs in test=..., a <case> '
-            'subject or a boolean operator, never in value=, a <let> initializer, <set>, '
-            '<return> or <print>. To keep a flag, start it at 0 and set 1 inside a branch: '
-            '<let name="flag" value="0"/><if test="x &gt; 3"><set name="flag" '
-            'value="1"/></if>, then print flag. To print a comparison, print each branch.')
+            'subject, a boolean operator, or one bool value. To keep the result as a '
+            'bool write <let name="flag" type="bool" value="x > 3"/> and use '
+            'test="flag"; to keep it as a number start it at 0 and set 1 inside a '
+            'branch: <let name="flag" value="0"/><if test="x &gt; 3"><set name="flag" '
+            'value="1"/></if>, then print flag. To print a comparison, print inside '
+            'each branch.')
+    if BOOL_AS_NUMBER in message:
+        return "HK202_TYPE", (
+            'A bool is a condition, not a number: use it in test=..., with and/or/not, '
+            'or compare two flags with == / !=. <print value="flag"/> is refused on '
+            'purpose (1/0 would read as a number), so print the decision inside the '
+            'branch: <if test="flag"><print value="1"/></if> and '
+            '<if test="not flag"><print value="0"/></if>.')
+    if NUMBER_AS_BOOL in message:
+        return "HK202_TYPE", (
+            'A bool <let>, <set>, <return> or argument needs a condition: true, false, '
+            'a comparison such as n > 3, a stored flag, or an and/or/not form of '
+            'those. A number keeps its numeric type (declare type="u64", u32, i32 or '
+            'i64) and becomes a condition through test="n != 0".')
+    if BOOL_ORDER in message:
+        return "HK202_TYPE", (
+            'A condition has two values: compare two flags with == or !=, negate one '
+            'with not, or combine them with and/or. Ordering (<, >, <=, >=) needs a '
+            'number, so compare the numbers the flags were computed from.')
+    if BOOL_CONVERSION in message:
+        return "HK202_TYPE", (
+            'A bool has no numeric value and no conversion: act on it with '
+            '<if test="flag"> (or not/and/or), or compare inside test=... . '
+            'u64(...)/i32(...) convert between integer widths only.')
+    if BOOL_ARRAY in message:
+        return "HK202_TYPE", (
+            'An <array> element is a number: keep 0/1 in <array type="u64"> and read '
+            'a[i] (or set a bool from "a[i] == 1"), or declare one <let type="bool"> '
+            'per flag. A bool has no element width, so no bool array is declared.')
+    if BOOL_NAME in message:
+        return "HK202_TYPE", (
+            'true and false are the two bool literals, so neither can name a binding. '
+            'Rename it (for example is_true) and keep using <let type="bool" '
+            'value="true"/> for the literal.')
     if NUMBER_AS_CONDITION in message:
         return "HK202_TYPE", (
             'test=... needs a comparison, not a bare value: write test="n != 0" (or '
@@ -189,8 +232,9 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'a number, so there is nothing to print directly.')
     if "operands must be integers, not boolean" in message:
         return "HK202_TYPE", (
-            'Arithmetic and bitwise operators take numbers. Keep the comparison in its own '
-            'test=... and move the arithmetic outside it.')
+            'Arithmetic and bitwise operators take numbers. Keep the comparison (or '
+            'the bool variable) in its own test=... and move the arithmetic outside it: '
+            'a flag has no numeric value to add, multiply or shift.')
     if "use explicit" in message and "conversion" in message:
         return "HK202_TYPE", (
             'One value has one type: wrap it once, as u64(x), i32(x), u32(x) or i64(x). A '
@@ -401,7 +445,30 @@ def describe() -> dict[str, Any]:
             }
             for tag, parents in sorted(CHILDREN.items())
         },
-        "types": sorted(INT_TYPES),
+        # The declarations that are resolved before the canonical parser runs,
+        # so they are not parser tags: the composed document never contains one.
+        # `compiler/modules.py` owns this rule, and the values here are read from
+        # that module so the sheet cannot disagree with the resolver.
+        "declarations": {
+            "import": {
+                "resolved_before_parsing": True,
+                "parents": ["(document)", *sorted(modules.ROOT_TAGS)],
+                "attributes": ["path"],
+                "required_attributes": ["path"],
+                "self_closing": True,
+                "module_file_is": "a function fragment: <function> exports "
+                                  "plus its own <import> declarations",
+                "max_files": modules.MAX_MODULES,
+                "max_depth": modules.MAX_MODULE_DEPTH,
+                "path_bytes": modules.MAX_PATH_BYTES,
+                "no_file_path": modules.IMPORT_ERROR,
+            },
+        },
+        # The surface spellings the parser rewrites to a canonical tag; <elif> is
+        # the only alias with no entry of its own in `tags`, because it is the
+        # same tag as <elseif> under another name.
+        "tag_aliases": dict(sorted(TAG_ALIASES.items())),
+        "types": sorted(SCALAR_TYPES),
         "limits": {
             "source_bytes": MAX_SOURCE_BYTES, "ast_nodes": MAX_NODES,
             "estimated_steps": MAX_RUNTIME_STEPS,
@@ -427,6 +494,13 @@ def describe() -> dict[str, Any]:
             "Struct equality compares two values of one declared struct type with == and != (test=\"a == b\", and the and/or/not forms): every field keeps one canonical 64-bit slot (unsigned zero-extended, signed sign-extended), so two values are equal exactly when every slot is bit-identical, and a value struct has no field order, so < is refused. Generated C compares with one static helper per struct and builds each operand once, so a struct variable, one struct array element, a whole nested member such as r.tl and a struct-returning call are all comparable. The typed IR, the direct machine-code backends and the browser compare slot by slot for two struct variables, and refuse a struct array element, a call result or a whole nested member by name (HK213_STRUCT_VALUE) instead of lowering a different comparison.",
             "A value struct nests by value: a <field type=\"Point\"> may name another declared <struct>, and the compiler flattens the nesting to one 8-byte slot per integer field, in declaration order. Read and write the whole member path - r.tl.x, pts[i].tl.x, <set name=\"r.tl.x\" value=\"...\"/> - so a nested field costs exactly what a flat field costs, and a whole nested member is one value: read it with <let name=\"q\" type=\"Point\" value=\"r.tl\"/>, write it with <set name=\"r.tl\" value=\"p\"/>, or pass, return and copy it wherever a Point value belongs (generated C gathers or scatters its slots by name). Because that flattened table is the only layout, every backend reads the same slots: generated C, the typed IR, the direct machine code and the browser. A struct holds at most 8 slots after expansion and nests at most 4 levels deep, and a struct that contains itself (a cycle) is refused because it has no finite slot table.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
+            # Read from the compiler's own scalar table, so a new scalar type
+            # cannot leave this sheet stale (bool arrived in M2-UX27).
+            "A function parameter is " + "/".join(sorted(SCALAR_TYPES)) +
+            " or a declared struct, and an array is never a function parameter:"
+            " xs[index] is the only way to read one, so array work (search, sort,"
+            " a bitset's words) stays in the program that declares the array and"
+            " a module exports scalar functions over those values.",
             "A flat branch chain writes <if>...</if> then <elseif test=\"...\">...</elseif> (alias <elif>) at the same level and at most one final <else>; it lowers to the same nested tree as <else><if>, so chains cost no nesting depth.",
             "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
             "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
@@ -524,9 +598,9 @@ def brief() -> dict[str, Any]:
             "switch_cases": MAX_SWITCH_CASES,
         },
         "numbers": [
-            "Only u32, u64, i32 and i64 values exist: no float, string, bool, pointer or array value.",
+            "Only u32, u64, i32, i64 and bool values exist: no float, string, pointer or array value.",
             "A comparison is a condition, not a number: it is accepted in test=... only.",
-            "Keep a flag by starting it at 0 and setting 1 inside an <if> (pattern 2).",
+            "Keep it in one value with <let name=\"flag\" type=\"bool\" value=\"a == b\"/> (true/false, <set>, params, returns and struct fields too), or as a number by starting at 0 and setting 1 inside an <if> (pattern 2).",
             "<print value=\"...\"> prints one number; use one <print> per number.",
             "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64 or non-negative literals.",
         ],

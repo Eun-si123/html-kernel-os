@@ -1,21 +1,23 @@
-# M2-UX4 — real local HTML source authoring in the GitHub Pages Live Lab
+# M2-UX4 — local HTMLK source authoring in M5 Live
 
-**Scope:** locally author, download, compile with the existing native toolchain,
-then import and boot a genuine BIOS ISO. The separately developed M2-UX7-A
-Pyodide Worker can now compile the *same source to C inside the browser*, but
-**cannot create a bootable ISO or native HKEX in the browser**.
+This guide covers editing HTMLK, saving the source, building a bootable ISO
+locally and importing the result into M5 Live. To run a single file without
+building an ISO, use the [browser compiler](M2_BROWSER_HKEX.md). It generates
+C and, for supported programs, an x86-64 HKEX image. **HKEX 실행** runs that
+image in a memory copy of the default ISO.
+
 PR #108 passed exact-head native QEMU CI/Gitleaks and merged. The editor was
 independently verified on the publicly deployed GitHub Pages site in Chromium.
 
 ## User workflow
 
-1. Open the static [Live Lab](https://eun-si123.github.io/html-kernel-os/live/).
-2. In **00 / WRITE SOURCE** edit the real HTML Kernel Language `<program><main>` app in the
+1. Open the static [M5 Live](https://eun-si123.github.io/html-kernel-os/live/).
+2. In **HTMLK 편집기** edit the HTMLK `<program><main>` app in the
    textarea. The page counts **UTF-8 bytes**, rather than JavaScript UTF-16
    characters, against the kernel ROMFS per-file limit of 4096 bytes.
    Empty or >4096-byte sources cannot be downloaded through this editor.
-   There is no browser compile, syntax certification or executable preview.
-3. Click **HTML 파일 저장**, downloading the exact current bytes to
+   Saving checks the byte count. Choose **컴파일** separately to check syntax and types.
+3. Click **소스 저장 (.html)**, downloading the exact current bytes to
    `htmlk-program.html`. The editor does **not** upload or send your code to
    a server. The browser's Blob/URL object is built from those same UTF-8
    bytes, and temporary object URLs are revoked after download initiation.
@@ -29,8 +31,8 @@ independently verified on the publicly deployed GitHub Pages site in Chromium.
    The UI shows the second command and offers to copy it to your clipboard.
    Clipboard access depends on a secure context and permissions; it may
    fail, in which case the command stays visible for manual copying.
-5. Choose `build/my-html-os/html-kernel-live.iso` in **내 빌드 ISO**, and
-   `htmlk-program.html` in **같은 원본 HTML**. Boot the actual image in the
+5. Choose `build/my-html-os/html-kernel-live.iso` in **로컬 ISO**, and
+   `htmlk-program.html` in **대조할 HTMLK 소스**. Boot the actual image in the
    existing browser x86-64 emulator. The page does not claim that editing
    the HTML without rebuilding the ISO changes CPU instructions.
 6. Run `cat /source.html` on the real COM1 console and compare the CPU's
@@ -80,7 +82,6 @@ independently verified on the publicly deployed GitHub Pages site in Chromium.
   arbitrary code sandbox, calibrated x2APIC timer in the browser image,
   writable storage, SMP, or physical hardware proof (M6 remains NOT RUN).
 
-**Future separate gate:** a genuinely browser-resident native compiler
-would need the same grammar/codegen semantics, a browser-safe native
-cross-toolchain or isolated builder, reproducible binary/ISO proof and real
-CPU execution. Simply printing a JavaScript-computed answer cannot count.
+The local workflow remains necessary to change the kernel or embed a
+new source file in ROMFS. Running the editor's HKEX leaves the ISO's
+original `/source.html` in place.

@@ -1,0 +1,50 @@
+<!-- HTMLK standard-library module: u64 word bit operations.
+     A module is a function fragment: <function> exports plus its own <import>
+     declarations, no root and no entrypoint. Import it from a program in this
+     directory tree: <import path="./bits.html"/>. A program elsewhere (or the
+     browser workbench, which has no file system) uses the same functions with
+     `htmlk bundle <app> --library examples/stdlib/bits.html`. -->
+<function name="bit_word" params="n:u64" returns="u64">
+  <!-- Which u64 word holds flag n of a word-indexed bitset. -->
+  <return value="n / 64"/>
+</function>
+<function name="bit_mask" params="n:u64" returns="u64">
+  <!-- The one bit that stands for flag n inside its word. -->
+  <return value="1 &lt;&lt; (n % 64)"/>
+</function>
+<function name="bit_test" params="word:u64,n:u64" returns="u64">
+  <!-- 1 when flag n is set in this word, else 0. -->
+  <return value="(word &gt;&gt; (n % 64)) &amp; 1"/>
+</function>
+<function name="bit_set" params="word:u64,n:u64" returns="u64">
+  <return value="word | bit_mask(n)"/>
+</function>
+<function name="bit_clear" params="word:u64,n:u64" returns="u64">
+  <return value="word &amp; ~bit_mask(n)"/>
+</function>
+<function name="bit_flip" params="word:u64,n:u64" returns="u64">
+  <return value="word ^ bit_mask(n)"/>
+</function>
+<function name="popcount" params="word:u64" returns="u64">
+  <!-- How many of the 64 flags in this word are set. -->
+  <let name="rest" value="word"/>
+  <let name="count" value="0"/>
+  <while test="rest != 0" max="64">
+    <set name="count" value="count + (rest &amp; 1)"/>
+    <set name="rest" value="rest &gt;&gt; 1"/>
+  </while>
+  <return value="count"/>
+</function>
+<function name="bitset_flags" params="words:u64" returns="u64">
+  <!-- How many flags an array of this many words holds. -->
+  <return value="words * 64"/>
+</function>
+<function name="rotl" params="word:u64,by:u64" returns="u64">
+  <!-- Rotate left by by % 64; a multiple of 64 is the identity. -->
+  <let name="k" value="by % 64"/>
+  <return value="(word &lt;&lt; k) | (word &gt;&gt; ((64 - k) % 64))"/>
+</function>
+<function name="rotr" params="word:u64,by:u64" returns="u64">
+  <let name="k" value="by % 64"/>
+  <return value="(word &gt;&gt; k) | (word &lt;&lt; ((64 - k) % 64))"/>
+</function>

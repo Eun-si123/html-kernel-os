@@ -13,7 +13,7 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 
 ## 기능 × 타깃 매트릭스
 
-표기: `full` = 추가 제약 없이 컴파일·실행, `bounded` = 컴파일되지만 권한 경계 때문에 일부 프로그램이 거부됨, `none` = 이름 붙은 진단 코드로 거부(조용한 축소 없음), `ring3` = Ring3 종료 상태가 있는 타깃에서만 허용.
+표기: `full` = 추가 제약 없이 컴파일·실행, `bounded` = 컴파일되지만 타깃이 정한 경계(보고 예산·ASCII 텍스트·편집기 입력 크기) 때문에 일부 프로그램이 거부됨, `none` = 이름 붙은 진단 코드로 거부(조용한 축소 없음), `ring3` = Ring3 종료 상태가 있는 타깃에서만 허용.
 
 | 기능 | linux | kernel | ring3 | browser |
 | --- | --- | --- | --- | --- |
@@ -29,13 +29,15 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 | functions | full | full | full | full |
 | structs | full | full | full | full |
 | struct_equality | full | full | full | full |
+| bool | full | full | full | full |
 | modules | full | full | full | none |
+| library_bundle | full | full | full | bounded |
 | text_output | full | full | bounded | bounded |
 | numeric_report | full | full | bounded | bounded |
 | halt_code | none | none | ring3 | ring3 |
 | diagnostics | full | full | full | full |
 
-기능 이름은 `compiler/language.py`와 `compiler/ir.py`의 실제 문법·IR 노드에서 왔다: 정수 타입 4종과 명시 변환(`int_types`), 사칙·나머지(`arithmetic`), 비트 연산·이동(`bitwise`), `and/or/not`(`logic`), `if/else`(`branches`), `<elseif>`/`<elif>` 평면 체인(`branch_chain`), `repeat`/`for`/`while`/`break`/`continue`(`loops`), 경계 검사 배열(`arrays`), 최대 4개 인자 함수(`functions`), 값 구조체(`structs`), 구조체 동등 비교(`struct_equality`), 파일 모듈(`modules`), 텍스트 보고(`text_output`), 숫자 보고(`numeric_report`), 종료 코드(`halt_code`), `HK` 진단(`diagnostics`).
+기능 이름은 `compiler/language.py`와 `compiler/ir.py`의 실제 문법·IR 노드에서 왔다: 정수 타입 4종과 명시 변환(`int_types`), 사칙·나머지(`arithmetic`), 비트 연산·이동(`bitwise`), `and/or/not`(`logic`), `if/else`(`branches`), `<elseif>`/`<elif>` 평면 체인(`branch_chain`), `repeat`/`for`/`while`/`break`/`continue`(`loops`), 경계 검사 배열(`arrays`), 최대 4개 인자 함수(`functions`), 값 구조체(`structs`), 구조체 동등 비교(`struct_equality`), 조건 타입 `bool`(`bool`), 파일 모듈(`modules`), `htmlk bundle --library` 합성(`library_bundle`), 텍스트 보고(`text_output`), 숫자 보고(`numeric_report`), 종료 코드(`halt_code`), `HK` 진단(`diagnostics`).
 
 ## 타깃별 경계와 근거
 
@@ -45,6 +47,7 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 - 값 구조체의 **필드**는 네 타깃이 모두 옮긴다. 반면 **하나의 구조체 값 전체**(구조체를 반환하는 함수, `let type="Point" value="..."`, `<set name="a" value="b"/>`, `<set name="pts[i]" value="b"/>`)는 생성 C 경로만 옮긴다. 정본 프런트 엔드는 이 형태를 받아들이고(`htmlk check` 통과), 타입 IR과 N2/N3/N4 직접 기계어 백엔드, 그리고 그 IR을 그대로 받는 브라우저 백엔드는 `HK213_STRUCT_VALUE`로 이름 붙여 거부한다 — 구조체 값을 스칼라 하나로 낮추거나 추측한 집계 ABI를 쓰지 않는다. 표의 `linux`/`kernel`/`ring3` 칸은 타깃별 문법·타입 계약을 뜻하고, 그 계약은 두 경로가 같다. 그래서 이 차이는 새 행이 아니라 이 문단과 `tests/test_struct_values.py`가 기록한다.
 - 값 구조체의 필드 타입은 다른 선언된 구조체일 수 있다(M2-UX24). 중첩은 문서 패스에서 정수 필드 하나당 8바이트 슬롯 하나로 **한 번만 펼쳐지고**, 슬롯 이름은 점으로 이어진 경로(`tl.x`)다. 그래서 `r.tl.x`는 평면 필드와 똑같은 비용이고, C·IR·직접 기계어·브라우저 네 경로가 같은 슬롯 표를 읽는다. 구조체 하나는 펼친 뒤 8슬롯, 중첩 깊이 4단계까지이며, 중첩된 **값 전체**(`r.tl`)는 정수 필드 하나가 아니므로 읽기/쓰기가 거부된다(생성 C만 값 전체를 옮기고, 그마저 변수·배열 원소·호출에서만).
 - 값 구조체는 여덟 바이트 슬롯 하나에 필드 하나를 두는 **한 가지 레이아웃**을 쓴다. 생성 C는 `struct htmlk_struct_X { uint64_t htmlk_f_a; ... }`를 내고, N2/N3/N4 직접 기계어 백엔드와 브라우저 `x86.mjs`도 같은 슬롯을 같은 부호 확장 규칙으로 읽고 쓴다. 그래서 `structs`는 모든 타깃에서 `full`이고, M2-UX22 이전에 브라우저 IR 스키마와 `x86.mjs`가 구조체를 거부하던 격차는 닫혔다.
+- `bool`(M2-UX27)은 정수 네 종류와 나란히 선언되는 조건 타입이다. `type="bool"`, `returns="bool"`, `params="p:bool"`, `<field type="bool">`, `true`/`false`, `<set>`, `test=`/`and`/`or`/`not`, 두 플래그의 `==`/`!=` 비교까지 생성 C·타입 IR·직접 기계어·브라우저가 **같은 8바이트 슬롯(1/0)** 으로 옮기므로 네 타깃 모두 `full`이다. `compiler/native_x86.py`에는 변경이 필요 없었고, 브라우저 `site/live/x86.mjs`는 IR의 `kind:"bool"` 타입 참조를 받아들이기만 하면 됐다. bool은 숫자가 아니므로 `print value="flag"`, 산술·비트 연산, 순서 비교, `u64(flag)` 변환, bool 배열 원소 타입은 네 타깃 모두 `HK202_TYPE`으로 이름 붙여 거부한다 — 그 거부는 별도 `none` 행이 아니라 이 문단과 `tests/test_bool_type.py`가 기록한다.
 - 구조체 동등 비교(M2-UX26)는 `==`/`!=` 두 값이 같은 선언 구조체 타입일 때만 정의된다. 생성 C는 구조체마다 `static inline` 헬퍼 하나로 슬롯을 비교하고 피연산자를 한 번만 평가하므로, 구조체 변수·구조체 배열 원소(경계 검사 1회)·중첩 멤버 전체(`r.tl`)·구조체를 반환하는 호출이 모두 비교 대상이다. 타입 IR은 같은 비교를 **슬롯별 비교의 논리곱**(`!=`는 논리합)으로 내리므로 새 IR 노드도, 집계 ABI도, 기계어 백엔드 수정도 없다. 그래서 `struct_equality`는 네 타깃 모두 `full`이지만, IR이 슬롯 단위로 주소를 잡을 수 있는 형태는 **구조체 변수 둘**뿐이다. 구조체 배열 원소·호출 결과·중첩 멤버 전체를 비교하는 형태는 생성 C만 옮기고 IR/직접 기계어/브라우저는 `HK213_STRUCT_VALUE`로 이름 붙여 거부한다(`tests/test_struct_equality.py`).
 - `<elseif>`/`<elif>`는 중첩 `<else><if>`와 같은 트리로 내려가므로 어떤 타깃도 추가 비용이나 추가 노드를 요구하지 않는다(`branch_chain` = `full`). `<switch expr="...">`/`<case value="...">`/`<default>`(M2-UX21)도 파서가 읽는 순간 같은 `<if>/<else>` 트리로 내려가므로 네 타깃 모두 `full`이다 — 브라우저 IR 스키마와 `x86.mjs`에는 새 노드가 생기지 않는다. 구조체 매개변수와 구조체 배열은 Linux·커널·Ring3의 생성 C 및 직접 기계어 경로에서 지원한다. 브라우저 IR 스키마는 아직 두 형태를 `ExportError`로 거부한다. `structs` 행은 값 구조체 선언·필드 읽기/쓰기만 뜻하므로 그대로 `full`이다.
 
@@ -60,7 +63,8 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 
 - `text_output`·`numeric_report` = `bounded`: 텍스트는 인쇄 가능 ASCII 95바이트 이하, 보고는 최대 8회, 마지막 최상위 보고 뒤에 `<halt/>`가 필요하다. 예산 초과는 `HK210_USER_TARGET`, 구조적으로 불가능한 보고는 `compiler/htmlk.py`의 사용자 타깃 검사가 거부한다. 이 경계는 커널이 syscall 예산으로 지키는 실제 권한 경계이지 언어의 축소가 아니다.
 - `halt_code` = `ring3`: `<halt code="0..255">`는 커널이 `M5_RUN_EXIT_CODE`로 보고한다. Browser 타깃도 같은 IR의 `halt.code`를 그대로 HKEX 종료 syscall로 낮춘다.
-- `modules` = `none`(browser만): `<import>`는 **파싱 전 파일 해석 단계**다. 편집기는 파일이 하나뿐인 메모리 문서를 컴파일하므로 해석할 파일 시스템이 없고, `HK230_IMPORT`로 선언 자체를 거부한다. Linux/Kernel/Ring3는 `htmlk check/build`가 실제 경로 기준으로 모듈을 먼저 합성한 뒤 한 번만 파싱한다.
+- `modules` = `none`(browser만): `<import>`는 **파싱 전 파일 해석 단계**다. 편집기는 파일이 하나뿐인 메모리 문서를 컴파일하므로 해석할 파일 시스템이 없고, `HK230_IMPORT`로 선언 자체를 거부한다. Linux/Kernel/Ring3는 `htmlk check/build`가 실제 경로 기준으로 모듈을 먼저 합성한 뒤 한 번만 파싱한다. 공용 표준 라이브러리는 `examples/stdlib/`의 `bits.html`(u64 워드 비트 연산)과 `numeric.html`(클램프·정수 유틸)이고, 데모는 `<import>`를 쓰는 `prime-flags.html`과 번들을 쓰는 `library-app.html`이다 — 같은 디렉터리 트리 안의 프로그램은 `<import>`로, 트리 밖 프로그램과 브라우저는 아래 `library_bundle`로 쓴다.
+- `library_bundle` = `bounded`(browser만): `htmlk bundle <app> --library <lib>`는 앱과 라이브러리 조각을 **하나의 자기완결 문서**로 다시 써서 컴파일하므로, 파일 시스템이 없는 곳에서도 재사용 함수를 쓸 수 있는 유일한 경로다 — Linux·Kernel·Ring3는 물론 브라우저 워크벤치까지 같은 함수를 받는다. 브라우저 쪽 경계는 언어나 해석 단계가 아니라 **입력 크기**다: `/live/` 편집기는 `site/live/editor.mjs`의 `SOURCE_LIMIT`(4096 UTF-8 바이트, `site/live/compiler-worker.mjs`가 같은 수를 강제) 한 문서만 받으므로, 그보다 큰 번들은 그 페이지에서 거부된다. 라이브러리가 그 예산을 차지하므로 브라우저용으로는 필요한 조각만 묶는다. `bundle`은 라이브러리 안의 `<import>`를 `HK230_IMPORT`로 거부한다 — 한 파일로 합치는 경로와 파일 해석 경로는 겹치지 않는다.
 
 ## 브라우저 배포물 자체의 일치
 
@@ -74,7 +78,7 @@ python3 -m unittest tests.test_target_parity -v
 python3 scripts/test_browser_hkex_cpu.py      # Unicorn이 있으면 브라우저 바이트를 실제 실행
 ```
 
-`tests/test_target_parity.py`는 (1) 문서 표와 코드 안의 `MATRIX`가 같은지, (2) 모든 셀을 실제 프런트 엔드로 컴파일해 `full`/`bounded`/`ring3`/`none`을 확인하는지, (3) 거부 셀이 문서에 적힌 코드(`HK230_IMPORT`, `HK211_TARGET`, `HK210_USER_TARGET`)로 거부되는지, (4) 게시 번들이 정본 모듈 전체인지, (5) 구조체 프로그램이 브라우저 백엔드에서 실제 HKEX가 되는지, (6) N2/N3/N4 직접 백엔드가 같은 부분집합을 받는지 확인한다.
+`tests/test_target_parity.py`는 (1) 문서 표와 코드 안의 `MATRIX`가 같은지, (2) 모든 셀을 실제 프런트 엔드로 컴파일해 `full`/`bounded`/`ring3`/`none`을 확인하는지, (3) 거부 셀이 문서에 적힌 코드(`HK230_IMPORT`, `HK211_TARGET`, `HK210_USER_TARGET`)로 거부되는지, (4) 게시 번들이 정본 모듈 전체인지, (5) 구조체 프로그램이 브라우저 백엔드에서 실제 HKEX가 되는지, (6) N2/N3/N4 직접 백엔드가 같은 부분집합을 받는지, (7) `library_bundle` 행이 세 파일 타깃에서 실제 번들을 컴파일하고(직접 ELF로 실행해 출력까지 확인) 브라우저 셀에서는 `site/live/editor.mjs`의 `SOURCE_LIMIT`과 워커의 같은 상수, 편집기 한도 안의 번들이 IR로 내려가는지를 확인한다.
 
 런타임 근거는 두 겹이다. `scripts/test_browser_hkex_cpu.py`는 브라우저가 만든 바이트를 커널과 같은 두 페이지 배치에서 Unicorn으로 실행해 `examples/user-programs/html-struct-report.html`의 보고 값(`-21`, `4294967295`, `-1`, `0`, `6`)과 텍스트를 확인한다. CI의 실제 CPL3 증명은 `scripts/test_browser_hkex_qemu.py`의 `struct` 모드가 맡아, 같은 소스의 브라우저 이미지와 GCC 이미지가 **바이트는 다르지만 게스트 출력은 같아야** 한다고 요구한다.
 
@@ -86,6 +90,6 @@ python3 scripts/test_browser_hkex_cpu.py      # Unicorn이 있으면 브라우�
 
 ## 남은 것
 
-- 모듈을 브라우저에서도 쓰려면 편집기 여러 파일 UX와 메모리 파일 시스템이 먼저 필요하다(이번 범위 아님, 현재는 `HK230_IMPORT`로 정직하게 거부).
-- 포인터·구조체 비교·구조체 인자/반환은 언어 자체에 아직 없으므로 타깃 격차가 아니라 공통 미구현이다.
-- `bounded` 셀의 거부 메시지 일부는 전용 코드가 아니라 카탈로그 기본값 `HK100_COMPILE`로 떨어진다(예: ASCII 텍스트 제한). 코드 추가는 `compiler/diagnostics.py` 소유자의 후속 작업이다.
+- 모듈을 브라우저에서도 쓰려면 편집기 여러 파일 UX와 메모리 파일 시스템이 먼저 필요하다(이번 범위 아님, 현재는 `HK230_IMPORT`로 정직하게 거부). 그때까지 브라우저는 `library_bundle` 행으로 재사용 함수를 받는다.
+- 포인터와 구조체 리터럴, 구조체 필드 순서 비교는 언어 자체에 아직 없으므로 타깃 격차가 아니라 공통 미구현이다. 구조체 인자·반환·통째 복사와 동등 비교는 구현되어 있다: 매개변수는 생성 C와 직접 기계어(N2/N3/N4)가 받고 브라우저 IR 스키마만 `ExportError`로 거부하며(위 `공통` 문단), 반환·통째 복사는 생성 C 경로만 옮기고 IR·직접 기계어·브라우저가 `HK213_STRUCT_VALUE`로 이름 붙여 거부하고, 동등 비교는 네 타깃 모두 `full`이다.
+- `bounded` 셀의 거부 메시지 일부는 전용 코드가 아니라 카탈로그 기본값 `HK100_COMPILE`로 떨어진다(예: ASCII 텍스트 제한, 배열을 함수 인자로 넘길 때의 `indexed element`). 코드 추가는 `compiler/diagnostics.py` 소유자의 후속 작업이다.

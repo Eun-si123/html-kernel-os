@@ -635,3 +635,118 @@ object, so it measures the emitted code, not the compiler; the absolute times
 above move by up to ±6 % between sessions on this shared guest even though the
 within-session ratios reproduce to within a percent; and `local-cse`'s Rust gap
 is a property of one folded kernel, not of either language.
+
+## N2.14 — shorter encodings: −12.5 % corpus `.text`, unchanged time (2026-12-15)
+
+Status: **a code-size slice with a re-measured, unchanged time comparison on one
+shared host**. It is not a speed claim, and the fixed kernels are deliberately
+re-reported here so that "no change" is visible rather than implied.
+
+After N2.13 the eleven fixed kernels had no measurable time headroom left (ten
+within 1.2 % of `gcc -O2`, two of them faster than GCC, and the last gap
+explained in the previous section as Rust's own loop rotation), so this slice
+targets the number [PERFORMANCE.md](PERFORMANCE.md) keeps separate for a reason:
+**the size of the emitted image**. Three encodings changed, all inside
+`compiler/native_x86.py` and all behind the existing Linux-only gate — a
+non-negative immediate below 2³² moves through the zero-extending `MOV r32,
+imm32` form, `CMP`/`ADD` take group 1's sign-extended imm8 form when it is exact,
+and every reachable `JMP`/`Jcc` is relaxed from rel32 to rel8 after the whole
+body exists. Design, refusals and per-instruction evidence:
+[N2 backend §18](N2_NATIVE_BACKEND.md).
+
+### Corpus `.text`, all four backends on the same host and session
+
+`objcopy`-measured `.text` of the fourteen fixed programs, before (`fca8054`) and
+after, with the compiler columns built from the repository's own independent
+C++20 and Rust fixtures:
+
+| Program | direct before | direct after | change | gcc -O2 | g++ -O2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fibonacci | 586 | 490 | −16.4 % | 842 | 409 |
+| rule30 | 1,759 | 1,574 | −10.5 % | 1,737 | 1,001 |
+| xoshiro256 | 2,434 | 2,263 | −7.0 % | 2,506 | 1,033 |
+| monte-carlo-pi | 1,325 | 1,215 | −8.3 % | 1,195 | 537 |
+| crc32 | 461 | 395 | −14.3 % | 664 | 393 |
+| sort-search | 1,062 | 905 | −14.8 % | 883 | 617 |
+| bitset-sieve | 794 | 666 | −16.1 % | 819 | 553 |
+| rle-roundtrip | 1,138 | 957 | −15.9 % | 1,011 | 761 |
+| tiny-cpu | 1,827 | 1,533 | −16.1 % | 1,267 | 857 |
+| graph-bfs | 966 | 818 | −15.3 % | 947 | 617 |
+| min-heap | 1,178 | 1,021 | −13.3 % | 819 | 633 |
+| hash-table | 1,300 | 1,125 | −13.5 % | 1,075 | 809 |
+| ring-buffer | 891 | 755 | −15.3 % | 883 | 665 |
+| memory-pool | 1,474 | 1,333 | −9.6 % | 1,331 | 1,033 |
+| **total** | **17,195** | **15,050** | **−12.5 %** | **15,979** | **9,918** |
+
+Reading it honestly:
+
+- **Every program is smaller**, by 7.0 % to 16.4 %, and none grows. The five
+  programs that gain most (`fibonacci`, `bitset-sieve`, `tiny-cpu`,
+  `rle-roundtrip`, `graph-bfs`) are the ones with the most small constants and
+  the most branches per byte of code.
+- **Whole-corpus `.text` is now below `gcc -O2`**: 15,050 against 15,979
+  (0.94×), where N2.13 left it at 1.08×. G++ is still smaller (9,918, 0.66× of
+  the direct figure) and nothing here chases it: its advantage is
+  address-form and register-choice work with a real allocator, which is a
+  different problem from field width.
+- **Whole-file artifacts** follow the text: 22,857 → 20,705 bytes (−9.4 %) across
+  the corpus. Rust's ~4.5 MB binaries are dominated by its static runtime and are
+  not comparable.
+- **Launch and `child_cpu` are not claimed.** These are 1 KB static ELFs and
+  sub-millisecond processes; on this shared guest the launch median came out
+  bimodal this session (0.28–0.33 ms or 1.3–1.4 ms for the same binary depending
+  on the scheduler gap), so the 14 launch rows carry no information about this
+  change and are omitted rather than quoted as a result.
+
+### Fixed kernels: the same code in shorter fields
+
+Median wall clock of the timed call loop (ms; 50,000 calls × 64 rounds, 16
+trials, order alternating forward/reversed, `taskset` on CPU 2, median of three
+independent passes), the exact emitted function bytes, and the ratios:
+
+| Workload | before (ms) | after (ms) | function bytes | direct/gcc before | direct/gcc after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| mix | 11.339 | 11.370 | 96 → 92 | 0.999 | 0.999 |
+| branch | 2.626 | 2.651 | 61 → 57 | 0.397 | 0.398 |
+| array | 4.442 | 4.453 | 105 → 98 | 1.004 | 1.009 |
+| calls | 3.552 | 3.531 | 116 → 109 | 1.001 | 1.005 |
+| compound | 6.310 | 6.282 | 96 → 92 | 0.784 | 0.785 |
+| phases | 3.593 | 3.528 | 289 → 257 | 1.005 | 1.003 |
+| dead-stores | 3.535 | 3.556 | 47 → 41 | 1.002 | 1.004 |
+| loop-constants | 3.557 | 3.546 | 84 → 75 | 0.996 | 1.000 |
+| invariant-prefix | 2.668 | 2.666 | 73 → 66 | 0.996 | 1.001 |
+| local-cse | 4.385 | 4.413 | 74 → 67 | 0.998 | 1.009 |
+| constant-branch | 3.516 | 3.520 | 37 → 33 | 1.003 | 0.999 |
+
+Every row is the same instructions with shorter immediate and branch fields: the
+instruction count and the branch count of all eleven functions are unchanged,
+1,078 → 987 function bytes (−8.4 %), and every timing row moved by less than
+1.2 % with every ratio by at most 0.011 — inside this host's band. **No speed
+change is claimed in either direction**, and none of the eleven rows was
+expected to move: none of these encodings removes work.
+
+### Correctness evidence for the slice
+
+The eleven kernels are validated against their independent Python oracle on every
+trial (16 × 4 × 3), the corpus runner re-validates all fourteen programs against
+their oracle on every build, warm-up and timed launch (56 program/backend pairs),
+all 427 branches in the fixed fixtures are decoded from the emitted bytes and
+their targets must be bound labels, the new 23-case test file pins both forms and
+both range edges (and the flags-off bytes), the two-generation differential fuzz
+compared 1,746 generated programs against the unchanged C backend over two seeds
+with no mismatch, and the 427-test native suite passes. Reproduce:
+
+```sh
+taskset -c 2 python3 scripts/benchmark_compute.py --calls 50000 --trials 16 \
+    --workload branch --out /tmp/htmlk-n214-branch.json
+taskset -c 2 python3 scripts/benchmark_native.py --builds 3 --runs 20 --out /tmp/htmlk-n214-programs.json
+python3 scripts/bench_disasm.py --out /tmp/htmlk-n214-disasm.json
+python3 scripts/test_native_fuzz.py --cases 1200 --seed 20261214
+python3 -m unittest discover -s tests -p 'test_native*.py'
+```
+
+Same limitations as the sections above: one shared guest with no frequency or
+code-placement control, one fixed function per kernel row, C++/Rust references
+authored in this repository, and no transfer of anything here to a general
+program-size or language ranking. The bytes are exact; the timing is the same
+within the band this host allows.

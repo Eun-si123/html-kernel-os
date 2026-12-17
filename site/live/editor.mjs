@@ -1,9 +1,9 @@
-/* M2-UX4: locally edit and download source. NEVER claim HTML was compiled here.
+/* M2-UX4: edit and download HTMLK. Compilation lives in compile.mjs.
  * The real native ISO toolchain must run separately before importing an ISO.
  * Pure exports are tested in Node without DOM/emulation mocks. */
 export const SOURCE_LIMIT = 4096;
 export const EXPORT_FILENAME = 'htmlk-program.html';
-export const TEMPLATE = `<!-- HTML Kernel Language: edit, save, then build a native ISO locally. -->
+export const TEMPLATE = `<!-- HTMLK - Ring 3 -->
 <program>
   <main>
     <let name="value" type="u64" value="2026"/>
@@ -34,17 +34,18 @@ export function setupEditor(doc = document) {
   command.textContent = BUILD_COMMAND;
   function refresh() {
     const state = sourceState(editor.value);
-    count.textContent = `${state.bytes} / ${SOURCE_LIMIT} bytes (UTF-8)`;
+    count.textContent = `${state.bytes} / ${SOURCE_LIMIT} 바이트 (UTF-8)`;
     save.disabled = !state.valid;
+    editor.setAttribute('aria-invalid', String(!state.valid));
     if (!state.valid) {
-      status.textContent = `이 파일은 ${SOURCE_LIMIT}바이트 ROMFS 제한을 초과했거나 비어 있어. 저장 불가.`;
+      status.textContent = `UTF-8 기준 1~${SOURCE_LIMIT}바이트로 작성하세요.`;
     } else {
-      status.textContent = '편집한 HTML은 아직 컴파일되지 않았어. 먼저 파일로 저장해.';
+      status.textContent = '';
     }
   }
   editor.addEventListener('input', refresh);
   reset.addEventListener('click', () => {
-    if (editor.value !== TEMPLATE && !window.confirm('현재 편집 내용을 버리고 예제를 다시 불러올까?')) return;
+    if (editor.value !== TEMPLATE && !window.confirm('편집한 내용을 지우고 기본 예제를 복원하시겠습니까?')) return;
     editor.value = TEMPLATE;
     // Programmatic reset must invalidate any previously compiled C snapshot.
     editor.dispatchEvent(new Event('input', {bubbles:true}));
@@ -60,20 +61,19 @@ export function setupEditor(doc = document) {
       doc.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
-      status.textContent = 'HTML 원본 저장 요청 완료. 아직 ISO로 컴파일하지 않았어.';
+      status.textContent = 'HTMLK 소스 다운로드를 요청했습니다.';
     } finally {
       // Defer revocation until the browser has initiated the download.
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
   });
+  const copyStatus = doc.getElementById('build-copy-status') || status;
   copy.addEventListener('click', async () => {
     try {
-      if (!navigator.clipboard || !window.isSecureContext)
-        throw Error('보안 컨텍스트의 클립보드 기능이 없어. 아래 명령을 직접 복사해.');
       await navigator.clipboard.writeText(BUILD_COMMAND);
-      status.textContent = 'PC에서 실행할 네이티브 ISO 빌드 명령을 복사했어. 웹에서 실행한 건 아니야.';
-    } catch (error) {
-      status.textContent = String(error?.message || error);
+      copyStatus.textContent = '빌드 명령을 복사했습니다.';
+    } catch {
+      copyStatus.textContent = '복사할 수 없습니다. 위 명령을 직접 선택해 복사하세요.';
     }
   });
   refresh();
