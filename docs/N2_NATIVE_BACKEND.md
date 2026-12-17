@@ -2200,9 +2200,201 @@ Not a speed improvement, not a register allocator and not a general frame
 optimiser. The rule is one greedy pass over a size list: it cannot know how
 often a block is read, so it can push a hot two-word block below sixteen cold
 scalars — the twelve indexed accesses and the three-byte program growth above
-are that effect, and a weight-aware order is left to the next round rather than
-tuned against these fourteen fixtures. Nothing here changes which values live in
+are that effect, and a weight-aware order was left to the next round rather than
+tuned against these fourteen fixtures. §20 is that order. Nothing here changes which values live in
 registers, which accesses are guarded, how a fault is reported, or the frame
 size, so it does not touch the residency or bounds work of N2.5–N2.13. The size
 claim is the per-program table and nothing beyond it: these fourteen programs,
 this emitter, these flags, same host.
+
+## 20. N2.16 — frame blocks ordered by weighted access density (2026-12-17)
+
+Linux only, on top of N2.5–N2.15 (`2e9f97a`). No IR, ABI, budget, workflow, site
+or LSP change, and no new lowering: the work is inside `compiler/native_x86.py`
+(`_make_frame` and two helpers, `_frame_access_weights` and
+`_weighted_block_order`) behind the existing `_optimize_operands` gate, so every
+accepted Ring3 `HKEX` image and every kernel object keep byte-identical output.
+
+This slice answers §19.4's own limitation. N2.15's rule could not know how often
+a block is read, and it said what that cost: in `monte-carlo-pi` a two-word array
+used nine times was pushed below sixteen scalars used once, and that program grew
+three bytes. The measurement below is the same one §19 used — the emitted bytes —
+applied to the remaining question, which is not *how big* a block is but *how
+much of the 128-byte window its accesses are worth*.
+
+### 20.1 Rule
+
+**Blocks, sizes, zeroing, scratch blocks, the struct-return slot and the frame
+size are unchanged.** Only the order in which the displacements are assigned
+changes, inside the same 128 bytes a `disp8` reaches:
+
+* **The window is the budget.** A block placed inside the first 128 bytes below
+  `rbp` has every access carried by the one-byte displacement form; a block below
+  it carries the four-byte form, which costs three more bytes per access. So the
+  placement is a knapsack over 128 bytes: choose the blocks whose accesses the
+  window saves the most bytes for.
+* **The charge is the memory operands the emitter issues for that block**, counted
+  statically from the IR (`_frame_access_weights`). A `<let>` and a `<set>` count
+  their store, each read counts one, an array reference counts once for its base
+  however its index is computed, each field access counts its block, and a
+  bounded loop's hidden counter counts two (its compare and its update). A loop
+  does **not** multiply: this is static code size, not run time.
+* **The order is by bytes saved per byte of window** — `3 × weight / size`,
+  descending — taking each block while it still fits (`_weighted_block_order`).
+  Equal density keeps N2.15's order, smaller block first and then source order,
+  so a body whose blocks all weigh the same lands exactly where N2.15 put it and
+  only a block that is reached more often than a smaller one trades places. A
+  block larger than the window can never sit inside it, so it goes after every
+  block that fits, however hot it is.
+* **A frame that already fits the window is not weighed at all.** When the
+  blocks sum to 128 bytes or less, every one of them is inside the window in any
+  order, so the order cannot change a byte: those frames keep source order and
+  skip the walk the weights would need. Most functions are in that case, which is
+  also why the pass costs almost nothing (§20.3).
+* Ring3 and kernel emission pass `compact_layout=False` as they do for every
+  other N2 pass, and the weights are not even computed there (`_make_frame`
+  orders only when it has collected blocks), which §20.3 checks with a mock.
+
+Nothing about the frame is observable to the program: no displacement is part of
+the language, the ABI, the HKEX header or a kernel symbol.
+
+### 20.2 Where the bytes went
+
+Per program, `.text` bytes measured from the image itself:
+
+| Program | N2.15 (`a3c8978`) | N2.16 | change |
+| --- | ---: | ---: | ---: |
+| fibonacci | 490 | 490 | 0 |
+| rule30 | 1,451 | 1,451 | 0 |
+| xoshiro256 | 2,113 | 2,101 | −12 |
+| monte-carlo-pi | 1,218 | 1,212 | **−6** |
+| crc32 | 395 | 395 | 0 |
+| sort-search | 887 | 866 | −21 |
+| bitset-sieve | 666 | 666 | 0 |
+| rle-roundtrip | 924 | 924 | 0 |
+| tiny-cpu | 1,368 | 1,368 | 0 |
+| graph-bfs | 797 | 785 | −12 |
+| min-heap | 923 | 923 | 0 |
+| hash-table | 1,053 | 1,050 | −3 |
+| ring-buffer | 734 | 734 | 0 |
+| memory-pool | 1,228 | 1,225 | −3 |
+| **total** | **14,247** | **14,190** | **−57 (−0.40 %)** |
+
+Six programs shrink, eight do not move, and **none grows** — `monte-carlo-pi`
+included, which is three bytes below N2.14's 1,215 as well as six below N2.15's
+1,218.
+
+The same change counted at the operand level (one entry per frame address the
+emitter writes: plain `[rbp+disp]` is two or five bytes, indexed
+`[rbp+index*8+disp]` three or six):
+
+| memory operands | N2.15 | N2.16 | change |
+| --- | ---: | ---: | ---: |
+| plain, `disp8` | 606 | 613 | +7 |
+| plain, `disp32` | 131 | 124 | −7 |
+| indexed, `disp8` | 36 | 48 | +12 |
+| indexed, `disp32` | 85 | 73 | −12 |
+
+Nineteen accesses moved from the four-byte form to the one-byte form, seven of
+them plain and twelve indexed; at three bytes each that is **57 bytes, which is
+the whole measured corpus delta** — the change is accounted for entirely by
+those nineteen operands and nothing else moved. (This is a finer count than
+§19's whole-instruction census and does not compare with it one for one.)
+
+All eleven fixed benchmark kernels are **byte-identical** to `2e9f97a`: their
+whole frame fits the window, so they keep source order and are not weighed (the
+rule above), and their function bytes stay at 987 in total.
+
+### 20.3 Evidence
+
+**Correctness.**
+
+* `tests/test_native_frame_weights.py` (17 cases, new): the charge itself (a store
+  counts, a read counts, a loop does not multiply, an array reference counts its
+  base once, a hidden counter counts two, a field access counts its block), the
+  two guards on the order (equal weights are the size order; a block bigger than
+  the window goes last however hot), the window's capacity being filled to 128
+  and no further, the hot four-word array taking the window while the same source
+  under source order leaves it below it, the exact bytes of both (`MOV
+  [RBP+R10*8−32]` against `MOV [RBP+R10*8−136]`), determinism, an execution case
+  that runs both layouts and compares stdout, status and the `HTMLK_ARRAY_BOUNDS`
+  fault, a mock that fails if Ring3 or kernel emission weighs a block, and a
+  corpus test that no fixed program may grow while `monte-carlo-pi` must shrink
+  (the size-order side is produced by pinning `_make_frame` to source order).
+* The byte cases were checked against a build with the order pinned to source
+  order: the short form is absent and the long form present there, so they
+  measure the change and not the fixture.
+* The whole native suite: 458 tests (441 before, 17 new), 2 skipped and the same
+  21 environment errors (no `gcc` on this host) as `2e9f97a`.
+* `scripts/test_native_frame_order.py` (new, no C compiler needed): 200 generated
+  frame-heavy programs (arrays of 1..40 words, up to eight scalars, dynamic
+  indexes, one out-of-range index in about one case in seven) with seed
+  `20261217` — 200 executed under both layouts, 44 of them ending in the bounds
+  fault, **no mismatch** in stdout, stderr or exit status; `.text` 128,885 bytes
+  weighted against 129,107 with N2.15's size-only order and 139,379 with source
+  order, **smaller in 12 programs and larger in none**. The same run with
+  `--cases 400 --seed 777`: 400 compared, 108 faults, no mismatch, 258,590
+  against 259,070 and 281,150 bytes, smaller in 28, larger in none.
+* `scripts/test_native_fuzz.py`'s own generator and seed, 1,200 cases
+  (seed `20261214`): 343 refused, **857 executed under both layouts with
+  identical stdout, stderr and exit status**, 37 of them runtime faults. Those
+  programs keep their whole frame inside the window, so this is a semantic-parity
+  check rather than a layout exercise — none of them changed a byte.
+* Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example (118 program/kind pairs, 51 images compiled, 67 refused
+  identically in both trees) are **byte-identical** to `2e9f97a` by SHA-256.
+* The C-backend differential and the GCC-executed cases are **NOT RUN here** (no
+  `gcc` in this container); they run in CI through `scripts/test_native_linux.py`
+  and the `gcc`-dependent tests. The layout differential above needs no C
+  compiler, which is why it was the local gate for this change.
+
+**Compile cost.** The pass costs one extra IR walk per function, and only for the
+functions whose frame is bigger than the window: the fourteen programs compile in
+61.2 ms against 60.2 ms on this host (minimum of 24 interleaved runs each, about
+0.1 ms per program). Nothing else about compilation changes.
+
+**What the estimate is worth.** The order is driven by a counted estimate, so the
+estimate was checked against an exact count: emitting each function once under
+the source-order layout, reading every block's real operand count, and using
+*those* numbers to order the frame gives 14,187 bytes against 14,190 for the
+estimate — three bytes over the whole corpus, so the estimate stands and the
+two-pass emission it would take to be exact is not worth the structure.
+
+**Timing.** None claimed, and none expected: the same instructions execute, with
+a different displacement value. The eleven fixed kernels were therefore not
+re-timed, and this host has no `gcc`/`objcopy` to run `scripts/bench_compute.py`
+anyway.
+
+### 20.4 The remaining bytes
+
+Two classes are left on the table, and neither is an ordering problem:
+
+* **The window is full.** After the order is applied, 167 accesses (501 bytes)
+  still pay the four-byte displacement on blocks small enough to fit the window,
+  and 30 (90 bytes) on blocks larger than 128 bytes that no order can move. The
+  first number is capacity — those frames simply have more than 128 bytes of
+  small blocks — so a better order cannot win them; only a smaller frame (slot
+  reuse) or a second base register could.
+* **The accumulator copy is untouched.** A census of the emitted instruction
+  stream on this revision (counted at the assembler, which is the same stream the
+  image contains) puts `MOV r64,r64` at **483 instructions / 1,432 bytes** of the
+  14,190, `MOV r64/r32,imm` at 613 / 3,207, and the frame traffic (`MOV` load, store
+  and indexed forms) at 775 / 3,716. Removing the accumulator copy needs `RAX`
+  itself to be a home for a loop-carried value — a register-allocation decision,
+  not a peephole — and is the next slice, not this one. The figure quoted for
+  this class in [PERFORMANCE.md](PERFORMANCE.md) before this change (912
+  instructions, 3,490 bytes) is not what this count reproduces and is restated
+  there rather than repeated.
+
+### 20.5 Not claimed
+
+Not a speed change, not a register allocator, and not a frame-size optimiser: the
+frame keeps its blocks, its zeroing and its total size, and only the offsets are
+assigned differently. Nothing here changes which values live in registers, which
+accesses are guarded or how a fault is reported, so it does not touch the
+residency or bounds work of N2.5–N2.13. The charge is an estimate of the operands
+per block that a shape it does not know under-counts; §20.3 shows the exact
+counts it would take differ by three bytes over the corpus. The size claim is the
+per-program table plus the two generated corpora, on this emitter, these fixtures
+and this host, and it says nothing about programs outside them or about any other
+machine.

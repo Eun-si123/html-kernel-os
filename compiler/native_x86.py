@@ -68,6 +68,7 @@ from __future__ import annotations
 import argparse
 import struct
 from dataclasses import dataclass, replace as _replace_ir
+from fractions import Fraction
 from pathlib import Path
 
 if __package__:
@@ -1106,6 +1107,11 @@ def _reduced_binary(expr: BinaryIR) -> tuple[str, int] | None:
 # Frames
 # --------------------------------------------------------------------------
 
+# Bytes below rbp that a one-byte displacement reaches (disp8 is -128..127), so
+# the largest frame block whose every access can take that form.
+_SHORT_DISPLACEMENT_BYTES = 128
+
+
 def _slot_count(kind: Type | ArrayType | StructType) -> int:
     """Number of 8-byte words allocated and zeroed for one binding."""
     if isinstance(kind, ArrayType):
@@ -1803,6 +1809,102 @@ def _struct_call_sites(statements: tuple) -> dict[int, int]:
     return sites
 
 
+def _frame_access_weights(statements: tuple) -> dict[int, int]:
+    """Memory operands per frame block, for the N2.16 placement order.
+
+    The key is a binding id for a value's block and ``id(node)`` for a bounded
+    loop's hidden counter, exactly as ``_make_frame`` records them. The count is
+    *static*: a statement inside a loop is emitted once, so a loop does not
+    multiply its block -- this decides code size, not run time.
+
+    It counts the memory operands the emitter issues, not source references: a
+    ``<let>`` and a ``<set>`` write their block without reading it, an array
+    reference names its base once however its index is computed, a field access
+    names its struct block, and a bounded loop's hidden counter is compared and
+    updated once. It is an estimate of where the bytes are, so it can under-count
+    where a pass removed a frame operand (a register-homed array element) and a
+    shape it does not know contributes nothing; it never adds an operand the
+    emitter does not issue for the block it names.
+    """
+    counts: dict[int, int] = {}
+
+    def note(key: int, count: int = 1) -> None:
+        counts[key] = counts.get(key, 0) + count
+
+    def note_expr(expr: ExprIR) -> None:
+        if isinstance(expr, VarIR):
+            note(expr.binding.id)
+        elif isinstance(expr, (ArrayLoadIR, ArrayFieldIR)):
+            note(expr.array.id)
+            note_expr(expr.index)
+        elif isinstance(expr, FieldIR):
+            note(expr.binding.id)
+        else:
+            for child in expr.children():
+                note_expr(child)
+
+    def note_statements(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, (PrintValueIR, ReturnIR)):
+                note_expr(node.value)
+            elif isinstance(node, LetIR):
+                note(node.binding.id)          # the initialising store
+                note_expr(node.value)
+            elif isinstance(node, (SetIR, SetFieldIR)):
+                note(node.binding.id)          # the store
+                note_expr(node.value)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                note(node.array.id)            # the store
+                note_expr(node.index)
+                note_expr(node.value)
+            elif isinstance(node, IfIR):
+                note_expr(node.test)
+                note_statements(node.body)
+                note_statements(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR):
+                    note_expr(node.test)
+                elif node.index is not None:
+                    note(node.index.id)        # the loop's own start value
+                note(id(node), 2)              # its compare and its update
+                note_statements(node.body)
+
+    note_statements(statements)
+    return counts
+
+
+def _weighted_block_order(blocks: list, weights: dict[int, int]) -> list:
+    """Frame blocks ordered by the bytes the short displacement saves per byte.
+
+    A block inside the 128 bytes a one-byte displacement reaches saves three
+    bytes on every access it carries; a block below that window saves nothing.
+    So the choice is a knapsack over that window and the blocks that pay most
+    per byte of it are taken first, while each one still fits. Equal density
+    keeps the N2.15 order -- the smaller block first, then source order -- so a
+    body whose blocks all weigh the same lands exactly where N2.15 put it, and
+    only a block that is reached more often than a smaller one trades places
+    with it.
+
+    A block larger than the window can never sit entirely inside it, so it goes
+    after every block that can: ordering it by density would spend the window
+    on a block that cannot use it and push the small blocks out.
+    """
+    def density(item):
+        position, (size, _kind, key) = item
+        return (-Fraction(3 * weights.get(key, 0), size), size, position)
+
+    near: list = []
+    far: list = []
+    room = _SHORT_DISPLACEMENT_BYTES
+    for _position, block in sorted(enumerate(blocks), key=density):
+        if block[0] <= room:
+            near.append(block)
+            room -= block[0]
+        else:
+            far.append(block)
+    return near + far
+
+
 def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False,
                 inline_functions: dict | None = None,
@@ -1812,11 +1914,13 @@ def _make_frame(statements: tuple, params: tuple = (),
     """Reserve a slot per binding and per bounded loop.
 
     By default the slots follow source order. ``compact_layout`` assigns the
-    displacements by size class instead -- smallest block nearest rbp -- so the
-    one-byte displacement form reaches the scalars, the loop counters and the
-    small arrays, and only the large array blocks keep a four-byte displacement
-    (N2.15). The blocks, their sizes and the frame size are the same either
-    way; only their offsets differ.
+    displacements by weighted access density instead -- the blocks whose bytes
+    the one-byte displacement saves most, per byte of the 128-byte window it
+    reaches, nearest rbp -- so the one-byte form follows the accesses and only
+    the blocks that are both large and rarely used keep a four-byte displacement
+    (N2.16, which with equal weights is N2.15's smallest-first order). The
+    blocks, their sizes and the frame size are the same either way; only their
+    offsets differ.
 
     ``call_free`` lets the homes come from the caller-saved pool instead of the
     callee-saved one, which removes the frame's own push/pop for a function
@@ -1929,10 +2033,16 @@ def _make_frame(statements: tuple, params: tuple = (),
                 walk(node.body)
 
     walk(statements)
-    for size, kind, key in sorted(blocks, key=lambda block: block[0]):
-        # Nearest rbp first for the smallest blocks: a one-byte displacement
-        # reaches 128 bytes below rbp, so scalars, loop counters and small
-        # arrays take the disp8 form and only the big array blocks keep disp32.
+    if blocks and sum(block[0] for block in blocks) > _SHORT_DISPLACEMENT_BYTES:
+        # A frame that fits the window already has every block inside it, so the
+        # order cannot change a byte: keep source order and skip the walk this
+        # pass would need (N2.16).
+        blocks = _weighted_block_order(blocks, _frame_access_weights(statements))
+    for size, kind, key in blocks:
+        # Nearest rbp first for the blocks that save the most: a one-byte
+        # displacement reaches 128 bytes below rbp, so the blocks that are
+        # reached most often per byte of frame take the disp8 form and the
+        # blocks below them keep disp32.
         top += size
         if kind == "slot":
             slots[key] = -top

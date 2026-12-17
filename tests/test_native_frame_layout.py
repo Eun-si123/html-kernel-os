@@ -12,6 +12,14 @@ keep a four-byte displacement. Every class below therefore has:
   that the frame says so,
 * and an execution case that compares the two layouts on the same source,
   including a bounds fault, so the change is shown to be layout-only.
+
+N2.16 replaced the size-only order with a weighted one (`pass` unchanged, see
+`tests/test_native_frame_weights.py`). Every case here still holds: the
+fixtures below either have equal access weights, where the weighted rule is the
+size rule, or a hotter block that is also a smaller one. The one test that
+pinned "equal-sized blocks keep source order" now pins equal-*weight* blocks,
+because a one-word block that is read more often than its neighbour now takes
+the nearer displacement by design.
 """
 from pathlib import Path
 import platform
@@ -140,11 +148,16 @@ class FrameLayoutTests(unittest.TestCase):
         self.assertGreaterEqual(compact.slots[local], -128)
         self.assertLess(ordered.slots[local], -128)
 
-    def test_equal_sized_blocks_keep_source_order(self):
-        compact = frame_of(SCALARS_ONLY, compact=True)
-        ordered = frame_of(SCALARS_ONLY, compact=False)
+    def test_equal_weight_blocks_keep_source_order(self):
+        # Two parameters, each read once and never stored: equal size and equal
+        # access weight, so the weighted order (N2.16) has nothing to prefer and
+        # keeps source order -- which is where the size-only order also put them.
+        source = ('<program><function name="mix" params="x:u64, y:u64" returns="u64">'
+                  '<return value="x + y"/></function>'
+                  '<main><print value="mix(5, 6)"/><halt/></main></program>')
+        compact = frame_of(source, compact=True)
+        ordered = frame_of(source, compact=False)
         self.assertEqual(compact.slots, ordered.slots)
-        self.assertEqual(sorted(compact.temps.values()), sorted(ordered.temps.values()))
 
     def test_the_frame_size_is_unchanged(self):
         for source in (TWO_ARRAYS, BIG_ARRAY_AND_SCALAR, SCALARS_ONLY):

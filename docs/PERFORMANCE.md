@@ -410,7 +410,7 @@ instruction count and 7.5–8 % slower for its five conditional branches, and th
 ### What the next round is, in measurement order (reconciled 2026-12-17)
 
 Every earlier item of this list has now been measured rather than argued, and
-this revision reconciles it with what N2.11–N2.15 actually delivered. The list is
+this revision reconciles it with what N2.11–N2.16 actually delivered. The list is
 ordered by measured headroom; no target percentage is set in advance.
 
 1. ~~**`compound` (1.075–1.081× GCC):** its five conditional branches remain
@@ -444,21 +444,28 @@ ordered by measured headroom; no target percentage is set in advance.
 5. **Keep the whole-program gate honest**: the 14 independent C++/Rust programs
    are a per-program equality gate; do not convert the launch numbers into a
    speed claim while programs stay inside the 20,000-step budget.
-6. **Frame placement by access weight (new, opened by N2.15).** N2.15's greedy
-   "smallest block nearest `rbp`" rule took 262 of 404 far scalar accesses into
-   the one-byte displacement form, but it cannot see how often a block is read:
-   in `monte-carlo-pi` it pushed a two-word array below sixteen scalars, which
-   cost that program 3 bytes. Ordering blocks by references per byte, using the
-   read counts the existing passes already compute, is the next step — it needs
-   the same before/after evidence per program, not a fixture-tuned constant.
-7. **Destination-directed lowering of the accumulator copy (new, opened by
-   N2.15).** After N2.15 the largest remaining instruction class in the corpus
-   is `MOV r64,r64` (912 instructions, 3,490 bytes of 14,247): the model computes
-   into `RAX` and copies the result into a register home, and reads a home back
-   into `RAX`. N2.12/N2.13 removed this for address forms and shift-and-xor
-   chains; the general case needs `RAX` itself to be a home for a loop-carried
-   value, which is a design change with its own correctness argument and its own
-   slice.
+6. ~~**Frame placement by access weight (opened by N2.15).**~~ **Delivered by
+   N2.16:** blocks are ordered by the bytes the one-byte displacement saves per
+   byte of its 128-byte window, so `monte-carlo-pi` gets its two-word array back
+   and no program grows — corpus `.text` 14,247 → 14,190 (−0.40 %), six programs
+   smaller, eight unchanged, none larger, and the same rule on two generated
+   corpora is smaller than the size-only order in 40 of 600 programs and larger in
+   none. The ordering problem is exhausted there: the far accesses that remain
+   belong to frames whose window is already full, or to blocks larger than the
+   window. [N2 §20](N2_NATIVE_BACKEND.md).
+7. **Destination-directed lowering of the accumulator copy — open, and the quoted
+   count corrected.** The figure given here when N2.15 opened the item
+   (`MOV r64,r64`, 912 instructions, 3,490 bytes of 14,247) is not what a count of
+   the emitted stream reproduces: at the assembler on N2.16's tree, `mov_rr` is
+   483 instructions / 1,432 bytes of 14,190, next to `mov_ri` 613 / 3,207 and the
+   frame traffic (`mov_load`, `mov_store`, both indexed forms) 775 / 3,716. The
+   912/3,490 figure came from a disassembler pass whose selection this count
+   cannot reproduce, so it is restated rather than repeated. The item itself
+   stands: the model computes into `RAX` and copies the result into a register
+   home, and reads a home back into `RAX`; N2.12/N2.13 removed this for address
+   forms and shift-and-xor chains, and the general case needs `RAX` itself to be a
+   home for a loop-carried value — a register-allocation decision with its own
+   correctness argument and its own slice.
 
 Limitations: one shared guest, no frequency or scheduler control, no code
 alignment control, a single seed per harness, three build samples per program,
@@ -896,3 +903,141 @@ scheduler or code-placement control, a single seed per harness, C++/Rust
 references authored in this repository, and no transfer of these sizes to a
 general program-size or language ranking. The displacements are exact; the
 timing is the same within the band this host allows.
+
+## N2.16 — frame blocks by weighted access density: −0.4 % corpus `.text`, no program worse (2026-12-17)
+
+Status: **a code-size slice measured on one host, with no timing claim in either
+direction**. It closes the two items N2.15 named: the `monte-carlo-pi` regression
+that a size-only rule caused, and the "placement by access weight" entry this page
+listed as the next round.
+
+What changed, in one sentence: `_make_frame` now assigns frame displacements by
+**the bytes the one-byte displacement saves per byte of the 128-byte window it
+reaches** — an access-weighted order — instead of by block size alone. Blocks,
+their sizes, the zeroing, the scratch and struct-return blocks and the total frame
+size are unchanged, and the pass keeps the same Linux-only gate, so Ring3 and
+kernel images are byte-identical (§20.3 of the backend doc). Design, the rule, the
+estimate and what is left: [N2 backend §20](N2_NATIVE_BACKEND.md).
+
+### Corpus `.text`, same host, same fixtures
+
+`.text` from the emitted image itself, N2.15 (`a3c8978`) against this revision:
+
+| Program | N2.15 | N2.16 | change |
+| --- | ---: | ---: | ---: |
+| fibonacci | 490 | 490 | 0 |
+| rule30 | 1,451 | 1,451 | 0 |
+| xoshiro256 | 2,113 | 2,101 | −12 |
+| monte-carlo-pi | 1,218 | 1,212 | **−6** |
+| crc32 | 395 | 395 | 0 |
+| sort-search | 887 | 866 | −21 |
+| bitset-sieve | 666 | 666 | 0 |
+| rle-roundtrip | 924 | 924 | 0 |
+| tiny-cpu | 1,368 | 1,368 | 0 |
+| graph-bfs | 797 | 785 | −12 |
+| min-heap | 923 | 923 | 0 |
+| hash-table | 1,053 | 1,050 | −3 |
+| ring-buffer | 734 | 734 | 0 |
+| memory-pool | 1,228 | 1,225 | −3 |
+| **total** | **14,247** | **14,190** | **−57 (−0.40 %)** |
+
+Reading it honestly:
+
+- **Six programs shrink, eight do not move, and none grows** — including
+  `monte-carlo-pi`, which the size-only rule had cost three bytes and which is now
+  six bytes below N2.15 and three below N2.14's 1,215.
+- **The eight that do not move are the frames the window already held**, or held
+  in the same way: sorting by size and sorting by access weight agree whenever a
+  body's blocks are reached equally often, which the rule is built to preserve.
+- **This is a correction of a heuristic, not a new kind of win.** N2.15 took
+  803 bytes out of the corpus; this takes 57. Its value is that the rule no longer
+  has the failure mode N2.15 documented, and that the order is decided by the
+  thing the bytes actually pay for.
+- Whole-corpus `.text` against `gcc -O2` moves from 0.89× to **0.888×** (14,190
+  against 15,979 from the same N2.15 session; no compiler was re-run here).
+
+### Where the bytes came from
+
+One entry per frame address the emitter writes (the ModRM/SIB/displacement field,
+which is a finer count than the whole-instruction census above):
+
+| memory operands | N2.15 | N2.16 | change |
+| --- | ---: | ---: | ---: |
+| plain, `disp8` | 606 | 613 | +7 |
+| plain, `disp32` | 131 | 124 | −7 |
+| indexed, `disp8` | 36 | 48 | +12 |
+| indexed, `disp32` | 85 | 73 | −12 |
+
+Nineteen accesses move from the four-byte form to the one-byte form — seven plain
+and twelve indexed — and at three bytes each that is 57 bytes, the whole measured
+delta. Nothing else in the corpus moves.
+
+### The generated corpora
+
+The fixed fourteen are not a big enough sample to show an ordering rule working or
+failing, so it is also measured on generated programs
+(`scripts/test_native_frame_order.py`, new, needs no C compiler):
+
+| Run | Programs executed | Faults | Mismatch between layouts | `.text` weighted | size-only | source order | Grown |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| seed 20261217, 200 cases | 200 | 44 | 0 | 128,885 | 129,107 | 139,379 | 0 |
+| seed 777, 400 cases | 400 | 108 | 0 | 258,590 | 259,070 | 281,150 | 0 |
+
+Those programs hold one to three arrays (1..40 words), up to eight scalars, dynamic
+indexes and one out-of-range index in about one case in seven, so they exercise
+both the order and the fault path. The weighted order is smaller than the size-only
+order in 12 and 28 of them and larger in none, and both layouts print the same
+bytes, report the same stderr and exit with the same status in every case.
+
+### Fixed kernels: byte-identical, and why
+
+All eleven fixed kernels are byte-identical to `2e9f97a` (987 function bytes in
+total): their whole frame fits the 128-byte window, so every block is inside the
+short displacement in any order and the rule leaves source order alone — the
+`_make_frame` early-out that skips the weighing entirely. **No timing is claimed
+and none was re-measured**: those rows are the same instructions, and this host has
+no `gcc`/`objcopy` to run the kernel harness anyway.
+
+### Correctness evidence for the slice
+
+458 native tests (441 before, 17 new) pass, and the same 21 environment errors
+(no `gcc` here) as `2e9f97a`; the new file pins the charge per block, the two
+guards on the order, the window's capacity, the emitted short and long bytes for
+the same source, determinism, an execution case in both layouts including a bounds
+fault, a mock that fails if Ring3 or kernel emission weighs a block, and a corpus
+test that no fixed program may grow. `scripts/test_native_frame_order.py` runs the
+two generated corpora above. The Ring3 and kernel images over every example (51
+compiled images, 67 refused identically) are byte-identical to `2e9f97a`, and the
+C-backend differential (`scripts/test_native_fuzz.py`, `scripts/test_native_linux.py`)
+is **NOT RUN here** because this container has no `gcc`; CI runs
+`scripts/test_native_linux.py` and the `gcc`-dependent tests. Reproduce:
+
+```sh
+python3 scripts/test_native_frame_order.py --cases 200 --seed 20261217
+python3 scripts/test_native_frame_order.py --cases 400 --seed 777
+python3 -m unittest discover -s tests -p 'test_native*.py'
+```
+
+Same limitations as the sections above: one shared host, one emitter, fixtures
+authored in this repository, no compiler columns re-run for this slice, and no
+transfer of these sizes to a general program-size or language ranking. The
+displacements and the byte counts are exact; no timing claim is made.
+
+### What is left, and the corrected `MOV r64,r64` figure
+
+After this slice the ordering problem is exhausted: 167 accesses (501 bytes) still
+pay the four-byte form on blocks small enough to fit the window, but the window is
+already full in those frames, and another 30 (90 bytes) belong to blocks larger
+than 128 bytes that no order can move. The remaining size work is elsewhere.
+
+The largest single instruction class in the corpus is the accumulator copy. The
+figure this page quoted when N2.15 opened the item — "`MOV r64,r64`, 912
+instructions, 3,490 bytes of 14,247" — **is not what a count of the emitted stream
+reproduces**: count at the assembler on this revision and `mov_rr` is 483
+instructions / 1,432 bytes of 14,190, next to `mov_ri` 613 / 3,207 and the frame
+traffic (`mov_load`, `mov_store`, both indexed forms) 775 / 3,716. The
+discrepancy is recorded rather than smoothed over: the 912/3,490 figure was taken
+from a disassembler pass whose exact selection this measurement cannot reproduce,
+so the item stays open with the count that can be reproduced. It is still a
+register-allocation decision (`RAX` itself as a home for a loop-carried value),
+not a peephole, and it is the next slice.
