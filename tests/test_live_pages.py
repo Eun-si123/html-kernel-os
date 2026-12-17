@@ -57,6 +57,8 @@ class LivePagesTests(unittest.TestCase):
         self.assertIn("import {createBootJournal} from './journal.mjs'", js)
         self.assertIn('autostart:false', js)
         self.assertIn('machine.run().catch', js)
+        self.assertIn('cpu_worker_url = CPU_WORKER_URL', js)
+        self.assertIn('machineFailed(self, error, data, label, useWorker)', js)
         self.assertIn('bootJournal.vgaCell(cell)', js)
         self.assertIn('bootJournal.uartByte(byte)', js)
         self.assertIn('.vga canvas{width:100%;max-width:100%', css)

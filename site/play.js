@@ -64,6 +64,7 @@ import V86 from './vendor/libv86.mjs';
   });
 
   let machine = null;
+  let workerRetryUsed = false;
   let bootStartedAt = 0;
   let serial = '';
   let serialVerified = false;
@@ -377,8 +378,146 @@ import V86 from './vendor/libv86.mjs';
     fullscreen.textContent = document.fullscreenElement === screen ? '전체 화면 종료' : '전체 화면';
   });
 
-  start.addEventListener('click', async () => {
-    if (machine) return;
+  // The guest CPU runs in v64's CPU Worker so a boot does not compete with the
+  // page that draws the VGA frames and appends the event list. A browser with no
+  // Worker support falls back inside the pinned build itself; a worker script
+  // that cannot start is retried once in this thread (machineFailure).
+  function machineOptions(buffer, useWorker) {
+    const options = {
+      cpu_type: 'x86_64',
+      graphics_adapter: 'bochs_vga',
+      wasm_path: './vendor/v86.wasm',
+      memory_size: 128 * 1024 * 1024,
+      vram_size: 4 * 1024 * 1024,
+      screen_container: screen,
+      bios: { url: './vendor/seabios.bin' },
+      vga_bios: { url: './vendor/vgabios.bin' },
+      cdrom: { buffer },
+      acpi: true,
+      net_device: { type: 'none' },
+      audio_device: 'none',
+      autostart: true
+    };
+    if (useWorker) {
+      options.cpu_worker = true;
+      options.cpu_worker_url = './vendor/cpu-worker.js';
+    }
+    return options;
+  }
+
+  function mount(buffer, demo, useWorker) {
+    let created;
+    try {
+      created = new V86(machineOptions(buffer, useWorker));
+    } catch (error) {
+      // A Worker construction that throws synchronously never reaches the
+      // emulator-error listener, so the retry has to start here.
+      logEvent('에뮬레이터 오류', String(error?.message || error));
+      if (!useWorker || workerRetryUsed) throw error;
+      workerRetryUsed = true;
+      setStatus('CPU Worker를 시작할 수 없어 페이지 스레드에서 다시 부팅합니다.');
+      return mount(buffer, demo, false);
+    }
+    machine = created;
+    const current = created;
+    created.add_listener('emulator-ready', () => {
+      if (current !== machine) return;
+      logEvent('v86 준비', '가상 PC 초기화 완료');
+      if (!firstByteSeen) setStatus('가상 PC 준비 완료 · BIOS 출력 대기 중');
+    });
+    created.add_listener('screen-put-char', cell => { if (current === machine) recordVgaCell(cell); });
+    created.add_listener('emulator-started', () => {
+      if (current !== machine) return;
+      if (!firstEmulatorStart) {
+        firstEmulatorStart = true;
+        logEvent('CPU 실행', paceChoice.value === 'slow' ?
+          '관찰 모드 · 65ms 실행과 450ms 정지 반복' :
+          '가상 CPU 실행 시작');
+      }
+      stop.disabled = false;
+      pauseButton.disabled = false;
+      pauseButton.textContent = '일시 정지';
+      if (!firstByteSeen) setStatus('부팅 중 · 커널의 첫 COM1 출력 대기 중');
+      schedulePacedStop();
+    });
+    created.add_listener('serial0-output-byte', byte => { if (current === machine) onSerialByte(byte); });
+    created.add_listener('emulator-stopped', () => {
+      if (current !== machine) return;
+      if (userStopped) {
+        pauseButton.disabled = true;
+        stop.disabled = true;
+        return;
+      }
+      if (userPaused) {
+        pauseButton.textContent = '계속 실행';
+        setStatus('가상 CPU 일시 정지');
+        return;
+      }
+      if (paceStopPending) {
+        paceStopPending = false;
+        if (!userStopped) {
+          // After validation, resume without further pacing. During boot,
+          // genuine v86 CPU pauses separate brief execution windows.
+          paceTimer = setTimeout(async () => {
+            paceTimer = null;
+            if (!machine || userPaused || userStopped) return;
+            try { await machine.run(); }
+            catch (error) { setStatus('관찰 모드 재개 실패 · ' + String(error?.message || error)); }
+          }, serialVerified ? 0 : 450);
+        }
+        return;
+      }
+      pauseButton.disabled = true;
+      if (!serialVerified) setStatus('가상 CPU가 멈췄습니다. 부팅 기록을 확인하세요.');
+    });
+    created.add_listener('emulator-error', error => {
+      if (current !== machine) return;
+      void machineFailure(current, buffer, demo, useWorker, error);
+    });
+    return created;
+  }
+
+  function releaseFailedMachine() {
+    machine = null;
+    start.disabled = false;
+    selection.disabled = false;
+    syncCatalog();
+    paceChoice.disabled = false;
+  }
+
+  async function machineFailure(failed, buffer, demo, useWorker, error) {
+    const detail = String(error?.message || error);
+    logEvent('에뮬레이터 오류', detail);
+    // Only a machine that never produced a guest byte was a startup failure; an
+    // error after that is a real runtime failure and rebooting would hide it.
+    const startup = serial === '' && !firstByteSeen;
+    if (useWorker && !workerRetryUsed && startup) {
+      workerRetryUsed = true;
+      setStatus('CPU Worker를 시작할 수 없어 페이지 스레드에서 다시 부팅합니다.');
+      try { await failed.destroy(); } catch (ignored) { void ignored; }
+      if (machine !== failed) return; // the visitor stopped or replaced it
+      machine = null;
+      try {
+        resetSession();
+        mount(buffer, demo, false);
+        logEvent('CPU 실행', '페이지 스레드에서 가상 CPU 실행');
+        return;
+      } catch (retry) {
+        releaseFailedMachine();
+        liveTag.textContent = '부팅 실패';
+        setStatus('부팅 실패 · ' + String(retry?.message || retry));
+        logEvent('시작 실패', String(retry?.message || retry));
+        return;
+      }
+    }
+    releaseFailedMachine();
+    liveTag.textContent = '부팅 실패';
+    setStatus('부팅 실패 · ' + detail);
+  }
+
+  /* Per-boot state, shared by a visitor's boot and an in-thread retry: a
+   * retried machine must not compare its COM1 bytes with a dead one's. */
+  function resetSession() {
     clearPlayback();
     clearPaceTimer();
     resetVga();
@@ -395,14 +534,20 @@ import V86 from './vendor/libv86.mjs';
     paceStopPending = false;
     playbackPosition = 0;
     replay.disabled = true;
+    output.textContent = '';
+    liveTag.textContent = '대기 중';
+  }
+
+  start.addEventListener('click', async () => {
+    if (machine) return;
+    workerRetryUsed = false;
+    resetSession();
     start.disabled = true;
     selection.disabled = true;
     syncCatalog();
     paceChoice.disabled = true;
     pauseButton.disabled = true;
     pauseButton.textContent = '일시 정지';
-    output.textContent = '';
-    liveTag.textContent = '대기 중';
     const demo = currentDemo;
     logEvent('브라우저', '선택한 ISO와 BIOS 파일 요청');
     setStatus('ISO와 BIOS 불러오는 중…');
@@ -410,72 +555,7 @@ import V86 from './vendor/libv86.mjs';
       const response = await fetch('./' + demo.iso);
       if (!response.ok) throw Error('ISO 요청 실패 (HTTP ' + response.status + '). 다시 시도하세요.');
       const buffer = await response.arrayBuffer();
-      machine = new V86({
-        cpu_type: 'x86_64',
-        graphics_adapter: 'bochs_vga',
-        wasm_path: './vendor/v86.wasm',
-        memory_size: 128 * 1024 * 1024,
-        vram_size: 4 * 1024 * 1024,
-        screen_container: screen,
-        bios: { url: './vendor/seabios.bin' },
-        vga_bios: { url: './vendor/vgabios.bin' },
-        cdrom: { buffer },
-        acpi: true,
-        net_device: { type: 'none' },
-        audio_device: 'none',
-        autostart: true
-      });
-      const current = machine;
-      machine.add_listener('emulator-ready', () => {
-        if (current !== machine) return;
-        logEvent('v86 준비', '가상 PC 초기화 완료');
-        if (!firstByteSeen) setStatus('가상 PC 준비 완료 · BIOS 출력 대기 중');
-      });
-      machine.add_listener('screen-put-char', cell => { if (current === machine) recordVgaCell(cell); });
-      machine.add_listener('emulator-started', () => {
-        if (current !== machine) return;
-        if (!firstEmulatorStart) {
-          firstEmulatorStart = true;
-          logEvent('CPU 실행', paceChoice.value === 'slow' ?
-            '관찰 모드 · 65ms 실행과 450ms 정지 반복' :
-            '가상 CPU 실행 시작');
-        }
-        stop.disabled = false;
-        pauseButton.disabled = false;
-        pauseButton.textContent = '일시 정지';
-        if (!firstByteSeen) setStatus('부팅 중 · 커널의 첫 COM1 출력 대기 중');
-        schedulePacedStop();
-      });
-      machine.add_listener('serial0-output-byte', byte => { if (current === machine) onSerialByte(byte); });
-      machine.add_listener('emulator-stopped', () => {
-        if (current !== machine) return;
-        if (userStopped) {
-          pauseButton.disabled = true;
-          stop.disabled = true;
-          return;
-        }
-        if (userPaused) {
-          pauseButton.textContent = '계속 실행';
-          setStatus('가상 CPU 일시 정지');
-          return;
-        }
-        if (paceStopPending) {
-          paceStopPending = false;
-          if (!userStopped) {
-            // After validation, resume without further pacing. During boot,
-            // genuine v86 CPU pauses separate brief execution windows.
-            paceTimer = setTimeout(async () => {
-              paceTimer = null;
-              if (!machine || userPaused || userStopped) return;
-              try { await machine.run(); }
-              catch (error) { setStatus('관찰 모드 재개 실패 · ' + String(error?.message || error)); }
-            }, serialVerified ? 0 : 450);
-          }
-          return;
-        }
-        pauseButton.disabled = true;
-        if (!serialVerified) setStatus('가상 CPU가 멈췄습니다. 부팅 기록을 확인하세요.');
-      });
+      mount(buffer, demo, true);
     } catch (error) {
       machine = null;
       start.disabled = false;

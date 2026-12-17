@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 from threading import Thread
+import time
 
 from playwright.sync_api import Page, expect, sync_playwright
 
@@ -101,6 +103,10 @@ def boot_lab(page: Page) -> None:
         page.click("#boot-start")
         tag = page.locator("#live-tag")
         expect(tag).to_have_text("출력 일치", timeout=45000)
+        if not any(worker.url.endswith("/vendor/cpu-worker.js") for worker in page.workers):
+            raise AssertionError(
+                f"Boot Lab {demo} is not running its CPU in the Worker: "
+                f"{[worker.url for worker in page.workers]}")
         if demo == "basic":
             recorded = page.text_content("#boot-output")
             page.click("#boot-replay")
@@ -111,6 +117,54 @@ def boot_lab(page: Page) -> None:
         expect(page.locator("#kernel-demo")).to_be_enabled()
         expect(page.locator("#vm-pace")).to_be_enabled()
         print(f"Boot Lab {demo} COM1 verified")
+
+
+def cpu_worker(page: Page, errors: list[str]) -> None:
+    """The guest CPU runs off this thread, and a blocked worker still boots.
+
+    The pinned host build starts `vendor/cpu-worker.js` as a dedicated Worker.
+    Playwright lists that worker, which is an independent signal that the page
+    is not the emulator's thread. The blocked case aborts the worker script once
+    and expects the page's single in-thread retry to reach the COM1 shell.
+    """
+    page.goto("live/#machine")
+    page.click("#start")
+    expect(page.locator("#command")).to_be_enabled(timeout=45000)
+    workers = [worker.url for worker in page.workers]
+    if not any(url.endswith("/vendor/cpu-worker.js") for url in workers):
+        raise AssertionError(f"The guest CPU is not in its Worker: {workers}")
+    if "페이지 스레드에서 실행" in page.text_content("#journal-output"):
+        raise AssertionError("The guest fell back to the page's thread although the worker loaded")
+    page.click("#stop")
+    expect(page.locator("#local-iso")).to_be_enabled()
+
+    # One blocked request -> the page retries in its own thread and says so.
+    def blocked(route):
+        route.abort()
+
+    page.route("**/vendor/cpu-worker.js", blocked)
+    before = len(errors)
+    page.goto("live/#machine")
+    page.click("#start")
+    expect(page.locator("#command")).to_be_enabled(timeout=90000)
+    unexpected = [item for item in errors[before:]
+                  if "worklet" not in item and "cpu-worker" not in item]
+    # The prompt can only be reached if the retried machine booted: no second
+    # page reload happens here, and the failed worker appears in the journal.
+    blocked_workers = [worker.url for worker in page.workers
+                       if worker.url.endswith("/vendor/cpu-worker.js")]
+    if blocked_workers:
+        raise AssertionError(f"The blocked CPU Worker still ran: {blocked_workers}")
+    journal = page.text_content("#journal-output")
+    if "페이지 스레드에서 실행" not in journal:
+        raise AssertionError("The in-thread retry was not recorded: " + journal[:300])
+    page.unroute("**/vendor/cpu-worker.js")
+    page.click("#stop")
+    # Chromium reports this one aborted worker script as a page error; that is
+    # the injected fault, not a defect of the page. Keep every other error.
+    del errors[before:len(errors)]
+    errors.extend(unexpected)
+    print("CPU Worker ran the guest, and a blocked worker fell back in-thread")
 
 
 def live(page: Page, compiler: bool) -> None:
@@ -164,12 +218,84 @@ def live(page: Page, compiler: bool) -> None:
     print("Formatting, undo, compilation, changed guest output and diagnostics passed")
 
 
+def measure(page: Page, runs: int, throttle: int) -> None:
+    """Report main-thread blocking while the guest boots. Not a pass/fail gate.
+
+    Timing depends on the host machine, so this prints numbers instead of
+    asserting them: how long the COM1 prompt takes, how much of that time the
+    page's own thread was blocked by long tasks (PerformanceObserver
+    'longtask'), and how late a 16 ms timer ran. The CPU throttle (Chromium
+    CDP) stands in for a slower device; 4x is used in the docs.
+    """
+    page.add_init_script("""
+      window.__probe = {longTasks: [], timers: [], bootAt: 0};
+      new PerformanceObserver(list => {
+        for (const entry of list.getEntries()) {
+          window.__probe.longTasks.push({start: entry.startTime, duration: entry.duration});
+        }
+      }).observe({entryTypes: ['longtask']});
+      let due = performance.now();
+      setInterval(() => {
+        const now = performance.now();
+        window.__probe.timers.push(now - due);
+        due = now + 16;
+      }, 16);
+    """)
+    if throttle > 1:
+        session = page.context.new_cdp_session(page)
+        session.send("Emulation.setCPUThrottlingRate", {"rate": throttle})
+    reports = []
+    for run in range(1, runs + 1):
+        # A unique query forces a new document, so the init script above runs.
+        page.goto(f"live/?measure={run}#machine")
+        expect(page.locator("#source-hash")).to_contain_text("SHA-256", timeout=60000)
+        page.evaluate("() => { window.__probe.bootAt = performance.now(); window.__probe.timers.length = 0; }")
+        started = time.monotonic()
+        page.click("#start")
+        expect(page.locator("#command")).to_be_enabled(timeout=120000)
+        boot_ms = int((time.monotonic() - started) * 1000)
+        sample = page.evaluate("""() => {
+          const probe = window.__probe;
+          const boot = probe.longTasks.filter(t => t.start >= probe.bootAt);
+          const late = probe.timers.slice().sort((a, b) => a - b);
+          const pick = (items, q) => items.length
+            ? Math.round(items[Math.min(items.length - 1, Math.floor(items.length * q))]) : 0;
+          return {
+            longTasks: boot.length,
+            longTaskTotalMs: Math.round(boot.reduce((sum, t) => sum + t.duration, 0)),
+            longTaskMaxMs: boot.length ? Math.round(Math.max(...boot.map(t => t.duration))) : 0,
+            timerLateP95Ms: pick(late, 0.95),
+            timerSamples: late.length,
+            workers: 0
+          };
+        }""")
+        sample["workers"] = [worker.url.rsplit("/", 1)[-1] for worker in page.workers]
+        sample["bootMs"] = boot_ms
+        sample["run"] = run
+        reports.append(sample)
+        page.click("#stop")
+        expect(page.locator("#local-iso")).to_be_enabled()
+    print(json.dumps({"throttle": throttle, "runs": reports}, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("artifact", type=Path)
     parser.add_argument("--chromium", help="Path to a system Chromium executable")
     parser.add_argument("--compiler", action="store_true", help="Also load the pinned Pyodide CDN runtime")
+    parser.add_argument("--measure", type=int, metavar="RUNS",
+                        help="Also report main-thread blocking while the guest boots (no pass/fail)")
+    parser.add_argument("--throttle", type=int, default=4,
+                        help="Chromium CPU throttling for --measure (default 4)")
+    parser.add_argument("--measure-only", action="store_true",
+                        help="Run only --measure, for A/B runs against another build")
     args = parser.parse_args()
+    if args.measure_only and not args.measure:
+        parser.error("--measure-only needs --measure RUNS")
+    if args.measure is not None and args.measure < 1:
+        parser.error("--measure needs a positive RUNS count")
+    if args.throttle < 1:
+        parser.error("--throttle needs a positive rate")
     if not (args.artifact / "html-kernel-live.iso").is_file():
         parser.error("Assemble the Pages bundle including the demo ISOs first")
     handler = partial(StaticFiles, directory=str(args.artifact))
@@ -183,13 +309,17 @@ def main() -> None:
             )
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
-            navigation(page)
-            page.emulate_media(color_scheme="dark")
-            recovery(page)
-            page.emulate_media(color_scheme="light")
-            page.set_viewport_size({"width": 1280, "height": 800})
-            boot_lab(page)
-            live(page, args.compiler)
+            if not args.measure_only:
+                navigation(page)
+                page.emulate_media(color_scheme="dark")
+                recovery(page)
+                page.emulate_media(color_scheme="light")
+                page.set_viewport_size({"width": 1280, "height": 800})
+                boot_lab(page)
+                cpu_worker(page, errors)
+                live(page, args.compiler)
+            if args.measure:
+                measure(page, args.measure, args.throttle)
             if errors:
                 raise AssertionError(errors)
         finally:

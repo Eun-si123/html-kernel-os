@@ -68,12 +68,70 @@ Keep stylesheet cache versions aligned across the three pages and
   rejected by [the function checker](../compiler/language.py).
   Keep QEMU, v86, physical hardware and benchmark evidence separate.
 
+## Guest CPU thread
+
+Both emulator pages run the guest CPU in a dedicated Worker: the pinned v64
+build's `cpu_worker` option with `site/vendor/cpu-worker.js`. Before this, the
+emulated CPU shared the page's thread, so every guest instruction competed with
+the VGA frame, the boot journal and the visitor's input.
+
+That worker is not a download. `scripts/fetch_browser_assets.py` pins
+`site/vendor/libv86.mjs` (v64 build `6448e1f`, BSD-2-Clause) and v64 publishes a
+CPU worker only for its own current build; the current one answers an `init`
+call that expects an extra MessagePort, so it fails against the pinned host with
+`Cannot read properties of undefined (reading 'close')`. The script
+[build_vendor_cpu_worker.py](../scripts/build_vendor_cpu_worker.py) rebuilds the
+matching worker from the same pinned source, with the compiler version and flags
+v64's own Makefile pins for that target, and
+[cpu-worker.build.json](../site/vendor/cpu-worker.build.json) records the
+digest. `--check` reproduces it byte for byte. The build adds one cosmetic
+edit: the minified ATAPI code assigns `this.atapi_sense_key=0`, which Gitleaks
+reads as a generic `key=<value>` secret, so those lines carry Gitleaks' inline
+allow comment. No code changes.
+
+The `emulator-error` listener is what keeps this fail-safe rather than
+fail-closed: if the worker script cannot start (a blocked request or a strict
+policy), the page relaunches the same image once in its own thread and says so
+in the boot journal. A browser without Worker support never reaches that path,
+because the pinned build falls back inside itself.
+[test_vendor_cpu_worker.py](../tests/test_vendor_cpu_worker.py) keeps the worker,
+the manifest and the pinned host library paired, and fails if the library is
+re-pinned without rebuilding the worker.
+
+Measured on 2026-12-17 in headless Chromium 159 (Playwright), serving an
+assembled Pages artifact over loopback with the published 4,409,344-byte ISO
+(`6aebe6dd…`) and CDP CPU throttling at 4x, five boots per mode:
+
+| Boot to `M5_PROMPT>` | Main thread | CPU Worker |
+| --- | --- | --- |
+| median | 2,812 ms | 1,603 ms |
+| worst main-thread block | 152 ms | 63 ms |
+| long-task total on the page thread | 394 ms | 63 ms |
+| 16 ms timer lateness (p95) | 61 ms | 45 ms |
+
+Without throttling the same pair was 1.2–2.1 s against 1.1–1.4 s, and the VGA
+canvas was pixel-identical at the same boot step, so the worker does not change
+what the guest draws. This command prints those numbers; they depend on the host
+machine and are a report, not a gate.
+
+```sh
+python3 scripts/check_site_browser.py build/public --measure 5 --throttle 4 --measure-only
+```
+
+The main-thread column is the same command on a copy of the same artifact whose
+only difference is the M5 Live boot default `startMachine(data, label, useWorker
+= false)`, so both columns are one variable apart; both sets were taken
+alternately on the same machine in the same session.
+
+Not measured: real phones, Safari or Firefox, physical hardware, and a guest CPU
+under sustained load.
+
 ## Verification
 
 Run the static contracts and Node tests from the repository root.
 
 ```sh
-python3 -m unittest tests.test_site tests.test_live_pages tests.test_site_live_hkex
+python3 -m unittest tests.test_site tests.test_live_pages tests.test_site_live_hkex tests.test_vendor_cpu_worker
 node --test scripts/test_*.mjs
 ```
 
@@ -90,7 +148,9 @@ python3 scripts/check_site_browser.py build/public --compiler
 The browser check serves only the supplied artifact on a temporary loopback
 port. It exercises both themes, responsive navigation, code copy, grammar,
 request failures, invalid files, eight successive boots with COM1 comparisons,
-replay and a Ring 3 guest. The recovery checks intercept failed requests only.
+replay, the CPU Worker (present for the guest, and a blocked worker still
+reaching the shell in-thread) and a Ring 3 guest. The recovery checks intercept
+failed requests only.
 All execution checks use the assembled files. With the compiler enabled, it also
 checks formatting, undo, changed guest output and an invalid tag diagnostic.
 This covers a local Chromium instance. Record QEMU, deployed-site and physical
@@ -109,3 +169,6 @@ machine evidence separately in line with [validation guidance](VALIDATION.md).
   badge and the stat/feature/closing bands removed; CSS stamp bumped.
 - 2026-12-16 — architectural covers, shared responsive navigation, native
   compiler entry points, dated performance results and Playwright coverage.
+- 2026-12-17 — the guest CPU of both emulator pages runs in the pinned v64 CPU
+  Worker, built from the pinned source with a recorded digest; a blocked worker
+  retries once in-thread and the journal says which thread booted.
