@@ -215,8 +215,22 @@ retained child results across reuse, timeout wakeup, two-sided receive
 wait without a runnable deadlock, peer closure, orphan/descendant
 execution, FIFO payload ordering and repeated queue use. Every
 completion asserts six successfully reclaimed frames and exact
-COM1/debugcon outcome records. The gate is wired into the existing
-M4-D1 CI script.
+COM1/debugcon outcome records, and the runtime's own end-of-batch
+invariant (`M5_DUAL_ALL_RECLAIMED`: both slots retired, registry empty,
+original CR3/RSP0/kernel stack restored) must appear once per batch.
+The gate is wired into the existing M4-D1 CI script.
+
+The two-sided empty-wait case no longer assumes a launch order. Both
+programs accept either outcome of a blocking receive on an empty queue
+and print an outcome-specific value, and the boot runs two launch
+batches: one where the first slot receives immediately and one where it
+yields once first. Each batch therefore reaches a different real
+interleaving, and the check reads the task ids out of the log to require
+that the slot reported as blocking (`wait-message`) is the same slot the
+peer closure wakes (`peer-closed`) and that its printed value is the
+one only that outcome can produce. A run where every batch schedules the
+same slot first fails on the interleaving assertion instead of passing
+as an assumed order.
 
 ## Opt-in legacy floating-point and FS/GS contexts
 
@@ -258,11 +272,23 @@ The dedicated real-QEMU gate verifies two repeated pairs with distinct
 values in **all 16 full-width XMM registers**, two occupied x87 stack
 entries, x87 control word, MXCSR and FS/GS selectors and bases; the same
 checks under nonyielding alternating timer IRQs; dynamic child creation
-with pristine state and parent restoration after blocking wait; actual
+with pristine state and parent restoration after blocking wait; a live
+child that had already set its own XMM0, FS base and x87 entry is
+cancelled, after which a new generation in the freed slot must still
+enter pristine and the parent re-checks its own XMM15, FS base, x87
+control word, MXCSR and both occupied x87 entries after the child's
+yield, the cancel, the respawn and the wait — both sides read their own
+registers and print a value only when every check held, so this oracle
+is not a log marker; actual
 #MF isolation; AVX instruction rejection on the max CPU model without
 a trailing #UD instruction that could falsely pass the oracle; and
 unsupported CPU/incompatible builder rejection. A healthy peer retains
-its state across each tested offender retirement. This gate joins the
+its state across each tested offender retirement. The cancellation case
+was checked against an intentionally leaking scratch build of the same
+sources (cancel retirement and reused-slot preparation both skip the FX
+image clear): the next generation faulted (`fault=6`) on its own entry
+checks and the waiting parent faulted on the wrong wait outcome, so the
+case fails when the clearing it claims is removed. This gate joins the
 existing M4-D1 test script, without workflow changes. No benchmark or
 full SIMD/AVX/physical-machine coverage is implied.
 

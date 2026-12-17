@@ -12,15 +12,19 @@ from test_m5_interactive_run import exercise
 from test_boot import ROOT,SUCCESS_EXIT
 CPU="qemu64,+x2apic,+fsgsbase"
 
-def program(value):
-    # Default control words and zero XMM15/bases at every first entry.
-    s=ENTER
+def fresh():
+    # Default control words and zero XMM0..15/bases at every first entry.
+    s=""
     for i in range(16):
         s+=f"movdqu %xmm{i},-16(%rsp)\ncmpq $0,-16(%rsp)\njne fail\ncmpq $0,-8(%rsp)\njne fail\n"
     s+="rdfsbase %rax\n"+expect("rax",0)+"rdgsbase %rax\n"+expect("rax",0)
     s+="xor %eax,%eax\nmovw %fs,%ax\n"+expect("rax",0)+"movw %gs,%ax\n"+expect("rax",0)
     s+="fnstcw -8(%rsp)\nmovzwl -8(%rsp),%eax\n"+expect("rax",0x37f)
     s+="stmxcsr -8(%rsp)\nmov -8(%rsp),%eax\n"+expect("rax",0x1f80)
+    return s
+
+def program(value):
+    s=ENTER+fresh()
     for i in range(16):
         token=value*100+i
         s+=f"movq ${token},-16(%rsp)\nmovq ${-token},-8(%rsp)\nmovdqu -16(%rsp),%xmm{i}\n"
@@ -88,6 +92,47 @@ def main():
             assert output.count(summary)==1 and output.count(b"value=888\n")==output.count(b"value=22\n")==2,output
             assert output.count(b"child-woke\n")==2,output
         print("M5 FXSTATE dynamic child receives pristine state, blocked parent recovers own state PASS",flush=True)
+
+        # A live child that already set its own extended state is cancelled;
+        # the next generation in the freed slot must still enter pristine and
+        # the parent's own x87/XMM/FS/GS state must survive the child's yield,
+        # the cancel, the respawn and the wait. Both processes read their own
+        # registers and report a value only when every check held, so the
+        # oracle is not a log marker.
+        def own_state():
+            return ("movq %xmm15,%rax\n"+expect("rax",777)
+                +"rdfsbase %rax\n"+expect("rax",0x12345000)
+                +"fnstcw -8(%rsp)\nmovzwl -8(%rsp),%eax\n"+expect("rax",0x37f)
+                +"stmxcsr -8(%rsp)\nmov -8(%rsp),%eax\n"+expect("rax",0x1f80))
+        parent=ENTER+"mov $777,%eax\nmovq %rax,%xmm15\nmov $0x12345000,%eax\nwrfsbase %rax\n"
+        parent+="movl $111,-8(%rsp)\nfildl -8(%rsp)\nmovl $11,-8(%rsp)\nfildl -8(%rsp)\n"
+        parent+="mov $1,%edi\n"+call(18)+"test %rax,%rax\njz fail\nmov %rax,%r12\n"
+        parent+=call(21)+expect("rax",0)  # the spinner sets its own state
+        parent+="mov %r12,%rdi\n"+call(23)+expect("rax",0)
+        parent+=own_state()
+        # A new generation in the cancelled slot must not inherit it.
+        parent+="mov $2,%edi\n"+call(18)+"test %rax,%rax\njz fail\ncmp %r12,%rax\nje fail\nmov %rax,%r13\n"
+        parent+="mov %r13,%rdi\n"+call(22)+expect("rax",0)+expect("rdx",0)+expect("rsi",0)
+        parent+=own_state()
+        parent+="fistl -8(%rsp)\nmov -8(%rsp),%eax\n"+expect("rax",11)
+        parent+="fxch %st(1)\nfistl -8(%rsp)\nmov -8(%rsp),%eax\n"+expect("rax",111)+"fxch %st(1)\n"
+        parent+=report(888)+finish()
+        spinner=ENTER+"mov $555,%eax\nmovq %rax,%xmm0\nmov $0xabcd0000,%eax\nwrfsbase %rax\n"
+        spinner+="movl $66,-8(%rsp)\nfildl -8(%rsp)\n"+call(21)+expect("rax",0)
+        spinner+="1: pause\njmp 1b\nfail: ud2\n"  # only the parent's cancel ends it
+        make_asm(work,root,"a",parent);make_asm(work,root,"b",spinner)
+        make_asm(work,root,"c",ENTER+fresh()+report(22)+finish())
+        iso=work/"fx-cancel.iso"
+        build(ROOT/"examples/kernel.html",iso,work,("--dual-hkex","--dual-fxstate","--dual-console","--romfs-root",str(root)))
+        summary=b"M5_STATUS completed=3 ok=2 nonzero=0 fault=0 syscall=0 timeout=0 cancelled=1\n"
+        trace,uart=exercise(iso,[(b"run /dual-a.hke\r",done),(b"status\r",summary),
+            (b"exit\r",b"M5_CONSOLE_EXIT\n"+HTML.encode())],HTML.encode(),cpu=CPU)
+        for output in (trace,uart):
+            assert output.count(summary)==1 and output.count(b"reclaimed=6\n")==3,output
+            assert re.search(rb"^M5_DUAL 1 cancelled=0 ticks=[0-3] reports=0 reclaimed=6$",output,re.M),output
+            assert b"M5_DUAL 0 value=888\n" in output and b"M5_DUAL 1 value=22\n" in output,output
+            assert output.count(b"M5_DUAL_FXSTATE_READY\n")==output.count(b"M5_DUAL_FXSTATE_RESTORED\n")==1,output
+        print("M5 FXSTATE cancelled child's extended state never reaches the reused slot; survivor checks its own x87/XMM/FS PASS",flush=True)
 
         # Real unmasked x87 invalid operation and unsupported AVX, with
         # a healthy peer that retains and checks its own extended state.
