@@ -209,6 +209,8 @@ async function start() {
   /* A second boot used to reload the page, which also discarded the visitor's
    * edited source. Dropping the machine is enough and keeps the editor. */
   if (machine || ui.start.disabled) return;
+  inThreadRetry = false;
+  bootToken += 1;
   guestRun = null;
   lockBoot(true);
   status('검사 중', localIsoFile ? 'ISO 형식과 크기 확인 중…' : '기본 ISO와 소스의 해시 확인 중…');
@@ -243,12 +245,44 @@ async function start() {
     lockBoot(false);
   }
 }
+/* The guest CPU runs in its own Worker (v64's `cpu_worker`) so a boot no longer
+ * competes with the page that renders the VGA frame and appends the journal.
+ * See docs/WEBSITE_DESIGN.md for the pinned worker build and its measurements.
+ * A browser without Worker support makes the pinned build run in-thread by
+ * itself; when the worker script cannot start at all, this page retries once
+ * in-thread instead of leaving the visitor with a dead machine. */
+const CPU_WORKER_URL = '../vendor/cpu-worker.js';
+let inThreadRetry = false;
+/* Bumped by every boot, stop and generated run: a fallback that is still
+ * awaiting teardown must not launch a machine the visitor already stopped. */
+let bootToken = 0;
+
+function machineOptions(data, useWorker) {
+  const options = {
+    cpu_type:'x86_64', graphics_adapter:'bochs_vga',
+    wasm_path:'../vendor/v86.wasm',
+    bios:{url:'../vendor/seabios.bin'}, vga_bios:{url:'../vendor/vgabios.bin'},
+    cdrom:{buffer:data},
+    screen_container:ui.screen_container, memory_size:128*1024*1024,
+    vram_size:4*1024*1024, acpi:true,
+    net_device:{type:'none'}, audio_device:'none', autostart:false
+  };
+  if (useWorker) {
+    options.cpu_worker = true;
+    options.cpu_worker_url = CPU_WORKER_URL;
+  }
+  return options;
+}
+
 /* One real emulated PC per boot. The published-ISO path and the generated-image
  * path share this function so every visitor-visible UART byte comes from the
  * same real COM1 listener; nothing here reconstructs guest output. The `self`
  * guards keep a previous machine's late events from touching a newer one. */
-async function startMachine(data, label) {
+async function startMachine(data, label, useWorker = true) {
   bootJournal.reset();
+  // Say where the guest CPU actually runs: a fallback boot is still a real
+  // boot, but it shares this page's thread.
+  if (!useWorker) bootJournal.host('CPU Worker 없이 페이지 스레드에서 실행');
   clearTimeout(vgaFlush);
   vgaFlush = null;
   vgaReported.clear();
@@ -265,15 +299,17 @@ async function startMachine(data, label) {
   if (guestRun && guestRun.phase === 'patching') guestRun.phase = 'booting';
   status('준비 중', label + ' 불러오는 중…');
   if (guestRun) runUi.status.textContent = '부팅 중 · COM1 셸 대기 중…';
-  machine = new V86({
-    cpu_type:'x86_64', graphics_adapter:'bochs_vga',
-    wasm_path:'../vendor/v86.wasm',
-    bios:{url:'../vendor/seabios.bin'}, vga_bios:{url:'../vendor/vgabios.bin'},
-    cdrom:{buffer:data},
-    screen_container:ui.screen_container, memory_size:128*1024*1024,
-    vram_size:4*1024*1024, acpi:true,
-    net_device:{type:'none'}, audio_device:'none', autostart:false
-  });
+  try {
+    machine = new V86(machineOptions(data, useWorker));
+  } catch (error) {
+    // A Worker construction that throws synchronously never reaches the
+    // emulator-error listener, so the retry has to start here.
+    bootJournal.host('emulator-error · ' + String(error?.message || error));
+    if (!useWorker || inThreadRetry) throw error;
+    inThreadRetry = true;
+    status('다시 시작', 'CPU Worker를 시작할 수 없어 페이지 스레드에서 다시 부팅합니다.');
+    return startMachine(data, label, false);
+  }
   const self = machine;
   ui.stop.disabled = false;
   syncRunControls();
@@ -296,6 +332,10 @@ async function startMachine(data, label) {
     ui.stop.disabled = false;
     if (!promptReady) status('실행 중', '부팅 중 · COM1 셸 대기 중…');
   });
+  self.add_listener('emulator-error', error => {
+    if (machine !== self) return;
+    void machineFailed(self, error, data, label, useWorker);
+  });
   self.add_listener('emulator-stopped', () => {
     if (machine !== self) return;
     bootJournal.captureFrame();
@@ -305,6 +345,36 @@ async function startMachine(data, label) {
     if (!stopped) status('실행 중단', '가상 CPU가 멈췄습니다. 부팅 기록을 확인하세요.');
   });
   return self;
+}
+
+/* One retry in the page's own thread if the CPU Worker could not start. The
+ * pinned build already falls back when the browser has no Worker at all; this
+ * covers a worker script that is unreachable or blocked, which would otherwise
+ * leave the page with no machine and no explanation. */
+async function machineFailed(failed, error, data, label, useWorker) {
+  const detail = String(error?.message || error);
+  const token = bootToken;
+  bootJournal.host('emulator-error · ' + detail);
+  // Only a machine that never produced a guest byte was a startup failure; an
+  // error after that is a real runtime failure and rebooting would hide it.
+  const startup = serial === '' && !running && !promptReady;
+  if (useWorker && !inThreadRetry && startup) {
+    inThreadRetry = true;
+    await releaseMachine();
+    if (token !== bootToken) return; // the visitor stopped or restarted meanwhile
+    status('다시 시작', 'CPU Worker를 시작할 수 없어 페이지 스레드에서 다시 부팅합니다.');
+    try {
+      await startMachine(data, label, false);
+    } catch (retry) {
+      status('실행 오류', bootError(retry));
+      await releaseMachine();
+      lockBoot(false);
+    }
+    return;
+  }
+  status('실행 오류', detail);
+  await releaseMachine();
+  lockBoot(false);
 }
 
 /* Stop and drop the current emulated PC so a new ISO can be booted without a
@@ -424,6 +494,8 @@ function finishGeneratedRun() {
  * result. Every failure is reported as a failure; nothing is simulated. */
 async function runGeneratedInGuest() {
   if (!generatedImage || !runUi.button || runUi.button.disabled) return;
+  inThreadRetry = false;
+  bootToken += 1;
   lockBoot(true);
   const image = generatedImage;
   guestRun = {phase:'patching', image};
@@ -593,6 +665,7 @@ ui.start.addEventListener('click', () => void start());
 
 async function stopMachine() {
   if (!machine || stopped) return;
+  bootToken += 1;
   ui.stop.disabled = true;
   runUi.stop.disabled = true;
   await releaseMachine();

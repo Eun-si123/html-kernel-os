@@ -14,6 +14,10 @@ BASE = "https://v64-2ys.pages.dev/"
 # reviewed 2026-11-22. The pinned copies are versioned in site/vendor/, so the Pages build
 # (--cache-dir site/vendor) verifies and reuses them without downloading; BASE is contacted
 # only when a pinned file is missing from the cache directory.
+# site/vendor/cpu-worker.js is the one emulator file that is not fetched: v64 publishes a
+# CPU worker only for its own current build, which speaks a different init protocol. It is
+# rebuilt from this same commit by scripts/build_vendor_cpu_worker.py and its digest lives
+# in site/vendor/cpu-worker.build.json.
 ASSETS = {
     "libv86.mjs": ("build/libv86.mjs", "bcdae0093f81470a041039cedbc57704d32b88dc07561b6900b5dfd0444d0c97"),
     "v86-bochs-vga.js": ("build/v86-bochs-vga.js", "ce8415006ca38dc53bd807323fc01fcfc47e9d3c31b7aad3934636e4408d1984"),

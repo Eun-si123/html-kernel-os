@@ -373,6 +373,9 @@ __attribute__((interrupt)) static void vector_15(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_16(struct interrupt_frame *f) {
+#ifdef HTMLK_M5_DUAL_FXSTATE
+    (void)htmlk_m5_dual_fault(16U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
+#endif
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
     /* M5-E3-Q: a genuine CPL3 x87 error (#MF) is fault-class and carries no
      * error code. Guard only an owned app; supervisor/forged frames panic. */

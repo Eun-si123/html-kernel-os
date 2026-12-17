@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "ko-KR"
+tone_instructions: "Write concise Korean reviews. Explain the trigger, impact and practical fix."
+reviews:
+  profile: "assertive"
+  poem: false
+  auto_approvals:
+    enabled: false
+  auto_review:
+    enabled: false
+    drafts: false
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 5
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Report actionable defects, not style-only comments. Distinguish evidence from speculation.
+        Focus on parser and diagnostic regressions, language semantics across supported targets, native code generation, optimizer correctness and matching baselines.
