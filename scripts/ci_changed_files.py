@@ -18,6 +18,15 @@ _GOOGLE_LINE = re.compile(
 )
 
 
+# Recognize only the homepage's explicit, initial head prelude. This excludes
+# inert nested content and malformed duplicate heads without depending on the
+# permissive event parser to model browser HTML recovery.
+_HEAD_PRELUDE = re.compile(
+    rb'(?:<!doctype html>\n)?<html(?: lang="[A-Za-z0-9-]+")?>\n'
+    rb'<head>\n<meta charset="utf-8">\n'
+)
+
+
 class _VerificationHead(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -75,7 +84,7 @@ def _strip_google_line(data: bytes) -> tuple[bytes, str | None] | None:
     # Fast path is intentionally restricted to the canonical standalone tag;
     # arbitrary HTML, scripts, other metadata, or malformed files still run full CI.
     tags = list(_GOOGLE_LINE.finditer(data))
-    if len(tags) > 1:
+    if len(tags) > 1 or (tags and not _HEAD_PRELUDE.fullmatch(data[:tags[0].start()])):
         return None
     token = tags[0][1].decode("ascii") if tags else None
     parser = _VerificationHead()

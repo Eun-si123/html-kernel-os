@@ -163,11 +163,27 @@ class ChangeScopeTests(unittest.TestCase):
             self.INDEX.replace("</head>", self.TAG * 2 + "</head>"),
             self._tagged().replace(" />", ' data-other="x" />'),
             self.INDEX.replace("</head>", '<script>\n' + self.TAG + '</script>\n</head>'),
+            self.INDEX.replace("</head>", "<template>\n" + self.TAG + "</template>\n</head>"),
+            self.INDEX.replace("</head>", "<title>\n" + self.TAG + "</title>\n</head>"),
+            self.INDEX.replace("</body>", "<head>\n" + self.TAG + "</head>\n</body>"),
         ]
         for index in candidates:
             with self.subTest(index=index):
                 self.git("checkout", "--detach", base)
                 head = self.commit("site/index.html", index)
+                self.assertFalse(self._classified(base, head))
+
+    def test_tag_only_in_an_inert_or_non_document_head_is_not_fast(self):
+        cases = [
+            self.INDEX.replace("</head>", "<template>\nMARK</template>\n</head>"),
+            self.INDEX.replace("</head>", "<title>\nMARK</title>\n</head>"),
+            self.INDEX.replace("</body>", "<head>\nMARK</head>\n</body>"),
+        ]
+        for fixture in cases:
+            with self.subTest(fixture=fixture):
+                self.git("checkout", "--detach", self.base)
+                base = self.commit("site/index.html", fixture.replace("MARK", ""))
+                head = self.commit("site/index.html", fixture.replace("MARK", self.TAG))
                 self.assertFalse(self._classified(base, head))
 
     def test_new_deleted_symlink_or_mode_changed_homepage_is_not_fast(self):
