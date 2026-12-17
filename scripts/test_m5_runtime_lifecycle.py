@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real Ring3 spawn, bounded IPC, child wait/cancel, slot reuse and accounting."""
 from pathlib import Path
+import re
 import tempfile
 from test_m4_user_preempt import build
 from test_m5_interactive_run import exercise, HTML
@@ -82,6 +83,10 @@ def main():
                 assert output.count(b"reclaimed=6\n")==16,output
                 assert output.count(b"wait-child\n")==2 and output.count(b"child-woke\n")==2,output
                 assert output.count(b"wait-message\n")>=2,output
+                # The runtime's own end-of-batch invariant (both slots
+                # retired, registry empty, original CR3/RSP0/stack restored)
+                # ran once per batch, independently of the retire lines.
+                assert output.count(b"M5_DUAL_ALL_RECLAIMED\n")==2,output
             print(f"M5 RUNTIME boot {n+1}/3: two batches, 16 generations, blocking wait/IPC, 12 cancellations, exact accounting PASS",flush=True)
 def edge_cases():
     with tempfile.TemporaryDirectory(prefix="htmlk-runtime-edges-") as tmp:
@@ -111,20 +116,47 @@ def edge_cases():
             assert b"M5_DUAL 1 timeout=0 ticks=4 reports=0 reclaimed=6\n" in output,output
         print("M5 RUNTIME retained old child result across slot reuse; blocked parent wakes on child timeout PASS",flush=True)
 
-        # Both processes try to block for an empty message queue; the
-        # second returns AGAIN, exits, and wakes its peer with INVALID.
-        a=ENTER+call(24)+expect("rax",1)+report(11)+finish()
-        b=ENTER+call(24)+expect("rax",2)+report(22)+finish()
-        make_asm(work,root,"a",a);make_asm(work,root,"b",b)
+        # Both processes try to block for an empty message queue. Whichever
+        # one reaches receive-wait first blocks; the second returns AGAIN,
+        # exits, and that exit wakes the blocked receiver with INVALID.
+        # Neither program may assume which slot gets there first, so both
+        # accept either outcome and report it as a value only that slot can
+        # print (110+slot closed, 210+slot still runnable). The log's own
+        # ids then say which slot actually blocked, and the second batch
+        # (slot 0 yields once) drives the mirrored interleaving, so both
+        # directions are real boots instead of one assumed order.
+        def empty_receive(slot,yield_first=False):
+            body=ENTER+(call(21)+expect("rax",0) if yield_first else "")
+            body+=call(24)+"cmp $2,%rax\nje again\ncmp $1,%rax\njne fail\n"
+            body+=report(110+slot)+"mov $0,%edi\n"+call(1)
+            body+="again:\n"+report(210+slot)+"mov $0,%edi\n"+call(1)+"fail: ud2\n"
+            return body
+        make_asm(work,root,"a",empty_receive(0))
+        make_asm(work,root,"b",empty_receive(1,True))
+        make_asm(work,root,"c",empty_receive(0,True))
+        make_asm(work,root,"d",empty_receive(1))
         iso=work/"peer-close.iso"
         build(ROOT/"examples/kernel.html",iso,work,("--dual-hkex","--dual-console","--romfs-root",str(root)))
         trace,uart=exercise(iso,[(b"runpair /dual-a.hke /dual-b.hke\r",done),
+            (b"runpair /dual-c.hke /dual-d.hke\r",done),
             (b"exit\r",b"M5_CONSOLE_EXIT\n"+HTML)],HTML,cpu="qemu64,+x2apic")
         for output in (trace,uart):
-            assert output.count(b"wait-message\n")==output.count(b"peer-closed\n")==1,output
-            assert b"M5_DUAL 0 value=11\n" in output and b"M5_DUAL 1 value=22\n" in output,output
-            assert output.count(b"reclaimed=6\n")==2,output
-        print("M5 RUNTIME two-sided empty wait avoids stall; peer closure wakes blocked receiver PASS",flush=True)
+            batches=re.findall(rb"M5_DUAL_TWO_HKEX_READY\n(.*?)M5_DUAL_ALL_RECLAIMED\n",output,re.S)
+            assert len(batches)==2,output
+            assert output.count(b"wait-message\n")==output.count(b"peer-closed\n")==2,output
+            assert output.count(b"reclaimed=6\n")==4,output
+            blocked=[]
+            for batch in batches:
+                waiting=re.search(rb"^M5_DUAL ([01]) wait-message$",batch,re.M)
+                closed=re.search(rb"^M5_DUAL ([01]) peer-closed$",batch,re.M)
+                # Only the slot that blocked may be the one woken by closure.
+                assert waiting and closed and waiting.group(1)==closed.group(1),batch
+                who=int(waiting.group(1))
+                seen={int(i):int(v) for i,v in re.findall(rb"^M5_DUAL ([01]) value=(\d+)$",batch,re.M)}
+                assert seen=={who:110+who,1-who:210+(1-who)},batch
+                blocked.append(who)
+            assert blocked==[0,1],blocked
+        print("M5 RUNTIME two-sided empty wait avoids stall in both launch orders; peer closure wakes the blocked receiver PASS",flush=True)
 
         # Parent exits without collecting the child. The child remains
         # live and must not inherit a pending message from an earlier
