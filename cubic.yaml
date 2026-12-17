@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://cubic.dev/schema/cubic-repository-config.schema.json
+version: 1
+reviews:
+  enabled: true
+  sensitivity: medium
+  incremental_commits: true
+  check_drafts: false
+  architecture_diagrams: false
+  resolve_threads_when_addressed: false
+  merge_confidence_summary: false
+  auto_approve_behavior: disabled
+  auto_approve: disabled
+  ultrareview: disabled
+  auto_ultrareview: disabled
+  ignore:
+    max_changed_lines: 2500
+  custom_instructions: |
+    Report concrete correctness or regression findings with an affected path
+    and a realistic trigger. Skip style-only comments and duplicate findings.
+    Focus on parser and diagnostic regressions, language semantics across supported targets, native code generation, optimizer correctness and matching baselines.
+    Distinguish automated checks from evidence in the real user environment.
+pr_descriptions:
+  generate: false
+issues:
+  fix_with_cubic_buttons: false
+  pr_comment_fixes: false
+  auto_fix: "off"
