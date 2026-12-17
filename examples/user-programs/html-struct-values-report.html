@@ -1,0 +1,31 @@
+<program>
+  <struct name="Point">
+    <field name="x" type="i64"/>
+    <field name="y" type="i64"/>
+  </struct>
+  <function name="make" params="x:i64,y:i64" returns="Point">
+    <let name="p" type="Point"/>
+    <set name="p.x" value="x"/>
+    <set name="p.y" value="y"/>
+    <return value="p"/>
+  </function>
+  <function name="sum2" params="p:Point" returns="i64">
+    <return value="p.x + p.y"/>
+  </function>
+  <main>
+    <let name="a" type="Point" value="make(i64(3), i64(4))"/>
+    <print value="sum2(a)"/>
+    <let name="b" type="Point" value="a"/>
+    <set name="b.x" value="i64(10)"/>
+    <print value="sum2(a)"/>
+    <print value="sum2(b)"/>
+    <array name="pts" type="Point" length="2"/>
+    <set name="pts[1]" value="b"/>
+    <let name="c" type="Point" value="pts[1]"/>
+    <if test="c == b">
+      <print value="1"/>
+    </if>
+    <print>struct values</print>
+    <halt/>
+  </main>
+</program>

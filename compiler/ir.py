@@ -52,10 +52,9 @@ if __package__:
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
         Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, comparison_symbol,
-        estimate_bounds, fail, parse, set_target,
+        described_kind, estimate_bounds, fail, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
-        STRUCT_VALUE_BACKEND_ONLY,
         struct_value_as_number, validate_name,
     )
     from .numeric_types import INTEGER_TYPE_SET
@@ -65,10 +64,9 @@ else:
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
         Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, comparison_symbol,
-        estimate_bounds, fail, parse, set_target,
+        described_kind, estimate_bounds, fail, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
-        STRUCT_VALUE_BACKEND_ONLY,
         struct_value_as_number, validate_name,
     )
     from numeric_types import INTEGER_TYPE_SET
@@ -137,6 +135,20 @@ class StructType:
 
     def leaf_paths(self) -> tuple[str, ...]:
         return tuple(field for field, _type in self.fields)
+
+    def member_span(self, path: str) -> tuple[int, int]:
+        """(first slot, slot count) of one whole nested member ``r.tl``.
+
+        The flattened table keeps a member's leaves consecutive in declaration
+        order, so a whole nested value is one run of slots and every backend
+        copies it without a second layout.
+        """
+        prefix = path + "."
+        indexes = [index for index, (field, _type) in enumerate(self.fields)
+                   if field.startswith(prefix)]
+        if not indexes:  # pragma: no cover - callers check the member table
+            raise KeyError(path)
+        return indexes[0], len(indexes)
 
 
 TypeRef = Type | ArrayType | StructType
@@ -274,11 +286,27 @@ class ConversionRule(Enum):
 
 @dataclass(frozen=True)
 class ExprIR:
-    type: Type
+    """Common expression metadata: the value's type and its source position.
+
+    ``type`` is a scalar ``Type`` for every arithmetic value. One expression
+    shape denotes a *whole struct value* instead, and then ``type`` is the
+    declared ``StructType``: a struct variable, one struct array element, a
+    whole nested member such as ``r.tl`` and a struct-returning call. Those
+    shapes name an addressable block of slots rather than a scalar in RAX, and
+    only the positions the language gives a struct value (a copy source or
+    target, a struct parameter, `<return>` and struct equality) accept them.
+    """
+
+    type: Type | StructType
     pos: Pos
 
     def children(self) -> tuple["ExprIR", ...]:
         return ()
+
+    @property
+    def struct_type(self) -> StructType | None:
+        """The declared struct this expression denotes, or None for a scalar."""
+        return self.type if isinstance(self.type, StructType) else None
 
 
 @dataclass(frozen=True)
@@ -336,7 +364,7 @@ class ArrayFieldIR(ExprIR):
 class CallIR(ExprIR):
     name: str
     args: tuple["ExprIR", ...]
-    argument_types: tuple[Type, ...]
+    argument_types: tuple[Type | StructType, ...]
 
     def children(self) -> tuple[ExprIR, ...]:
         return self.args
@@ -538,7 +566,7 @@ class HaltIR(StmtIR):
 class FunctionIR:
     name: str
     params: tuple[Binding, ...]
-    return_type: Type
+    return_type: Type | StructType
     body: tuple[StmtIR, ...]
     pos: Pos
     estimated_steps: int
@@ -667,9 +695,9 @@ def _check_set_path(node: Node, fields: dict, struct_name: str, path: str,
                     base: str) -> None:
     """Reject a ``<set>`` member path the flattened table cannot store.
 
-    The generated-C path reports an intermediate member as a whole struct value
-    and a leaf used as a struct as "not a struct"; this IR agrees on the second
-    message and refuses the first by name (HK213_STRUCT_VALUE).
+    A path that walks through an integer field has no slots to write; the
+    message agrees with the generated-C path. A whole nested member is a legal
+    copy target and is resolved before this check runs.
     """
     current = ""
     parts = path.split(".")
@@ -683,7 +711,7 @@ def _check_set_path(node: Node, fields: dict, struct_name: str, path: str,
         if _nested_member(fields, current):
             if depth != len(parts) - 1:
                 continue
-            fail(node, STRUCT_VALUE_BACKEND_ONLY)
+            return
         return
 
 
@@ -719,8 +747,12 @@ class _Lowerer:
         self._calls: dict[int, Counter[str]] = {}
         self._next_binding = 0
         self._next_scope = 0
+        self._next_hidden = 0
+        # Statements a struct-returning call forces ahead of the statement that
+        # uses it (see ``_struct_temp``); ``_stmts`` splices them in order.
+        self._hoisted: list[StmtIR] = []
         self._scopes: list[tuple[int, dict[str, Binding]]] = []
-        self._return_type: Type | None = None  # set while lowering a function body
+        self._return_type: Type | StructType | None = None  # while lowering a body
 
     # -- scopes ---------------------------------------------------------
     def _scope_path(self) -> tuple[int, ...]:
@@ -757,42 +789,217 @@ class _Lowerer:
             return self.structs[struct_name]
         return Type(kind)
 
-    def _struct_argument(self, argument: ast.AST, node: Node, name: str,
-                         param: str, required: str) -> Binding:
-        """Resolve one by-value struct argument to the caller's variable.
+    def _check_struct_argument(self, argument: ast.AST, node: Node, name: str,
+                               param: str, required: str) -> None:
+        """Check one by-value struct argument without building any IR.
 
-        The callee receives a copy, exactly as a C struct argument does, so a
-        field or an array element is refused rather than copied implicitly.
+        The generated-C path settles which shapes are one struct value in this
+        position: a struct variable, a whole nested member and a call that
+        returns that struct. A struct array element is refused there too, so it
+        is refused here in the same words. Keeping this a pure classification
+        lets ``_kind`` ask about a call without lowering it twice.
         """
+        if isinstance(argument, ast.Call):
+            actual = self._kind(argument, node)
+            if struct_details(actual) != required:
+                fail(node, f"function {name!r} parameter {param!r} requires "
+                           f"struct {required}; that call returns "
+                           f"{described_kind(actual)}, not a whole {required} "
+                           f"value")
+            return
+        if isinstance(argument, ast.Attribute):
+            actual = self._kind(argument, node)
+            if struct_details(actual) != required:
+                fail(node, f"function {name!r} parameter {param!r} requires "
+                           f"struct {required}; that member is "
+                           f"{struct_details(actual) or actual}, not a whole "
+                           f"{required} value")
+            return
         if not isinstance(argument, ast.Name):
-            if isinstance(argument, ast.Call):
-                # A call that returns the struct is one struct value for the
-                # generated C, which passes it by value; this IR has no
-                # aggregate result to copy from, so it names that gap instead.
-                actual = self._kind(argument, node)
-                if struct_details(actual) is not None:
-                    fail(node, STRUCT_VALUE_BACKEND_ONLY)
-                fail(node, f"function {name!r} parameter {param!r} requires "
-                           f"struct {required}; that call returns {actual}, "
-                           f"not a whole {required} value")
-            if isinstance(argument, ast.Attribute):
-                # One member path: an integer field is refused by name exactly
-                # as the generated-C path refuses it, and a whole nested member
-                # (r.tl) is a whole struct value, so it keeps this IR's named
-                # HK213 gap instead of being copied implicitly.
-                actual = self._kind(argument, node)
-                fail(node, f"function {name!r} parameter {param!r} requires "
-                           f"struct {required}; that member is {actual}, not a "
-                           f"whole {required} value")
             fail(node, f"function {name!r} parameter {param!r} takes a struct "
                        f"{required} value; pass a {required} variable")
         binding = self._lookup(argument.id)
         if binding is None:
             fail(node, f"undefined variable {argument.id!r}")
-        if not isinstance(binding.type, StructType) or binding.type.name != required:
+        if (not isinstance(binding.type, StructType)
+                or binding.type.name != required):
             fail(node, f"function {name!r} parameter {param!r} requires struct "
                        f"{required}; pass a {required} variable")
-        return binding
+
+    def _struct_argument_value(self, argument: ast.AST, node: Node, name: str,
+                               param: str, required: str) -> ExprIR:
+        """One checked by-value struct argument as a whole struct value."""
+        self._check_struct_argument(argument, node, name, param, required)
+        value = self._struct_value(argument, node, required)
+        if isinstance(value, CallIR):
+            # A parameter is handed a pointer to a slot block, so a struct
+            # returned by a call needs a block of its own first.
+            return self._struct_temp(node, value)
+        return value
+
+    # -- whole struct values --------------------------------------------
+    def _member_struct(self, struct_type: StructType, path: str) -> StructType:
+        """The declared struct type one whole nested member has."""
+        definition = self.parsed.structs.get(struct_type.name)
+        declared = definition.member_type(path) if definition is not None else None
+        if declared is None or declared not in self.structs:
+            raise AssertionError(
+                f"member {path!r} of struct {struct_type.name} is not a struct")
+        return self.structs[declared]
+
+    def _symbolic_kind(self, item: ast.AST, node: Node) -> str:
+        """The C front half's symbolic kind for any expression, structs included.
+
+        ``_kind`` refuses a whole struct value because a struct is never a
+        number; the diagnostics that quote the C path's wording need the kind
+        itself, so the two struct shapes are classified here first.
+        """
+        if isinstance(item, ast.Attribute):
+            type_ref = self._field_info(item, node, allow_member=True)[2]
+            return (type_ref.value if isinstance(type_ref, Type)
+                    else struct_code(type_ref.name))
+        if isinstance(item, ast.Subscript) and isinstance(item.value, ast.Name):
+            binding = self._lookup(item.value.id)
+            if binding is not None and isinstance(binding.type, ArrayType):
+                element = binding.type.element
+                if isinstance(element, StructType):
+                    return struct_code(element.name)
+        return self._kind(item, node)
+
+    def _not_a_struct_value(self, item: ast.AST, node: Node,
+                            required: str) -> str:
+        """The generated-C wording for an expression that is not a struct value."""
+        actual = self._symbolic_kind(item, node)
+        found = struct_details(actual)
+        if found is not None:
+            return (f"expected a whole {required} value but got struct {found}; "
+                    f"copy a {required} value, never a {found} one")
+        return (f"expected a whole {required} value but got {actual}; copy a "
+                f"{required} variable, a call that returns {required}, a "
+                f"{required} array element or a whole {required} member (r.tl)")
+
+    def _struct_element(self, item: ast.Subscript, node: Node):
+        """Resolve one ``name[index]`` struct array element and its index."""
+        if not isinstance(item.value, ast.Name):
+            fail(node, "only a declared array can be indexed")
+        binding = self._lookup(item.value.id)
+        if binding is None or not isinstance(binding.type, ArrayType):
+            fail(node, f"undefined array {item.value.id!r}; declare <array> first")
+        element = binding.type.element
+        index = self._build_index(item.slice, node, binding.type.length)
+        return binding, index, element
+
+    def _struct_value(self, item: ast.AST, node: Node, required: str) -> ExprIR:
+        """Build one whole struct value of declared type ``required``.
+
+        The shapes are exactly the generated-C path's: a struct variable, one
+        struct array element, a whole nested member such as ``r.tl`` and a call
+        that returns the struct. Each one names a block of slots; nothing here
+        invents a scalar form for a struct, and every other expression gets the
+        C path's own wording.
+        """
+        pos = _pos(node)
+        if isinstance(item, ast.Name):
+            binding = self._lookup(item.id)
+            if binding is None:
+                fail(node, f"undefined variable {item.id!r}")
+            if isinstance(binding.type, StructType) and binding.type.name == required:
+                return VarIR(binding.type, pos, binding)
+            fail(node, self._not_a_struct_value(item, node, required))
+        if isinstance(item, ast.Subscript):
+            binding, index, element = self._struct_element(item, node)
+            if not isinstance(element, StructType) or element.name != required:
+                fail(node, self._not_a_struct_value(item, node, required))
+            return ArrayLoadIR(element, pos, binding, index,
+                               self._bounds_rule(index, binding.type.length),
+                               FaultRule.ARRAY_BOUNDS)
+        if isinstance(item, ast.Attribute):
+            binding, path, type_ref, slot, index, _struct = self._field_info(
+                item, node, allow_member=True)
+            if not isinstance(type_ref, StructType):
+                fail(node, self._not_a_struct_value(item, node, required))
+            if type_ref.name != required:
+                fail(node, self._not_a_struct_value(item, node, required))
+            if index is None:
+                return FieldIR(type_ref, pos, binding, path, slot)
+            return ArrayFieldIR(type_ref, pos, binding, index, path, slot,
+                                self._bounds_rule(index, binding.type.length),
+                                FaultRule.ARRAY_BOUNDS)
+        if isinstance(item, ast.Call):
+            actual = self._kind(item, node)
+            found = struct_details(actual)
+            if found is None:
+                fail(node, self._not_a_struct_value(item, node, required))
+            if found != required:
+                fail(node, self._not_a_struct_value(item, node, required))
+            return self._call_ir(item, node)
+        fail(node, self._not_a_struct_value(item, node, required))
+
+    def _lower_struct_value(self, source: str, node: Node,
+                            required: str) -> ExprIR:
+        """Parse and build one whole struct value written as source text.
+
+        The bounds are the ones every expression is checked against, so a struct
+        value cannot smuggle in a larger expression tree than a scalar can.
+        """
+        if not source or len(source.encode("utf-8")) > 256:
+            fail(node, "expression must contain 1..256 UTF-8 bytes")
+        try:
+            tree = ast.parse(source, mode="eval")
+        except SyntaxError as exc:
+            fail(node, f"invalid expression {source!r}: {exc.msg}")
+        if sum(1 for _ in ast.walk(tree)) > 64:
+            fail(node, "expression too complex (over 64 AST nodes)")
+        return self._struct_value(tree.body, node, required)
+
+    def _struct_temp(self, node: Node, call: CallIR) -> ExprIR:
+        """Bind one struct-returning call to a hidden local, in source order.
+
+        A struct value has no register form, and the two positions that read it
+        as an operand (a by-value parameter and one side of ``==``) cannot hand
+        the callee a destination block. One hidden ``<let>`` binds the result
+        once, so the call still runs a single time and in the order the source
+        evaluates it.
+        """
+        struct_type = call.struct_type
+        assert struct_type is not None
+        name = f"htmlk_value_{self._next_hidden}"
+        self._next_hidden += 1
+        binding = self._declare(node, name, struct_type, "local")
+        self._hoisted.append(LetIR(_pos(node), self._scope_path(), 1, binding,
+                                   call))
+        return VarIR(struct_type, _pos(node), binding)
+
+    def _set_member(self, node: Node, struct_type: StructType, path: str,
+                    base: str) -> tuple[int, StructType]:
+        """Resolve a whole nested member written as one value, or refuse it."""
+        definition = self.parsed.structs.get(struct_type.name)
+        declared = definition.member_type(path) if definition is not None else None
+        if declared is not None and declared in self.structs:
+            first, _count = struct_type.member_span(path)
+            return first, self.structs[declared]
+        _check_set_path(node, struct_type.field_types, struct_type.name, path, base)
+        fail(node, struct_path_error(definition, path))
+
+    def _call_ir(self, item: ast.Call, node: Node) -> CallIR:
+        """Build one checked call, carrying a whole struct return as a value."""
+        name = item.func.id
+        definition = self.functions[name]
+        built: list[ExprIR] = []
+        for argument, param in zip(item.args, definition.params):
+            required = definition.param_types.get(param, "u64")
+            struct_name = struct_details(required)
+            if struct_name is not None:
+                built.append(self._struct_argument_value(argument, node, name,
+                                                         param, struct_name))
+                continue
+            built.append(self._build(argument, node, preferred=Type(required)))
+        args = tuple(built)
+        return_name = struct_details(definition.return_type)
+        return_type = (self.structs[return_name] if return_name is not None
+                       else Type(definition.return_type))
+        return CallIR(return_type, _pos(node), name, args,
+                      tuple(arg.type for arg in args))
 
     # -- program --------------------------------------------------------
     def lower(self) -> ProgramIR:
@@ -846,12 +1053,9 @@ class _Lowerer:
 
     def _function_ir(self, name: str, definition: FunctionDef) -> FunctionIR:
         self._push_scope()
-        if struct_details(definition.return_type) is not None:
-            # The bounded IR and the direct machine-code backends have no
-            # aggregate return channel; refusing here keeps one named gap
-            # instead of a silently different ABI on those targets.
-            fail(definition.source_node, STRUCT_VALUE_BACKEND_ONLY)
-        self._return_type = Type(definition.return_type)
+        returned = struct_details(definition.return_type)
+        self._return_type = (self.structs[returned] if returned is not None
+                             else Type(definition.return_type))
         try:
             params = tuple(
                 self._declare(definition.source_node, param,
@@ -866,7 +1070,7 @@ class _Lowerer:
         return FunctionIR(
             name=name,
             params=params,
-            return_type=Type(definition.return_type),
+            return_type=self.structs[returned] if returned is not None else Type(definition.return_type),
             body=body,
             pos=_pos(definition.source_node),
             estimated_steps=0,  # resolved once all function bodies are typed
@@ -874,7 +1078,15 @@ class _Lowerer:
 
     # -- statements -----------------------------------------------------
     def _stmts(self, nodes: list[Node], *, weight: int) -> tuple[StmtIR, ...]:
-        return tuple(self._stmt(node, weight) for node in nodes)
+        statements: list[StmtIR] = []
+        for node in nodes:
+            outer = self._hoisted
+            self._hoisted = []
+            statement = self._stmt(node, weight)
+            statements.extend(self._hoisted)
+            self._hoisted = outer
+            statements.append(statement)
+        return tuple(statements)
 
     def _stmt(self, node: Node, weight: int) -> StmtIR:
         tag = node.tag
@@ -897,9 +1109,10 @@ class _Lowerer:
                     fail(node, f"unknown struct type {declared!r}; "
                                f'declare <struct name="{declared}"> first')
                 binding = self._declare(node, name, struct_type, "local")
-                if "value" in node.attrs:
-                    fail(node, STRUCT_VALUE_BACKEND_ONLY)
-                return StructDeclIR(pos, scope, weight, binding)
+                if "value" not in node.attrs:
+                    return StructDeclIR(pos, scope, weight, binding)
+                value = self._lower_struct_value(node.attrs["value"], node, declared)
+                return LetIR(pos, scope, weight, binding, value)
             value = self._lower_expr(node.attrs["value"], node, expected=declared)
             binding = self._declare(node, name, value.type, "local")
             return LetIR(pos, scope, weight, binding, value)
@@ -935,23 +1148,36 @@ class _Lowerer:
                     fail(node, f"variable {base!r} is not an array; only an array "
                                f"element takes an index")
                 element = binding.type.element
-                if not isinstance(element, StructType):
+                if isinstance(element, StructType):
+                    index = self._lower_index_source(index_source, node,
+                                                     binding.type.length)
+                    bounds = self._bounds_rule(index, binding.type.length)
+                    if field is None:
+                        # A whole struct array element is a copy target.
+                        value = self._lower_struct_value(node.attrs["value"], node,
+                                                   element.name)
+                        return StoreIR(pos, scope, weight, binding, index, value,
+                                       bounds, FaultRule.ARRAY_BOUNDS)
+                    fields = element.field_types
+                    if field in fields:
+                        value = self._lower_expr(node.attrs["value"], node,
+                                                 expected=fields[field])
+                        return ArraySetFieldIR(
+                            pos, scope, weight, binding, index, field,
+                            element.field_index(field), value, bounds,
+                            FaultRule.ARRAY_BOUNDS)
+                    first, member = self._set_member(node, element, field,
+                                                     f"{base}[index]")
+                    value = self._lower_struct_value(node.attrs["value"], node,
+                                               member.name)
+                    return ArraySetFieldIR(pos, scope, weight, binding, index,
+                                           field, first, value, bounds,
+                                           FaultRule.ARRAY_BOUNDS)
+                if field is None:
                     fail(node, f"array {base!r} holds {element.value} elements and "
                                f"no struct fields; store a value with <store>")
-                if field is None:
-                    fail(node, STRUCT_VALUE_BACKEND_ONLY)
-                fields = element.field_types
-                if field not in fields:
-                    _check_set_path(node, fields, element.name, field, f"{base}[index]")
-                    fail(node, struct_path_error(element, field))
-                index = self._lower_index_source(index_source, node,
-                                                 binding.type.length)
-                value = self._lower_expr(node.attrs["value"], node,
-                                         expected=fields[field])
-                return ArraySetFieldIR(pos, scope, weight, binding, index, field,
-                                       element.field_index(field), value,
-                                       self._bounds_rule(index, binding.type.length),
-                                       FaultRule.ARRAY_BOUNDS)
+                fail(node, f"array {base!r} holds {element.value} elements and "
+                           f"no struct fields; store a value with <store>")
             if field is not None:
                 binding = self._lookup(base)
                 if binding is None:
@@ -960,13 +1186,15 @@ class _Lowerer:
                     fail(node, f"variable {base!r} is not a struct; field access "
                                f'needs <let name="{base}" type="StructName"/>')
                 fields = binding.type.field_types
-                if field not in fields:
-                    _check_set_path(node, fields, binding.type.name, field, base)
-                    fail(node, struct_path_error(binding.type, field))
-                value = self._lower_expr(node.attrs["value"], node,
-                                         expected=fields[field])
-                return SetFieldIR(pos, scope, weight, binding, field,
-                                  binding.type.field_index(field), value)
+                if field in fields:
+                    value = self._lower_expr(node.attrs["value"], node,
+                                             expected=fields[field])
+                    return SetFieldIR(pos, scope, weight, binding, field,
+                                      binding.type.field_index(field), value)
+                first, member = self._set_member(node, binding.type, field, base)
+                value = self._lower_struct_value(node.attrs["value"], node,
+                                           member.name)
+                return SetFieldIR(pos, scope, weight, binding, field, first, value)
             name = base
             binding = self._lookup(name)
             if binding is None:
@@ -974,7 +1202,9 @@ class _Lowerer:
             if isinstance(binding.type, ArrayType):
                 fail(node, f"array {name!r} requires an indexed element; use <store>")
             if isinstance(binding.type, StructType):
-                fail(node, STRUCT_VALUE_BACKEND_ONLY)
+                value = self._lower_struct_value(node.attrs["value"], node,
+                                           binding.type.name)
+                return SetIR(pos, scope, weight, binding, value)
             value = self._lower_expr(node.attrs["value"], node,
                                      expected=binding.type)
             return SetIR(pos, scope, weight, binding, value)
@@ -1012,9 +1242,13 @@ class _Lowerer:
             return ContinueIR(pos, scope, weight)
         if tag == "return":
             # The parser already rejects <return> outside a <function>.
-            value = self._lower_expr(node.attrs["value"], node,
-                                     expected=(self._return_type.value
-                                               if self._return_type else None))
+            if isinstance(self._return_type, StructType):
+                value = self._lower_struct_value(node.attrs["value"], node,
+                                           self._return_type.name)
+            else:
+                value = self._lower_expr(node.attrs["value"], node,
+                                         expected=(self._return_type.value
+                                                   if self._return_type else None))
             return ReturnIR(pos, scope, weight, value)
         if tag == "halt":
             code = int(node.attrs["code"]) if "code" in node.attrs else None
@@ -1075,8 +1309,9 @@ class _Lowerer:
             return preferred or Type.U64
         return preferred or Type.I64
 
-    def _field_info(self, item: ast.Attribute, node: Node
-                    ) -> tuple[Binding, str, Type, int, ExprIR | None, StructType | None]:
+    def _field_info(self, item: ast.Attribute, node: Node,
+                    *, allow_member: bool = False
+                    ) -> tuple[Binding, str, TypeRef, int, ExprIR | None, StructType | None]:
         """Resolve ``name.field``, ``name.inner.field`` or ``name[index].field``.
 
         Returns (binding, dotted member path, field type, slot, index
@@ -1084,6 +1319,12 @@ class _Lowerer:
         declared member table, so a nested field is one flattened slot exactly
         like a flat one; the index is built here so a struct array element
         field obeys the canonical index rule and static bounds check.
+
+        With ``allow_member`` the last component may be a whole nested member
+        such as ``r.tl``: it is then one ``StructType`` value at its first slot,
+        the same block the generated C gathers or scatters slot by slot. Without
+        it a whole member is refused exactly as the C path refuses to use one as
+        a number.
         """
         parts: list[str] = []
         head: ast.AST = item
@@ -1135,10 +1376,14 @@ class _Lowerer:
                 break
             if _nested_member(fields, path):
                 # An intermediate struct member: descend while components
-                # remain, but a whole nested value is not carried by this IR.
+                # remain, and stop here when the member itself is the value.
                 if depth != len(parts) - 1:
                     continue
-                fail(node, STRUCT_VALUE_BACKEND_ONLY)
+                member = self._member_struct(struct_type, path)
+                if not allow_member:
+                    fail(node, struct_value_as_number(member.name))
+                return (binding, path, member, struct_type.member_span(path)[0],
+                        index, struct_type)
             fail(node, struct_path_error(struct_type, path))
         return (binding, path, fields[path],
                 struct_type.field_index(path), index, struct_type)
@@ -1168,12 +1413,10 @@ class _Lowerer:
     def _comparison_struct_name(self, item: ast.AST, node: Node) -> str | None:
         """The declared struct type of one comparison operand, if it is one whole.
 
-        Only the shapes this IR can address slot by slot answer here: a struct
-        variable. A whole nested member is refused by ``_field_info`` itself
-        (``HK213_STRUCT_VALUE``), and a struct array element or a
-        struct-returning call names the same gap in ``_struct_operand`` when the
-        comparison is lowered; both are whole struct values this bounded IR
-        does not carry, never a quietly different comparison.
+        Every shape the generated-C path compares answers here: a struct
+        variable, a whole nested member, one struct array element and a call
+        that returns the struct. The reader that turns a shape into per-slot
+        expressions is ``_struct_operand``; this one only classifies.
         """
         if isinstance(item, ast.Name):
             binding = self._lookup(item.id)
@@ -1189,7 +1432,7 @@ class _Lowerer:
                 return binding.type.element.name
             return None
         if isinstance(item, ast.Attribute):
-            field_type = self._field_info(item, node)[2]
+            field_type = self._field_info(item, node, allow_member=True)[2]
             return field_type.name if isinstance(field_type, StructType) else None
         if isinstance(item, ast.Call):
             name = item.func.id if isinstance(item.func, ast.Name) else None
@@ -1208,8 +1451,12 @@ class _Lowerer:
         """One struct-equality operand as a slot reader (field, slot, type) -> IR.
 
         The reader is built once, so a struct variable contributes one binding
-        and every slot of the comparison reads that same binding.
+        and every slot of the comparison reads that same binding. A struct array
+        element keeps its one checked index and a whole nested member reads the
+        run of slots under that member; a struct-returning call is bound to one
+        hidden local first so the call still runs exactly once.
         """
+        pos = _pos(node)
         if isinstance(item, ast.Name):
             binding = self._lookup(item.id)
             if binding is None:
@@ -1217,19 +1464,41 @@ class _Lowerer:
             if (not isinstance(binding.type, StructType)
                     or binding.type.name != required):
                 fail(node, f"variable {item.id!r} is not a {required} value")
-            return lambda field, slot, type_: FieldIR(type_, _pos(node), binding,
+            return lambda field, slot, type_: FieldIR(type_, pos, binding,
                                                       field, slot)
+        if isinstance(item, ast.Attribute):
+            binding, path, type_ref, first, index, _struct = self._field_info(
+                item, node, allow_member=True)
+            if not isinstance(type_ref, StructType) or type_ref.name != required:
+                fail(node, f"that member is not a whole {required} value")
+            if index is None:
+                return lambda field, slot, type_: FieldIR(
+                    type_, pos, binding, f"{path}.{field}", first + slot)
+            bounds = self._bounds_rule(index, binding.type.length)
+            return lambda field, slot, type_: ArrayFieldIR(
+                type_, pos, binding, index, f"{path}.{field}", first + slot,
+                bounds, FaultRule.ARRAY_BOUNDS)
+        if isinstance(item, ast.Subscript):
+            binding, index, element = self._struct_element(item, node)
+            if not isinstance(element, StructType) or element.name != required:
+                fail(node, f"that array element is not a whole {required} value")
+            bounds = self._bounds_rule(index, binding.type.length)
+            return lambda field, slot, type_: ArrayFieldIR(
+                type_, pos, binding, index, field, slot, bounds,
+                FaultRule.ARRAY_BOUNDS)
         if isinstance(item, ast.Call):
-            # Validate the call itself first, so a wrong argument count or an
-            # undefined function is still reported as that, not as the gap.
-            self._kind(item, node)
-            fail(node, STRUCT_VALUE_BACKEND_ONLY)
-        if isinstance(item, (ast.Attribute, ast.Subscript)):
-            # A whole nested member or one struct array element is a whole
-            # struct value this IR does not carry; the same named gap covers
-            # every whole-value shape.
-            fail(node, STRUCT_VALUE_BACKEND_ONLY)
-        fail(node, f"struct equality compares two {required} variables")
+            actual = self._kind(item, node)
+            if struct_details(actual) != required:
+                fail(node, f"that call returns {described_kind(actual)}, not a "
+                           f"whole {required} value")
+            value = self._struct_temp(node, self._call_ir(item, node))
+            binding = value.binding
+            return lambda field, slot, type_: FieldIR(type_, pos, binding,
+                                                      field, slot)
+        # Validate any other shape first, so a wrong argument count or an
+        # undefined function is still reported as that, not as this message.
+        self._kind(item, node)
+        fail(node, f"struct equality compares two {required} values")
 
     def _struct_equality(self, item: ast.Compare, node: Node, struct_name: str,
                          equal: bool) -> ExprIR:
@@ -1258,7 +1527,9 @@ class _Lowerer:
     def _kind(self, item: ast.AST, node: Node) -> str:
         """Type-or-literal classification, mirroring the canonical checker."""
         if isinstance(item, ast.Attribute):
-            return self._field_info(item, node)[2].value
+            type_ref = self._field_info(item, node, allow_member=True)[2]
+            return (type_ref.value if isinstance(type_ref, Type)
+                    else struct_code(type_ref.name))
         if isinstance(item, ast.Subscript):
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
@@ -1269,9 +1540,10 @@ class _Lowerer:
             if index_kind not in ("u32", "u64", "literal"):
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
             element = binding.type.element
-            if isinstance(element, StructType):
-                fail(node, struct_value_as_number(element.name))
-            return element.value
+            # A whole element of a struct array is one struct value, the same
+            # shape a struct variable has; only a struct context accepts it.
+            return (element.value if isinstance(element, Type)
+                    else struct_code(element.name))
         if isinstance(item, ast.Constant) and type(item.value) is int:
             if not 0 <= item.value <= UINT64_MAX:
                 fail(node, "integer literal outside u64 range")
@@ -1285,8 +1557,10 @@ class _Lowerer:
             if isinstance(binding.type, ArrayType):
                 fail(node, f"array {item.id!r} requires an indexed element; "
                            f"use {item.id}[index]")
+            # A struct name is a whole struct value here; a context that needs
+            # a number refuses it in ``_build`` with the C path's own words.
             if isinstance(binding.type, StructType):
-                fail(node, struct_value_as_number(binding.type.name))
+                return struct_code(binding.type.name)
             return binding.type.value
         if isinstance(item, ast.Call):
             if not isinstance(item.func, ast.Name) or item.keywords:
@@ -1300,6 +1574,11 @@ class _Lowerer:
                     fail(node, f"{name}(...) conversion requires an integer; a "
                                f"bool is a condition, not a number, so act on it "
                                f'with <if test="flag"> instead')
+                inner = struct_details(self._kind(item.args[0], node))
+                if inner is not None:
+                    fail(node, f"{name}(...) conversion requires an integer; a whole "
+                               f"struct {inner} value is not a number, so read "
+                               f"one field (p.field)")
                 return name
             definition = self.functions.get(name)
             if definition is None:
@@ -1311,7 +1590,8 @@ class _Lowerer:
                 required = definition.param_types.get(param, "u64")
                 struct_name = struct_details(required)
                 if struct_name is not None:
-                    self._struct_argument(argument, node, name, param, struct_name)
+                    self._check_struct_argument(argument, node, name, param,
+                                                struct_name)
                     continue
                 actual = self._kind(argument, node)
                 if required == BOOL_TYPE:
@@ -1319,6 +1599,11 @@ class _Lowerer:
                         fail(node, NUMBER_NOT_BOOL)
                 elif actual in CONDITIONS:
                     fail(node, f"function arguments must be {required}")
+                if struct_details(actual) is not None:
+                    fail(node, f"function {name!r} parameter {param!r} requires "
+                               f"{required}; a whole struct "
+                               f"{struct_details(actual)} value is not a number, "
+                               f"so read one field (p.field)")
                 if actual not in LITERAL_KINDS and actual != required:
                     fail(node, f"function {name!r} parameter {param!r} requires "
                                f"{required}; use explicit {required}(...) conversion")
@@ -1382,6 +1667,10 @@ class _Lowerer:
         fail(node, f"unsupported expression syntax: {type(item).__name__}")
 
     def _require_pair(self, a: str, b: str, node: Node, operation: str) -> str:
+        for operand in (a, b):
+            struct_name = struct_details(operand)
+            if struct_name is not None:
+                fail(node, struct_value_as_number(struct_name))
         if a in CONDITIONS or b in CONDITIONS:
             fail(node, f"{operation} operands must be integers, not boolean")
         if a not in LITERAL_KINDS and b not in LITERAL_KINDS and a != b:
@@ -1405,6 +1694,10 @@ class _Lowerer:
                preferred: Type | None = None) -> ExprIR:
         pos = _pos(node)
         inferred = self._kind(item, node)
+        if struct_details(inferred) is not None:
+            # A whole struct value has no scalar form; the positions that accept
+            # one build it through ``_struct_value`` and this path is never one.
+            fail(node, struct_value_as_number(struct_details(inferred)))
         if (inferred not in (*LITERAL_KINDS, "boolean")
                 and preferred is not None and Type(inferred) is not preferred):
             fail(node, f"expected {preferred.value} expression but got {inferred}; "
@@ -1420,6 +1713,7 @@ class _Lowerer:
 
         if isinstance(item, ast.Attribute):
             binding, field, field_type, slot, index, _struct = self._field_info(item, node)
+            assert isinstance(field_type, Type)
             if index is None:
                 return FieldIR(field_type, pos, binding, field, slot)
             assert isinstance(binding.type, ArrayType)
@@ -1449,20 +1743,7 @@ class _Lowerer:
                 target = Type(name)
                 return ConvertIR(target, pos, argument, argument.type,
                                  conversion_rule(argument.type, target))
-            definition = self.functions[name]
-            built: list[ExprIR] = []
-            for argument, param in zip(item.args, definition.params):
-                required = definition.param_types.get(param, "u64")
-                struct_name = struct_details(required)
-                if struct_name is not None:
-                    binding = self._struct_argument(argument, node, name, param,
-                                                    struct_name)
-                    built.append(VarIR(binding.type, pos, binding))
-                    continue
-                built.append(self._build(argument, node, preferred=Type(required)))
-            args = tuple(built)
-            return CallIR(Type(definition.return_type), pos, name, args,
-                          tuple(arg.type for arg in args))
+            return self._call_ir(item, node)
 
         if isinstance(item, ast.UnaryOp):
             if isinstance(item.op, ast.USub):

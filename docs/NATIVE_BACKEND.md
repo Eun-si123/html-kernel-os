@@ -92,10 +92,29 @@ A private HTMLK call passes each struct variable's address in one integer
 argument register. Before executing the body the callee copies every field
 into its own frame. Passing one variable twice produces independent values.
 This convention is internal to HTMLK. The public entry points stay unchanged.
-A struct return, a whole-struct copy or a source pointer is not encoded by
-N2/N3/N4. The front end accepts the first two on the generated-C path, and
-`lower()` refuses them with `HK213_STRUCT_VALUE` before this backend runs, so
-the direct path never invents an aggregate calling convention.
+
+M2-UX28 completes that convention; there is still no C aggregate ABI and no
+second memory shape:
+
+* A **whole struct value** is one run of 8-byte slots. `lower()` names it with an
+  expression whose type is the declared `StructType`: a struct variable, one
+  struct array element, a whole nested member (`r.tl`) or a struct-returning
+  call. Nothing lowers a struct to a scalar.
+* A **struct argument** is the address of the caller's slot block in the same
+  argument register a pointer would use; a struct array element passes its
+  bounds-checked row address and a whole nested member its first slot.
+* A **struct return** writes through `R11`: the caller passes the address of a
+  scratch block in its own frame (one per call site, reserved by
+  `_make_frame`), the callee saves it at entry and copies its result there. A
+  call therefore never returns an aggregate in registers.
+* A **whole copy** (`<let>`, `<set>`, a struct array element or a nested member
+  target) is one load and one store per slot. The destination address is parked
+  on the stack while the source is evaluated, because the source may itself
+  call.
+
+The browser backend (`site/live/x86.mjs`) implements the same four rules on the
+same exported IR with the same registers, so `site/live/` and the direct images
+agree byte for byte on values (`tests/test_struct_value_backends.py`).
 
 For Ring3, `htmlk check --native --target user` reports `HK212_NATIVE_SCOPE`
 when code and text exceed 4064 bytes or the aligned frame sum plus a 768-byte

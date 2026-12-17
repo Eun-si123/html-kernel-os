@@ -93,7 +93,7 @@ aggregate copy already did.
 | two paths that flatten to one C slot | `fields 'a.b' and 'a__b' of struct 'Rect' would share the generated slot name 'htmlk_f_a__b'; …` |
 | an unknown leaf | `struct Rect has no field 'br.z'; it declares tl.x, tl.y, br.x, br.y` |
 | a path that walks through an integer field | `field 'tl.x' of struct Rect is i64, not a struct; r.tl.x has no fields` |
-| a whole nested member value | generated C: accepted since M2-UX25 (§ below); typed IR: `HK213_STRUCT_VALUE` |
+| a whole nested member value | accepted on every backend since M2-UX28 (§ below) |
 | two nested members whose generated helper names would collide | `nested members A._b and A_.b would share the generated helper name 'htmlk_gather_A__b'; …` |
 
 The C-slot collision rule exists because the flat layout joins a path with `__`:
@@ -207,9 +207,10 @@ python3 scripts/build_browser_hkex.py \
 gather/scatter helper shape, one checked index per nested copy, a member three
 levels deep, a copy inside an `if` block, an unused helper that cannot break
 `-Werror`, kernel and Ring3 C compiled as freestanding objects, eleven positioned
-refusals (ten misuse cases plus the helper-name collision), the HK213 refusals on
-the IR side, and one host-`gcc` program that prints the recorded bytes (including
-value semantics in both directions).
+refusals (ten misuse cases plus the helper-name collision), the lowered slot
+block on the IR side (M2-UX28 replaced the old refusals), and one host-`gcc`
+program that prints the recorded bytes (including value semantics in both
+directions).
 
 **Not run here:** QEMU boot, CPL3 guest execution and physical hardware. Ring3 is
 covered by the C path plus the browser image on a CPU core; booting the Ring3
@@ -218,14 +219,13 @@ example is the existing `scripts/build_boot.py --user-app-image` /
 
 ## Honest boundary
 
-- A whole **nested** struct value is carried by the **generated-C** path
-  (kernel, Linux and Ring3 C). The typed IR, the direct N2/N3/N4 machine code
-  and the browser `/live/` backend still refuse it by name with
-  `HK213_STRUCT_VALUE`, exactly as they refuse every other whole struct value:
-  they would need an aggregate channel this bounded IR does not have. Build such
-  a program without `--native`, or read and write the leaf fields, which every
-  backend lowers.
-- A whole struct value in general (M2-UX23) keeps the same split; see
+- A whole **nested** struct value is one run of slots under its member path on
+  every backend since M2-UX28: the generated C gathers and scatters it by name,
+  and the typed IR, the direct N2/N3/N4 machine code and the browser `/live/`
+  backend copy that run slot by slot (the IR node carries the member path and its
+  first slot; see [NATIVE_BACKEND §2.1.1](NATIVE_BACKEND.md#211-aggregate-layout-and-calls)).
+  The old `HK213_STRUCT_VALUE` refusal no longer exists.
+- A whole struct value in general (M2-UX23) follows the same rule; see
   [target parity](TARGET_PARITY.md).
 - `==` and `!=` compare two values of one declared struct type (M2-UX26); a
   value struct still has no field order, literal, pointer or by-reference

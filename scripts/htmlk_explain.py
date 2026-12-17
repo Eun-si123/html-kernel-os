@@ -828,37 +828,6 @@ CATALOG: tuple[Entry, ...] = (
         related=("HK210_USER_TARGET", "HK301_BOUNDS"),
         docs=("docs/N3_NATIVE_BACKEND.md", SYNTAX_DOC)),
     Entry(
-        code="HK213_STRUCT_VALUE",
-        title="A whole struct value belongs to the generated-C path",
-        category="target",
-        meaning=(
-            "One language, two lowerings: the generated-C path copies a whole "
-            "struct value (a struct return, a copy of a struct variable or "
-            "array element, or a whole nested member such as r.tl), while the "
-            "bounded typed IR and the direct machine-code backends carry only a "
-            "struct's fields. A program that needs an aggregate value is "
-            "refused by name on that second path instead of being lowered with "
-            "a guessed ABI."),
-        causes=("a function declared with returns=\"Point\" checked with --native",
-                "a <let type=\"Point\" value=\"source\"/> or <set name=\"a\" value=\"b\"/> run with --native",
-                "a whole nested member (r.tl, <set name=\"r.tl\" value=\"p\"/>) run with --native",
-                "the browser /live/ compiler, which lowers the same typed IR"),
-        fix=("Build or run the program without --native, so the generated C is "
-             "used; or keep the direct backend and read and write one field at "
-             "a time (p.x, pts[i].x), which every backend lowers."),
-        failing=Example(
-            kind="command",
-            description="A struct-returning program checked on the direct backend.",
-            command=HTMLK_COMMAND + " check --native returned.html",
-            produces=Observed("HK213_STRUCT_VALUE")),
-        fixed=Example(
-            kind="command",
-            description="The same program on the generated-C path.",
-            command=HTMLK_COMMAND + " check returned.html",
-            accepts="the generated C is produced and checked"),
-        related=("HK202_TYPE", "HK212_NATIVE_SCOPE"),
-        docs=(SYNTAX_DOC, "docs/TARGET_PARITY.md")),
-    Entry(
         code="HK230_IMPORT",
         title="An <import> declaration is malformed or out of place",
         category="input",
@@ -1497,18 +1466,6 @@ def _json(argv: list[str], root: Path, env: dict[str, str] | None = None
     return _json_diagnostic(_htmlk(argv, root, env))
 
 
-def _return_program() -> str:
-    """A minimal program whose whole struct value only the generated C carries."""
-    return ('<program>'
-            '<struct name="Point"><field name="x" type="i64"/>'
-            '<field name="y" type="i64"/></struct>'
-            '<function name="make" params="x:i64,y:i64" returns="Point">'
-            '<let name="p" type="Point"/><set name="p.x" value="x"/>'
-            '<set name="p.y" value="y"/><return value="p"/></function>'
-            '<main><let name="a" type="Point" value="make(i64(1), i64(2))"/>'
-            '<print value="a.x"/><halt/></main></program>')
-
-
 def _rows_program(length: int) -> str:
     fields = "".join(f'<field name="v{i}" type="u64"/>' for i in range(8))
     return (f'<program><struct name="Row">{fields}</struct><main>'
@@ -1544,19 +1501,11 @@ def _command_code(entry: Entry, root: Path) -> dict[str, Any]:
     if entry.code == "HK212_NATIVE_SCOPE":
         (root / "wide.html").write_text(_rows_program(64), encoding="utf-8")
         return _json(["check", "--native", "--target", "user", "wide.html", "--json"], root)
-    if entry.code == "HK213_STRUCT_VALUE":
-        (root / "returned.html").write_text(_return_program(), encoding="utf-8")
-        return _json(["check", "--native", "returned.html", "--json"], root)
     raise AssertionError(f"{entry.code}: no failing command is implemented")
 
 
 def _command_accepts(entry: Entry, root: Path) -> bool:
     """Prove the fixed command really is accepted."""
-    if entry.code == "HK213_STRUCT_VALUE":
-        (root / "returned.html").write_text(_return_program(), encoding="utf-8")
-        done = _htmlk(["check", "returned.html", "--json"], root)
-        return (done.returncode == 0
-                and json.loads(done.stdout)["ok"] is True)
     if entry.code == "HK212_NATIVE_SCOPE":
         (root / "smaller.html").write_text(_rows_program(52), encoding="utf-8")
         done = _htmlk(["check", "--native", "--target", "user", "smaller.html", "--json"], root)

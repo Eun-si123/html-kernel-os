@@ -40,7 +40,7 @@ from pathlib import Path
 
 from compiler import diagnostics
 from compiler.htmlk import CompileError, compile_html
-from compiler.ir import lower
+from compiler.ir import StructType, lower
 from compiler.language import (gather_name, nested_member_leaves, parse,
                                scatter_name)
 
@@ -436,8 +436,8 @@ class NestedValueDiagnosticTests(unittest.TestCase):
         self.assertEqual(code, "HK202_TYPE")
         self.assertIn("Rename one struct or field", hint)
 
-    def test_the_typed_ir_refuses_every_accepted_form_by_name(self) -> None:
-        """HK213 is the one named gap; it is never a silently different copy."""
+    def test_the_typed_ir_carries_every_accepted_form(self) -> None:
+        """M2-UX28: each whole-member form lowers to a run of slots."""
         forms = {
             "a read into a variable":
                 '<let name="r" type="Rect"/><let name="p" type="Point" '
@@ -456,19 +456,14 @@ class NestedValueDiagnosticTests(unittest.TestCase):
             with self.subTest(label=label):
                 source = ('<program>' + DECLARATIONS + FUNCTIONS + '<main>' +
                           body + '<halt/></main></program>')
-                with self.assertRaises(CompileError) as caught:
-                    lower(source, target="linux")
-                message = str(caught.exception)
-                self.assertRegex(message, r"^line \d+, column \d+: ")
-                self.assertIn("whole struct values", message)
-
-    def test_the_refusal_maps_to_hk213_with_a_hint(self) -> None:
-        code, hint = diagnostics.hint_for(
-            "whole struct values (a struct return, a whole-struct copy or a "
-            "whole nested member such as r.tl) are generated-C only: the typed "
-            "IR and the direct machine-code backends do not carry them yet")
-        self.assertEqual(code, "HK213_STRUCT_VALUE")
-        self.assertIn("--native", hint)
+                typed = lower(source, target="linux")
+                # Every whole-member value is a Point block of two slots,
+                # carried by an expression whose type is the declared struct.
+                blocks = [expr for expr in typed.expressions()
+                          if isinstance(expr.type, StructType)]
+                self.assertTrue(blocks, "no struct value in the lowered program")
+                for block in blocks:
+                    self.assertEqual(block.type.name, "Point")
 
 
 class NestedValueGrammarTests(unittest.TestCase):

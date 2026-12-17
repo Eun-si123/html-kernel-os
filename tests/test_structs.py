@@ -444,13 +444,6 @@ INVALID: list[tuple[str, str, str]] = [
 
 
 class StructRejectionTests(unittest.TestCase):
-    #: Sources refused by the typed IR only because a whole struct value is not
-    #: carried by the direct backends (HK213_STRUCT_VALUE); the generated-C path
-    #: rejects the same source at the value's own type instead.
-    STRUCT_VALUE_GAP = {"whole-struct assignment of a number",
-                        "struct array element write of a number",
-                        "struct let with a number value"}
-
     def message(self, callable_) -> str:
         with self.assertRaises(CompileError) as caught:
             callable_()
@@ -466,18 +459,14 @@ class StructRejectionTests(unittest.TestCase):
     def test_the_direct_backend_rejects_exactly_the_same_sources(self) -> None:
         """Differential diagnostics: one front end, one message, no drift.
 
-        A whole struct value is the one documented subset the typed IR refuses
-        by name (HK213_STRUCT_VALUE); there the two messages intentionally
-        differ, and the IR message must still be a real positioned refusal.
+        M2-UX28 closed the last whole-struct-value gap, so the typed IR and the
+        generated-C path now word every struct misuse identically -- there is no
+        exception left that the two paths may describe differently.
         """
         for label, source, fragment in INVALID:
             with self.subTest(label=label):
                 checked = self.message(lambda: compile_html(source))
                 typed = self.message(lambda: lower(source, target="kernel"))
-                if label in self.STRUCT_VALUE_GAP:
-                    self.assertIn("whole struct values", typed)
-                    self.assertRegex(checked, fragment)
-                    continue
                 self.assertEqual(typed, checked)
                 self.assertRegex(typed, fragment)
 

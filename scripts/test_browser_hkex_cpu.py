@@ -52,6 +52,11 @@ FIXTURES = {
     # backend, including signed i64/i32 fields and unsigned u32 wrapping.
     'html-struct-report': (((-21, True), (4294967295, False), (-1, True),
                             (0, False), (6, True)), (b'struct parity\n',), 0),
+    # M2-UX28: a whole struct value crosses a function boundary as a return, as
+    # a by-value parameter and as a whole copy, and one struct array element is
+    # read back and compared with the variable it came from.
+    'html-struct-values-report': (((7, True), (7, True), (14, True), (1, False)),
+                                  (b'struct values\n',), 0),
 }
 PATHS = {
     'html-message': 'examples/user-programs/html-message.html',
@@ -60,6 +65,8 @@ PATHS = {
     'html-i64-report': 'examples/user-programs/html-i64-report.html',
     'html-tcc-stress': 'examples/user-programs/html-tcc-stress.html',
     'html-struct-report': 'examples/user-programs/html-struct-report.html',
+    'html-struct-values-report':
+        'examples/user-programs/html-struct-values-report.html',
 }
 
 

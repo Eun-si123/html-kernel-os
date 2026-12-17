@@ -123,12 +123,6 @@ CHAIN_NEEDS_HEAD = ("an <{tag}> must directly follow an </if>, </elseif> or "
 CASE_VALUE_ERROR = ("<case> value {text!r} must be an integer literal "
                     "(decimal or 0x hexadecimal)")
 SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]{1,20})\Z")
-STRUCT_VALUE_BACKEND_ONLY = (
-    "whole struct values (a struct return, a whole-struct copy, a whole "
-    "nested member such as r.tl, or a struct array element or call result "
-    "compared with ==) are generated-C only: the typed IR and the "
-    "direct machine-code backends do not carry them yet; build this program "
-    "without --native, or read and write one field (p.field) instead")
 
 #: The one comparison spelling table both front halves share.
 COMPARISON_SYMBOLS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",

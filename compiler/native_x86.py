@@ -79,7 +79,7 @@ if __package__:
         PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
         SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
-        _wrap as _ir_wrap, lower,
+        _walk_stmts, _wrap as _ir_wrap, lower,
     )
     from .language import CompileError
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
@@ -91,7 +91,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
         SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
-        _wrap as _ir_wrap, lower,
+        _walk_stmts, _wrap as _ir_wrap, lower,
     )
     from language import CompileError
 
@@ -375,6 +375,31 @@ class _Assembler:
         """MOV r64, [rbp + disp32]."""
         self.code += (self._rex(1, dst, 0, RBP) + b"\x8B"
                       + self._frame_operand(dst, disp))
+
+    def mov_load_base(self, dst: int, base: int, disp: int) -> None:
+        """MOV r64, [base + disp8] for one slot of a struct block.
+
+        A whole struct value is one run of 8-byte slots reached through an
+        address in a register, so one load per slot is enough; the
+        displacement stays inside ``0..56`` for the eight-slot maximum.
+        """
+        self.code += (self._rex(1, dst, 0, base) + b"\x8B"
+                      + self._base_operand(dst, base, disp))
+
+    def mov_store_base(self, base: int, disp: int, src: int) -> None:
+        """MOV [base + disp8], r64 for one slot of a struct block."""
+        self.code += (self._rex(1, src, 0, base) + b"\x89"
+                      + self._base_operand(src, base, disp))
+
+    def _base_operand(self, reg: int, base: int, disp: int) -> bytes:
+        """Encode [base + disp8], with the SIB byte RSP/R12 bases require."""
+        if not 0 <= disp <= 127:
+            raise NativeBackendError(
+                f"native backend: struct slot displacement {disp} out of range")
+        if (base & 7) == RSP:
+            return (self._modrm(1, reg, 4) + self._sib(0, RSP, base)
+                    + struct.pack("<b", disp))
+        return self._modrm(1, reg, base) + struct.pack("<b", disp)
 
     def load_argument_field(self, base: int, index: int) -> None:
         """MOV RAX, [argument register + field*8]. No SIB or large offset."""
@@ -1131,6 +1156,19 @@ class _Frame:
     # argument register: (parameter index, let binding id) (N2.11). The
     # parameter then owns no slot at all.
     coalesced: tuple[int, int] | None = None
+    # One scratch block per struct-returning call site, keyed by the identity of
+    # that ``CallIR``. The caller passes its address in R11 and copies the
+    # result out of it, so a struct return needs no register form.
+    scratch: dict[int, int] | None = None
+    # The caller's hidden block address for a struct-returning function, saved
+    # from R11 at entry (M2-UX28).
+    return_slot: int | None = None
+
+    def scratch_slot(self, call_id: int) -> int:
+        """Displacement of one struct-returning call's result block."""
+        if not self.scratch or call_id not in self.scratch:  # pragma: no cover
+            raise AssertionError("struct call site has no scratch block")
+        return self.scratch[call_id]
 
     @property
     def size(self) -> int:
@@ -1444,6 +1482,10 @@ def _array_element_homes(
     for order, binding in enumerate(declared):
         if binding.id in computed:
             continue
+        if isinstance(binding.type.element, StructType):
+            # One struct element is a block of slots, not one home: it keeps its
+            # frame slots exactly as a struct variable does.
+            continue
         per_element = counts.get(binding.id)
         if not per_element:  # pragma: no cover - a declaration with no access
             continue
@@ -1736,10 +1778,36 @@ def _lea_shape(expr: BinaryIR) -> tuple[ExprIR, int, ExprIR | None, int] | None:
     return (left, 1, right, 0)
 
 
+def _struct_call_sites(statements: tuple) -> dict[int, int]:
+    """Every struct-returning call in one body, keyed by node, with its slots.
+
+    Each one needs a block of its own in the caller's frame: a struct value is
+    never a register, and the callee writes the result through a pointer.
+    """
+    sites: dict[int, int] = {}
+
+    def note(expr) -> None:
+        if isinstance(expr, CallIR) and isinstance(expr.type, StructType):
+            sites[id(expr)] = _slot_count(expr.type)
+        for child in expr.children():
+            note(child)
+
+    for node in _walk_stmts(statements):
+        if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
+            note(node.value)
+        elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+            note(node.index)
+            note(node.value)
+        elif isinstance(node, (IfIR, WhileIR)):
+            note(node.test)
+    return sites
+
+
 def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False,
                 inline_functions: dict | None = None,
-                call_free: bool = False) -> _Frame:
+                call_free: bool = False,
+                struct_return: bool = False) -> _Frame:
     """Reserve a slot per binding and per bounded loop, in source order.
 
     ``call_free`` lets the homes come from the caller-saved pool instead of the
@@ -1841,8 +1909,16 @@ def _make_frame(statements: tuple, params: tuple = (),
                 walk(node.body)
 
     walk(statements)
+    scratch: dict[int, int] = {}
+    for call_id, count in _struct_call_sites(statements).items():
+        top += 8 * count
+        scratch[call_id] = -top
+    return_slot = None
+    if struct_return:
+        top += 8
+        return_slot = -top
     return _Frame(slots, temps, top, registers, elements, counters, constants,
-                  coalesced)
+                  coalesced, scratch, return_slot)
 
 
 # --------------------------------------------------------------------------
@@ -2940,10 +3016,12 @@ class _CodeGen:
         # ABI asks no caller to preserve them, so the frame saves nothing at
         # entry or exit (N2.12).
         call_free = self._optimize_operands and _call_free_body(function.body)
+        struct_return = isinstance(function.return_type, StructType)
         frame = _make_frame(function.body, function.params,
                             register_locals=self._optimize_operands,
                             inline_functions=self._inline_functions,
-                            call_free=call_free)
+                            call_free=call_free,
+                            struct_return=struct_return)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
@@ -2966,6 +3044,11 @@ class _CodeGen:
             if frame.size:
                 asm.add_ri32(RSP, -frame.size)
         self._emit_constant_homes(frame)
+        if frame.return_slot is not None:
+            # The caller's block address for this struct return arrives in R11;
+            # keep it in the frame so a nested struct-returning call in the body
+            # cannot lose it.
+            asm.mov_store(frame.return_slot, R11)
         # A coalesced leading <let> takes its parameter's value from the ABI
         # argument register, before any other statement can consume it.
         start = 0
@@ -2995,7 +3078,9 @@ class _CodeGen:
         # <return>, so its own jump would land on the very next instruction:
         # emit the value and let the epilogue fall through instead, which also
         # retires the unreachable defensive zero after it (N2.11).
-        tail = bool(body) and isinstance(body[-1], ReturnIR) and self._optimize_operands
+        tail = (bool(body) and isinstance(body[-1], ReturnIR)
+                and self._optimize_operands
+                and not isinstance(body[-1].value.type, StructType))
         for statement in (body[:-1] if tail else body):
             self._emit_stmt(statement, frame)
         if tail:
@@ -3054,6 +3139,10 @@ class _CodeGen:
             else:
                 asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
         elif isinstance(node, LetIR):
+            if isinstance(node.binding.type, StructType):
+                self._emit_struct_copy(node.value, frame.slot(node.binding.id),
+                                       _slot_count(node.binding.type), frame)
+                return
             home = (frame.registers or {}).get(node.binding.id)
             if home is not None and self._emit_destination_form(home, node.value, frame):
                 return
@@ -3061,6 +3150,10 @@ class _CodeGen:
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, SetIR):
+            if isinstance(node.binding.type, StructType):
+                self._emit_struct_copy(node.value, frame.slot(node.binding.id),
+                                       _slot_count(node.binding.type), frame)
+                return
             if not self._emit_scalar_update(node, frame):
                 self._emit_expr(node.value, frame)
                 frame.store(asm, node.binding.id)
@@ -3090,10 +3183,18 @@ class _CodeGen:
             asm.mov_ri(RAX, 0, bits=32)
             asm.rep_stosq()
         elif isinstance(node, SetFieldIR):
+            if isinstance(node.value.type, StructType):
+                self._emit_struct_copy(node.value,
+                                       frame.field_slot(node.binding.id, node.index),
+                                       _slot_count(node.value.type), frame)
+                return
             self._emit_expr(node.value, frame)
             asm.mov_store(frame.field_slot(node.binding.id, node.index), RAX)
             self._note_forward(("field", node.binding.id, node.index))
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+            if isinstance(node.value.type, StructType):
+                self._emit_struct_element_store(node, frame)
+                return
             self._emit_store(node, frame)
         elif isinstance(node, IfIR):
             if self._emit_select(node, frame):
@@ -3127,6 +3228,17 @@ class _CodeGen:
         elif isinstance(node, ReturnIR):
             if self._return_label is None:
                 raise NativeBackendError("native backend: <return> outside a function")
+            if isinstance(node.value.type, StructType):
+                if frame.return_slot is None:  # pragma: no cover - IR invariant
+                    raise NativeBackendError(
+                        "native backend: struct return without a destination")
+                # The caller's block address arrives in R11 and was saved at
+                # entry, so a nested struct-returning call cannot lose it.
+                asm.mov_load(RAX, frame.return_slot)
+                self._emit_struct_copy(node.value, None,
+                                       _slot_count(node.value.type), frame)
+                asm.jmp(self._return_label)
+                return
             self._emit_expr(node.value, frame)
             asm.jmp(self._return_label)
         elif isinstance(node, HaltIR):
@@ -3537,9 +3649,9 @@ class _CodeGen:
         asm.bind(end)
 
     # -- expressions -----------------------------------------------------
-    def _normalize(self, type_: Type) -> None:
+    def _normalize(self, type_: Type | StructType) -> None:
         """Force the canonical 64-bit form of a 32-bit result into RAX."""
-        if type_ is Type.BOOL:
+        if isinstance(type_, StructType) or type_ is Type.BOOL:
             return
         if type_.width == 32:
             if type_.signed:
@@ -3557,8 +3669,122 @@ class _CodeGen:
         asm.ud2()
         asm.bind(ok)
 
+    # -- whole struct values (M2-UX28) ------------------------------------
+    def _struct_static_disp(self, expr: ExprIR, frame: _Frame) -> int | None:
+        """A static frame displacement for one whole struct block, or None.
+
+        A variable, a whole nested member and one literal-indexed struct array
+        element all sit at an offset known at build time, so copying them needs
+        no address register at all.
+        """
+        if isinstance(expr, VarIR):
+            return frame.slot(expr.binding.id)
+        if isinstance(expr, FieldIR):
+            return frame.field_slot(expr.binding.id, expr.index)
+        if isinstance(expr, ArrayLoadIR) and isinstance(expr.index, LiteralIR):
+            array = expr.array.type
+            if (isinstance(array, ArrayType) and isinstance(array.element, StructType)
+                    and 0 <= expr.index.value < array.length):
+                return (frame.slot(expr.array.id)
+                        + 8 * expr.index.value * _slot_count(array.element))
+        if isinstance(expr, ArrayFieldIR) and isinstance(expr.index, LiteralIR):
+            array = expr.array.type
+            if (isinstance(array, ArrayType) and isinstance(array.element, StructType)
+                    and 0 <= expr.index.value < array.length):
+                return (frame.slot(expr.array.id)
+                        + 8 * expr.index.value * _slot_count(array.element)
+                        + 8 * expr.field_index)
+        return None
+
+    def _emit_struct_address(self, expr: ExprIR, frame: _Frame) -> None:
+        """Leave the address of one whole struct value in RAX.
+
+        A struct-returning call is run into its own scratch block first, so the
+        address always names memory the caller owns and the callee's result is
+        copied exactly once.
+        """
+        asm = self.asm
+        if isinstance(expr, CallIR):
+            disp = frame.scratch_slot(id(expr))
+            self._emit_call(expr, frame, struct_return=disp)
+            asm.lea(RAX, disp)
+            return
+        disp = self._struct_static_disp(expr, frame)
+        if disp is not None:
+            asm.lea(RAX, disp)
+            return
+        if isinstance(expr, (ArrayLoadIR, ArrayFieldIR)):
+            array = expr.array.type
+            if not (isinstance(array, ArrayType)
+                    and isinstance(array.element, StructType)):  # pragma: no cover
+                raise NativeBackendError(
+                    "native backend: struct element access on a non-struct array")
+            self._emit_expr(expr.index, frame)
+            if (expr.bounds is BoundsRule.RUNTIME_CHECKED
+                    and id(expr) not in self._unguarded):
+                self._guard_index(array.length)
+            elif expr.bounds is not BoundsRule.STATIC_IN_RANGE \
+                    and id(expr) not in self._unguarded:
+                raise NativeBackendError("native backend: unknown array bounds rule")
+            stride = _slot_count(array.element)
+            if stride > 1:
+                asm.imul_imm(RAX, RAX, stride)
+            offset = 8 * expr.field_index if isinstance(expr, ArrayFieldIR) else 0
+            asm.lea_scaled_disp(RAX, RBP, RAX, 8,
+                                frame.slot(expr.array.id) + offset)
+            return
+        raise NativeBackendError(
+            f"native backend: {type(expr).__name__} does not denote a whole "
+            "struct value")
+
+    def _emit_struct_copy(self, source: ExprIR, target: int | None, slots: int,
+                          frame: _Frame) -> None:
+        """Copy one whole struct value slot by slot.
+
+        ``target`` is the frame displacement of the destination block, or None
+        when RAX already holds its address (one checked struct array element).
+        Two registers are scratch: RDX holds the slot, and the destination
+        address is parked on the stack while the source address is computed,
+        because that computation may itself call a struct-returning function.
+        """
+        asm = self.asm
+        if target is None:
+            asm.push(RAX)
+            self._emit_struct_address(source, frame)
+            asm.pop(RCX)
+            for slot in range(slots):
+                asm.mov_load_base(RDX, RAX, 8 * slot)
+                asm.mov_store_base(RCX, 8 * slot, RDX)
+            return
+        self._emit_struct_address(source, frame)
+        for slot in range(slots):
+            asm.mov_load_base(RDX, RAX, 8 * slot)
+            asm.mov_store(target + 8 * slot, RDX)
+
+    def _emit_struct_element_store(self, node, frame: _Frame) -> None:
+        """Store one whole struct value into one checked struct array element."""
+        asm = self.asm
+        array = node.array.type
+        if not (isinstance(array, ArrayType)
+                and isinstance(array.element, StructType)):  # pragma: no cover
+            raise NativeBackendError(
+                "native backend: struct element store on a non-struct array")
+        self._emit_expr(node.index, frame)
+        if (node.bounds is BoundsRule.RUNTIME_CHECKED
+                and id(node) not in self._unguarded):
+            self._guard_index(array.length)
+        stride = _slot_count(array.element)
+        if stride > 1:
+            asm.imul_imm(RAX, RAX, stride)
+        offset = 8 * node.field_index if isinstance(node, ArraySetFieldIR) else 0
+        asm.lea_scaled_disp(RAX, RBP, RAX, 8, frame.slot(node.array.id) + offset)
+        self._emit_struct_copy(node.value, None, _slot_count(node.value.type), frame)
+
     def _emit_expr(self, expr: ExprIR, frame: _Frame) -> None:
         asm = self.asm
+        if isinstance(expr.type, StructType):  # pragma: no cover - guarded by IR
+            raise NativeBackendError(
+                "native backend: a whole struct value has no scalar form")
         if self._optimize_constants and isinstance(expr, (BinaryIR, UnaryIR, ConvertIR)):
             value = _constant_value(expr)
             if value is not None:
@@ -4271,7 +4497,8 @@ class _CodeGen:
         asm.mov_ri(RAX, 0 if expr.op.value == "and" else 1, bits=32)
         asm.bind(end)
 
-    def _emit_call(self, expr: CallIR, frame: _Frame) -> None:
+    def _emit_call(self, expr: CallIR, frame: _Frame,
+                   struct_return: int | None = None) -> None:
         asm = self.asm
         if expr.name not in self._function_labels:
             raise NativeBackendError(f"native backend: undefined function {expr.name!r}")
@@ -4306,11 +4533,14 @@ class _CodeGen:
             return
         for argument, param in zip(expr.args, parameters):
             if isinstance(param.type, StructType):
-                if not isinstance(argument, VarIR) or argument.binding.type != param.type:
+                if argument.struct_type != param.type:
                     raise NativeBackendError("native backend: inconsistent struct argument")
-                # The caller's frame outlives the call. No argument expression
-                # can mutate its locals, and the address never escapes.
-                asm.lea(RAX, frame.slot(argument.binding.id))
+                # The callee reads the value through this address and copies it
+                # into its own frame before its first statement, so the caller's
+                # slots may change afterwards without touching the copy. No
+                # argument expression can mutate the caller's locals and the
+                # address never escapes.
+                self._emit_struct_address(argument, frame)
             else:
                 self._emit_expr(argument, frame)
             asm.push(RAX)
@@ -4329,6 +4559,10 @@ class _CodeGen:
         else:
             for index in reversed(range(len(expr.args))):
                 asm.pop(ARGUMENT_REGISTERS[index])
+            if struct_return is not None:
+                # A private HTMLK aggregate return: R11 points at the caller's
+                # block, and the callee writes every slot of the result there.
+                asm.lea(R11, struct_return)
             asm.call(self._function_labels[expr.name])
         self._normalize(expr.type)
 
