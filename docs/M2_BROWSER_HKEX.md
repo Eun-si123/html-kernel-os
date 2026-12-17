@@ -115,7 +115,7 @@ stage of this path writes the editor, the network or the guest on its own.
 
 ### Format (fail-closed)
 
-The **소스 서식 정리 (fmt)** button requests `htmlk_fmt.format_source(source,
+The **서식 정리** button requests `htmlk_fmt.format_source(source,
 target='user')` in the Worker — the same call `htmlk fmt` makes. The source is
 replaced only when all of the following hold:
 
@@ -137,12 +137,10 @@ starts from an empty or oversized editor.
 When a compile or a format is refused, the Worker calls
 `htmlk_explain.resolve(code)` + `explain_document(...)` for the codes it just
 reported and returns, per code, the catalog's `title`, `meaning`, `fix` and
-`related`. The page renders that block directly under the line/column/caret
-jump button for each diagnostic; a code the catalog cannot resolve simply shows
-the compiler's own message and hint, never an invented fix. The catalog text is
-shown verbatim (it is written in English like the compiler's own messages) with
-Korean labels (`무슨 뜻이야`, `고치는 법`, `관련 코드`); paraphrasing it in the page
-would be a second, drifting source of truth.
+`related`. The expandable **오류 원인과 해결 방법 (영문)** section preserves that
+English catalog text. The source location, message and hint remain visible
+when the explanation is closed. For codes outside the catalog the page
+shows the compiler diagnostic alone.
 
 Each button starts its own Worker and is bounded by the existing 90 s timeout;
 editing the source terminates it, exactly as for compilation. The two actions

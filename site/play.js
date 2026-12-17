@@ -72,6 +72,7 @@ import V86 from './vendor/libv86.mjs';
   let playbackPosition = 0;
   let sourceLines = [];
   let sourceNodes = [];
+  let sourceRequest = 0;
   let currentDemo = null;
   let lastSourceLine = -1;
   let firstByteSeen = false;
@@ -161,7 +162,7 @@ import V86 from './vendor/libv86.mjs';
   function highlightLiteral(line) {
     const found = sourceLineForLiteral(line);
     if (found === -1) {
-      sourceNote.textContent = '계산값·분기 출력은 원본 소스를 참고해. 실행 줄 번호를 추측해서 표시하지 않아.';
+      sourceNote.textContent = '계산 결과는 소스의 문자열과 직접 대조할 수 없습니다.';
       return;
     }
     if (lastSourceLine >= 0 && sourceNodes[lastSourceLine]) {
@@ -174,7 +175,7 @@ import V86 from './vendor/libv86.mjs';
     row.setAttribute('aria-current', 'true');
     // Keep the VGA screen in view; only scroll the source subpanel.
     sourceView.scrollTop = Math.max(0, row.offsetTop - sourceView.clientHeight / 2);
-    sourceNote.textContent = '실제 COM1 출력과 일치한 <print> 텍스트를 강조했어. 이는 명령어별 디버깅이 아니야.';
+    sourceNote.textContent = 'COM1 출력과 일치한 <print> 문자열을 강조했습니다.';
   }
 
   function drawSource(sourceText) {
@@ -199,9 +200,10 @@ import V86 from './vendor/libv86.mjs';
   }
 
   async function loadSource(demo) {
-    sourceView.textContent = 'HTML 원본 소스를 불러오는 중...';
+    const request = ++sourceRequest;
+    sourceView.textContent = '소스 불러오는 중…';
     sourcePath.textContent = 'examples/' + demo.source;
-    sourceNote.textContent = '이 HTML은 커널 코드의 입력 소스야. BIOS와 Limine의 실행 코드는 HTML이 아니야.';
+    sourceNote.textContent = '부팅 후 출력과 일치하는 문자열을 강조합니다.';
     sourceLines = [];
     sourceNodes = [];
     try {
@@ -211,7 +213,7 @@ import V86 from './vendor/libv86.mjs';
       });
       if (!response.ok) throw Error('HTTP ' + response.status);
       const text = await response.text();
-      if (currentDemo !== demo) return;
+      if (request !== sourceRequest) return;
       drawSource(text);
       // The guest can finish before the source fetch; reconcile only with
       // already received real COM1 lines, not a guessed instruction pointer.
@@ -223,14 +225,26 @@ import V86 from './vendor/libv86.mjs';
         }
       }
     } catch (error) {
-      if (currentDemo !== demo) return;
-      sourceView.textContent = '원본 HTML을 불러올 수 없어: ' + String(error?.message || error);
-      sourceNote.textContent = '소스 로드 실패. 실행 중인 ISO와 코드가 일치한다고 표시하지 않아.';
+      if (request !== sourceRequest) return;
+      sourceView.textContent = 'HTMLK 소스 요청 실패 · ' + String(error?.message || error);
+      sourceNote.textContent = '소스를 불러오지 못했습니다. 이미지 목록에서 같은 항목을 다시 선택하세요.';
     }
   }
 
   function useDemo() {
     if (!Object.prototype.hasOwnProperty.call(demos, selection.value)) return;
+    if (userStopped) {
+      clearPlayback();
+      resetVga();
+      serialVerified = false;
+      serial = '';
+      replay.disabled = true;
+      events.replaceChildren();
+      latestEvent.textContent = '이벤트 대기 중';
+      output.textContent = 'COM1 출력 대기 중';
+      liveTag.textContent = '대기 중';
+      setStatus('새 이미지를 선택했습니다. 부팅 시작을 누르세요.');
+    }
     currentDemo = demos[selection.value];
     download.href = './' + currentDemo.iso;
     void loadSource(currentDemo);
@@ -240,38 +254,40 @@ import V86 from './vendor/libv86.mjs';
     if (serial.length >= 12000) {
       if (!serialMismatch) {
         serialMismatch = true;
-        setStatus('COM1 출력이 표시 한도를 넘었어. 결과 검증 불가.');
+        setStatus('COM1 출력이 12,000바이트를 넘어 검증을 중단했습니다.');
         logEvent('COM1 제한', '12,000바이트 수신 한도 도달');
       }
       return;
     }
     if (!firstByteSeen) {
       firstByteSeen = true;
-      liveTag.textContent = 'LIVE / COM1';
-      sourceNote.textContent = '첫 COM1 바이트 수신: HTML에서 컴파일한 커널의 출력이 시작됐어.';
-      logEvent('KERNEL COM1', '실제 네이티브 커널에서 첫 시리얼 바이트 수신');
-      setStatus('커널 실행 중 · 실제 COM1 바이트를 실시간으로 표시 중...');
+      liveTag.textContent = '수신 중';
+      if (sourceNodes.length) sourceNote.textContent = '커널에서 첫 바이트를 받았습니다.';
+      logEvent('커널 출력', 'COM1 첫 바이트 수신');
+      setStatus('커널 실행 중 · COM1 수신 중…');
     }
     if (replaying) clearPlayback();
     serial += String.fromCharCode(byte);
     output.textContent = serial;
     output.scrollTop = output.scrollHeight;
-    if (serial.endsWith('\n')) {
+    if (sourceNodes.length && serial.endsWith('\n')) {
       const lines = serial.trimEnd().split('\n');
       highlightLiteral(lines[lines.length - 1]);
     }
     if (serial !== currentDemo.expected && !currentDemo.expected.startsWith(serial)) {
-      if (!serialMismatch) logEvent('출력 불일치', '기대 출력과 실제 COM1이 달라졌어. 원본을 그대로 표시해.');
+      if (!serialMismatch) logEvent('출력 불일치', '예상 출력과 다른 바이트 수신');
+      serialVerified = false;
+      liveTag.textContent = '출력 불일치';
       serialMismatch = true;
       replay.disabled = true;
-      setStatus('실제 COM1과 기대 출력이 달라. 원본 바이트를 그대로 보여주는 중.');
+      setStatus('예상 출력과 다릅니다. 커널 출력에서 받은 내용을 확인하세요.');
     } else if (!serialMismatch && serial === currentDemo.expected) {
       serialVerified = true;
       clearPaceTimer();
-      liveTag.textContent = 'VERIFIED / COM1';
+      liveTag.textContent = '출력 일치';
       replay.disabled = false;
-      logEvent('KERNEL PASS', '실제 COM1 바이트가 선택한 커널의 기대 출력과 정확히 일치');
-      setStatus('실제 커널 부팅 검증 성공 · COM1 전체 기록을 볼 수 있고 다시 재생할 수도 있어.');
+      logEvent('출력 일치', '예제의 예상 출력과 COM1 전체 기록 일치');
+      setStatus('출력 일치 · 수신한 COM1 기록을 재생할 수 있습니다.');
     }
   }
 
@@ -285,8 +301,8 @@ import V86 from './vendor/libv86.mjs';
     } else {
       clearPlayback();
       replay.disabled = false;
-      liveTag.textContent = 'VERIFIED / COM1';
-      setStatus('기록 재생 완료 · 원본 COM1을 모두 표시했어.');
+      liveTag.textContent = '출력 일치';
+      setStatus('COM1 기록 재생 완료');
     }
   }
 
@@ -296,9 +312,9 @@ import V86 from './vendor/libv86.mjs';
     replaying = true;
     playbackPosition = 0;
     output.textContent = '';
-    liveTag.textContent = 'REPLAY / COM1';
+    liveTag.textContent = '재생 중';
     replay.disabled = true;
-    setStatus('검증된 시리얼 출력만 다시 재생 중 · 가상 CPU 부팅 속도를 조작하는 기능은 아니야.');
+    setStatus('COM1 기록 재생 중 · 가상 CPU의 실행 속도는 바뀌지 않습니다.');
     replayTick();
   }
 
@@ -313,7 +329,7 @@ import V86 from './vendor/libv86.mjs';
         await machine.stop();
       } catch (error) {
         paceStopPending = false;
-        setStatus('관찰 속도 모드 실패: ' + String(error?.message || error));
+        setStatus('관찰 모드 전환 실패 · ' + String(error?.message || error));
       }
     }, 65);
   }
@@ -338,34 +354,36 @@ import V86 from './vendor/libv86.mjs';
   }
   for (const button of catalogPicks) {
     button.addEventListener('click', () => {
-      if (selection.disabled || button.dataset.demo === selection.value) return;
+      if (selection.disabled) return;
       selection.value = button.dataset.demo;
       selection.dispatchEvent(new Event('change'));
-      syncCatalog();
+      selection.focus({preventScroll: true});
+      document.getElementById('session').scrollIntoView();
     });
   }
   selection.addEventListener('change', syncCatalog);
   syncCatalog();
   replay.addEventListener('click', playRecordedSerial);
+  fullscreen.hidden = !document.fullscreenEnabled;
   fullscreen.addEventListener('click', async () => {
     try {
       if (document.fullscreenElement === screen) await document.exitFullscreen();
       else await screen.requestFullscreen();
     } catch (error) {
-      setStatus('전체 화면 전환 불가: ' + String(error?.message || error));
+      setStatus('전체 화면 전환 실패 · ' + String(error?.message || error));
     }
   });
   document.addEventListener('fullscreenchange', () => {
-    fullscreen.textContent = document.fullscreenElement === screen ? '전체 화면 닫기' : '화면 크게 보기';
+    fullscreen.textContent = document.fullscreenElement === screen ? '전체 화면 종료' : '전체 화면';
   });
 
-  start.addEventListener('click', () => {
-    if (machine) { window.location.reload(); return; }
+  start.addEventListener('click', async () => {
+    if (machine) return;
     clearPlayback();
     clearPaceTimer();
     resetVga();
     events.replaceChildren();
-    latestEvent.textContent = '실제 가상머신 이벤트 기록을 준비 중...';
+    latestEvent.textContent = '부팅 이벤트 대기 중';
     bootStartedAt = performance.now();
     serial = '';
     serialVerified = false;
@@ -384,11 +402,14 @@ import V86 from './vendor/libv86.mjs';
     pauseButton.disabled = true;
     pauseButton.textContent = '일시 정지';
     output.textContent = '';
-    liveTag.textContent = 'WAITING / COM1';
+    liveTag.textContent = '대기 중';
     const demo = currentDemo;
-    logEvent('브라우저', '선택한 HTML 소스에서 미리 빌드한 ISO와 BIOS 리소스 다운로드 요청');
-    setStatus('가상 PC를 생성하고 실제 SeaBIOS·부트로더 실행을 준비 중...');
+    logEvent('브라우저', '선택한 ISO와 BIOS 파일 요청');
+    setStatus('ISO와 BIOS 불러오는 중…');
     try {
+      const response = await fetch('./' + demo.iso);
+      if (!response.ok) throw Error('ISO 요청 실패 (HTTP ' + response.status + '). 다시 시도하세요.');
+      const buffer = await response.arrayBuffer();
       machine = new V86({
         cpu_type: 'x86_64',
         graphics_adapter: 'bochs_vga',
@@ -398,32 +419,36 @@ import V86 from './vendor/libv86.mjs';
         screen_container: screen,
         bios: { url: './vendor/seabios.bin' },
         vga_bios: { url: './vendor/vgabios.bin' },
-        cdrom: { url: './' + demo.iso },
+        cdrom: { buffer },
         acpi: true,
         net_device: { type: 'none' },
         audio_device: 'none',
         autostart: true
       });
+      const current = machine;
       machine.add_listener('emulator-ready', () => {
-        logEvent('V86 준비', '가상머신 초기화 완료 이벤트 수신 (아직 커널 실행 증거는 아님)');
-        if (!firstByteSeen) setStatus('가상 PC 준비 완료 · BIOS VGA 문자 이벤트를 실시간 기록 중...');
+        if (current !== machine) return;
+        logEvent('v86 준비', '가상 PC 초기화 완료');
+        if (!firstByteSeen) setStatus('가상 PC 준비 완료 · BIOS 출력 대기 중');
       });
-      machine.add_listener('screen-put-char', recordVgaCell);
+      machine.add_listener('screen-put-char', cell => { if (current === machine) recordVgaCell(cell); });
       machine.add_listener('emulator-started', () => {
+        if (current !== machine) return;
         if (!firstEmulatorStart) {
           firstEmulatorStart = true;
           logEvent('CPU 실행', paceChoice.value === 'slow' ?
-            '실제 CPU 실행 시작 · 65ms 실행/450ms 정지 반복 관찰 모드' :
-            '실제 에뮬레이터 CPU 시작');
+            '관찰 모드 · 65ms 실행과 450ms 정지 반복' :
+            '가상 CPU 실행 시작');
         }
         stop.disabled = false;
         pauseButton.disabled = false;
         pauseButton.textContent = '일시 정지';
-        if (!firstByteSeen) setStatus('SeaBIOS/부트로더 단계 · VGA 기록 확인 중 (아직 COM1 없음)');
+        if (!firstByteSeen) setStatus('부팅 중 · 커널의 첫 COM1 출력 대기 중');
         schedulePacedStop();
       });
-      machine.add_listener('serial0-output-byte', onSerialByte);
+      machine.add_listener('serial0-output-byte', byte => { if (current === machine) onSerialByte(byte); });
       machine.add_listener('emulator-stopped', () => {
+        if (current !== machine) return;
         if (userStopped) {
           pauseButton.disabled = true;
           stop.disabled = true;
@@ -431,7 +456,7 @@ import V86 from './vendor/libv86.mjs';
         }
         if (userPaused) {
           pauseButton.textContent = '계속 실행';
-          setStatus('실제 가상 CPU가 일시 정지됐어. 계속 실행할 수 있어.');
+          setStatus('가상 CPU 일시 정지');
           return;
         }
         if (paceStopPending) {
@@ -443,13 +468,13 @@ import V86 from './vendor/libv86.mjs';
               paceTimer = null;
               if (!machine || userPaused || userStopped) return;
               try { await machine.run(); }
-              catch (error) { setStatus('관찰 속도 재개 실패: ' + String(error?.message || error)); }
+              catch (error) { setStatus('관찰 모드 재개 실패 · ' + String(error?.message || error)); }
             }, serialVerified ? 0 : 450);
           }
           return;
         }
         pauseButton.disabled = true;
-        if (!serialVerified) setStatus('가상 CPU 중지됨 · 실시간 COM1 출력과 부팅 이벤트를 확인해.');
+        if (!serialVerified) setStatus('가상 CPU가 멈췄습니다. 부팅 기록을 확인하세요.');
       });
     } catch (error) {
       machine = null;
@@ -457,7 +482,9 @@ import V86 from './vendor/libv86.mjs';
       selection.disabled = false;
       syncCatalog();
       paceChoice.disabled = false;
-      setStatus('가상 PC 생성 실패: ' + String(error?.message || error));
+      liveTag.textContent = '부팅 실패';
+      setStatus('부팅 실패 · ' + (error instanceof TypeError ?
+        '연결 상태를 확인하고 다시 시도하세요.' : String(error?.message || error)));
       logEvent('시작 실패', String(error?.message || error));
     }
   });
@@ -471,7 +498,7 @@ import V86 from './vendor/libv86.mjs';
       try {
         await machine.stop();
         paceStopPending = false;
-        logEvent('CPU 일시정지', 'v86.stop() 완료 · 실제 CPU 진행 정지');
+        logEvent('일시 정지', '가상 CPU 일시 정지');
         pauseButton.textContent = '계속 실행';
       } catch (error) {
         userPaused = false;
@@ -482,11 +509,11 @@ import V86 from './vendor/libv86.mjs';
       pauseButton.disabled = true;
       try {
         await machine.run();
-        logEvent('CPU 재개', 'v86.run() · 가상 CPU 실제 실행 재개');
+        logEvent('실행 재개', '가상 CPU 실행 재개');
         pauseButton.textContent = '일시 정지';
         setStatus(serialVerified ?
-          '실제 가상 CPU 실행 재개 · 검증된 COM1 기록과 BIOS 이벤트는 유지돼.' :
-          '실제 가상 CPU 실행 재개 · 새 COM1 출력은 실시간으로 표시돼.');
+          '가상 CPU 실행 재개 · COM1 출력 일치' :
+          '가상 CPU 실행 재개 · COM1 수신 중');
       } catch (error) {
         userPaused = true;
         setStatus('CPU 실행 재개 실패: ' + String(error?.message || error));
@@ -499,16 +526,26 @@ import V86 from './vendor/libv86.mjs';
     userStopped = true;
     clearPaceTimer();
     clearPlayback();
+    if (serialVerified) liveTag.textContent = '출력 일치';
     stop.disabled = true;
     pauseButton.disabled = true;
     try {
       await machine.stop();
-      logEvent('VM 종료', '사용자가 실제 가상 CPU를 정지함');
+      logEvent('정지', '사용자 요청으로 가상 PC 정지');
+      const previous = machine;
+      machine = null;
+      try { await previous.destroy(); }
+      catch (error) { logEvent('자원 해제 실패', String(error?.message || error)); }
+      selection.disabled = false;
+      paceChoice.disabled = false;
+      syncCatalog();
+      output.textContent = serial;
+      if (!serialVerified && !serialMismatch) liveTag.textContent = '정지';
       start.disabled = false;
-      start.textContent = '다시 부팅 ↗';
+      start.textContent = '다시 부팅';
       setStatus(serialVerified ?
-        'VM 정지 · COM1 검증 성공. 다시 보기 또는 새로 부팅을 선택할 수 있어.' :
-        'VM 정지 · 지금까지 받은 BIOS·COM1 기록은 유지돼.');
+        '가상 PC 정지 · COM1 출력 일치. 기록을 재생하거나 다른 이미지를 선택하세요.' :
+        '가상 PC 정지 · 다른 이미지를 선택하면 이전 기록이 지워집니다.');
       replay.disabled = !serialVerified;
     } catch (error) {
       userStopped = false;

@@ -43,7 +43,7 @@ test('client rejects invalid schemas and unbounded fetched metadata',async()=>{
   assert.equal(verifyGrammar(null),false);
   await assert.rejects(loadGrammar(async()=>({ok:true,text:async()=>'{'})),SyntaxError);
   await assert.rejects(loadGrammar(async()=>({ok:false,status:500})),/HTTP 500/);
-  await assert.rejects(loadGrammar(async()=>({ok:true,text:async()=> 'X'.repeat(MAX_SCHEMA_BYTES+1)})),/16KiB/);
+  await assert.rejects(loadGrammar(async()=>({ok:true,text:async()=> 'X'.repeat(MAX_SCHEMA_BYTES+1)})),/16\s*KiB/);
 });
 
 test('actual JSON fetch is read-only and grammar data stays intact',async()=>{

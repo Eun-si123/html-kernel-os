@@ -44,6 +44,30 @@ include the font and Phosphor icon licenses. There is no remote font request.
 Keep stylesheet cache versions aligned across the three pages and
 [site tests](../tests/test_site.py).
 
+## Korean copy and tool states
+
+- Use **HTMLK** for the language, **HTML Kernel OS** for the project, and
+  **Boot Lab** and **M5 Live** for the tools. Keep `.html` in filenames.
+  An HTMLK source file, a generated C file, a Ring 3 HKEX executable and
+  a bootable ISO are distinct artifacts. Name the artifact on its action.
+- Use 합니다체 for explanations and short actions such as **컴파일** or
+  **기록 재생** on controls. Use a short state while work is pending.
+  Errors should identify the failed step and give a recovery action.
+  Keep command names, compiler codes, English catalog text and guest bytes
+  verbatim. Put the Korean guidance alongside them.
+- Share control sizing, keyboard focus, status typography and responsive
+  breakpoints through the base stylesheet. Keep input feedback near its
+  field and put the most useful output first. Reserve dark surfaces for
+  code, recorded output and consoles. Leave empty output areas collapsed.
+- Distinguish emulator startup, first COM1 byte, complete output match,
+  program exit and frame reclamation. Replaying captured events changes
+  only the view. The Boot Lab observation mode pauses the virtual CPU.
+  For M5 Live, a file hash alone cannot establish a ROMFS match.
+- Check support against the [target matrix](TARGET_PARITY.md) and compiler
+  tests. Nested calls are supported. Direct and indirect recursion are
+  rejected by [the function checker](../compiler/language.py).
+  Keep QEMU, v86, physical hardware and benchmark evidence separate.
+
 ## Verification
 
 Run the static contracts and Node tests from the repository root.
@@ -64,8 +88,10 @@ python3 scripts/check_site_browser.py build/public --compiler
 ```
 
 The browser check serves only the supplied artifact on a temporary loopback
-port. It exercises responsive navigation, code copy, grammar, eight COM1
-comparisons, replay, and a Ring 3 guest. With the compiler enabled, it also
+port. It exercises both themes, responsive navigation, code copy, grammar,
+request failures, invalid files, eight successive boots with COM1 comparisons,
+replay and a Ring 3 guest. The recovery checks intercept failed requests only.
+All execution checks use the assembled files. With the compiler enabled, it also
 checks formatting, undo, changed guest output and an invalid tag diagnostic.
 This covers a local Chromium instance. Record QEMU, deployed-site and physical
 machine evidence separately in line with [validation guidance](VALIDATION.md).

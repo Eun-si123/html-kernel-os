@@ -20,10 +20,12 @@ def navigation(page: Page) -> None:
     for route in ("./", "play.html", "live/"):
         page.goto(route)
         page.evaluate("document.fonts.ready")
-        for width in (320, 390, 768, 1024, 1280, 1920):
-            page.set_viewport_size({"width": width, "height": 850})
-            if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
-                raise AssertionError(f"Horizontal overflow on {route} at {width}px")
+        for scheme in ("dark", "light"):
+            page.emulate_media(color_scheme=scheme)
+            for width in (320, 390, 768, 1024, 1280, 1920):
+                page.set_viewport_size({"width": width, "height": 850})
+                if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+                    raise AssertionError(f"Horizontal overflow on {route} at {width}px ({scheme})")
         expect(page.locator(".nav [aria-current=page]")).to_have_count(1)
 
     page.set_viewport_size({"width": 390, "height": 844})
@@ -46,26 +48,68 @@ def navigation(page: Page) -> None:
     print("Responsive layout, menu, tabs, clipboard and grammar passed")
 
 
+def recovery(page: Page) -> None:
+    """Fail one request at a time and retry in the same document."""
+    def unavailable(route):
+        route.fulfill(status=503, body="Unavailable")
+
+    page.route("**/examples/framebuffer-kernel.html", unavailable, times=1)
+    page.route("**/html-kernel-video.iso", unavailable, times=1)
+    page.goto("play.html")
+    expect(page.locator("#boot-source")).to_contain_text("503")
+    page.click('[data-demo="video"]')
+    expect(page.locator("#boot-source")).to_contain_text("<kernel")
+    page.click("#boot-start")
+    expect(page.locator("#boot-status")).to_contain_text("503")
+    expect(page.locator("#boot-start")).to_be_enabled()
+    expect(page.locator("#boot-replay")).to_be_disabled()
+    expect(page.locator("#kernel-demo")).to_be_enabled()
+
+    page.route("**/htmlk-language.json", unavailable, times=1)
+    page.route("**/html-kernel-live.json", unavailable, times=1)
+    page.goto("live/#grammar-guide")
+    expect(page.locator("#grammar-status")).to_contain_text("503")
+    expect(page.locator("#message")).to_contain_text("503")
+    page.click("#grammar-guide summary")
+    page.click("#grammar-guide summary")
+    expect(page.locator("#grammar-list")).to_contain_text("<print>")
+    page.fill("#html-editor", "한" * 1366)
+    expect(page.locator("#editor-save")).to_be_disabled()
+    expect(page.locator("#html-editor")).to_have_attribute("aria-invalid", "true")
+    page.set_input_files("#local-iso", {
+        "name": "small.iso", "mimeType": "application/octet-stream", "buffer": b"tiny",
+    })
+    page.click("#start")
+    expect(page.locator("#message")).to_contain_text("64 KiB")
+    expect(page.locator("#command")).to_be_disabled()
+    page.click("#clear-files")
+    expect(page.locator("#source")).to_contain_text("<kernel")
+    expect(page.locator("#local-iso")).to_have_value("")
+    expect(page.locator("#html-editor")).to_have_value("한" * 1366)
+    print("Download, grammar, UTF-8 limit and file selection recovery passed")
+
+
 def boot_lab(page: Page) -> None:
     page.goto("play.html")
     choices = page.locator("#kernel-demo option").evaluate_all("options => options.map(o => o.value)")
     if len(choices) != 8:
         raise AssertionError("Expected eight boot images")
     for demo in choices:
-        page.goto("play.html")
         page.select_option("#kernel-demo", demo)
         expect(page.locator(f'[data-demo="{demo}"]')).to_have_attribute("aria-pressed", "true")
         page.select_option("#vm-pace", "normal")
         page.click("#boot-start")
         tag = page.locator("#live-tag")
-        expect(tag).to_have_text("VERIFIED / COM1", timeout=45000)
+        expect(tag).to_have_text("출력 일치", timeout=45000)
         if demo == "basic":
             recorded = page.text_content("#boot-output")
             page.click("#boot-replay")
-            expect(tag).to_have_text("REPLAY / COM1")
-            expect(tag).to_have_text("VERIFIED / COM1", timeout=15000)
+            expect(tag).to_have_text("재생 중")
+            expect(tag).to_have_text("출력 일치", timeout=15000)
             expect(page.locator("#boot-output")).to_have_text(recorded)
         page.click("#boot-stop")
+        expect(page.locator("#kernel-demo")).to_be_enabled()
+        expect(page.locator("#vm-pace")).to_be_enabled()
         print(f"Boot Lab {demo} COM1 verified")
 
 
@@ -73,9 +117,17 @@ def live(page: Page, compiler: bool) -> None:
     page.goto("live/#machine")
     page.click("#start")
     expect(page.locator("#command")).to_be_enabled(timeout=45000)
+    page.click('[data-command="cat /source.html"]')
+    expect(page.locator("#romfs-match")).to_contain_text("바이트 일치")
     page.click('[data-command="run /apps/hello.hke"]')
     expect(page.locator("#terminal")).to_contain_text("M5_C_USER_FRAMES_RECLAIMED", timeout=15000)
+    page.click("#journal-play")
+    page.click("#journal-pause")
+    page.click("#journal-step")
+    page.click("#journal-follow")
+    expect(page.locator("#journal-follow")).to_be_disabled()
     page.click("#stop")
+    expect(page.locator("#local-iso")).to_be_enabled()
     print("M5 guest ran and reclaimed frames")
     if not compiler:
         return
@@ -89,13 +141,24 @@ def live(page: Page, compiler: bool) -> None:
     expect(page.locator("#html-editor")).to_have_value(source)
     page.click("#browser-compile")
     expect(page.locator("#browser-run-guest")).to_be_enabled(timeout=95000)
+    expect(page.locator("#browser-save-hkex")).to_be_enabled()
     page.click("#browser-run-guest")
+    expect(page.locator("#start")).to_be_disabled()
     expect(page.locator("#browser-run-status")).to_contain_text("31415", timeout=45000)
     expect(page.locator("#browser-run-evidence")).to_contain_text("M5_C_USER_FRAMES_RECLAIMED")
     page.click("#browser-run-stop")
+    expect(page.locator("#start")).to_be_enabled()
     page.fill("#html-editor", source.replace("print", "prnt"))
+    expect(page.locator("#browser-save-hkex")).to_be_disabled()
+    expect(page.locator("#browser-reproduce")).to_be_disabled()
+    expect(page.locator("#browser-run-evidence")).to_be_empty()
     page.click("#browser-compile")
-    page.locator(".diagnostic-jump").first.click(timeout=95000)
+    explanation = page.locator(".diagnostic-explain").first
+    explanation.locator("summary").click(timeout=95000)
+    expect(explanation.locator(".diagnostic-explain-fix")).to_be_visible()
+    expect(page.locator(".diagnostic-frame").first).to_contain_text("HK101_TAG")
+    expect(page.locator("#browser-compiler-output")).to_be_hidden()
+    page.locator(".diagnostic-jump").first.click()
     expect(page.locator("#html-editor")).to_be_focused()
     expect(page.locator("#browser-run-guest")).to_be_disabled()
     print("Formatting, undo, compilation, changed guest output and diagnostics passed")
@@ -121,6 +184,9 @@ def main() -> None:
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             navigation(page)
+            page.emulate_media(color_scheme="dark")
+            recovery(page)
+            page.emulate_media(color_scheme="light")
             page.set_viewport_size({"width": 1280, "height": 800})
             boot_lab(page)
             live(page, args.compiler)

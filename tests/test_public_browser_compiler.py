@@ -457,7 +457,7 @@ class BrowserMachineListingTests(unittest.TestCase):
                     'browser-diagnostics', 'browser-reproduce', 'browser-reproduce-command')
                    if 'id="' + identifier + '"' not in html]
         self.assertEqual(missing, [])
-        for text in ('실제 기계어 해독 목록', 'decoded bytes', '실행 결과가 아니야'):
+        for text in ('기계어 목록', '명령어 단위로 해독', '실행 기록과는 다릅니다'):
             self.assertIn(text, html)
         self.assertEqual([token for token in
                           ("from './inspect.mjs'", 'buildListing', 'diagnosticFrame',
@@ -896,7 +896,7 @@ class BrowserFormatterExplainTests(unittest.TestCase):
                    ('browser-format', 'browser-format-status', 'browser-format-undo')
                    if 'id="' + identifier + '"' not in html]
         self.assertEqual(missing, [])
-        for text in ('소스 서식 정리 (fmt)', '서식 되돌리기',
+        for text in ('서식 정리', '서식 되돌리기',
                      'scripts/htmlk_fmt.py', 'scripts/htmlk_explain.py'):
             self.assertIn(text, html)
         for token in ("startAction('compile')", "startAction('format')",
@@ -971,7 +971,7 @@ class BrowserFormatterExplainTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr[-800:])
             outcome = json.loads(done.stdout)
             self.assertEqual(outcome['formatted']['value'], FORMATTED_SOURCE)
-            self.assertIn('정식 서식 적용', outcome['formatted']['status'])
+            self.assertIn('서식 적용 완료', outcome['formatted']['status'])
             self.assertFalse(outcome['formatted']['undo'])
             self.assertFalse(outcome['undoAfterCompile'],
                              'a compile press must not discard the undo')
@@ -986,13 +986,13 @@ class BrowserFormatterExplainTests(unittest.TestCase):
             self.assertEqual(len(outcome['refused']['items']), 1)
             refusal = outcome['refused']['items'][0]
             self.assertIn('HK101_TAG', refusal)
-            self.assertIn('무슨 뜻이야', refusal)
-            self.assertIn('고치는 법', refusal)
+            self.assertIn('오류 원인', refusal)
+            self.assertIn('해결 방법', refusal)
             self.assertIn('A tag must appear under one of its documented parents.', refusal)
             self.assertIn('Did you mean <print>?', refusal)
             self.assertEqual(outcome['refused']['layout'][0],
                              ['diagnostic-jump', 'diagnostic-explain', 'diagnostic-frame'])
-            self.assertIn('편집기를 수정하지 않았어', outcome['refused']['status'])
+            self.assertIn('원본을 유지했습니다', outcome['refused']['status'])
             self.assertFalse(outcome['compiled']['saveC'])
             self.assertEqual(outcome['compiled']['output'], '/* real C */\n')
             self.assertEqual(outcome['compiled']['diagnostics'], 0)

@@ -65,31 +65,31 @@ export function hkexChecksum(bytes) {
 export function validateHkexImage(source) {
   const bytes = source instanceof Uint8Array ? source : new Uint8Array(source || []);
   if (bytes.length < HKEX_HEADER_BYTES + 1 || bytes.length > HKEX_MAX_IMAGE_BYTES) {
-    refuse('HKI_HKEX_SIZE', 'HKEX 이미지는 33~4096바이트여야 해.');
+    refuse('HKI_HKEX_SIZE', 'HKEX 크기는 33~4,096바이트여야 합니다.');
   }
   if (bytes[0] !== 0x48 || bytes[1] !== 0x4b || bytes[2] !== 0x45 || bytes[3] !== 0x58) {
-    refuse('HKI_HKEX_MAGIC', 'HKEX 매직 바이트가 없어.');
+    refuse('HKI_HKEX_MAGIC', 'HKEX 식별자가 없습니다.');
   }
   if (bytes[4] !== 1 || bytes[5] !== HKEX_HEADER_BYTES || bytes[6] !== 0 || bytes[7] !== 0) {
-    refuse('HKI_HKEX_VERSION', '지원하지 않는 HKEX 버전/헤더 크기야.');
+    refuse('HKI_HKEX_VERSION', '지원하지 않는 HKEX 버전 또는 헤더 크기입니다.');
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const entry = view.getUint32(8, true);
   const codeBytes = view.getUint32(12, true);
   const checksum = view.getUint32(16, true);
   for (let index = 20; index < HKEX_HEADER_BYTES; index++) {
-    if (bytes[index] !== 0) refuse('HKI_HKEX_HEADER', 'HKEX 예약 바이트가 0이 아니야.');
+    if (bytes[index] !== 0) refuse('HKI_HKEX_HEADER', 'HKEX 예약 바이트가 0이 아닙니다.');
   }
-  if (entry !== 0) refuse('HKI_HKEX_ENTRY', 'HKEX 진입 오프셋은 0이어야 해.');
+  if (entry !== 0) refuse('HKI_HKEX_ENTRY', 'HKEX 진입 오프셋은 0이어야 합니다.');
   if (codeBytes < 1 || codeBytes > HKEX_MAX_CODE_BYTES) {
-    refuse('HKI_HKEX_CODE', 'HKEX 코드 길이가 범위를 벗어났어.');
+    refuse('HKI_HKEX_CODE', 'HKEX 코드 길이가 허용 범위를 벗어났습니다.');
   }
   if (bytes.length !== HKEX_HEADER_BYTES + codeBytes) {
-    refuse('HKI_HKEX_LENGTH', 'HKEX 길이 필드와 실제 바이트 수가 달라.');
+    refuse('HKI_HKEX_LENGTH', 'HKEX 헤더의 길이와 실제 바이트 수가 다릅니다.');
   }
   const actual = hkexChecksum(bytes.subarray(HKEX_HEADER_BYTES));
   if (actual !== checksum) {
-    refuse('HKI_HKEX_CHECKSUM', 'HKEX FNV-1a 체크섬이 코드와 맞지 않아.');
+    refuse('HKI_HKEX_CHECKSUM', 'HKEX 코드의 FNV-1a 체크섬이 일치하지 않습니다.');
   }
   return {imageBytes: bytes.length, codeBytes, codeFnv1a: checksum};
 }
@@ -100,7 +100,7 @@ function bothEndian(data, offset) {
     (data[offset + 2] << 16) | (data[offset + 3] << 24)) >>> 0;
   const big = ((data[offset + 4] << 24) | (data[offset + 5] << 16) |
     (data[offset + 6] << 8) | data[offset + 7]) >>> 0;
-  if (little !== big) refuse('HKI_ISO_FORMAT', 'ISO9660 숫자 필드의 두 사본이 달라.');
+  if (little !== big) refuse('HKI_ISO_FORMAT', 'ISO9660 숫자 필드의 두 사본이 다릅니다.');
   return little;
 }
 
@@ -137,10 +137,10 @@ function normalizeName(raw) {
 }
 
 function parseIso9660Directory(data, lba, size, base, depth, out) {
-  if (depth > MAX_DIRECTORY_DEPTH) refuse('HKI_ISO_DEPTH', 'ISO9660 디렉터리 깊이 제한을 넘었어.');
+  if (depth > MAX_DIRECTORY_DEPTH) refuse('HKI_ISO_DEPTH', 'ISO9660 디렉터리 깊이 제한을 초과했습니다.');
   const start = lba * SECTOR_BYTES;
   const end = start + size;
-  if (start < 0 || end > data.length) refuse('HKI_ISO_RANGE', '디렉터리 범위가 ISO 밖이야.');
+  if (start < 0 || end > data.length) refuse('HKI_ISO_RANGE', '디렉터리 범위가 ISO 크기를 벗어났습니다.');
   let position = start;
   while (position < end) {
     const length = data[position];
@@ -149,12 +149,12 @@ function parseIso9660Directory(data, lba, size, base, depth, out) {
       continue;
     }
     if (length < 34 || position + length > end) {
-      refuse('HKI_ISO_FORMAT', 'ISO9660 디렉터리 레코드 길이가 잘못됐어.');
+      refuse('HKI_ISO_FORMAT', 'ISO9660 디렉터리 레코드 길이 오류');
     }
     const flags = data[position + 25];
     const nameLength = data[position + 32];
     if (nameLength < 1 || 33 + nameLength > length) {
-      refuse('HKI_ISO_FORMAT', 'ISO9660 이름 길이가 잘못됐어.');
+      refuse('HKI_ISO_FORMAT', 'ISO9660 이름 길이 오류');
     }
     const extent = bothEndian(data, position + 2);
     const extentSize = bothEndian(data, position + 10);
@@ -162,7 +162,7 @@ function parseIso9660Directory(data, lba, size, base, depth, out) {
     if (name !== null) {
       const path = base + '/' + name;
       if (out.length >= MAX_DIRECTORY_ENTRIES) {
-        refuse('HKI_ISO_ENTRIES', 'ISO9660 항목이 상한을 넘었어.');
+        refuse('HKI_ISO_ENTRIES', 'ISO9660 항목 수 제한 초과');
       }
       out.push({path, extent, size: extentSize, directory: (flags & 2) !== 0, recordOffset: position});
       if (flags & 2) parseIso9660Directory(data, extent, extentSize, path, depth + 1, out);
@@ -173,21 +173,21 @@ function parseIso9660Directory(data, lba, size, base, depth, out) {
 
 function parseIso9660(data) {
   if (data.length < 17 * SECTOR_BYTES || data.length % SECTOR_BYTES !== 0) {
-    refuse('HKI_ISO_SIZE', 'ISO9660 이미지 크기가 2048바이트 배수가 아니야.');
+    refuse('HKI_ISO_SIZE', 'ISO9660 크기는 2,048바이트의 배수여야 합니다.');
   }
   const descriptor = 16 * SECTOR_BYTES;
   if (data[descriptor] !== 1 ||
       data[descriptor + 1] !== 0x43 || data[descriptor + 2] !== 0x44 ||
       data[descriptor + 3] !== 0x30 || data[descriptor + 4] !== 0x30 ||
       data[descriptor + 5] !== 0x31 || data[descriptor + 6] !== 1) {
-    refuse('HKI_ISO_FORMAT', '16번 섹터에 ISO9660 primary volume descriptor가 없어.');
+    refuse('HKI_ISO_FORMAT', '16번 섹터에 ISO9660 기본 볼륨 설명자가 없습니다.');
   }
   const volumeSectors = bothEndian(data, descriptor + 80);
   if (volumeSectors * SECTOR_BYTES !== data.length) {
-    refuse('HKI_ISO_SIZE', 'ISO9660 볼륨 크기와 파일 길이가 달라.');
+    refuse('HKI_ISO_SIZE', 'ISO9660 볼륨 크기와 파일 길이가 다릅니다.');
   }
   const rootLength = data[descriptor + 156];
-  if (rootLength < 34) refuse('HKI_ISO_FORMAT', '루트 디렉터리 레코드가 없어.');
+  if (rootLength < 34) refuse('HKI_ISO_FORMAT', '루트 디렉터리 레코드가 없습니다.');
   const rootLba = bothEndian(data, descriptor + 158);
   const rootSize = bothEndian(data, descriptor + 166);
   const entries = [];
@@ -198,20 +198,20 @@ function parseIso9660(data) {
 /* PT_LOAD segments, with virtual addresses kept as BigInt (0xffffffff8... does
  * not fit a double, and a rounded address would patch the wrong bytes). */
 function parseElf(kernel) {
-  if (kernel.length < 64) refuse('HKI_ELF_FORMAT', '커널 파일이 ELF64보다 작아.');
+  if (kernel.length < 64) refuse('HKI_ELF_FORMAT', 'ELF64 헤더를 읽기에 커널 파일이 너무 작습니다.');
   if (kernel[0] !== 0x7f || kernel[1] !== 0x45 || kernel[2] !== 0x4c || kernel[3] !== 0x46) {
-    refuse('HKI_ELF_FORMAT', '커널 파일이 ELF가 아니야.');
+    refuse('HKI_ELF_FORMAT', 'ELF 커널 파일이 필요합니다.');
   }
-  if (kernel[4] !== 2 || kernel[5] !== 1) refuse('HKI_ELF_FORMAT', 'ELF64 리틀엔디언만 지원해.');
+  if (kernel[4] !== 2 || kernel[5] !== 1) refuse('HKI_ELF_FORMAT', '리틀 엔디언 ELF64만 지원합니다.');
   const view = new DataView(kernel.buffer, kernel.byteOffset, kernel.byteLength);
-  if (view.getUint16(16, true) !== 2) refuse('HKI_ELF_TYPE', 'ELF 실행 파일(ET_EXEC)만 지원해.');
-  if (view.getUint16(18, true) !== 62) refuse('HKI_ELF_MACHINE', 'x86-64 ELF만 지원해.');
+  if (view.getUint16(16, true) !== 2) refuse('HKI_ELF_TYPE', 'ELF 실행 파일(ET_EXEC)만 지원합니다.');
+  if (view.getUint16(18, true) !== 62) refuse('HKI_ELF_MACHINE', 'x86-64 ELF만 지원합니다.');
   const phoff = Number(view.getBigUint64(32, true));
   const phentsize = view.getUint16(54, true);
   const phnum = view.getUint16(56, true);
   if (phoff < 64 || phentsize < 56 || phnum < 1 || phnum > MAX_PROGRAM_HEADERS ||
       phoff + phentsize * phnum > kernel.length) {
-    refuse('HKI_ELF_FORMAT', 'ELF 프로그램 헤더가 잘못됐어.');
+    refuse('HKI_ELF_FORMAT', 'ELF 프로그램 헤더 오류');
   }
   const segments = [];
   for (let index = 0; index < phnum; index++) {
@@ -222,15 +222,15 @@ function parseElf(kernel) {
     const filesz = Number(view.getBigUint64(at + 32, true));
     const memsz = Number(view.getBigUint64(at + 40, true));
     if (filesz > memsz || offset + filesz > kernel.length) {
-      refuse('HKI_ELF_SEGMENT', 'ELF 로드 세그먼트 범위가 잘못됐어.');
+      refuse('HKI_ELF_SEGMENT', 'ELF 로드 세그먼트 범위 오류');
     }
     /* The patcher maps file offsets to virtual addresses by this congruence. */
     if (((vaddr - BigInt(offset)) % PAGE + PAGE) % PAGE !== 0n) {
-      refuse('HKI_ELF_SEGMENT', 'ELF 세그먼트의 파일/가상 주소 정렬이 달라.');
+      refuse('HKI_ELF_SEGMENT', 'ELF 세그먼트의 파일/가상 주소 정렬이 다릅니다.');
     }
     segments.push({programHeaderOffset: at, offset, vaddr, filesz, memsz});
   }
-  if (segments.length === 0) refuse('HKI_ELF_SEGMENT', 'ELF에 로드 세그먼트가 없어.');
+  if (segments.length === 0) refuse('HKI_ELF_SEGMENT', 'ELF 로드 세그먼트가 없습니다.');
   for (let a = 0; a < segments.length; a++) {
     const left = segments[a];
     const leftVaEnd = left.vaddr + BigInt(left.memsz);
@@ -238,10 +238,10 @@ function parseElf(kernel) {
       const right = segments[b];
       if (left.offset + left.filesz > right.offset &&
           right.offset + right.filesz > left.offset) {
-        refuse('HKI_ELF_SEGMENT', 'ELF 세그먼트 파일 범위가 겹쳐.');
+        refuse('HKI_ELF_SEGMENT', 'ELF 세그먼트의 파일 범위가 겹칩니다.');
       }
       if (leftVaEnd > right.vaddr && right.vaddr + BigInt(right.memsz) > left.vaddr) {
-        refuse('HKI_ELF_SEGMENT', 'ELF 세그먼트 가상 범위가 겹쳐.');
+        refuse('HKI_ELF_SEGMENT', 'ELF 세그먼트의 가상 주소 범위가 겹칩니다.');
       }
     }
   }
@@ -251,13 +251,13 @@ function parseElf(kernel) {
 
 function vaddrToOffset(segments, vaddr) {
   const hits = segments.filter(s => vaddr >= s.vaddr && vaddr < s.vaddr + BigInt(s.filesz));
-  if (hits.length !== 1) refuse('HKI_ELF_MAP', '가상 주소를 파일 오프셋으로 풀 수 없어.');
+  if (hits.length !== 1) refuse('HKI_ELF_MAP', '가상 주소를 파일 오프셋으로 변환할 수 없습니다.');
   return hits[0].offset + Number(vaddr - hits[0].vaddr);
 }
 
 function offsetToVaddr(segments, offset) {
   const hits = segments.filter(s => offset >= s.offset && offset < s.offset + s.filesz);
-  if (hits.length !== 1) refuse('HKI_ELF_MAP', '파일 오프셋을 가상 주소로 풀 수 없어.');
+  if (hits.length !== 1) refuse('HKI_ELF_MAP', '파일 오프셋을 가상 주소로 변환할 수 없습니다.');
   return hits[0].vaddr + BigInt(offset - hits[0].offset);
 }
 
@@ -277,9 +277,9 @@ function findSequence(haystack, needle, from = 0) {
 function findRomfsRecord(kernel, segments, path) {
   const needle = new TextEncoder().encode(path + '\0');
   const pathOffset = findSequence(kernel, needle);
-  if (pathOffset < 0) refuse('HKI_ROMFS_PATH', '커널 ROMFS에서 ' + path + ' 경로를 찾지 못했어.');
+  if (pathOffset < 0) refuse('HKI_ROMFS_PATH', '커널 ROMFS에 경로가 없습니다. ' + path);
   if (findSequence(kernel, needle, pathOffset + 1) >= 0) {
-    refuse('HKI_ROMFS_PATH', '커널에 같은 경로 문자열이 여러 번 있어.');
+    refuse('HKI_ROMFS_PATH', '커널에 같은 경로가 여러 번 나타납니다.');
   }
   const pathVaddr = offsetToVaddr(segments, pathOffset);
   const pointer = new Uint8Array(8);
@@ -310,10 +310,10 @@ function findRomfsRecord(kernel, segments, path) {
     } catch (error) {
       continue;
     }
-    if (found !== null) refuse('HKI_ROMFS_RECORD', 'ROMFS 레코드가 여러 개로 해석돼.');
+    if (found !== null) refuse('HKI_ROMFS_RECORD', '경로에 대응하는 ROMFS 레코드가 여러 개입니다.');
     found = {recordOffset: at, pathVaddr, pathOffset, dataVaddr, length: bytes, dataOffset};
   }
-  if (found === null) refuse('HKI_ROMFS_RECORD', 'ROMFS 파일 테이블에서 ' + path + ' 레코드를 찾지 못했어.');
+  if (found === null) refuse('HKI_ROMFS_RECORD', 'ROMFS 파일 테이블에 레코드가 없습니다. ' + path);
   return found;
 }
 
@@ -376,17 +376,17 @@ function changedRanges(before, after) {
  */
 export function patchIsoWithHkex(isoSource, hkexSource, options = {}) {
   const path = typeof options.path === 'string' ? options.path : DEFAULT_ROMFS_PATH;
-  if (!/^\/[A-Za-z0-9_\-.\/]+$/.test(path)) refuse('HKI_PATH', 'ROMFS 경로 형식이 잘못됐어.');
+  if (!/^\/[A-Za-z0-9_\-.\/]+$/.test(path)) refuse('HKI_PATH', 'ROMFS 경로 형식 오류');
   const iso = isoSource instanceof Uint8Array ? isoSource : new Uint8Array(isoSource || []);
   const hkex = hkexSource instanceof Uint8Array ? hkexSource : new Uint8Array(hkexSource || []);
   const image = validateHkexImage(hkex);
 
   const {entries} = parseIso9660(iso);
   const kernels = entries.filter(entry => !entry.directory && entry.path === '/boot/kernel');
-  if (kernels.length !== 1) refuse('HKI_KERNEL_ENTRY', 'ISO에서 /boot/kernel 파일을 하나로 찾지 못했어.');
+  if (kernels.length !== 1) refuse('HKI_KERNEL_ENTRY', 'ISO에 /boot/kernel 파일이 정확히 하나 있어야 합니다.');
   const kernel = kernels[0];
   const kernelOffset = kernel.extent * SECTOR_BYTES;
-  if (kernelOffset + kernel.size > iso.length) refuse('HKI_ISO_RANGE', '커널 파일 범위가 ISO 밖이야.');
+  if (kernelOffset + kernel.size > iso.length) refuse('HKI_ISO_RANGE', '커널 파일 범위가 ISO 크기를 벗어났습니다.');
   const kernelBytes = iso.subarray(kernelOffset, kernelOffset + kernel.size);
   const segments = parseElf(kernelBytes);
   const record = findRomfsRecord(kernelBytes, segments, path);
@@ -419,13 +419,13 @@ export function patchIsoWithHkex(isoSource, hkexSource, options = {}) {
     const slots = segmentTailSlots(segments);
     const slot = slots.find(candidate => candidate.size >= image.imageBytes);
     if (!slot) {
-      refuse('HKI_NO_SPACE', '고정 ISO 커널 안의 빈 공간이 ' +
-             (slots.length ? slots[0].size : 0) + '바이트뿐이라 이 이미지를 넣을 수 없어.');
+      refuse('HKI_NO_SPACE', '이미지를 저장할 공간이 부족합니다. 사용 가능한 공간은 ' +
+             (slots.length ? slots[0].size : 0) + '바이트입니다.');
     }
     const segment = slot.segment;
     const fileEnd = slot.fileStart + image.imageBytes;
     if (fileEnd > kernelBytes.length) {
-      refuse('HKI_NO_SPACE', '커널 파일 범위를 넘어서 이미지를 놓을 수 없어.');
+      refuse('HKI_NO_SPACE', '이미지가 커널 파일의 범위를 벗어납니다.');
     }
     const newFileSize = fileEnd - segment.offset;
     const newMemSize = Math.max(segment.memsz, newFileSize);
@@ -449,14 +449,14 @@ export function patchIsoWithHkex(isoSource, hkexSource, options = {}) {
   /* Re-read the patched buffer with the same parser and prove the result. */
   const check = parseIso9660(patched);
   const checkKernels = check.entries.filter(entry => !entry.directory && entry.path === '/boot/kernel');
-  if (checkKernels.length !== 1) refuse('HKI_VERIFY', '패치 후 커널 항목이 하나가 아니야.');
+  if (checkKernels.length !== 1) refuse('HKI_VERIFY', '패치 후 커널 항목 수가 1개가 아닙니다.');
   const checkKernelOffset = checkKernels[0].extent * SECTOR_BYTES;
   const checkKernel = patched.subarray(checkKernelOffset, checkKernelOffset + checkKernels[0].size);
   const checkRecord = findRomfsRecord(checkKernel, parseElf(checkKernel), path);
-  if (checkRecord.length !== image.imageBytes) refuse('HKI_VERIFY', '패치 후 ROMFS 길이가 새 이미지와 달라.');
+  if (checkRecord.length !== image.imageBytes) refuse('HKI_VERIFY', '패치 후 ROMFS 길이가 새 이미지와 다릅니다.');
   for (let index = 0; index < image.imageBytes; index++) {
     if (checkKernel[checkRecord.dataOffset + index] !== hkex[index]) {
-      refuse('HKI_VERIFY', '패치 후 ROMFS 바이트가 새 이미지와 달라.');
+      refuse('HKI_VERIFY', '패치 후 ROMFS 바이트가 새 이미지와 다릅니다.');
     }
   }
   const sameBytes = (expected, actual) => {
@@ -470,12 +470,12 @@ export function patchIsoWithHkex(isoSource, hkexSource, options = {}) {
     if (entry.directory || entry.path === path || entry.path === '/boot/kernel') continue;
     const other = check.entries.find(candidate => candidate.path === entry.path &&
       candidate.directory === entry.directory);
-    if (!other) refuse('HKI_VERIFY', '패치 후 다른 ISO 항목이 사라졌어.');
+    if (!other) refuse('HKI_VERIFY', '패치 후 ISO에서 다른 항목이 사라졌습니다.');
     const start = entry.extent * SECTOR_BYTES;
     const otherStart = other.extent * SECTOR_BYTES;
     if (!sameBytes(iso.subarray(start, start + entry.size),
                    patched.subarray(otherStart, otherStart + other.size))) {
-      refuse('HKI_VERIFY', '패치가 ' + entry.path + ' 내용을 바꿨어.');
+      refuse('HKI_VERIFY', '패치로 다른 파일이 변경됐습니다. ' + entry.path);
     }
   }
   report.changedRanges = changedRanges(iso, patched);

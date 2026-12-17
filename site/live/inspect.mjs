@@ -467,10 +467,10 @@ export function decodeCodePage(code, layout) {
 
 export function formatListing(decoded, limit = 400) {
   if (!decoded || !decoded.ok) {
-    return '; 기계어 목록을 만들 수 없어: ' + String(decoded?.reason || '알 수 없는 형식');
+    return '; 기계어 해독 실패 · ' + String(decoded?.reason || '알 수 없는 형식');
   }
   const lines = [];
-  lines.push('; 실제 x86-64 HKEX 코드 페이지 · 코드 ' + decoded.code_bytes + '바이트 · 명령 ' +
+  lines.push('; x86-64 HKEX 코드 페이지 · 코드 ' + decoded.code_bytes + '바이트 · 명령 ' +
              decoded.instructions + '개 · 텍스트 데이터 ' + decoded.data_bytes + '바이트');
   lines.push('; 위치 독립 코드 · 커널 전용 int 0x80 ABI · 주소는 코드 페이지 시작 기준');
   const targets = new Set(decoded.targets);
