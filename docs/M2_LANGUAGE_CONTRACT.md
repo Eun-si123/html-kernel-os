@@ -159,11 +159,13 @@ and copied in with `<set name="r.tl" value="p"/>` or `<set name="pts[i].br"
 value="p"/>`. A field or a number is never copied into a struct parameter or a
 whole-struct assignment implicitly. Struct locals are stack storage; an
 out-of-scope struct name fails at compile time like any other local. The
-`kernel`, `linux` and `user` targets accept all of this on the generated-C path.
-The typed IR and the direct N2/N3/N4 machine-code backends carry a struct's
-fields but not a whole struct value, so a program that needs one is refused
-there by name (`HK213_STRUCT_VALUE`) instead of being lowered with a guessed
-aggregate ABI; the browser x86-64 IR schema refuses it for the same reason.
+`kernel`, `linux` and `user` targets accept all of this on the generated-C path,
+and since M2-UX28 the typed IR, the direct N2/N3/N4 machine-code backends and the
+browser x86-64 backend carry the same values: one whole struct value is one block
+of 8-byte slots, copied slot by slot, returned through a caller-provided block and
+passed as the address of the caller's slots. There is still no struct literal and
+no pointer, so a whole struct value remains illegal everywhere a number is
+required (one positioned refusal both front halves word identically).
 [M2-UX25](M2_NESTED_STRUCTS.md#m2-ux25--a-whole-nested-member-is-one-value) documents the
 nested-member copy shape.
 

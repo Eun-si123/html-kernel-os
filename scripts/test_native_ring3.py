@@ -75,6 +75,14 @@ PROGRAMS = (
                                  b"M5_C_USER_VALUE=0\n",
                                  b"M5_C_USER_VALUE=6\n",
                                  b"M5_F2_USER_TEXT=struct parity\n"], b"M5_RUN_DONE\n"),
+    # M2-UX28: struct return, by-value parameter, whole copy, struct array
+    # element and equality, all through the private aggregate convention.
+    ("html-struct-values-report.html", [b"M5_C_USER_VALUE=7\n",
+                                        b"M5_C_USER_VALUE=7\n",
+                                        b"M5_C_USER_VALUE=14\n",
+                                        b"M5_C_USER_VALUE=1\n",
+                                        b"M5_F2_USER_TEXT=struct values\n"],
+     b"M5_RUN_DONE\n"),
 )
 
 # The N3 milestone text asks for a differential at width/sign/overflow,

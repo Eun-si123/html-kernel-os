@@ -65,6 +65,12 @@ MATRIX = {
     # declared struct type, and the IR lowers them to per-slot comparisons, so
     # the browser backend carries them with no new node.
     'structs': dict.fromkeys(TARGETS, 'full'),
+    # M2-UX28 carries a whole struct value on every target: a struct return, a
+    # by-value struct parameter, a whole copy of a variable, one array element or
+    # a nested member, and one struct array. The typed IR names a block of slots,
+    # so the direct machine code and the browser lower the same value the
+    # generated C copies.
+    'struct_values': dict.fromkeys(TARGETS, 'full'),
     'struct_equality': dict.fromkeys(TARGETS, 'full'),
     # M2-UX27: bool is one declared value type of its own on every target. The
     # C front end, the typed IR, the direct machine code and the browser all
@@ -101,6 +107,13 @@ DECLARATIONS = {
     'bool': ('<struct name="Flag"><field name="on" type="bool"/></struct>'
              '<function name="big" params="v:u64" returns="bool">'
              '<return value="v &gt; 10"/></function>'),
+    'struct_values': ('<struct name="Point"><field name="x" type="i64"/>'
+                      '<field name="y" type="i64"/></struct>'
+                      '<function name="make" params="x:i64,y:i64" returns="Point">'
+                      '<let name="p" type="Point"/><set name="p.x" value="x"/>'
+                      '<set name="p.y" value="y"/><return value="p"/></function>'
+                      '<function name="sum2" params="p:Point" returns="i64">'
+                      '<return value="p.x + p.y"/></function>'),
     'structs': ('<struct name="Point"><field name="x" type="i64"/>'
                 '<field name="y" type="i64"/></struct>'
                 '<function name="norm1" params="v:i64" returns="i64">'
@@ -147,8 +160,14 @@ BODIES = {
     'structs': ('<let name="p" type="Point"/><set name="p.x" value="i64(-7)"/>'
                 '<set name="p.y" value="i64(3)"/>'
                 '<print value="p.x * p.y"/><print value="norm1(i64(-5))"/>'),
-    # The browser IR carries struct *variables* only (a struct parameter
-    # argument is a whole struct value), so this cell compares two variables.
+    # A return, a by-value parameter, a whole copy, one array element and a
+    # nested member read: one program every target compiles and runs.
+    'struct_values': ('<let name="a" type="Point" value="make(i64(3), i64(4))"/>'
+                      '<print value="sum2(a)"/>'
+                      '<let name="b" type="Point" value="a"/>'
+                      '<set name="b.x" value="i64(10)"/><print value="sum2(b)"/>'
+                      '<array name="pts" type="Point" length="2"/>'
+                      '<set name="pts[1]" value="b"/><print value="pts[1].y"/>'),
     'struct_equality': ('<let name="a" type="Point"/><let name="b" type="Point"/>'
                         '<let name="flag" type="u64" value="0"/>'
                         '<if test="a == b"><set name="flag" value="1"/></if>'
@@ -307,8 +326,8 @@ class LanguageParityTests(unittest.TestCase):
         self.assertEqual(document['entry'][-1]['kind'], 'halt')
         self.assertEqual(document['entry'][-1]['code'], 3)
 
-    def test_a_struct_parameter_is_carried_natively_and_refused_by_the_browser(self):
-        """The one struct boundary `docs/TARGET_PARITY.md` states in prose."""
+    def test_a_struct_parameter_reaches_every_target(self):
+        """M2-UX28: the last struct boundary is closed, not documented."""
         source = ('<program><struct name="Point"><field name="x" type="i64"/>'
                   '<field name="y" type="i64"/></struct>'
                   '<function name="sum2" params="p:Point" returns="i64">'
@@ -320,10 +339,12 @@ class LanguageParityTests(unittest.TestCase):
         # Generated C and the direct machine-code backends carry the parameter.
         native_x86.compile_source(source)
         native_x86.compile_user_source(source)
-        # The browser IR schema refuses the whole value, by name
-        # (HK213_STRUCT_VALUE belongs to the returned/copied value, not here).
-        with self.assertRaises(ir_export.ExportError):
-            ir_export.export_source(source)
+        # The browser IR schema carries the same whole value since M2-UX28.
+        document = ir_export.export_source(source)
+        self.assertEqual(document['functions'][0]['params'][0]['type']['kind'], 'struct')
+        call = [node for node in document['entry']
+                if node['kind'] == 'print_value'][0]['value']
+        self.assertEqual(call['args'][0]['type'], 'struct:Point')
 
     def test_mod_imports_resolve_for_every_file_target(self):
         with tempfile.TemporaryDirectory() as directory:

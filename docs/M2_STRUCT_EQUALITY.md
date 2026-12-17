@@ -44,11 +44,11 @@ node and no machine-code change.
   neighbours through those forms, and the `and` / `or` / `not` combinations. The
   result is a boolean, so it is a condition, never a stored value (a `<let>`
   still stores an integer; write `<if>` and set a flag instead).
-- **Which values it compares.** Generated C compares a struct variable, one
-  struct array element (one checked index), a whole nested member (`r.tl`) or a
-  struct-returning call. The typed IR, the direct N2/N3/N4 machine code and the
-  browser compare struct **variables**; the other shapes keep the named
-  `HK213_STRUCT_VALUE` gap (§ *Honest boundary*).
+- **Which values it compares.** Every backend compares a struct variable, one
+  struct array element (one checked index), a whole nested member (`r.tl`) and a
+  struct-returning call. Since M2-UX28 the typed IR names each of those as one
+  block of slots, so the direct N2/N3/N4 machine code and the browser lower the
+  very same per-slot comparison the generated C emits.
 - **A call result is a struct value.** `same(p, make(i64(-7), i64(0)))` passes
   the returned value straight into a struct parameter, as `<let name="p"
   value="make(…)"/>` already did. No named copy is required first.
@@ -109,7 +109,6 @@ browser-built HKEX print the same bytes as the generated C for the same source.
 | a struct compared with a number | the same message, reading `cannot compare struct Point with a number` |
 | one field compared with a whole struct | the same message, reading `cannot compare i64 with struct Point` |
 | the result stored or printed | `expected number expression, got boolean` — the rule every comparison already had |
-| a struct array element, a call result or a whole nested member compared on the IR path | `HK213_STRUCT_VALUE`: *whole struct values (…) are generated-C only* |
 
 ## Honest boundary
 
@@ -117,12 +116,10 @@ browser-built HKEX print the same bytes as the generated C for the same source.
   variable, one struct array element, a whole nested member and a
   struct-returning call.
 - **Typed IR, direct N2/N3/N4 machine code and the browser `/live/` backend**
-  carry the comparison for two struct **variables** — a conjunction of scalar
-  comparisons over the slots those backends already address. A struct array
-  element, a call result or a whole nested member is a whole struct value those
-  paths do not carry, so they refuse it by name with `HK213_STRUCT_VALUE`
-  instead of lowering a different comparison. Build such a program without
-  `--native`, or compare the fields one at a time.
+  carry the comparison for all four shapes — a conjunction of scalar comparisons
+  over the slots those backends already address. A struct-returning call operand
+  is bound to one hidden local first (the same `<let>` shape `sum(make(...))`
+  uses), so it still runs once per comparison.
 - No struct literal, pointer, by-reference parameter, ordering comparison or
   `memcpy` of a member; no measured human or model usability study.
 - **Not run here:** QEMU boot, CPL3 guest execution and physical hardware. The
@@ -158,9 +155,9 @@ python3 scripts/test_browser_hkex_cpu.py           # Unicorn, if installed
   struct as one comparison, and that the lowering introduces no node kind beyond
   `FieldIR` / `CompareIR` / `BoolOpIR`;
 - **the refusals:** four positioned misuses with byte-identical messages from
-  both front halves, the three `HK213_STRUCT_VALUE` operand shapes (with the
-  `htmlk check --native` code and a successful `htmlk build` of the same
-  source), and the `describe()` notes that state the rule.
+  both front halves, and the `describe()` notes that state the rule;
+- **every operand shape:** each of the four shapes lowers to per-slot
+  comparisons, and `htmlk check --native` accepts the same sources.
 
 `docs/TARGET_PARITY.md` adds the `struct_equality` row (`full` on Linux, Kernel,
 Ring3 and Browser) and `tests/test_target_parity.py` re-derives it by compiling

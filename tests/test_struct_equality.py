@@ -21,9 +21,10 @@ What this proves
   ``site/live/x86.mjs`` already compare integers, so they compare structs with
   no change of their own, and the same source prints the same bytes through
   generated C, the direct ELF and the browser-built HKEX.
-* The shapes this bounded IR cannot address slot by slot — a struct array
-  element, a struct-returning call, a whole nested member — keep the named
-  ``HK213_STRUCT_VALUE`` gap instead of a quietly different comparison.
+* The same four operand shapes — a struct variable, a struct array element, a
+  whole nested member and a struct-returning call — compare on every path:
+  M2-UX28 gave the typed IR an aggregate value, so the direct machine code and
+  the browser lowercase the very same per-slot comparison the generated C does.
 
 What this does NOT prove
 ------------------------
@@ -44,9 +45,9 @@ from pathlib import Path
 
 from compiler import diagnostics
 from compiler.htmlk import CompileError, compile_html
-from compiler.ir import (BoolOpIR, CompareIR, FieldIR, IfIR, Type,
-                        WhileIR, lower)
-from compiler.language import parse, struct_eq_name
+from compiler.ir import (BoolOpIR, CallIR, CompareIR, FieldIR, IfIR, LetIR,
+                        PrintValueIR, Type, VarIR, WhileIR, lower)
+from compiler.language import struct_eq_name
 
 ROOT = Path(__file__).resolve().parents[1]
 GCC = shutil.which("gcc")
@@ -454,7 +455,7 @@ class StructEqualityIRTests(unittest.TestCase):
             walk(test)
         self.assertEqual(seen, {"FieldIR", "CompareIR", "BoolOpIR"})
 
-    def test_a_struct_argument_from_a_call_is_refused_by_name(self) -> None:
+    def test_a_struct_argument_from_a_call_is_one_value_everywhere(self) -> None:
         body = '<print value="same(a, make(i64(1), i64(2)))"/>'
         source = ('<program>' + POINT + FUNCTIONS +
                   '<main><let name="a" type="Point"/>' + body +
@@ -462,9 +463,19 @@ class StructEqualityIRTests(unittest.TestCase):
         # The generated C accepts it: a call that returns Point is a Point value.
         generated = compile_html(source, target="linux")
         self.assertIn("htmlk_fn_same(htmlk_v_a, htmlk_fn_make(", generated)
-        with self.assertRaises(CompileError) as caught:
-            lower(source, target="linux")
-        self.assertIn("whole struct values", str(caught.exception))
+        # M2-UX28: the typed IR binds the call's result to one hidden local and
+        # passes that value, so the call still runs exactly once.
+        typed = lower(source, target="linux")
+        hidden = [node for node in typed.entry
+                  if isinstance(node, LetIR) and isinstance(node.value, CallIR)
+                  and node.value.struct_type is not None]
+        self.assertEqual(len(hidden), 1, hidden)
+        self.assertEqual(hidden[0].value.name, "make")
+        call = [node for node in typed.entry
+                if isinstance(node, PrintValueIR)][0].value
+        self.assertIsInstance(call, CallIR)
+        self.assertEqual(call.args[1].type.name, "Point")
+        self.assertIsInstance(call.args[1], VarIR)
 
 
 class StructEqualityRefusalTests(unittest.TestCase):
@@ -506,7 +517,8 @@ class StructEqualityRefusalTests(unittest.TestCase):
                 self.assertRegex(message, fragment)
                 self.assertEqual(message, str(caught_ir.exception))
 
-    def test_the_ir_names_every_whole_value_operand(self) -> None:
+    def test_every_whole_value_operand_lowers_slot_by_slot(self) -> None:
+        """M2-UX28: the IR compares exactly the shapes the generated C does."""
         bodies = {
             "a struct array element":
                 '<array name="pts" type="Point" length="2"/>'
@@ -523,24 +535,25 @@ class StructEqualityRefusalTests(unittest.TestCase):
             with self.subTest(label=label):
                 source = ('<program>' + self.DECLARATIONS + '<main>' + body +
                           '<halt/></main></program>')
-                # The generated C carries every one of these shapes.
                 compile_html(source, target="linux")
-                with self.assertRaises(CompileError) as caught:
-                    lower(source, target="linux")
-                message = str(caught.exception)
-                self.assertRegex(message, r"^line \d+, column \d+: ")
-                self.assertIn("whole struct values", message)
-                base = re.sub(r"^line \d+, column \d+: ", "", message)
-                code, hint = diagnostics.hint_for(base)
-                self.assertEqual(code, "HK213_STRUCT_VALUE")
-                self.assertIn("--native", hint)
+                typed = lower(source, target="linux")
+                tests = [node for node in typed.entry if isinstance(node, IfIR)]
+                self.assertEqual(len(tests), 1)
+                # Point has two fields, so the comparison is two slot
+                # comparisons joined by one boolean operator.
+                self.assertIsInstance(tests[0].test, BoolOpIR)
+                self.assertEqual(len(tests[0].test.operands), 2)
+                for operand in tests[0].test.operands:
+                    self.assertIsInstance(operand, CompareIR)
+                    self.assertIn(type(operand.left).__name__,
+                                  ("FieldIR", "ArrayFieldIR"))
 
-    def test_the_native_cli_reports_hk213_and_the_c_path_still_builds(self) -> None:
+    def test_the_native_cli_accepts_the_same_element_comparison(self) -> None:
         source = ('<program>' + POINT + '<main>'
                   '<array name="pts" type="Point" length="2"/>'
                   '<let name="b" type="Point"/>'
                   '<if test="pts[0] == b"><print value="1"/></if>'
-                  '<halt/></main></program>')
+                  '<print>ok</print><halt/></main></program>')
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "element.html"
             path.write_text(source, encoding="utf-8")
@@ -548,15 +561,9 @@ class StructEqualityRefusalTests(unittest.TestCase):
                 [sys.executable, str(ROOT / "scripts" / "htmlk.py"),
                  "check", "--native", str(path), "--json"],
                 cwd=ROOT, capture_output=True, text=True, timeout=120)
-            built = subprocess.run(
-                [sys.executable, str(ROOT / "scripts" / "htmlk.py"),
-                 "build", str(path), "--target", "linux",
-                 "--out", str(Path(directory) / "element.c")],
-                cwd=ROOT, capture_output=True, text=True, timeout=120)
         report = __import__("json").loads(checked.stdout)
-        self.assertFalse(report["ok"])
-        self.assertEqual(report["diagnostics"][0]["code"], "HK213_STRUCT_VALUE")
-        self.assertEqual(built.returncode, 0, built.stderr[-800:])
+        self.assertTrue(report["ok"], report["diagnostics"])
+        self.assertEqual(report["codegen"], "native")
 
 
 class StructEqualityGrammarTests(unittest.TestCase):
@@ -577,7 +584,8 @@ class StructEqualityGrammarTests(unittest.TestCase):
         self.assertEqual(len(notes), 1, notes)
         note = notes[0]
         self.assertIn("every slot", note)
-        self.assertIn("HK213_STRUCT_VALUE", note)
+        self.assertIn("one per-slot comparison per field", note)
+        self.assertNotIn("HK213_STRUCT_VALUE", note)
 
 
 if __name__ == "__main__":

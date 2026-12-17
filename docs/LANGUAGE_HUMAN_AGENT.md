@@ -555,7 +555,7 @@ one mistake, so the message can only be about that mistake.
 | --- | --- |
 | input | `HK002_UTF8`, `HK003_FILE` |
 | language | `HK100_COMPILE`, `HK101_TAG`, `HK102_ATTRS`, `HK103_NESTING`, `HK104_ARCH`, `HK105_TEXT`, `HK106_DOCUMENT`, `HK107_COMMENT`, `HK108_CHAIN`, `HK201_EXPR`, `HK202_TYPE`, `HK301_BOUNDS` |
-| target | `HK210_USER_TARGET`, `HK211_TARGET`, `HK212_NATIVE_SCOPE`, `HK213_STRUCT_VALUE` |
+| target | `HK210_USER_TARGET`, `HK211_TARGET`, `HK212_NATIVE_SCOPE` |
 | tooling | `HK004_TEMPLATE`, `HK005_EXPLAIN`, `HK006_DEST`, `HK007_FMT`, `HK008_FMT_EQUIV`, `HK009_FMT_WRITE`, `HK310_TOOLCHAIN` |
 | editor | `HK900_PROTOCOL` |
 
@@ -958,11 +958,10 @@ an ordering test (`p &lt; q`) are each one positioned refusal naming the rule.
 Two values of one declared struct type compare with `==` and `!=` (M2-UX26), and
 a struct-returning call is one value of that type, so `f(make(...))` passes it
 straight into a struct parameter. The generated C
-copies the canonical aggregate (`struct htmlk_struct_Point`), so Linux, kernel
-and Ring3 generated C all carry it. The typed IR and the direct N2/N3/N4
-backends carry a struct's fields but not a whole value, and refuse such a
-program by name with `HK213_STRUCT_VALUE` — check the direct path with
-`htmlk check --native` before benchmarking, or build without `--native`.
+copies the canonical aggregate (`struct htmlk_struct_Point`), and since M2-UX28
+the typed IR, the direct N2/N3/N4 backends and the browser backend carry the same
+value as one block of 8-byte slots, so Linux, kernel, Ring3 and `/live/` all run
+it: check the direct path with `htmlk check --native`.
 
 [Struct equality](M2_STRUCT_EQUALITY.md) ·
 [Implementation, limits and the one gap](M2_LANGUAGE_CONTRACT.md).
@@ -1028,9 +1027,9 @@ part of a composed value can be read, passed, returned and written whole:
   from the same flattened slot table every backend reads. A member is never a C
   sub-object, the copy names its parent lvalue once (so one bounds guard), and
   value semantics hold in both directions.
-- The typed IR, the direct N2/N3/N4 machine code and the browser still refuse a
-  whole nested value by name with `HK213_STRUCT_VALUE`, exactly like every other
-  whole struct value: build without `--native`, or read and write one field.
+- The typed IR, the direct N2/N3/N4 machine code and the browser carry the same
+  member as one run of slots under that member path since M2-UX28, so a nested
+  value needs no C backend anywhere.
 
 ```sh
 python3 -m unittest tests.test_nested_struct_values -v

@@ -219,8 +219,7 @@ out-of-range read to check repeatable fault recovery.
 - No UEFI, physical-hardware, Ring3 execution of this example or
   browser-native guest claim.
 - No measured human or model usability result.
-- No struct pointer, reference or comparison; those keep their existing
+- No struct pointer, reference or ordering comparison; those keep their existing
   refusals. A whole struct value (a struct return or a whole-struct copy) was
-  added later as M2-UX23 and belongs to the generated-C path only: the typed IR
-  and the direct machine-code backends refuse it with `HK213_STRUCT_VALUE`
-  rather than lowering it differently (see [target parity](TARGET_PARITY.md)).
+  added later as M2-UX23 and reaches every backend since M2-UX28, one block of
+  slots copied slot by slot (see [target parity](TARGET_PARITY.md)).

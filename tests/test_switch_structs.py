@@ -427,9 +427,9 @@ class StructParameterTests(unittest.TestCase):
         self.assertIn("htmlk_fn_area(htmlk_v_q, INT64_C(2))", generated)
         self.assertIn("htmlk_fn_area(htmlk_v_p, INT64_C(1))", generated)
 
-    def test_the_browser_ir_schema_refuses_them_by_name(self) -> None:
-        from scripts.ir_export import ExportError, export_source
-        # The parameter itself is refused before any call site is reached.
+    def test_the_browser_ir_schema_carries_them_since_m2_ux28(self) -> None:
+        """M2-UX28: struct parameters, values and struct arrays all export."""
+        from scripts.ir_export import export_source
         param = ('<program>' + POINT +
                  '<function name="f" params="p:Point" returns="i64">'
                  '<return value="1"/></function>'
@@ -443,17 +443,22 @@ class StructParameterTests(unittest.TestCase):
                  '<array name="pts" type="Point" length="2"/>'
                  '<set name="pts[0].x" value="1"/><print value="pts[0].x"/>'
                  '<halt/></main></program>')
-        for source, fragment in ((param, "struct parameters are not supported"),
-                                 (called, "whole struct values"),
-                                 (array, "struct array elements are not supported")):
-            with self.assertRaises(ExportError) as caught:
-                export_source(source)
-            self.assertIn(fragment, str(caught.exception))
-        # The M2-UX22 plain value-struct encoding still exports.
-        plain = ('<program>' + POINT + '<main><let name="p" type="Point"/>'
-                 '<set name="p.x" value="1"/><print value="p.x"/><halt/>'
-                 '</main></program>')
-        self.assertEqual(export_source(plain)["schema_version"], 1)
+        for source in (param, called, array):
+            document = export_source(source)
+            self.assertEqual(document["schema_version"], 2)
+            self.assertEqual([declaration["name"] for declaration in document["structs"]],
+                             ["Point"])
+        # A by-value parameter is a struct-typed binding, and a call that passes
+        # it carries the same whole value the direct backends copy.
+        document = export_source(called)
+        self.assertEqual(document["functions"][0]["params"][0]["type"]["kind"], "struct")
+        self.assertEqual(document["entry"][1]["value"]["args"][0]["type"], "struct:Point")
+        # A struct array is one element type plus a length; the element's field
+        # list is the slot table every access reads.
+        document = export_source(array)
+        declared = [node for node in document["entry"] if node["kind"] == "array_decl"][0]
+        self.assertEqual(declared["binding"]["type"]["length"], 2)
+        self.assertEqual(declared["binding"]["type"]["element"]["name"], "Point")
 
     def test_the_typed_ir_records_a_struct_parameter_type(self) -> None:
         typed = lower(PARAM_PROGRAM, target="kernel")
@@ -666,11 +671,8 @@ class StructArrayTests(unittest.TestCase):
                 with self.assertRaises(CompileError) as caught_ir:
                     lower(source, target="kernel")
                 self.assertRegex(str(caught_c.exception), fragment)
-                if label == "an element write of a number":
-                    # A whole struct value in an element is the one subset the
-                    # typed IR refuses by name (HK213_STRUCT_VALUE).
-                    self.assertIn("whole struct values", str(caught_ir.exception))
-                    continue
+                # M2-UX28 carries whole struct values on every path, so both
+                # front halves word every misuse identically.
                 self.assertEqual(str(caught_c.exception), str(caught_ir.exception))
 
 

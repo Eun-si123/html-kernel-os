@@ -22,12 +22,15 @@ export const HEADER_BYTES = 32;
 export const MAX_CODE_BYTES = 4096 - HEADER_BYTES;
 export const MAX_TEXT_BYTES = 96;
 export const MAX_PARAMS = 4;
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const MAX_FUNCTIONS = 64;
 export const MAX_FRAME_BYTES = 3072;
 /* One struct declaration carries at most this many 8-byte field slots, the same
  * bound compiler/language.py enforces for every other backend. */
 export const MAX_STRUCT_FIELDS = 8;
+/* One document declares at most this many value structs, the same bound
+ * compiler/language.py enforces. */
+export const MAX_STRUCTS = 16;
 /* M2-UX7-C2: bounded layout metadata (function/data/statement ranges) that lets
  * `site/live/inspect.mjs` decode these exact bytes into a readable listing.
  * The layout never changes the emitted machine code; it is a debug side table. */
@@ -50,6 +53,10 @@ const require = (condition, code, message) => { if (!condition) fail(code, messa
 /* ------------------------------------------------------------------ */
 
 const RAX = 0, RCX = 1, RDX = 2, RBP = 5, RSP = 4, RSI = 6, RDI = 7;
+/* R11 is the private aggregate-return pointer: a struct-returning call hands
+ * the callee the address of the caller's block there, exactly as the direct
+ * machine-code backend does. */
+const R11 = 11;
 
 const rex = (w, r, x, b) => 0x40 | (w ? 8 : 0) | (r ? 4 : 0) | (x ? 2 : 0) | (b ? 1 : 0);
 /* Helpers accept either a bit width (32/64) or a boolean "wide" flag. */
@@ -196,6 +203,52 @@ function movIndexedZero(enc, index, scale, disp, bits = 64) {
   enc.u8((SCALE.get(scale) << 6) | ((index & 7) << 3) | 5);
   enc.u32(disp);
   enc.u32(0);
+}
+
+/* [base + disp8]: one 8-byte slot of a struct block named by an address. */
+function movRFromBaseDisp(enc, dst, base, disp) {
+  require(disp >= 0 && disp <= 127, 'HKX_ENCODING', 'struct slot displacement out of range');
+  rexPrefix(enc, true, dst, base);
+  enc.u8(0x8b);
+  if ((base & 7) === (RSP & 7)) {
+    enc.u8(modrm(1, dst, 4));
+    enc.u8(0x20 | (base & 7));
+  } else {
+    enc.u8(modrm(1, dst, base));
+  }
+  enc.u8(disp);
+}
+
+function movBaseDispFromR(enc, base, disp, src) {
+  require(disp >= 0 && disp <= 127, 'HKX_ENCODING', 'struct slot displacement out of range');
+  rexPrefix(enc, true, src, base);
+  enc.u8(0x89);
+  if ((base & 7) === (RSP & 7)) {
+    enc.u8(modrm(1, src, 4));
+    enc.u8(0x20 | (base & 7));
+  } else {
+    enc.u8(modrm(1, src, base));
+  }
+  enc.u8(disp);
+}
+
+/* LEA reg, [rbp + disp32]. */
+function leaDisp(enc, dst, disp) {
+  rexPrefix(enc, true, dst, 0);
+  enc.u8(0x8d);
+  enc.u8(modrm(2, dst, 4));
+  enc.u8(0x25);
+  enc.u32(disp);
+}
+
+/* LEA reg, [base + index*scale + disp32]. */
+function leaScaled(enc, dst, base, index, scale, disp) {
+  require(SCALE.has(scale), 'HKX_ENCODING', 'unsupported address scale');
+  rexPrefix(enc, true, dst, index, base);
+  enc.u8(0x8d);
+  enc.u8(modrm(2, dst, 4));
+  enc.u8((SCALE.get(scale) << 6) | ((index & 7) << 3) | (base & 7));
+  enc.u32(disp);
 }
 
 function leaRip(enc, dst, name) {
@@ -385,12 +438,28 @@ function checkTypeRef(type) {
     return {kind: 'struct', name: type.name, fields, size: SLOT_BYTES * fields.length};
   }
   require(type.kind === 'array', 'HKX_TYPE', 'unknown type reference kind');
-  const element = checkIntType(type.element);
   require(Number.isInteger(type.length) && type.length >= 1 && type.length <= 64,
           'HKX_TYPE', 'array length must be 1..64');
+  if (type.element && typeof type.element === 'object') {
+    /* M2-UX28: an array of value structs. One element is a whole block of
+     * 8-byte slots, so the row stride is its field count and every access is
+     * still one bounds-checked row plus one field slot. */
+    const element = checkTypeRef(type.element);
+    require(element.kind === 'struct' && element.fields.length >= 1,
+            'HKX_TYPE', 'a struct array needs a declared struct element');
+    return {kind: 'array', element, words: element.fields.length, bytes: SLOT_BYTES,
+            bits: 64, length: type.length, struct: element};
+  }
+  const element = checkIntType(type.element);
   return { kind: 'array', element: type.element, bits: element.bits,
-           signed: element.signed, bytes: element.bits / 8, length: type.length };
+           signed: element.signed, bytes: element.bits / 8, length: type.length,
+           words: 1, struct: null };
 }
+
+/* A whole struct value's type is published as ``struct:Name``; the slot table
+ * itself is the document's ``structs`` list, resolved by the backend. */
+const structTypeName = type =>
+  (typeof type === 'string' && type.startsWith('struct:') ? type.slice(7) : null);
 
 function validateBinding(binding, expectedKind) {
   require(binding && typeof binding === 'object', 'HKX_IR', 'missing binding');
@@ -405,7 +474,13 @@ function validateExpr(expr, depth = 0) {
   require(depth <= 64, 'HKX_IR', 'expression nesting exceeds the bounded limit');
   require(expr && typeof expr === 'object', 'HKX_IR', 'missing expression');
   const booleanResult = expr.kind === 'compare' || expr.kind === 'bool_op' || expr.kind === 'not';
-  if (booleanResult) require(expr.type === 'bool', 'HKX_TYPE', 'boolean operator must produce a bool');
+  const structName = structTypeName(expr.type);
+  if (structName !== null) {
+    /* A whole struct value: its slots are addressed through the node, never a
+     * register, so only the place kinds below can carry it. */
+    require(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(structName), 'HKX_TYPE',
+            'bad struct value type');
+  } else if (booleanResult) require(expr.type === 'bool', 'HKX_TYPE', 'boolean operator must produce a bool');
   /* A stored bool is a value of the bool type, read from its 0/1 slot. */
   else if (expr.type !== BOOL_TYPE) checkIntType(expr.type);
   switch (expr.kind) {
@@ -424,6 +499,15 @@ function validateExpr(expr, depth = 0) {
       return;
     case 'array_load':
       require(Number.isInteger(expr.array), 'HKX_IR', 'bad array reference');
+      validateExpr(expr.index, depth + 1);
+      return;
+    case 'array_field':
+      require(Number.isInteger(expr.array), 'HKX_IR', 'bad array reference');
+      require(typeof expr.field === 'string' &&
+              STRUCT_FIELD_PATTERN.test(expr.field),
+              'HKX_IR', 'bad struct field name');
+      require(Number.isInteger(expr.field_index) && expr.field_index >= 0 &&
+              expr.field_index < MAX_STRUCT_FIELDS, 'HKX_IR', 'struct field index out of range');
       validateExpr(expr.index, depth + 1);
       return;
     case 'struct_field':
@@ -502,6 +586,16 @@ function validateStmt(stmt, depth = 0) {
       validateExpr(stmt.index);
       validateExpr(stmt.value);
       return;
+    case 'array_set_field':
+      require(Number.isInteger(stmt.array), 'HKX_IR', 'bad array reference');
+      require(typeof stmt.field === 'string' &&
+              STRUCT_FIELD_PATTERN.test(stmt.field),
+              'HKX_IR', 'bad struct field name');
+      require(Number.isInteger(stmt.field_index) && stmt.field_index >= 0 &&
+              stmt.field_index < MAX_STRUCT_FIELDS, 'HKX_IR', 'struct field index out of range');
+      validateExpr(stmt.index);
+      validateExpr(stmt.value);
+      return;
     case 'if': validateExpr(stmt.test); block(stmt.body); block(stmt.alternative); return;
     case 'repeat':
       require(Number.isInteger(stmt.count) && stmt.count >= 0 && stmt.count <= 4096,
@@ -537,6 +631,15 @@ function validateIr(ir) {
   require(ir.functions.length <= MAX_FUNCTIONS, 'HKX_IR', 'too many functions');
   require(typeof ir.source_sha256 === 'string' && /^[a-f0-9]{64}$/.test(ir.source_sha256),
           'HKX_IR', 'missing source hash');
+  require(Array.isArray(ir.structs), 'HKX_IR', 'missing struct table');
+  const structs = new Map();
+  for (const declaration of ir.structs) {
+    const info = checkTypeRef(declaration);
+    require(info.kind === 'struct', 'HKX_IR', 'the struct table holds a non-struct');
+    require(!structs.has(info.name), 'HKX_IR', 'duplicate struct declaration');
+    structs.set(info.name, info);
+  }
+  require(structs.size <= MAX_STRUCTS, 'HKX_IR', 'too many struct declarations');
   ir.entry.forEach(node => validateStmt(node));
   const names = new Set();
   for (const fn of ir.functions) {
@@ -547,10 +650,14 @@ function validateIr(ir) {
     require(Array.isArray(fn.params) && fn.params.length <= MAX_PARAMS,
             'HKX_IR', 'functions are limited to four parameters');
     fn.params.forEach(param => validateBinding(param, 'param'));
-    if (fn.return_type !== BOOL_TYPE) checkIntType(fn.return_type);
+    const returnStruct = structTypeName(fn.return_type);
+    if (returnStruct !== null) {
+      require(structs.has(returnStruct), 'HKX_IR', 'return type is not a declared struct');
+    } else if (fn.return_type !== BOOL_TYPE) checkIntType(fn.return_type);
     require(Array.isArray(fn.body), 'HKX_IR', 'missing function body');
     fn.body.forEach(node => validateStmt(node));
   }
+  ir.structs = Array.from(structs.values());
   return ir;
 }
 
@@ -612,6 +719,30 @@ let labelSerial = 0;
 const newLabel = () => 'L' + (labelSerial++);
 const align = (value, boundary) => Math.ceil(value / boundary) * boundary;
 
+/* The child expressions of one expression node, for the few bounded walks this
+ * backend does (scratch-block planning only). */
+function expressionChildren(expr) {
+  switch (expr.kind) {
+    case 'array_load':
+    case 'array_field':
+      return [expr.index];
+    case 'call':
+      return expr.args || [];
+    case 'convert':
+      return [expr.argument];
+    case 'unary':
+    case 'not':
+      return [expr.operand];
+    case 'binary':
+    case 'compare':
+      return [expr.left, expr.right];
+    case 'bool_op':
+      return expr.operands || [];
+    default:
+      return [];
+  }
+}
+
 class Backend {
   constructor(ir) {
     this.ir = validateIr(ir);
@@ -619,6 +750,10 @@ class Backend {
     this.texts = [];
     this.functionLabels = new Map();
     this.slots = new Map();
+    this.structs = new Map((ir.structs || []).map(info => [info.name, info]));
+    this.functionReturn = new Map((ir.functions || []).map(fn => [fn.name, fn.return_type]));
+    this.structScratch = new Map();
+    this.returnSlot = null;
     this.abortLabel = newLabel();
     this.loops = [];
     this.epilogue = null;
@@ -630,15 +765,25 @@ class Backend {
 
   /* ---- frame layout ---- */
 
-  layout(bindings, loopCount) {
+  layout(bindings, loopCount, structSlots = [], structReturn = false) {
     this.slots = new Map();
+    this.structScratch = new Map();
+    this.returnSlot = null;
     let cursor = 8;                       // [rbp-8, rbp) is the entry stack probe slot
     for (const binding of bindings) {
       const info = binding.info;
-      const size = info.kind === 'array' ? align(info.length * info.bytes, 8) :
+      const size = info.kind === 'array' ? align(info.length * info.words * SLOT_BYTES, 8) :
                    info.kind === 'struct' ? align(info.size, 8) : 8;
       cursor += size;
       this.slots.set(binding.id, { disp: -cursor, info });
+    }
+    for (const site of structSlots) {
+      cursor += SLOT_BYTES * site.slots;
+      this.structScratch.set(site.call, -cursor);
+    }
+    if (structReturn) {
+      cursor += SLOT_BYTES;
+      this.returnSlot = -cursor;
     }
     this.loopCursor = cursor;
     this.loopLimit = cursor + loopCount * 8;
@@ -669,13 +814,127 @@ class Backend {
       fail('HKX_IR', 'struct field index outside the declared fields');
     }
     const field = slot.info.fields[index];
-    if (field.name !== name) fail('HKX_IR', 'struct field index and name disagree');
+    /* A leaf names itself; a whole nested member such as ``r.tl`` names the run
+     * of leaves that starts at this slot. */
+    if (field.name !== name && !field.name.startsWith(name + '.')) {
+      fail('HKX_IR', 'struct field index and name disagree');
+    }
     return field;
   }
 
   /* Displacement of one 8-byte field slot inside its struct binding. */
   fieldDisp(slot, index) {
     return slot.disp + SLOT_BYTES * index;
+  }
+
+  /* One field of one element of a struct array: validated against the element
+   * type the binding declares, never a guessed index. */
+  arrayField(slot, index, name) {
+    if (slot.info.kind !== 'array' || !slot.info.struct) {
+      fail('HKX_IR', 'struct field access on a non-struct array');
+    }
+    const fields = slot.info.struct.fields;
+    if (!Number.isInteger(index) || index < 0 || index >= fields.length) {
+      fail('HKX_IR', 'struct field index outside the declared fields');
+    }
+    const field = fields[index];
+    if (field.name !== name && !field.name.startsWith(name + '.')) {
+      fail('HKX_IR', 'struct field index and name disagree');
+    }
+    return field;
+  }
+
+  /* One checked struct array row: leaves index*words in RAX. */
+  elementIndex(expr, bounds, slot) {
+    const enc = this.enc;
+    if (slot.info.kind !== 'array' || !slot.info.struct) {
+      fail('HKX_IR', 'struct element access on a non-struct array');
+    }
+    this.emitExpr(expr);
+    if (bounds !== 'proven_by_literal') this.boundsCheck(slot.info.length);
+    if (slot.info.words !== 1) {
+      movRI(enc, RCX, slot.info.words);
+      imulRR(enc, RAX, RCX);
+    }
+  }
+
+  /* ---- whole struct values (M2-UX28) ---- */
+
+  /* The declared slot table one ``struct:Name`` type names. */
+  structInfo(type) {
+    const name = structTypeName(type);
+    if (name === null) fail('HKX_TYPE', 'expected a whole struct value type');
+    const info = this.structs.get(name);
+    if (!info) fail('HKX_TYPE', 'unknown struct value type: ' + name);
+    return info;
+  }
+
+  /* The declared name of one struct value's type must name a declared struct
+   * and agree with the place it reads; anything else fails closed. */
+  structTypeName(expr) {
+    return this.structInfo(expr.type).name;
+  }
+
+  /* Leave the address of one whole struct value in RAX. */
+  emitStructAddress(expr) {
+    const enc = this.enc;
+    if (expr.kind === 'call') {
+      const scratch = this.structScratch.get(expr);
+      if (!Number.isInteger(scratch)) fail('HKX_IR', 'struct call site has no scratch block');
+      const declared = this.functionReturn.get(expr.name);
+      require(declared === expr.type, 'HKX_TYPE',
+              'struct call result type disagrees with the function signature');
+      this.emitCall(expr, scratch);
+      leaDisp(enc, RAX, scratch);
+      return;
+    }
+    if (expr.kind === 'var') {
+      const slot = this.slotOf(expr.binding);
+      require(slot.info.kind === 'struct' && slot.info.name === this.structTypeName(expr),
+              'HKX_TYPE', 'struct value type disagrees with its binding');
+      leaDisp(enc, RAX, slot.disp);
+      return;
+    }
+    if (expr.kind === 'struct_field') {
+      const slot = this.slotOf(expr.binding);
+      require(slot.info.kind === 'struct', 'HKX_IR', 'field access on a non-struct binding');
+      this.structField(slot, expr.index, expr.field);
+      const slots = this.structInfo(expr.type).fields.length;
+      require(expr.index + slots <= slot.info.fields.length, 'HKX_IR',
+              'whole nested member runs past the declared slots');
+      leaDisp(enc, RAX, this.fieldDisp(slot, expr.index));
+      return;
+    }
+    if (expr.kind === 'array_load' || expr.kind === 'array_field') {
+      const slot = this.slotOf(expr.array);
+      this.elementIndex(expr.index, expr.bounds, slot);
+      const offset = expr.kind === 'array_field' ? SLOT_BYTES * expr.field_index : 0;
+      if (expr.kind === 'array_field') this.arrayField(slot, expr.field_index, expr.field);
+      leaScaled(enc, RAX, RBP, RAX, SLOT_BYTES, slot.disp + offset);
+      return;
+    }
+    fail('HKX_IR', 'expression does not denote a whole struct value: ' + String(expr.kind));
+  }
+
+  /* Copy one whole struct value slot by slot into a frame block (``disp``) or
+   * into the address RAX already holds (``disp`` null). */
+  emitStructCopy(source, disp, slots) {
+    const enc = this.enc;
+    if (disp === null) {
+      pushR(enc, RAX);
+      this.emitStructAddress(source);
+      popR(enc, RCX);
+      for (let slot = 0; slot < slots; slot++) {
+        movRFromBaseDisp(enc, RDX, RAX, SLOT_BYTES * slot);
+        movBaseDispFromR(enc, RCX, SLOT_BYTES * slot, RDX);
+      }
+      return;
+    }
+    this.emitStructAddress(source);
+    for (let slot = 0; slot < slots; slot++) {
+      movRFromBaseDisp(enc, RDX, RAX, SLOT_BYTES * slot);
+      movSlotFromR(enc, RDX, disp + SLOT_BYTES * slot);
+    }
   }
 
   /* ---- helpers ---- */
@@ -705,6 +964,9 @@ class Backend {
 
   emitExpr(expr) {
     const enc = this.enc;
+    if (structTypeName(expr.type) !== null) {
+      fail('HKX_IR', 'a whole struct value has no scalar form: ' + expr.kind);
+    }
     switch (expr.kind) {
       case 'literal':
         movRI(enc, RAX, expr.value);
@@ -729,25 +991,26 @@ class Backend {
       case 'array_load': {
         const slot = this.slotOf(expr.array);
         if (slot.info.kind !== 'array') fail('HKX_IR', 'index applied to a non-array binding');
+        if (slot.info.struct) fail('HKX_IR', 'a struct array element is not a scalar');
         this.emitExpr(expr.index);
         if (expr.bounds !== 'proven_by_literal') this.boundsCheck(slot.info.length);
         movRFromIndexed(enc, RAX, RAX, slot.info.bytes, slot.disp, slot.info.bits);
         this.normalize(expr.type);
         return;
       }
-      case 'call': {
-        require(this.functionLabels.has(expr.name), 'HKX_IR', 'call to an unknown function');
-        const registers = [RDI, RSI, RDX, RCX];
-        require(expr.args.length <= registers.length, 'HKX_IR', 'too many call arguments');
-        for (const arg of expr.args) {
-          this.emitExpr(arg);
-          pushR(enc, RAX);
-        }
-        for (let index = expr.args.length - 1; index >= 0; index--) popR(enc, registers[index]);
-        call(enc, this.functionLabels.get(expr.name));
+      case 'array_field': {
+        const slot = this.slotOf(expr.array);
+        const field = this.arrayField(slot, expr.field_index, expr.field);
+        require(field.type === expr.type, 'HKX_TYPE', 'struct field type mismatch');
+        this.elementIndex(expr.index, expr.bounds, slot);
+        movRFromIndexed(enc, RAX, RAX, SLOT_BYTES,
+                        slot.disp + SLOT_BYTES * expr.field_index);
         this.normalize(expr.type);
         return;
       }
+      case 'call':
+        this.emitCall(expr);
+        return;
       case 'convert':
         this.emitExpr(expr.argument);
         this.normalize(expr.type);
@@ -799,8 +1062,7 @@ class Backend {
     }
   }
 
-  emitBool(expr) {
-    const enc = this.enc;
+  emitBool(expr) {    const enc = this.enc;
     const isAnd = expr.op === 'and';
     if (!isAnd && expr.op !== 'or') fail('HKX_UNSUPPORTED', 'unknown boolean operator');
     const short = newLabel();
@@ -815,6 +1077,25 @@ class Backend {
     enc.label(short);
     movRI(enc, RAX, isAnd ? 0 : 1);
     enc.label(end);
+  }
+
+  /* One private HTMLK call. A struct argument is the address of the caller's
+   * slot block; a struct result is written through R11 into the caller's
+   * scratch block, so no aggregate value ever lives in a register. */
+  emitCall(expr, structReturn = null) {
+    const enc = this.enc;
+    require(this.functionLabels.has(expr.name), 'HKX_IR', 'call to an unknown function');
+    const registers = [RDI, RSI, RDX, RCX];
+    require(expr.args.length <= registers.length, 'HKX_IR', 'too many call arguments');
+    for (const arg of expr.args) {
+      if (structTypeName(arg.type) !== null) this.emitStructAddress(arg);
+      else this.emitExpr(arg);
+      pushR(enc, RAX);
+    }
+    for (let index = expr.args.length - 1; index >= 0; index--) popR(enc, registers[index]);
+    if (structReturn !== null) leaDisp(enc, R11, structReturn);
+    call(enc, this.functionLabels.get(expr.name));
+    if (structTypeName(expr.type) === null) this.normalize(expr.type);
   }
 
   emitBinary(expr) {
@@ -934,7 +1215,10 @@ class Backend {
         const id = stmt.kind === 'let' ? stmt.binding.id : stmt.binding;
         const slot = this.slotOf(id);
         if (slot.info.kind === 'array') fail('HKX_IR', 'arrays cannot be assigned');
-        if (slot.info.kind === 'struct') fail('HKX_IR', 'struct values cannot be assigned');
+        if (slot.info.kind === 'struct') {
+          this.emitStructCopy(stmt.value, slot.disp, slot.info.fields.length);
+          return;
+        }
         this.emitExpr(stmt.value);
         movSlotFromR(enc, RAX, slot.disp);
         return;
@@ -953,7 +1237,15 @@ class Backend {
       case 'set_field': {
         const slot = this.slotOf(stmt.binding);
         const field = this.structField(slot, stmt.index, stmt.field);
-        require(stmt.value.type === field.type, 'HKX_TYPE', 'struct field write type mismatch');
+        if (structTypeName(stmt.value.type) !== null) {
+          /* A whole nested member is one run of slots starting at its first
+           * leaf, so a value copy is the same slot-by-slot move. */
+          this.emitStructCopy(stmt.value, this.fieldDisp(slot, stmt.index),
+                              this.structInfo(stmt.value.type).fields.length);
+          return;
+        }
+        require(stmt.value.type === field.type, 'HKX_TYPE',
+                'struct field write type mismatch');
         /* emitExpr already leaves the checked value in its canonical 64-bit
          * form (unsigned zero-extended, signed sign-extended), which is exactly
          * the form the C backend stores into the same slot. */
@@ -961,16 +1253,42 @@ class Backend {
         movSlotFromR(enc, RAX, this.fieldDisp(slot, stmt.index));
         return;
       }
+      case 'array_set_field': {
+        const slot = this.slotOf(stmt.array);
+        const field = this.arrayField(slot, stmt.field_index, stmt.field);
+        if (structTypeName(stmt.value.type) !== null) {
+          this.elementIndex(stmt.index, stmt.bounds, slot);
+          leaScaled(enc, RAX, RBP, RAX, SLOT_BYTES,
+                    slot.disp + SLOT_BYTES * stmt.field_index);
+          this.emitStructCopy(stmt.value, null,
+                              this.structInfo(stmt.value.type).fields.length);
+          return;
+        }
+        require(stmt.value.type === field.type, 'HKX_TYPE',
+                'struct field write type mismatch');
+        this.elementIndex(stmt.index, stmt.bounds, slot);
+        pushR(enc, RAX);
+        this.emitExpr(stmt.value);
+        movRR(enc, RDX, RAX);
+        popR(enc, RAX);
+        movIndexedFromR(enc, RAX, SLOT_BYTES,
+                        slot.disp + SLOT_BYTES * stmt.field_index, RDX);
+        return;
+      }
       case 'array_decl': {
         const slot = this.slotOf(stmt.binding.id);
         if (slot.info.kind !== 'array') fail('HKX_IR', 'array declaration without an array type');
         const loop = newLabel();
         const done = newLabel();
+        /* One element is one word, or one struct's whole slot run; the loop
+         * zeroes every word, exactly like the C path's per-element stores. */
+        const scale = slot.info.struct ? SLOT_BYTES : slot.info.bytes;
+        const count = slot.info.length * slot.info.words;
         movRI(enc, RCX, 0);
         enc.label(loop);
-        aluImm32(enc, 7, RCX, slot.info.length);
+        aluImm32(enc, 7, RCX, count);
         jcc(enc, 'ae', done);
-        movIndexedZero(enc, RCX, slot.info.bytes, slot.disp, slot.info.bits);
+        movIndexedZero(enc, RCX, scale, slot.disp, slot.info.struct ? 64 : slot.info.bits);
         incR(enc, RCX);
         jmp(enc, loop);
         enc.label(done);
@@ -979,6 +1297,15 @@ class Backend {
       case 'store': {
         const slot = this.slotOf(stmt.array);
         if (slot.info.kind !== 'array') fail('HKX_IR', 'store to a non-array binding');
+        if (structTypeName(stmt.value.type) !== null) {
+          /* One whole struct array element: checked row, then a slot copy. */
+          this.elementIndex(stmt.index, stmt.bounds, slot);
+          leaScaled(enc, RAX, RBP, RAX, SLOT_BYTES, slot.disp);
+          this.emitStructCopy(stmt.value, null,
+                              this.structInfo(stmt.value.type).fields.length);
+          return;
+        }
+        if (slot.info.struct) fail('HKX_IR', 'store a whole struct value or one field');
         this.emitExpr(stmt.index);
         pushR(enc, RAX);
         this.emitExpr(stmt.value);
@@ -1018,6 +1345,15 @@ class Backend {
         return;
       }
       case 'return':
+        if (structTypeName(stmt.value.type) !== null) {
+          if (this.returnSlot === null) fail('HKX_IR', 'struct return without a destination');
+          movRFromSlot(enc, RAX, this.returnSlot);
+          this.emitStructCopy(stmt.value, null,
+                              this.structInfo(stmt.value.type).fields.length);
+          if (!this.epilogue) fail('HKX_IR', 'return outside a function');
+          jmp(enc, this.epilogue);
+          return;
+        }
         this.emitExpr(stmt.value);
         if (!this.epilogue) fail('HKX_IR', 'return outside a function');
         jmp(enc, this.epilogue);
@@ -1105,6 +1441,11 @@ class Backend {
     pushR(enc, RBP);
     movRR(enc, RBP, RSP);
     if (frame > 0) subRspImm(enc, frame);
+    if (this.returnSlot !== null) {
+      /* The caller's block address for a struct return arrives in R11; keep it
+       * in the frame so a nested struct-returning call cannot lose it. */
+      movSlotFromR(enc, R11, this.returnSlot);
+    }
     if (isEntry) {
       movRI(enc, RAX, 0x1234);
       movSlotFromR(enc, RAX, -8);
@@ -1121,7 +1462,18 @@ class Backend {
     }
     const registers = [RDI, RSI, RDX, RCX];
     params.forEach((param, index) => {
-      movSlotFromR(enc, registers[index], this.slotOf(param.id).disp);
+      const slot = this.slotOf(param.id);
+      if (slot.info.kind === 'struct') {
+        /* A struct parameter arrives as the address of the caller's slots; the
+         * callee copies every slot into its own frame before any statement, so
+         * it owns the value exactly as C copies a struct argument. */
+        for (let field = 0; field < slot.info.fields.length; field++) {
+          movRFromBaseDisp(enc, RAX, registers[index], SLOT_BYTES * field);
+          movSlotFromR(enc, RAX, slot.disp + SLOT_BYTES * field);
+        }
+        return;
+      }
+      movSlotFromR(enc, registers[index], slot.disp);
     });
     const epilogue = newLabel();
     const savedEpilogue = this.epilogue;
@@ -1168,6 +1520,37 @@ class Backend {
       }
     }
     return total;
+  }
+
+  /* Every struct-returning call in one body, each with the block it needs: a
+   * struct value is never a register, so the callee writes its result into the
+   * caller's frame through R11. */
+  structCallSites(nodes) {
+    const sites = [];
+    const seen = new Set();
+    const note = expr => {
+      if (!expr || typeof expr !== 'object') return;
+      if (expr.kind === 'call' && structTypeName(expr.type) !== null && !seen.has(expr)) {
+        seen.add(expr);
+        sites.push({call: expr, slots: this.structInfo(expr.type).fields.length});
+      }
+      for (const child of expressionChildren(expr)) note(child);
+    };
+    const walk = block => {
+      for (const node of block) {
+        if (node.value) note(node.value);
+        if (node.test) note(node.test);
+        if (node.index && typeof node.index === 'object') note(node.index);
+        if (node.kind === 'if') {
+          walk(node.body);
+          walk(node.alternative);
+        } else if (node.kind === 'repeat' || node.kind === 'while') {
+          walk(node.body);
+        }
+      }
+    };
+    walk(nodes);
+    return sites;
   }
 
   /* ---- layout side table ---- */
@@ -1223,12 +1606,15 @@ class Backend {
     for (const fn of this.ir.functions) {
       const params = fn.params.map(param => validateBinding(param, 'param'));
       const bindings = [...params, ...this.collectBindings(fn.body)];
-      const frame = this.layout(bindings, this.countLoops(fn.body));
+      const sites = this.structCallSites(fn.body);
+      const structReturn = structTypeName(fn.return_type) !== null;
+      const frame = this.layout(bindings, this.countLoops(fn.body), sites, structReturn);
       this.emitFunction(this.functionLabels.get(fn.name), params, fn.body, frame, false, fn.name);
     }
 
     const entryFrame = this.layout(this.collectBindings(this.ir.entry),
-                                  this.countLoops(this.ir.entry));
+                                  this.countLoops(this.ir.entry),
+                                  this.structCallSites(this.ir.entry), false);
     this.emitFunction(entryLabel, [], this.ir.entry, entryFrame, true, '<entry>');
 
     // Shared trap: bounded protocol-error exit status 99, then UD2.

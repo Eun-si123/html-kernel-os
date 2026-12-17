@@ -39,8 +39,9 @@ from compiler.ir import (
     RepeatIR, ReturnIR, SetFieldIR, SetIR, ShiftRule, StoreIR, StructDeclIR,
     StructType, Target, Type, UnaryIR, VarIR, WhileIR, lower,
 )
-from compiler.language import (CompileError, array_code, element_code,
-                               expression, parse, set_target, struct_code)
+from compiler.language import (CompileError, SCALAR_TYPES, array_code,
+                               array_details, element_code, expression, parse,
+                               set_target, struct_code, struct_details)
 from scripts.htmlk_bundle import bundle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -164,12 +165,28 @@ class _Checker:
                  expected: str | None = None) -> str:
         variables, types = self._env()
         found: list[str] = []
+        # M2-UX28: a struct position is checked by the C path's own
+        # ``struct_expected`` rule, so the oracle answers with ``struct:Name``
+        # for a whole value exactly as it always did for a struct variable.
+        struct_expected = None
+        if expected is not None:
+            struct_expected = (expected if struct_details(expected) is not None
+                               else (struct_code(expected)
+                                     if expected not in SCALAR_TYPES else None))
         expression(source, node, variables, boolean=boolean,
                    functions=self.functions, variable_types=types,
-                   expected_type=expected, type_out=found, structs=self.structs)
+                   expected_type=None if struct_expected else expected,
+                   type_out=found, structs=self.structs,
+                   struct_expected=struct_expected)
         return found[0]
 
-    def _expect(self, what: str, ir_type: Type, oracle_type: str) -> None:
+    def _expect(self, what: str, ir_type, oracle_type: str) -> None:
+        if isinstance(ir_type, StructType):
+            if struct_details(oracle_type) != ir_type.name:
+                self.problems.append(
+                    f"{self.where}: {what}: IR struct {ir_type.name} != C "
+                    f"checker {oracle_type}")
+            return
         expected = "bool" if oracle_type == "boolean" else oracle_type
         if ir_type.value != expected:
             self.problems.append(
@@ -216,7 +233,7 @@ class _Checker:
                     self.problems.append(f"{self.where}: store not StoreIR")
                     continue
                 _, types = self._env()
-                element = types[node.attrs["name"]].split(":")[1]
+                element = array_details(types[node.attrs["name"]])[0]
                 oracle = self._type_of(
                     f"{node.attrs['name']}[{node.attrs['index']}]", node,
                     expected=element)
@@ -227,8 +244,8 @@ class _Checker:
             elif tag == "set" and isinstance(stmt, ArraySetFieldIR):
                 base, index, field = set_target(node)
                 _, types = self._env()
-                struct_name = types[base].split(":")[2]
-                field_type = dict(self.structs[struct_name].fields)[field]
+                struct_name = array_details(types[base])[0].split(":", 1)[1]
+                field_type = self.structs[struct_name].member_type(field)
                 self._expect(f"set {node.attrs['name']!r}", stmt.value.type,
                              self._type_of(node.attrs["value"], node,
                                            expected=field_type))
@@ -237,8 +254,8 @@ class _Checker:
             elif tag == "set" and isinstance(stmt, SetFieldIR):
                 base, field = node.attrs["name"].split(".", 1)
                 _, types = self._env()
-                struct_name = types[base].split(":", 1)[1]
-                field_type = dict(self.structs[struct_name].fields)[field]
+                struct_name = struct_details(types[base])
+                field_type = self.structs[struct_name].member_type(field)
                 self._expect(f"set {node.attrs['name']!r}", stmt.value.type,
                              self._type_of(node.attrs["value"], node,
                                            expected=field_type))
@@ -310,8 +327,11 @@ class ExampleTypedIRTests(unittest.TestCase):
                 expressions = list(program.expressions())
                 for expr in expressions:
                     if isinstance(expr.type, StructType):
-                        # A value struct is a typed value, not an integer.
-                        self.assertIsInstance(expr, (ArrayFieldIR, VarIR))
+                        # A value struct is a typed value, not an integer: one
+                        # block of slots named by a variable, a struct array
+                        # element, a whole nested member or a call (M2-UX28).
+                        self.assertIsInstance(expr, (ArrayFieldIR, ArrayLoadIR,
+                                                     CallIR, FieldIR, VarIR))
                         continue
                     self.assertIn(expr.type, ALL_TYPES)
                     if not isinstance(expr, (LiteralIR, VarIR, ArrayLoadIR,
@@ -349,8 +369,12 @@ class ExampleTypedIRTests(unittest.TestCase):
                     checker.return_type = definition.return_type
                     checker.where = f"function {name}"
                     checker.compare(definition.body, functions[name].body)
-                    self.assertEqual(
-                        functions[name].return_type.value, definition.return_type)
+                    returned = functions[name].return_type
+                    if isinstance(returned, StructType):
+                        self.assertEqual(struct_details(definition.return_type),
+                                         returned.name)
+                    else:
+                        self.assertEqual(returned.value, definition.return_type)
                 self.assertEqual(checker.problems, [], "\n".join(checker.problems))
 
     def test_references_resolve_to_nearest_enclosing_declaration(self):

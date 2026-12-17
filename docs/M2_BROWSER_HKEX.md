@@ -240,6 +240,10 @@ its static cap, `break/continue`, checked zero-initialised arrays with runtime
 bounds traps, bounded pure functions (0..4 parameters, nested calls), value
 structs (`<struct>`, zero-initialised `<let type="Name"/>`, checked field reads
 and writes in the same one-slot-per-field layout as the C and native backends),
+a whole struct value (M2-UX28: schema 2 carries a document `structs` table,
+`struct:Name` expression types, by-value struct parameters and returns, struct
+arrays with the `array_field`/`array_set_field` nodes and whole copies through
+the same `R11` block convention the direct backend uses),
 a declared `bool` (M2-UX27: `kind:"bool"` in the exported type references, one
 canonical 0/1 slot, `true`/`false`, `test=`, `and/or/not`, `==`/`!=`,
 `params`/`returns`/`<field>` of type bool — the same IR the direct backend uses),

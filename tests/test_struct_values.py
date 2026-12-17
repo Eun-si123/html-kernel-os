@@ -11,15 +11,14 @@ What this proves
 * The generated C is real C: a host ``gcc`` compiles it with ``-Werror`` and
   the process prints the recorded bytes, including the value-semantics check
   (mutating the copy leaves the original alone).
-* Every misuse is one positioned diagnostic, and the typed IR / direct
-  machine-code path refuses a whole struct value with the named code
-  ``HK213_STRUCT_VALUE`` rather than lowering it differently.
+* The typed IR, the direct x86-64 backends and the browser carry the same
+  values: ``tests/test_struct_value_backends.py`` executes the direct Linux ELF
+  and the browser HKEX and compares their bytes with the generated C.
 
 What this does NOT prove
 ------------------------
-* No QEMU boot, no Ring3 CPL3 execution, no browser HKEX and no physical
-  hardware: the whole-value feature is generated-C only on the machine-code
-  side, and that gap is what the refusal test records.
+* No QEMU boot, no Ring3 CPL3 guest and no physical hardware: the browser
+  evidence here is the Unicorn CPU oracle with the kernel's two-page layout.
 * Structs are still values, not an allocator or a pointer: there is no struct
   literal, no pointer, no comparison and no by-reference parameter.
 """
@@ -35,7 +34,7 @@ from pathlib import Path
 
 from compiler import diagnostics
 from compiler.htmlk import CompileError, compile_html
-from compiler.ir import lower
+from compiler.ir import ReturnIR, StructType, lower
 from compiler.language import struct_code, struct_details
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -286,20 +285,22 @@ class GrammarNoteTests(unittest.TestCase):
                              for note in published["notes"]))
 
 
-class StructValueBackendGapTests(unittest.TestCase):
-    """The direct backends refuse a whole struct value by name, not silently."""
+class StructValueBackendTests(unittest.TestCase):
+    """M2-UX28: every backend carries a whole struct value, by name or not at all."""
 
-    def test_the_typed_ir_refuses_a_struct_return(self) -> None:
-        with self.assertRaises(CompileError) as caught:
-            lower('<program>' + POINT +
-                  '<function name="make" params="x:i64" returns="Point">'
-                  '<let name="p" type="Point"/><set name="p.x" value="x"/>'
-                  '<return value="p"/></function>'
-                  '<main><print>ok</print><halt/></main></program>',
-                  target="linux")
-        self.assertIn("whole struct values", str(caught.exception))
+    def test_the_typed_ir_carries_a_struct_return(self) -> None:
+        typed = lower(VALUES_PROGRAM, target="linux")
+        make = typed.function("make")
+        self.assertIsInstance(make.return_type, StructType)
+        self.assertEqual(make.return_type.name, "Point")
+        self.assertEqual([(param.name, type(param.type).__name__)
+                          for param in make.params],
+                         [("x", "Type"), ("y", "Type")])
+        returns = [node for node in make.body if isinstance(node, ReturnIR)]
+        self.assertEqual(len(returns), 1)
+        self.assertIsInstance(returns[0].value.type, StructType)
 
-    def test_the_typed_ir_refuses_a_whole_copy(self) -> None:
+    def test_the_typed_ir_carries_every_whole_copy(self) -> None:
         cases = {
             "a struct initialiser copy":
                 '<let name="a" type="Point"/><let name="b" type="Point" '
@@ -319,31 +320,12 @@ class StructValueBackendGapTests(unittest.TestCase):
             with self.subTest(label=label):
                 source = ('<program>' + POINT + '<main>' + body +
                           '<halt/></main></program>')
-                with self.assertRaises(CompileError) as caught:
-                    lower(source, target="linux")
-                self.assertIn("whole struct values", str(caught.exception))
+                typed = lower(source, target="linux")
+                blocks = [expr for expr in typed.expressions()
+                          if isinstance(expr.type, StructType)]
+                self.assertTrue(blocks, "no struct value in the lowered program")
 
-    def test_the_refusal_carries_hk213_and_a_hint(self) -> None:
-        result = diagnostics.check(
-            '<program>' + POINT +
-            '<function name="make" params="x:i64" returns="Point">'
-            '<let name="p" type="Point"/><set name="p.x" value="x"/>'
-            '<return value="p"/></function>'
-            '<main><let name="a" type="Point" value="make(i64(1))"/>'
-            '<print value="a.x"/><halt/></main></program>',
-            target="linux", file="values.html")
-        # `check` types the source; it does not lower to the typed IR, so the
-        # source itself is accepted and the gap is a backend one.
-        self.assertTrue(result["ok"], result["diagnostics"])
-        code, hint = diagnostics.hint_for(
-            "whole struct values (a struct return or a whole-struct copy) are "
-            "generated-C only: the typed IR and the direct machine-code backends "
-            "do not carry them yet; build this program without --native, or read "
-            "and write one field (p.field) instead")
-        self.assertEqual(code, "HK213_STRUCT_VALUE")
-        self.assertIn("--native", hint)
-
-    def test_the_native_cli_reports_hk213_for_the_same_source(self) -> None:
+    def test_the_native_cli_accepts_the_same_source(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "values.html"
             path.write_text(VALUES_PROGRAM, encoding="utf-8")
@@ -351,17 +333,30 @@ class StructValueBackendGapTests(unittest.TestCase):
                 [sys.executable, str(ROOT / "scripts" / "htmlk.py"),
                  "check", "--native", str(path), "--json"],
                 cwd=ROOT, capture_output=True, text=True, timeout=120)
-        self.assertNotEqual(done.returncode, 0)
         report = __import__("json").loads(done.stdout)
-        self.assertFalse(report["ok"])
-        self.assertEqual(report["diagnostics"][0]["code"], "HK213_STRUCT_VALUE")
+        self.assertTrue(report["ok"], report["diagnostics"])
+        self.assertEqual(report["codegen"], "native")
+        self.assertGreater(report["native"]["text_bytes"], 0)
 
-    def test_the_browser_exporter_refuses_the_same_source(self) -> None:
+    def test_the_browser_exporter_carries_the_same_source(self) -> None:
         from scripts import ir_export
-        source = VALUES_PROGRAM.replace("<program>", "<program>", 1)
-        with self.assertRaises(CompileError) as caught:
-            ir_export.export_source(source)
-        self.assertIn("whole struct values", str(caught.exception))
+        document = ir_export.export_source(VALUES_PROGRAM)
+        self.assertEqual(document["schema_version"], ir_export.SCHEMA_VERSION)
+        make = [fn for fn in document["functions"] if fn["name"] == "make"][0]
+        self.assertEqual(make["return_type"], "struct:Point")
+        self.assertEqual([declaration["name"] for declaration in document["structs"]],
+                         ["Point"])
+
+    def test_the_typed_ir_and_the_c_path_agree_on_every_misuse(self) -> None:
+        """One front end: the two lowerings word a struct misuse identically."""
+        for label, source, fragment in StructValueDiagnosticTests.INVALID:
+            with self.subTest(label=label):
+                with self.assertRaises(CompileError) as caught_c:
+                    compile_html(source, target="linux")
+                with self.assertRaises(CompileError) as caught_ir:
+                    lower(source, target="linux")
+                self.assertEqual(str(caught_c.exception), str(caught_ir.exception))
+                self.assertRegex(str(caught_ir.exception), fragment)
 
 
 if __name__ == "__main__":

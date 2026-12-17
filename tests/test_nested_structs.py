@@ -41,7 +41,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compiler import diagnostics
+from compiler import diagnostics, native_x86
 from compiler.htmlk import CompileError, compile_html
 from compiler.ir import lower
 from compiler.language import (MAX_STRUCT_DEPTH, MAX_STRUCT_FIELDS, parse,
@@ -152,9 +152,9 @@ INVALID = [
      r"struct Rect has no field 'br.z'"),
 ]
 
-#: Whole nested member values (M2-UX25): the generated-C path carries each one
-#: as a value, and the typed IR refuses it by name instead (HK213_STRUCT_VALUE).
-#: Both are positioned refusals on the IR side; the C side compiles the copy.
+#: Whole nested member values (M2-UX25, carried by every backend since M2-UX28):
+#: each one is a value on the generated-C path, in the typed IR, in the direct
+#: machine code and in the browser, copied slot by slot.
 WHOLE_VALUE_GAP = {
     "a nested member copied into a variable":
         ('<let name="r" type="Rect"/><let name="p" type="Point" value="r.tl"/>'
@@ -308,10 +308,18 @@ class NestedLayoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             done = run_generated_c(source, Path(directory), "deep")
         self.assertEqual((done.returncode, done.stdout), (0, b"5\n17\n7\n"))
-        # The whole D value is exactly the documented HK213 gap on the IR.
-        with self.assertRaises(CompileError) as caught:
-            lower(source, target="linux")
-        self.assertIn("whole struct values", str(caught.exception))
+        # The whole D value is one block of four slots on the direct path too,
+        # so the same program runs there without a C toolchain.
+        if sys.platform.startswith("linux") and os.uname().machine == "x86_64":
+            with tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                binary = work / "deep-native"
+                native_x86.compile_source(source).write(binary)
+                binary.chmod(0o755)
+                done = subprocess.run([str(binary)], capture_output=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout), (0, b"5\n17\n7\n"))
+        # And the typed IR carries it: no named gap is left.
+        self.assertIsNotNone(lower(source, target="linux"))
 
 
 class NestedExecutionTests(unittest.TestCase):
@@ -388,7 +396,8 @@ class NestedRejectionTests(unittest.TestCase):
                 self.assertEqual(typed, checked)
                 self.assertRegex(typed, fragment)
 
-    def test_a_whole_nested_value_is_carried_by_generated_c_and_named_by_the_ir(self) -> None:
+    def test_a_whole_nested_value_is_carried_by_every_backend(self) -> None:
+        """M2-UX28: the same four forms lower on the C path and on the IR."""
         for label, (body, declarations) in WHOLE_VALUE_GAP.items():
             with self.subTest(label=label):
                 source = kernel(body, declarations,
@@ -401,9 +410,12 @@ class NestedRejectionTests(unittest.TestCase):
                 self.assertIn("static inline struct htmlk_struct_Point "
                               "htmlk_gather_Rect_tl(", generated)
                 self.assertIn("static inline void htmlk_scatter_Rect_tl(", generated)
-                typed = self.message(lambda: lower(source, target="kernel"))
-                self.assertIn("whole struct values", typed)
-                self.assertRegex(typed, r"^line \d+, column \d+: ")
+                # The typed IR carries the same value as a run of slots: the
+                # statement exists and its value is the declared Point block.
+                typed = lower(source, target="kernel")
+                self.assertTrue(typed.entry)
+                # The direct machine-code backend builds the same program.
+                native_x86.compile_kernel_source(source)
 
     def test_a_whole_nested_member_is_still_not_a_number(self) -> None:
         """A nested value is a value, not a number, in every number context."""

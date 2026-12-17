@@ -26,14 +26,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler.ir import (  # noqa: E402
-    ArrayDeclIR, ArrayLoadIR, ArrayType, BinaryIR, BoolOpIR, BreakIR, CallIR,
-    CompareIR, ContinueIR, ConvertIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR,
-    NotIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
-    SetIR, StoreIR, StructDeclIR, StructType, Type, UnaryIR, VarIR, WhileIR,
-    lower,
+    ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
+    BoolOpIR, BreakIR, CallIR, CompareIR, ContinueIR, ConvertIR, FieldIR, HaltIR,
+    IfIR, LetIR, LiteralIR, NotIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR,
+    ReturnIR, SetFieldIR, SetIR, StoreIR, StructDeclIR, StructType, Type, UnaryIR,
+    VarIR, WhileIR, lower,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 MAX_IR_JSON_BYTES = 262144
 
 
@@ -43,12 +43,13 @@ class ExportError(ValueError):
 
 def _type_ref(type_ref) -> dict:
     if isinstance(type_ref, ArrayType):
-        if isinstance(type_ref.element, StructType):
-            # M2-UX21: a struct array belongs to the generated-C targets for
-            # now; the browser schema describes types it can actually lower.
-            raise ExportError('struct array elements are not supported by the '
-                              'browser IR schema yet')
-        return {'kind': 'array', 'element': type_ref.element.value,
+        # A scalar array keeps the compact string element the schema always
+        # published (M2-UX28's struct arrays add the object form below), so a
+        # program without struct arrays exports byte-identically to before.
+        element = type_ref.element
+        return {'kind': 'array',
+                'element': (_type_ref(element) if isinstance(element, StructType)
+                            else element.value),
                 'length': type_ref.length}
     if isinstance(type_ref, StructType):
         # M2-UX22: a value struct is carried into the browser as its declared
@@ -75,11 +76,9 @@ def _binding(binding) -> dict:
 
 
 def _param(binding) -> dict:
-    if isinstance(binding.type, StructType):
-        # M2-UX21: a by-value struct parameter is not in the browser schema; the
-        # generated-C and native targets own it. Refuse it here by name.
-        raise ExportError('struct parameters are not supported by the browser '
-                          'IR schema yet')
+    # M2-UX28: a by-value struct parameter is a pointer to the caller's slot
+    # block, exactly as the C path copies a struct argument; the browser schema
+    # describes the same value, so it needs no separate node.
     return _binding(binding)
 
 
@@ -87,20 +86,32 @@ def _pos(node) -> dict:
     return {'line': node.pos.line, 'column': node.pos.column}
 
 
+def _expr_type(type_ref) -> str:
+    """One expression's result type: its scalar name or ``struct:Name``."""
+    if isinstance(type_ref, StructType):
+        return f'struct:{type_ref.name}'
+    return type_ref.value
+
+
 def _expr(expr) -> dict:
-    if isinstance(expr.type, StructType):
-        # A whole struct value (a by-value parameter copy or a whole array
-        # element) has no browser encoding yet; a field read carries the field's
-        # own scalar type and goes through the struct_field node below.
-        raise ExportError('whole struct values (struct parameters or array '
-                          'elements) are not supported by the browser IR '
-                          'schema yet')
-    base = {'type': expr.type.value, 'pos': _pos(expr)}
+    # M2-UX28: a whole struct value (a struct variable, one struct array
+    # element, a whole nested member or a struct-returning call) is exported as
+    # its own place: the type is ``struct:Name`` and the node names the block of
+    # slots, never a scalar in a register.
+    base = {'type': _expr_type(expr.type), 'pos': _pos(expr)}
     if isinstance(expr, FieldIR):
         # The checked field's own type is ``expr.type``; ``index`` is its
-        # position in the declared struct, never a byte offset.
+        # position in the declared struct, never a byte offset. A whole nested
+        # member is the same node with a ``struct:Name`` result type, so its
+        # first slot and its slot count come from the declared table.
         return {**base, 'kind': 'struct_field', 'binding': expr.binding.id,
                 'field': expr.field, 'index': expr.index}
+    if isinstance(expr, ArrayFieldIR):
+        # ``p[i].x`` (a scalar) and ``p[i].inner`` (a whole nested member).
+        return {**base, 'kind': 'array_field', 'array': expr.array.id,
+                'index': _expr(expr.index), 'field': expr.field,
+                'field_index': expr.field_index, 'bounds': expr.bounds.value,
+                'fault': expr.fault.value}
     if isinstance(expr, LiteralIR):
         return {**base, 'kind': 'literal', 'value': str(expr.value)}
     if isinstance(expr, VarIR):
@@ -112,7 +123,7 @@ def _expr(expr) -> dict:
     if isinstance(expr, CallIR):
         return {**base, 'kind': 'call', 'name': expr.name,
                 'args': [_expr(arg) for arg in expr.args],
-                'argument_types': [t.value for t in expr.argument_types]}
+                'argument_types': [_expr_type(t) for t in expr.argument_types]}
     if isinstance(expr, ConvertIR):
         return {**base, 'kind': 'convert', 'argument': _expr(expr.argument),
                 'source_type': expr.source_type.value, 'rule': expr.rule.value}
@@ -145,6 +156,11 @@ def _stmt(stmt) -> dict:
         return {**base, 'kind': 'set_field', 'binding': stmt.binding.id,
                 'field': stmt.field, 'index': stmt.index,
                 'value': _expr(stmt.value)}
+    if isinstance(stmt, ArraySetFieldIR):
+        return {**base, 'kind': 'array_set_field', 'array': stmt.array.id,
+                'index': _expr(stmt.index), 'field': stmt.field,
+                'field_index': stmt.field_index, 'value': _expr(stmt.value),
+                'bounds': stmt.bounds.value, 'fault': stmt.fault.value}
     if isinstance(stmt, PrintTextIR):
         return {**base, 'kind': 'print_text', 'text': stmt.text,
                 'payload_hex': stmt.payload.hex()}
@@ -198,10 +214,11 @@ def export_program(program: ProgramIR) -> dict:
         'root_form': program.root_form,
         'source_sha256': program.source_sha256,
         'entry': [_stmt(node) for node in program.entry],
+        'structs': [_type_ref(struct) for struct in program.structs],
         'functions': [
             {'name': function.name,
              'params': [_param(param) for param in function.params],
-             'return_type': function.return_type.value,
+             'return_type': _expr_type(function.return_type),
              'pos': {'line': function.pos.line, 'column': function.pos.column},
              'body': [_stmt(node) for node in function.body]}
             for function in program.functions
