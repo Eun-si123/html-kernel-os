@@ -151,6 +151,9 @@ class StructType:
         return indexes[0], len(indexes)
 
 
+TypeRef = Type | ArrayType | StructType
+
+
 @dataclass(frozen=True)
 class Pos:
     """1-based source position, matching compiler diagnostics."""

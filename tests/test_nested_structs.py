@@ -310,7 +310,7 @@ class NestedLayoutTests(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (0, b"5\n17\n7\n"))
         # The whole D value is one block of four slots on the direct path too,
         # so the same program runs there without a C toolchain.
-        if sys.platform.startswith("linux") and os.uname().machine == "x86_64":
+        if HOST_EXECUTES_X86_64_LINUX:
             with tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 binary = work / "deep-native"
