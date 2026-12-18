@@ -1,0 +1,17 @@
+# HTMLK (HTML Kernel OS)
+
+> HTMLK is an experimental systems language with HTML-like syntax, not standard HTML. It compiles supported programs for x86-64. The browser demos can boot artifacts in an emulator; they are not evidence of physical hardware support or a production OS.
+
+## Start here
+
+- [Project overview](https://eun-si123.github.io/html-kernel-os/): purpose, examples, and documentation links.
+- [M5 Live](https://eun-si123.github.io/html-kernel-os/live/): browser editor and x86-64 emulator demo.
+- [Boot Lab](https://eun-si123.github.io/html-kernel-os/play.html): runnable boot examples.
+- [Public language grammar (JSON)](https://eun-si123.github.io/html-kernel-os/htmlk-language.json): generated from the compiler; not a substitute for target-specific validation.
+
+## Source of truth
+
+- [Language and examples](https://github.com/Eun-si123/html-kernel-os/blob/main/docs/LANGUAGE_HUMAN_AGENT.md): syntax, commands, diagnostics, and target rules.
+- [Verified status](https://github.com/Eun-si123/html-kernel-os/blob/main/docs/STATUS.md): tested behavior, limitations, and pending work.
+- [Validation](https://github.com/Eun-si123/html-kernel-os/blob/main/docs/VALIDATION.md): how to reproduce evidence and distinguish compilation, emulator boot, and hardware testing.
+- [Roadmap](https://github.com/Eun-si123/html-kernel-os/blob/main/docs/ROADMAP.md): planned milestones, not a list of implemented features.
