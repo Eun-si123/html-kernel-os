@@ -207,7 +207,8 @@ class Budget:
 
     estimated_output_bytes: int
     estimated_steps: int
-    max_output_bytes: int
+    # None on the Linux target, which lifts the 16384-byte static output cap.
+    max_output_bytes: int | None
     max_runtime_steps: int
     max_function_steps: int
 
@@ -1055,7 +1056,8 @@ class _Lowerer:
             budget=Budget(
                 estimated_output_bytes=output,
                 estimated_steps=steps,
-                max_output_bytes=MAX_OUTPUT_BYTES,
+                max_output_bytes=(None if self.target is Target.LINUX
+                                  else MAX_OUTPUT_BYTES),
                 max_runtime_steps=MAX_RUNTIME_STEPS,
                 max_function_steps=max(costs.values(), default=0),
             ),

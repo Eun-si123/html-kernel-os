@@ -66,10 +66,12 @@ def main() -> None:
         for name, source in bad.items():
             path = work / f"bad-{name}.html"
             path.write_text(source, encoding="utf-8")
-            # The kernel keeps required max= and the 64-iteration cap. On Linux
-            # max=65 is now valid; a max-less while that prints is still
-            # refused by the unchanged static output budget (MAX_OUTPUT_BYTES).
-            targets = (("kernel",) if name == "limit" else ("kernel", "linux"))
+            # The kernel keeps required max=, the 64-iteration cap and the
+            # 16 KiB static output cap. On Linux max= is optional (the lifted
+            # output cap lets a printing unbounded while compile) and max=65
+            # is valid.
+            targets = (("kernel",) if name in ("limit", "unbounded")
+                       else ("kernel", "linux"))
             for target in targets:
                 c = work / f"bad-{name}-{target}.c"
                 result = subprocess.run(
@@ -81,7 +83,7 @@ def main() -> None:
                     raise AssertionError(f"invalid while {name} accepted ({target}): {result}")
                 if str(path) not in result.stderr or "line " not in result.stderr:
                     raise AssertionError(f"missing source diagnostic ({name}): {result.stderr}")
-            if name == "limit":
+            if name in ("limit", "unbounded"):
                 c = work / f"ok-{name}-linux.c"
                 result = subprocess.run(
                     [sys.executable, str(ROOT / "compiler/htmlk.py"), str(path),

@@ -334,9 +334,9 @@ class HtmlkLspTests(unittest.TestCase):
     def test_formatting_fails_closed_on_invalid_or_uncompilable_source(self):
         bad = GOOD.replace('<print value="4294967296"/>', '<prnit value="4294967296"/>')
         self.assertNotEqual(bad, GOOD)
-        heavy = ('<program>\n  <main>\n    <repeat times="64">\n'
-                 '      <repeat times="64">\n        <print value="1"/>\n'
-                 '      </repeat>\n    </repeat>\n    <halt/>\n  </main>\n</program>\n')
+        heavy = ('<program>\n  <main>\n'
+                 '    <array name="a" type="u64" length="65"/>\n'
+                 '    <print value="a[0]"/>\n    <halt/>\n  </main>\n</program>\n')
         done, frames = run_server([
             request('initialize', {'initializationOptions': {'target': 'linux'}}, 1),
             request('textDocument/didOpen', {'textDocument': {
@@ -352,7 +352,7 @@ class HtmlkLspTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         results = {f['id']: f['result'] for f in frames if 'id' in f}
         self.assertIsNone(results[2])   # unparseable: never reformatted
-        self.assertIsNone(results[3])   # parses but no target compiles it yet
+        self.assertIsNone(results[3])   # parsable shape but HK301_BOUNDS on this target
         self.assertEqual(results[4], [])  # valid again: canonical, no edit needed
         self.assertEqual([p['version'] for p in diagnostics_of(frames)], [1, 2, 3])
         self.assertEqual([p['diagnostics'][0]['code'] for p in diagnostics_of(frames)[:2]],

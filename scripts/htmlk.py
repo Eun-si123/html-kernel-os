@@ -448,7 +448,12 @@ def main() -> int:
                                   stderr=subprocess.PIPE, timeout=RUN_TIMEOUT,
                                   check=False)
             if len(done.stdout) > MAX_RUN_OUTPUT or len(done.stderr) > MAX_RUN_OUTPUT:
-                raise RuntimeError("Linux program output exceeded bounded 16 KiB result")
+                raise RuntimeError(
+                    "Linux program output exceeded the 16 KiB (16384-byte) `run` "
+                    "result cap. Build the binary and run it directly instead: "
+                    "`python3 scripts/htmlk.py build SOURCE --out PROGRAM` "
+                    "(add `--native` for the direct x86-64 backend), then run "
+                    "PROGRAM directly to see the full output.")
             if args.json:
                 print(json.dumps({
                     "schema_version": 1, "ok": done.returncode == 0,

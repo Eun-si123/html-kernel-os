@@ -527,7 +527,7 @@ def describe() -> dict[str, Any]:
             "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
-            "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap and 20000-step static work budget are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations. The kernel and Ring3 targets keep 64 iterations and 20000 steps unchanged.",
+            "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",
@@ -628,7 +628,7 @@ def brief() -> dict[str, Any]:
             "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64 or non-negative literals.",
         ],
         "entry": {
-            "linux-native": '<program><main>...</main></program>, ending with <print> then <halt/>; on Linux loops are not capped at 64/20000 and <input name="n" type="u64" arg="1"/> reads argv[1]',
+            "linux-native": '<program><main>...</main></program>, ending with <print> then <halt/>; on Linux loops are not capped at 64/20000, static output is not capped at 16384, and <input name="n" type="u64" arg="1"/> reads argv[1]',
             "kernel": '<kernel arch="x86_64"><onboot>...</onboot></kernel>',
             "user": 'target user, a final <print> then <halt code="N"/>',
         },
@@ -653,7 +653,8 @@ def render_brief(document: dict[str, Any]) -> str:
         (f"  loops {limits['loop_iterations']} iterations (<for> from/to, <while> max, "
          f"<repeat> times)"),
         (f"  program {limits['estimated_steps']} estimated steps, "
-         f"{limits['output_bytes']} output bytes, {limits['ast_nodes']} nodes, "
+         f"{limits['output_bytes']} output bytes (steps and output capped on "
+         f"Kernel/Ring3 only, lifted on Linux), {limits['ast_nodes']} nodes, "
          f"{limits['source_bytes']} source bytes"),
         (f"  functions {limits['functions']} ({limits['function_parameters']} parameters, "
          f"depth {limits['function_depth']}), structs {limits['structs']} "

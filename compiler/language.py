@@ -1188,7 +1188,11 @@ class KernelParser(HTMLParser):
         # Both branches are still parsed and type-checked. The bound counts
         # the largest possible path, not the sum of mutually exclusive paths.
         def enforce(node: Node, output: int, steps: int) -> None:
-            if output > MAX_OUTPUT_BYTES:
+            # The Linux target lifts the static output cap along with the step
+            # budget: a process writes to stdout and may print in a loop or an
+            # unbounded <while> for as long as it runs. Kernel and Ring3 keep
+            # MAX_OUTPUT_BYTES unchanged.
+            if self.target != "linux" and output > MAX_OUTPUT_BYTES:
                 fail(node, f"estimated output exceeds {MAX_OUTPUT_BYTES} bytes "
                            f"(worst case {output}: {output - MAX_OUTPUT_BYTES} over)")
             if self.target != "linux" and steps > MAX_RUNTIME_STEPS:
@@ -1341,6 +1345,8 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
                 # Its static step count stays a one-pass lower bound (the
                 # Linux target does not enforce the step budget), and printing
                 # inside an unbounded loop has no finite static output bound.
+                # The sentinel keeps the kernel/Ring3 output refusal while the
+                # Linux target, which checks neither budget, accepts it.
                 count = None
             if count is None:
                 nout = 0 if nested_out == 0 else MAX_OUTPUT_BYTES + 1 + nested_out
