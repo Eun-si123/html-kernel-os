@@ -71,6 +71,10 @@ SURFACE: list[tuple[str, str, str]] = [
     ("bytes text literal (Linux only)",
      program('<let name="s" type="bytes" length="8" text="hi"/>'
              '<print value="s" length="2"/><halt/>'), "linux"),
+    ("bytes text literal with count (Linux only)",
+     program('<let name="n" type="u64" value="0"/>'
+             '<let name="s" type="bytes" length="8" text="hi" count="n"/>'
+             '<print value="n"/><halt/>'), "linux"),
     ("let with type", kernel('<let name="x" type="u32" value="1"/><print value="x"/>'), "kernel"),
     ("let inferred", kernel('<let name="x" value="1"/><set name="x" value="x + 1"/><print value="x"/>'), "kernel"),
     ("struct fields and field write",

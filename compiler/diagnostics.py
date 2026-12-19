@@ -117,6 +117,42 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'length= is the buffer capacity in bytes, not characters: UTF-8 text such '
             'as Korean takes 3 bytes per Hangul syllable ("가" is 3 bytes). Raise '
             'length= to at least the encoded byte count, or shorten the text.')
+    if "bytes count= is only supported on the Linux target" in message:
+        return "HK211_TARGET", (
+            'A bytes count="n" attribute counts a text="..." literal into a '
+            'pre-declared u64 variable on the Linux target only: build with '
+            '--target linux. The kernel and Ring3 targets refuse bytes count= by name.')
+    if "bytes count= needs a text=" in message:
+        return "HK102_ATTRS", (
+            'count="n" stores the encoded UTF-8 byte length of the text="..." literal, '
+            'so it needs one: write <let name="s" type="bytes" length="16" '
+            'text="hello" count="n"/> after <let name="n" type="u64" value="0"/>.')
+    if 'count= is only valid with type="bytes" and text=' in message:
+        return "HK102_ATTRS", (
+            'count="n" belongs to a bytes text literal only: write <let name="n" '
+            'type="u64" value="0"/><let name="s" type="bytes" length="16" '
+            'text="hello" count="n"/>. Numeric <let> takes no count=.')
+    if "<let> count= must be the plain name" in message:
+        return "HK202_TYPE", (
+            'count= takes one bare declared variable name (no expression or brackets): '
+            '<let name="n" type="u64" value="0"/> then <let name="s" type="bytes" '
+            'length="16" text="hello" count="n"/>.')
+    if "<let> count= cannot name the bytes buffer" in message:
+        return "HK202_TYPE", (
+            'count= receives the literal byte length into a different u64 variable: '
+            'declare <let name="n" type="u64" value="0"/> before <let name="s" '
+            'type="bytes" length="16" text="hello" count="n"/>; the buffer itself '
+            'is not a number.')
+    if "<let> count= names" in message:
+        return "HK202_TYPE", (
+            'Declare the u64 variable before the bytes <let> that fills it: '
+            '<let name="n" type="u64" value="0"/> then <let name="s" type="bytes" '
+            'length="16" text="hello" count="n"/>.')
+    if "<let> count= must name a declared u64" in message:
+        return "HK202_TYPE", (
+            'count= must name a u64 variable declared earlier; u32, i64, bool, struct, '
+            'array and bytes variables are refused. Declare <let name="n" type="u64" '
+            'value="0"/> before the bytes <let>.')
     if "a bytes buffer cannot take both value= and text=" in message:
         return "HK102_ATTRS", (
             'Choose one bytes initializer: text="..." for a literal (UTF-8 bytes, '
@@ -724,7 +760,7 @@ def describe() -> dict[str, Any]:
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
-            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). Kernel and Ring3 refuse bytes with HK211_TARGET.",
+            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer itself. Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
             "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67, identically in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",

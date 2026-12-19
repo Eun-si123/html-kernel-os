@@ -1411,6 +1411,11 @@ def _register_locals(statements: tuple, params: tuple = (),
                 note_expr(node.length, weight, position)
             elif isinstance(node, InputIR):
                 pass                              # declares a fresh binding only
+            elif isinstance(node, ArrayDeclIR):
+                # A bytes let with count="n" writes its literal byte length
+                # into the pre-declared u64 target, extending its home interval.
+                if node.count is not None and node.count.id in ends:
+                    ends[node.count.id] = max(ends[node.count.id], position)
             elif isinstance(node, ReadIR):
                 # <read> writes the count and optional eof variables, so their
                 # homes stay reserved through this statement.
@@ -1913,6 +1918,9 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
                 note_expr(node.value)
             elif isinstance(node, InputIR):
                 note(node.binding.id)          # the input value's store
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    note(node.count.id)        # the count store
             elif isinstance(node, ReadIR):
                 note(node.buffer.id)           # the buffer is filled bytewise
                 note(node.count.id)            # the count store
@@ -2034,6 +2042,9 @@ def _make_frame(statements: tuple, params: tuple = (),
                             return True
                     elif isinstance(n, PrintBytesIR):
                         if reads(n.length):
+                            return True
+                    elif isinstance(n, ArrayDeclIR):
+                        if n.count is not None and n.count.id == binding_id:
                             return True
                     elif isinstance(n, (StoreIR, ArraySetFieldIR)):
                         if reads(n.index) or reads(n.value):
@@ -2207,6 +2218,9 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
         for n in nodes:
             if isinstance(n, (LetIR, SetIR)):
                 result.add(n.binding.id)
+            elif isinstance(n, ArrayDeclIR):
+                if n.count is not None:
+                    result.add(n.count.id)
             elif isinstance(n, (IfIR, RepeatIR, WhileIR)):
                 if isinstance(n, RepeatIR) and n.index is not None:
                     result.add(n.index.id)
@@ -2219,7 +2233,7 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
                     if alternative is None:
                         return None
                     result.update(alternative)
-            elif not isinstance(n, (PrintValueIR, PrintTextIR, ArrayDeclIR,
+            elif not isinstance(n, (PrintValueIR, PrintTextIR,
                                      StructDeclIR, StoreIR, ArraySetFieldIR,
                                      SetFieldIR, ReturnIR, HaltIR, BreakIR, ContinueIR)):
                 return None
@@ -2265,7 +2279,10 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
                 facts = {} if changed is None else {k: v for k, v in facts.items() if k not in changed}
                 if facts:
                     n = _replace_ir(n, body=rewrite_loop(n.body, facts))
-            elif not isinstance(n, (PrintValueIR, PrintTextIR, ArrayDeclIR,
+            elif isinstance(n, ArrayDeclIR):
+                if n.count is not None:
+                    facts.pop(n.count.id, None)
+            elif not isinstance(n, (PrintValueIR, PrintTextIR,
                                      StructDeclIR, StoreIR, ArraySetFieldIR, SetFieldIR)):
                 facts.clear()
             out.append(n)
@@ -2305,6 +2322,10 @@ def _hoist_invariant_prefix(statements: tuple) -> tuple:
             if isinstance(node, (LetIR, SetIR)):
                 key = node.binding.id
                 counts[key] = counts.get(key, 0) + 1
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    key = node.count.id
+                    counts[key] = counts.get(key, 0) + 1
             elif isinstance(node, (IfIR, RepeatIR, WhileIR)):
                 if isinstance(node, RepeatIR) and node.index is not None:
                     key = node.index.id
@@ -2313,7 +2334,7 @@ def _hoist_invariant_prefix(statements: tuple) -> tuple:
                     return False
                 if isinstance(node, IfIR) and not writes(node.alternative, counts):
                     return False
-            elif not isinstance(node, (ArrayDeclIR, StructDeclIR, StoreIR,
+            elif not isinstance(node, (StructDeclIR, StoreIR,
                                       ArraySetFieldIR, SetFieldIR, PrintValueIR,
                                       PrintTextIR, ReturnIR, HaltIR, BreakIR, ContinueIR)):
                 return False
@@ -2504,7 +2525,10 @@ def _prune_constant_branches(statements: tuple) -> tuple:
             elif isinstance(node, (RepeatIR, WhileIR)):
                 node = _replace_ir(node, body=scan(node.body))
                 facts.clear()
-            elif not isinstance(node, (PrintValueIR, PrintTextIR, ArrayDeclIR, StructDeclIR,
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    facts.pop(node.count.id, None)
+            elif not isinstance(node, (PrintValueIR, PrintTextIR, StructDeclIR,
                                        StoreIR, SetFieldIR, ArraySetFieldIR)):
                 facts.clear()
             out.append(node)
@@ -2534,7 +2558,10 @@ def _prune_constant_branches(statements: tuple) -> tuple:
                 collect(node.body)
                 if isinstance(node, IfIR):
                     collect(node.alternative)
-            elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    used.add(node.count.id)
+            elif not isinstance(node, (StructDeclIR, PrintTextIR,
                                        BreakIR, ContinueIR, HaltIR)):
                 used.update(removed_test_reads)
 
@@ -2573,6 +2600,9 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
         for node in nodes:
             if isinstance(node, (LetIR, SetIR)):
                 universe.add(node.binding.id)
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    universe.add(node.count.id)
             elif isinstance(node, IfIR):
                 collect(node.body)
                 collect(node.alternative)
@@ -2611,7 +2641,11 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
                 live = reads(node.value)
             elif isinstance(node, HaltIR):
                 live = set()
-            elif isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR)):
+            elif isinstance(node, ArrayDeclIR):
+                # The count write overwrites its target with the literal length.
+                if node.count is not None:
+                    live.discard(node.count.id)
+            elif isinstance(node, (StructDeclIR, PrintTextIR)):
                 pass
             elif isinstance(node, PrintBytesIR):
                 live.update(reads(node.length))
@@ -2661,6 +2695,9 @@ def _written_bindings(statements: tuple) -> set[int]:
         for node in nodes:
             if isinstance(node, SetIR):
                 written.add(node.binding.id)
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    written.add(node.count.id)
             elif isinstance(node, ReadIR):
                 written.add(node.count.id)
                 if node.eof is not None:
@@ -2925,6 +2962,12 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
                 current.pop(node.count.id, None)
                 if node.eof is not None:
                     current.pop(node.eof.id, None)
+                out.append(node)
+            elif isinstance(node, ArrayDeclIR):
+                # A bytes let with count="n" overwrites its target with the
+                # literal byte length, so no earlier interval fact survives.
+                if node.count is not None:
+                    current.pop(node.count.id, None)
                 out.append(node)
             else:
                 out.append(node)
@@ -3467,6 +3510,12 @@ class _CodeGen:
                 base = frame.slot(node.binding.id)
                 for index, byte in enumerate(node.initial):
                     asm.mov_byte_imm(base + index, byte)
+            if node.count is not None:
+                # count="n": store the encoded UTF-8 byte length of the literal
+                # into its pre-declared u64 home (stack slot or register).
+                asm.mov_ri(RAX, len(node.initial))
+                frame.store(asm, node.count.id)
+                self._note_forward(("scalar", node.count.id))
         elif isinstance(node, StructDeclIR):
             if not isinstance(node.binding.type, StructType):  # pragma: no cover
                 raise NativeBackendError("native backend: struct declaration without a struct type")

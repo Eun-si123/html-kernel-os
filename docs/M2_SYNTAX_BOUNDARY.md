@@ -59,7 +59,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<input>` | `arg`, `name`, `type` | `name`, `type` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<kernel>` | `arch` | — | document root |
-| `<let>` | `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<let>` | `count`, `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
 | `<onboot>` | — | — | `kernel` |
 | `<print>` | `length`, `newline`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while` |
@@ -102,7 +102,14 @@ error. The capacity check counts encoded **UTF-8 bytes**, not characters (for
 example `"가"` is 3 bytes and `"합계: "` is 8 bytes): a literal that encodes to
 more than `N` bytes is refused with `HK301_BOUNDS`, and the unfilled tail bytes
 stay zero. `value=` and `text=` cannot be used together, and `text=` on a
-non-`bytes` `<let>` is refused with `HK102_ATTRS`. `s[i]` reads one unsigned
+non-`bytes` `<let>` is refused with `HK102_ATTRS`. An optional `count="n"` on a
+`text="..."` literal names a pre-declared `u64` variable that receives the
+literal's **encoded UTF-8 byte count** (`""` → 0, `"a\nb"` → 3, `"합계: "` → 8),
+the same target rule as `<read count="n"/>`: `count=` without `text=`, `count=`
+on a non-`bytes` `<let>`, a bad identifier, an undeclared or non-`u64`
+variable, and naming the buffer itself are refused (`HK102_ATTRS`/`HK202_TYPE`),
+and non-Linux targets refuse `count=` with `HK211_TARGET` (`bytes count= is
+only supported on the Linux target`). `s[i]` reads one unsigned
 byte (`0..255`, typed `u64`); `<store name="s" index="i" value="v"/>` writes
 the low 8 bits of a runtime `u64` value or expression (`v mod 256`), while a
 literal integer constant outside `0..255` (for example `256`, `300` or `-1`) is
@@ -292,6 +299,7 @@ whole. No invalid input is accepted silently — each case raises
 | Literal array index | `a[9]` on `length="4"` | positioned `array index 9 out of bounds for length 4 (valid indexes are 0..3)` |
 | bytes declaration / limit | `<let type="bytes"/>` (no `length`), `length="0"`, `length="65537"`, `value="65"`, `type="byte" length="8"`, `type="bytes"` on `kernel`/`user` | positioned `bytes buffer requires length=: write <let name="s" type="bytes" length="64"/>` / `bytes length must be a decimal integer between 1 and 65536 (got '0')` / `a bytes buffer is zero-initialised and takes no value=; …` / `length= is only valid with type="bytes"; …` / `bytes is only supported on the Linux target` (`HK211_TARGET`) |
 | bytes text literal mistakes | `text="가나다"` on `length="8"`, `text="a\rb"`, `text="a\0"`, `text="abc\"`, `value="65" text="a"`, `text="a"` on a non-`bytes` `<let>` | positioned `bytes text encodes to 9 UTF-8 bytes, which exceeds length 8; …` (`HK301_BOUNDS`) / `bytes text has unsupported escape '\r'; supported escapes are \n, \t, \\ and \"` / `bytes text has unsupported escape '\0'; …` / `bytes text ends with a lone backslash; …` / `a bytes buffer cannot take both value= and text=; …` / `text= is only valid with type="bytes"; …` (each `HK102_ATTRS`) |
+| bytes text `count=` mistakes | `<let type="bytes" text="hi" count="n"/>` without `text` or on a scalar, `count="1n"`, `count="n"` undeclared / a `u32` / the buffer itself, `count=` on `kernel`/`user` | positioned `bytes count= needs a text="..." literal to count; …` / `count= is only valid with type="bytes" and text="..."; …` / `<let> count= must be the plain name of a declared u64 variable (got '1n'); …` / `<let> count= names 'n', which is not declared here; …` / `<let> count= must name a declared u64 variable; 'n' is u32, not u64` / `<let> count= cannot name the bytes buffer 's' itself; …` (each `HK102_ATTRS`/`HK202_TYPE`) / `bytes count= is only supported on the Linux target` (`HK211_TARGET`) |
 | `<print>` newline / `text=` mistakes | `newline="yes"`, `<print newline="false">x</print>` on `user`, `<print text="hi"/>` | positioned `newline must be "true" or "false" (got 'yes')` (`HK102_ATTRS`) / `<print newline="false"> is not supported on the Ring3 user target; …` (`HK211_TARGET`) / `<print> has no text= attribute: write <print>text</print>, or <print newline="false">text</print> to omit the trailing newline` (`HK102_ATTRS`) |
 | bytes read/write/print mistakes | `<print value="s"/>`, `<print value="12" length="4"/>`, `<set name="s[0]" value="1"/>`, `s[5]` on `length="4"`, `<print value="s" length="5"/>` on `length="4"` | positioned `bytes buffer 's' requires an indexed byte; use s[index] or <print value="s" length="n"/>` / `<print length=...> needs the name of a declared bytes buffer in value= (got '12'); …` / `bytes buffer 's' holds raw bytes, not a scalar or struct: …` / `bytes index 5 out of bounds for length 4 (valid indexes are 0..3)` / `bytes length 5 out of bounds for length 4 (valid lengths are 0..4)` |
 | bytes literal store out of range | `<store name="s" index="0" value="300"/>`, `value="256"`, `value="-1"` on a bytes buffer | positioned `bytes store literal value must be in 0..255 (got 300); …` (`HK301_BOUNDS`); a runtime `u64` value keeps the low 8 bits instead |

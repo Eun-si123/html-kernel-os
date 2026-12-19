@@ -55,7 +55,8 @@ if __package__:
         Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
         array_code, bytes_code, bytes_index_out_of_bounds,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_text_literal, bytes_used_as_number, check_read_targets, comparison_symbol,
+        bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
+        check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
         print_text_payload, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
@@ -72,7 +73,8 @@ else:
         Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
         array_code, bytes_code, bytes_index_out_of_bounds,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_text_literal, bytes_used_as_number, check_read_targets, comparison_symbol,
+        bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
+        check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
         print_text_payload, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
@@ -555,10 +557,16 @@ class SetIR(StmtIR):
 
 @dataclass(frozen=True)
 class ArrayDeclIR(StmtIR):
-    """An array or bytes declaration; ``initial`` holds literal bytes (bytes only)."""
+    """An array or bytes declaration; ``initial`` holds literal bytes (bytes only).
+
+    ``count`` is the pre-declared u64 binding that a bytes text literal's
+    optional count="n" attribute receives: the encoded UTF-8 byte length of
+    ``initial``. It is None when count= was not written.
+    """
 
     binding: Binding
     initial: bytes = b""
+    count: Binding | None = None
 
 
 @dataclass(frozen=True)
@@ -1225,10 +1233,19 @@ class _Lowerer:
             if declared == BYTES_TYPE:
                 if self.target is not Target.LINUX:  # pragma: no cover - parser gate
                     fail(node, BYTES_LINUX_ONLY)
+                count_binding: Binding | None = None
+                if "count" in node.attrs:
+                    count_name = node.attrs["count"]
+                    existing = self._lookup(count_name)
+                    visible: dict[str, str] = {}
+                    if existing is not None:
+                        visible[count_name] = self._symbolic_type(existing.type)
+                    check_bytes_count_target(node, visible, name)
+                    count_binding = self._lookup(count_name)
                 binding = self._declare(node, name,
                                         BytesType(int(node.attrs["length"])), "bytes")
                 initial = (bytes_text_literal(node) if "text" in node.attrs else b"")
-                return ArrayDeclIR(pos, scope, weight, binding, initial)
+                return ArrayDeclIR(pos, scope, weight, binding, initial, count_binding)
             if declared is not None and declared not in SCALAR_TYPES:
                 struct_type = self.structs.get(declared)
                 if struct_type is None:

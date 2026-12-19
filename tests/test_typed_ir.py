@@ -139,6 +139,8 @@ def _statement_references(stmt) -> list:
     elif isinstance(stmt, ReadIR):
         return ([stmt.buffer, stmt.count]
                 + ([stmt.eof] if stmt.eof is not None else []))
+    elif isinstance(stmt, ArrayDeclIR):
+        return [stmt.binding] + ([stmt.count] if stmt.count is not None else [])
     elif isinstance(stmt, StoreIR):
         return [stmt.array] + _expr_bindings(stmt.index) + _expr_bindings(stmt.value)
     elif isinstance(stmt, (IfIR, WhileIR)):
@@ -238,6 +240,23 @@ class _Checker:
                     continue
                 if stmt.binding.type.length != int(node.attrs["length"]):
                     self.problems.append(f"{self.where}: bytes let length mismatch")
+                names, kinds = self._env()
+                if "count" in node.attrs:
+                    count_name = node.attrs["count"]
+                    if count_name not in kinds:
+                        self.problems.append(
+                            f"{self.where}: count target {count_name!r} not declared before")
+                    elif kinds[count_name] != "u64":
+                        self.problems.append(
+                            f"{self.where}: count target {count_name!r} is not u64")
+                    if stmt.count is None or stmt.count.name != count_name:
+                        self.problems.append(
+                            f"{self.where}: bytes let count binding missing or wrong")
+                    elif stmt.count.type.value != "u64":
+                        self.problems.append(f"{self.where}: bytes let count not u64")
+                elif stmt.count is not None:
+                    self.problems.append(
+                        f"{self.where}: bytes let carries an unexpected count binding")
                 self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
                 self.scopes[-1][1][node.attrs["name"]] = bytes_code(int(node.attrs["length"]))
             elif tag == "let":
