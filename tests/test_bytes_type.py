@@ -392,10 +392,6 @@ class RefusalTests(unittest.TestCase):
              '<struct name="P"><field name="b" type="bytes"/></struct>'
              '<main><print>ok</print></main>',
              "a bytes buffer cannot be a struct field", "HK202_TYPE"),
-            ("bytes-parameter",
-             '<function name="f" params="b:bytes" returns="u64">'
-             '<return value="0"/></function><main><print>ok</print></main>',
-             "bytes is not a function parameter type", "HK202_TYPE"),
             ("bytes-return",
              '<function name="f" params="" returns="bytes">'
              '<return value="0"/></function><main><print>ok</print></main>',

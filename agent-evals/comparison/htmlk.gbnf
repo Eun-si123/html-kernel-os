@@ -92,7 +92,7 @@ at-function ::= ( at-function-name | at-function-params | at-function-returns )*
 at-function-name ::= ws "name" ws "=" ws "\"" path "\""
 at-function-params ::= ws "params" ws "=" ws "\"" params "\""
 at-function-returns ::= ws "returns" ws "=" ws "\"" type "\""
-body-function ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-function ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-halt ::= "<" "halt" at-halt ws "/>"
 at-halt ::= ( at-halt-code )*
 at-halt-code ::= ws "code" ws "=" ws "\"" exp "\""

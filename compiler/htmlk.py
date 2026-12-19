@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 
 if __package__:
-    from .language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
+    from .language import (BYTES_REF, BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
                            READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
                            array_details, array_element, bytes_code, bytes_length,
                            bytes_print_value_error, bytes_set_error, bytes_text_literal,
@@ -19,7 +19,7 @@ if __package__:
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
-    from language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
+    from language import (BYTES_REF, BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
                           READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
                           array_details, array_element, bytes_code, bytes_length,
                           bytes_print_value_error, bytes_set_error, bytes_text_literal,
@@ -107,6 +107,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         fail(program[-1], "halt code is only valid for native Ring3 user programs")
     for fn in functions.values():
         scan(fn.body)
+    uses_bytes_ref = any(BYTES_REF in fn.param_types.values()
+                         for fn in functions.values())
+    if uses_bytes_ref:
+        contains_arrays = True
 
     lines = [
         "/* Generated from HTML Kernel language. x86-64 native C. */",
@@ -428,6 +432,16 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  outb(10);",
             "}",
         ]
+    if uses_bytes_ref:
+        lines += [
+            "struct htmlk_bytes { uint8_t *data; uint64_t len; };",
+            "static inline struct htmlk_bytes htmlk_bytes_make(uint8_t *data, uint64_t len) {",
+            "  struct htmlk_bytes view;",
+            "  view.data = data;",
+            "  view.len = len;",
+            "  return view;",
+            "}",
+        ]
     definitions, costs = compile_functions(functions, structs, target=target)
     lines.extend(definitions)
     lines.append("void kernel_main(void) {" if target == "kernel" else
@@ -643,6 +657,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     fail(node, READ_LINUX_ONLY)
                 capacity, count_name, eof_name = check_read_targets(
                     node, resolve(type_scopes))
+                assert capacity is not None
                 mode = node.attrs["mode"]
                 if mode not in READ_MODES:  # pragma: no cover - parser gate
                     fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')

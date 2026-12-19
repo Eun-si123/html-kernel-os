@@ -9,22 +9,26 @@ from collections import Counter
 
 if __package__:
     from .language import (
-        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, READ_LINUX_ONLY,
-        READ_MODES, SCALAR_TYPES, StructDef,
+        BYTES_REF, BYTES_TYPE, DYNAMIC_LENGTH, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS,
+        READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        bytes_code, bytes_length, bytes_set_error, bytes_text_literal, c_declaration,
-        check_bytes_count_target, check_read_targets, element_code, function_costs, scatter_name, struct_code,
-        struct_details, struct_member, struct_store, struct_target_type, set_target,
+        bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
+        bytes_text_literal, c_declaration, check_bytes_count_target, check_read_targets, element_code,
+        function_costs, is_bytes_kind, print_newline, scatter_name,
+        struct_code, struct_details, struct_member, struct_store, struct_target_type,
+        set_target,
     )
     from .numeric_types import c_type
 else:
     from language import (
-        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, READ_LINUX_ONLY,
-        READ_MODES, SCALAR_TYPES, StructDef,
+        BYTES_REF, BYTES_TYPE, DYNAMIC_LENGTH, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS,
+        READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        bytes_code, bytes_length, bytes_set_error, bytes_text_literal, c_declaration,
-        check_bytes_count_target, check_read_targets, element_code, function_costs, scatter_name, struct_code,
-        struct_details, struct_member, struct_store, struct_target_type, set_target,
+        bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
+        bytes_text_literal, c_declaration, check_bytes_count_target, check_read_targets, element_code,
+        function_costs, is_bytes_kind, print_newline, scatter_name,
+        struct_code, struct_details, struct_member, struct_store, struct_target_type,
+        set_target,
     )
     from numeric_types import c_type
 
@@ -128,7 +132,41 @@ def compile_functions(functions: dict[str, FunctionDef],
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return text
 
-                if node.tag == "let":
+                def checked_count(source: str, capacity: int) -> str:
+                    """One raw-bytes print length under the buffer's capacity rule."""
+                    called: list[str] = []
+                    text = expression(source, node, resolve(), functions=functions,
+                                      calls=called, variable_types=resolve_types(),
+                                      structs=structs, count_only=capacity)
+                    calls_by_node.setdefault(id(node), Counter()).update(called)
+                    return text
+
+                if node.tag == "print":
+                    if "length" not in node.attrs:  # pragma: no cover - parser gate
+                        fail(node, "<print> text and numeric output is not allowed "
+                                   "inside a <function>")
+                    newline = print_newline(node)
+                    base = node.attrs.get("value", "").strip()
+                    types = resolve_types()
+                    kind = types.get(base, "") if base else ""
+                    if not is_bytes_kind(kind):
+                        fail(node, bytes_print_value_error(node.attrs.get("value", "")))
+                    ref = bytes_is_ref(kind)
+                    capacity = DYNAMIC_LENGTH if ref else bytes_length(kind)
+                    count = checked_count(node.attrs["length"], capacity)
+                    symbol = resolve()[base]
+                    data = f"{symbol}.data" if ref else symbol
+                    limit = f"{symbol}.len" if ref else f"UINT64_C({capacity})"
+                    tail = f"\n{pad}  outb(10);" if newline else ""
+                    code.extend([
+                        f"{pad}{{",
+                        f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                        f"{limit});",
+                        f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
+                        f"++htmlk_byte) outb({data}[htmlk_byte]);" + tail,
+                        f"{pad}}}",
+                    ])
+                elif node.tag == "let":
                     name = validate_name(node)
                     if name in scopes[-1]:
                         fail(node, f"variable {name!r} already declared in this scope")
@@ -197,9 +235,13 @@ def compile_functions(functions: dict[str, FunctionDef],
                     helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
                     done_arg = (f"&{variables[eof_name]}"
                                 if eof_name is not None else "NULL")
+                    into = variables[node.attrs["into"]]
+                    if bytes_is_ref(resolve_types()[node.attrs["into"]]):
+                        data, limit = f"{into}.data", f"{into}.len"
+                    else:
+                        data, limit = into, f"UINT64_C({capacity})"
                     code.append(f"{pad}{variables[count_name]} = {helper}("
-                                f"{variables[node.attrs['into']]}, "
-                                f"UINT64_C({capacity}), {done_arg});")
+                                f"{data}, {limit}, {done_arg});")
                 elif node.tag == "input":
                     name = validate_name(node)
                     if name in scopes[-1]:
@@ -246,13 +288,17 @@ def compile_functions(functions: dict[str, FunctionDef],
                 elif node.tag == "store":
                     name = validate_name(node)
                     raw_type = resolve_types().get(name, "")
-                    capacity = bytes_length(raw_type)
-                    if capacity is not None:
+                    if is_bytes_kind(raw_type):
+                        ref = bytes_is_ref(raw_type)
+                        capacity = DYNAMIC_LENGTH if ref else bytes_length(raw_type)
                         index_c = checked_index(node.attrs["index"], capacity, "bytes")
                         value = checked(node.attrs["value"], expected_type="u64",
                                         byte_store=True)
-                        code.append(f"{pad}{resolve()[name]}[htmlk_checked_index((uint64_t)("
-                                    f"{index_c}), UINT64_C({capacity}))] = "
+                        symbol = resolve()[name]
+                        data = f"{symbol}.data" if ref else symbol
+                        limit = f"{symbol}.len" if ref else f"UINT64_C({capacity})"
+                        code.append(f"{pad}{data}[htmlk_checked_index((uint64_t)("
+                                    f"{index_c}), {limit})] = "
                                     f"(unsigned char)({value});")
                         continue
                     detail = array_details(raw_type)
@@ -271,7 +317,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                     variables = resolve()
                     if base not in variables:
                         fail(node, f"undefined variable {base!r}")
-                    if bytes_length(resolve_types().get(base, "")) is not None:
+                    if is_bytes_kind(resolve_types().get(base, "")):
                         fail(node, bytes_set_error(base))
                     if index is not None:
                         detail = array_details(resolve_types()[base])

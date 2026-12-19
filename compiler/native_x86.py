@@ -1200,6 +1200,8 @@ def _slot_count(kind: Type | ArrayType | StructType | BytesType) -> int:
     if isinstance(kind, ArrayType):
         return kind.length * _slot_count(kind.element)
     if isinstance(kind, BytesType):
+        if kind.length is None:
+            return 2
         return (kind.length + 7) // 8
     if isinstance(kind, StructType):
         return len(kind.fields)
@@ -2221,7 +2223,7 @@ def _small_inline_expression(function) -> ExprIR | None:
     """
     if len(function.body) != 1 or not isinstance(function.body[0], ReturnIR):
         return None
-    if any(isinstance(p.type, StructType) for p in function.params):
+    if any(not isinstance(p.type, Type) for p in function.params):
         return None
     value = function.body[0].value
     params = {p.id for p in function.params}
@@ -2899,8 +2901,11 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
     def prove(node, index, facts, *, literal_ok: bool):
         if node.bounds is not BoundsRule.RUNTIME_CHECKED:
             return node
+        limit = node.array.type.length
+        if limit is None:
+            return node
         interval = _index_range(index, facts)
-        if interval is None or interval[0] < 0 or interval[1] >= node.array.type.length:
+        if interval is None or interval[0] < 0 or interval[1] >= limit:
             return node
         if literal_ok and interval[0] == interval[1]:
             return _replace_ir(node, index=LiteralIR(index.type, index.pos, interval[0]),
@@ -3438,6 +3443,14 @@ class _CodeGen:
                 for field in range(len(param.type.fields)):
                     asm.load_argument_field(ARGUMENT_REGISTERS[index], field)
                     asm.mov_store(frame.field_slot(param.id, field), RAX)
+            elif isinstance(param.type, BytesType):
+                # The argument register addresses a {data pointer, capacity}
+                # view block built by the caller; copy both words into the
+                # parameter's frame pair. Only RAX is scratch.
+                asm.mov_load_base(RAX, ARGUMENT_REGISTERS[index], 0)
+                asm.mov_store(frame.slot(param.id), RAX)
+                asm.mov_load_base(RAX, ARGUMENT_REGISTERS[index], 8)
+                asm.mov_store(frame.slot(param.id) + 8, RAX)
             elif reg is None:
                 asm.mov_store(frame.slot(param.id), ARGUMENT_REGISTERS[index])
             else:
@@ -3765,6 +3778,18 @@ class _CodeGen:
         asm = self.asm
         binding = expr.array
         capacity = binding.type.length
+        if capacity is None:
+            disp = frame.slot(binding.id)
+            self._emit_expr(expr.index, frame)
+            if expr.bounds is not BoundsRule.RUNTIME_CHECKED:  # pragma: no cover
+                raise NativeBackendError("native backend: unknown bytes bounds rule")
+            if id(expr) not in self._unguarded:
+                asm.mov_load(RCX, disp + 8)
+                self._guard_register(RAX, RCX)
+            asm.mov_load(RDX, disp)
+            asm.alu_rr(_ALU["add"], RAX, RDX)
+            asm.movzx_load_base(RAX, RAX)
+            return
         if (expr.bounds is BoundsRule.STATIC_IN_RANGE
                 and isinstance(expr.index, LiteralIR)):
             if not 0 <= expr.index.value < capacity:  # pragma: no cover - IR checked
@@ -3786,6 +3811,20 @@ class _CodeGen:
         binding = node.array
         capacity = binding.type.length
         base = frame.slot(binding.id)
+        if capacity is None:
+            self._emit_expr(node.index, frame)
+            if node.bounds is not BoundsRule.RUNTIME_CHECKED:  # pragma: no cover
+                raise NativeBackendError("native backend: unknown bytes bounds rule")
+            if id(node) not in self._unguarded:
+                asm.mov_load(RCX, base + 8)
+                self._guard_register(RAX, RCX)
+            asm.mov_load(RDX, base)
+            asm.alu_rr(_ALU["add"], RAX, RDX)
+            asm.push(RAX)
+            self._emit_expr(node.value, frame)
+            asm.pop(RCX)
+            asm.mov_byte_reg(RCX, RAX)
+            return
         if (node.bounds is BoundsRule.STATIC_IN_RANGE
                 and isinstance(node.index, LiteralIR)):
             if not 0 <= node.index.value < capacity:  # pragma: no cover - IR checked
@@ -3817,8 +3856,13 @@ class _CodeGen:
             raise NativeBackendError(
                 "native backend: <read> is only supported on the Linux target")
         asm = self.asm
-        asm.lea(RDI, frame.slot(node.buffer.id))
-        asm.mov_ri(RSI, node.buffer.type.length, bits=32)
+        disp = frame.slot(node.buffer.id)
+        if node.buffer.type.length is None:
+            asm.mov_load(RDI, disp)
+            asm.mov_load(RSI, disp + 8)
+        else:
+            asm.lea(RDI, disp)
+            asm.mov_ri(RSI, node.buffer.type.length, bits=32)
         if node.eof is not None:
             asm.mov_ri(RDX, 1, bits=32)
         else:
@@ -3835,14 +3879,24 @@ class _CodeGen:
                 "native backend: bytes output is only supported on the Linux target")
         asm = self.asm
         capacity = node.buffer.type.length
+        disp = frame.slot(node.buffer.id)
         self._emit_expr(node.length, frame)
         if node.bounds is BoundsRule.RUNTIME_CHECKED:
-            # count <= capacity is the same unsigned test as count < capacity + 1.
-            self._guard_index(capacity + 1)
+            if capacity is None:
+                asm.mov_load(RCX, disp + 8)
+                self._guard_register(RAX, RCX, inclusive=True)
+            else:
+                # count <= capacity is the same unsigned test as count < capacity + 1.
+                self._guard_index(capacity + 1)
         elif node.bounds is not BoundsRule.STATIC_IN_RANGE:  # pragma: no cover
             raise NativeBackendError("native backend: unknown bytes length rule")
+        elif capacity is None:  # pragma: no cover
+            raise NativeBackendError("native backend: unknown bytes length rule")
         asm.mov_rr(RSI, RAX)
-        asm.lea(RDI, frame.slot(node.buffer.id))
+        if capacity is None:
+            asm.mov_load(RDI, disp)
+        else:
+            asm.lea(RDI, disp)
         asm.call(self._helper("out_bytes"))
         if node.newline:
             # Every <print> appends a trailing LF unless newline="false".
@@ -4186,6 +4240,16 @@ class _CodeGen:
         ok = asm.label()
         asm.cmp_ri32(reg, length)
         asm.jcc(CONDITIONS["b"], ok)
+        asm.call(self._helper("fault_array_bounds"))
+        asm.ud2()
+        asm.bind(ok)
+
+    def _guard_register(self, reg: int, bound_reg: int, *, inclusive: bool = False) -> None:
+        """Trap unless unsigned ``reg`` is below (or <=) ``bound_reg``."""
+        asm = self.asm
+        ok = asm.label()
+        asm.alu_rr(_ALU["cmp"], reg, bound_reg)
+        asm.jcc(CONDITIONS["be" if inclusive else "b"], ok)
         asm.call(self._helper("fault_array_bounds"))
         asm.ud2()
         asm.bind(ok)
@@ -5055,8 +5119,43 @@ class _CodeGen:
             self._emit_expr(value, inline_frame)
             self._normalize(expr.type)
             return
-        for argument, param in zip(expr.args, parameters):
-            if isinstance(param.type, StructType):
+        byte_positions = [position for position, parameter in enumerate(parameters)
+                          if isinstance(parameter.type, BytesType)]
+        byte_blocks = {position: index for index, position in enumerate(byte_positions)}
+        if byte_positions:
+            # One {data pointer, caller capacity} view block per bytes argument,
+            # allocated above the pushed argument words and passed by address in
+            # the parameter's single argument register. The callee copies both
+            # words into its frame, so the pointer keeps referring to the
+            # caller's buffer (zero copy) and every bounds check uses the
+            # caller's capacity. Blocks live across the call and are released
+            # on return.
+            asm.add_ri32(RSP, -16 * len(byte_positions))
+            for position, block in byte_blocks.items():
+                argument = expr.args[position]
+                if not (isinstance(argument, VarIR)
+                        and isinstance(argument.binding.type, BytesType)):
+                    raise NativeBackendError("native backend: inconsistent bytes argument")
+                binding = argument.binding
+                disp = 16 * block
+                if binding.type.length is None:
+                    asm.mov_load(RAX, frame.slot(binding.id))
+                    asm.mov_store_base(RSP, disp, RAX)
+                    asm.mov_load(RAX, frame.slot(binding.id) + 8)
+                    asm.mov_store_base(RSP, disp + 8, RAX)
+                else:
+                    asm.lea(RAX, frame.slot(binding.id))
+                    asm.mov_store_base(RSP, disp, RAX)
+                    asm.mov_ri(RAX, binding.type.length)
+                    asm.mov_store_base(RSP, disp + 8, RAX)
+        for position, (argument, param) in enumerate(zip(expr.args, parameters)):
+            if isinstance(param.type, BytesType):
+                if not (isinstance(argument, VarIR)
+                        and isinstance(argument.binding.type, BytesType)):
+                    raise NativeBackendError("native backend: inconsistent bytes argument")
+                asm.mov_rr(RAX, RSP)
+                asm.add_ri32(RAX, 8 * position + 16 * byte_blocks[position])
+            elif isinstance(param.type, StructType):
                 if argument.struct_type != param.type:
                     raise NativeBackendError("native backend: inconsistent struct argument")
                 # The callee reads the value through this address and copies it
@@ -5088,6 +5187,8 @@ class _CodeGen:
                 # block, and the callee writes every slot of the result there.
                 asm.lea(R11, struct_return)
             asm.call(self._function_labels[expr.name])
+            if byte_positions:
+                asm.add_ri32(RSP, 16 * len(byte_positions))
         self._normalize(expr.type)
 
     # -- runtime helpers --------------------------------------------------
