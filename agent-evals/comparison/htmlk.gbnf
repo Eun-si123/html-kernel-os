@@ -108,7 +108,8 @@ at-kernel ::= ( at-kernel-arch )*
 at-kernel-arch ::= ws "arch" ws "=" ws "\"" ident "\""
 body-kernel ::= ws ( ( el-function | el-import | el-onboot | el-struct ) ws )*
 el-let ::= "<" "let" at-let ws "/>"
-at-let ::= ( at-let-name | at-let-type | at-let-value )*
+at-let ::= ( at-let-length | at-let-name | at-let-type | at-let-value )*
+at-let-length ::= ws "length" ws "=" ws "\"" num "\""
 at-let-name ::= ws "name" ws "=" ws "\"" path "\""
 at-let-type ::= ws "type" ws "=" ws "\"" type "\""
 at-let-value ::= ws "value" ws "=" ws "\"" exp "\""
@@ -118,8 +119,9 @@ body-main ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-halt
 el-onboot ::= "<" "onboot" at-onboot ( "/>" | ">" body-onboot "</" "onboot" ">" )
 at-onboot ::= ws
 body-onboot ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-halt | el-if | el-input | el-let | el-print | el-repeat | el-set | el-store | el-switch | el-while ) ws )*
-el-print ::= "<" "print" at-print-value ws "/>" | "<" "print" ">" text "</" "print" ">"
+el-print ::= "<" "print" ( at-print-value ws ( at-print-length ws )? | at-print-length ws at-print-value ws ) "/>" | "<" "print" ">" text "</" "print" ">"
 at-print-value ::= ws "value" ws "=" ws "\"" exp "\""
+at-print-length ::= ws "length" ws "=" ws "\"" exp "\""
 el-program ::= "<" "program" at-program ( "/>" | ">" body-program "</" "program" ">" )
 at-program ::= ( at-program-arch )*
 at-program-arch ::= ws "arch" ws "=" ws "\"" ident "\""

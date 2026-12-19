@@ -9,17 +9,19 @@ from collections import Counter
 
 if __package__:
     from .language import (
-        FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
+        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        c_declaration, element_code, function_costs, scatter_name, struct_code,
+        bytes_code, bytes_length, bytes_set_error, c_declaration, element_code,
+        function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from .numeric_types import c_type
 else:
     from language import (
-        FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
+        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        c_declaration, element_code, function_costs, scatter_name, struct_code,
+        bytes_code, bytes_length, bytes_set_error, c_declaration, element_code,
+        function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from numeric_types import c_type
@@ -113,12 +115,12 @@ def compile_functions(functions: dict[str, FunctionDef],
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return value
 
-                def checked_index(source: str, length: int) -> str:
-                    """One array index under the same rule a scalar load uses."""
+                def checked_index(source: str, length: int, label: str = "array") -> str:
+                    """One array or bytes index under the same rule a load uses."""
                     called: list[str] = []
                     text = expression(source, node, resolve(), functions=functions,
                                       calls=called, variable_types=resolve_types(),
-                                      structs=structs, index_only=length)
+                                      structs=structs, index_only=length, index_label=label)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return text
 
@@ -127,6 +129,15 @@ def compile_functions(functions: dict[str, FunctionDef],
                     if name in scopes[-1]:
                         fail(node, f"variable {name!r} already declared in this scope")
                     declared = node.attrs.get("type")
+                    if declared == BYTES_TYPE:
+                        size = int(node.attrs["length"])
+                        symbol = f"htmlk_local_{fn.name}_{bindings}"
+                        bindings += 1
+                        scopes[-1][name] = symbol
+                        type_scopes[-1][name] = bytes_code(size)
+                        code.extend((f"{pad}uint8_t {symbol}[{size}] = {{0}};",
+                                     f"{pad}(void){symbol};"))
+                        continue
                     if declared is not None and declared not in SCALAR_TYPES:
                         definition = structs.get(declared)
                         if definition is None:
@@ -206,7 +217,16 @@ def compile_functions(functions: dict[str, FunctionDef],
                                      f"{pad}(void){symbol};"))
                 elif node.tag == "store":
                     name = validate_name(node)
-                    detail = array_details(resolve_types().get(name, ""))
+                    raw_type = resolve_types().get(name, "")
+                    capacity = bytes_length(raw_type)
+                    if capacity is not None:
+                        index_c = checked_index(node.attrs["index"], capacity, "bytes")
+                        value = checked(node.attrs["value"], expected_type="u64")
+                        code.append(f"{pad}{resolve()[name]}[htmlk_checked_index((uint64_t)("
+                                    f"{index_c}), UINT64_C({capacity}))] = "
+                                    f"(unsigned char)({value});")
+                        continue
+                    detail = array_details(raw_type)
                     if detail is None:
                         fail(node, f"undefined array {name!r}; declare <array> first")
                     element, _ = detail
@@ -222,6 +242,8 @@ def compile_functions(functions: dict[str, FunctionDef],
                     variables = resolve()
                     if base not in variables:
                         fail(node, f"undefined variable {base!r}")
+                    if bytes_length(resolve_types().get(base, "")) is not None:
+                        fail(node, bytes_set_error(base))
                     if index is not None:
                         detail = array_details(resolve_types()[base])
                         if detail is None:

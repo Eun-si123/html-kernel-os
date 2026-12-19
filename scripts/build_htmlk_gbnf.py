@@ -91,14 +91,18 @@ fragment ::= ws ( ( el-import | el-function ) ws )*
 # A GBNF string holding one double quote, as it must appear in the grammar text.
 QUOTE = r'"\""'
 
-# Two tags need a hand-written shape. <print> is either a value print
-# (`<print value="x"/>`) or a console text print (`<print>text</print>`), and the
-# compiler refuses a value plus a text body (HK105_TEXT) -- one rule cannot say
-# "one or the other" while keeping the refused mix out.
+# Two tags need a hand-written shape. <print> is a value print
+# (`<print value="x"/>`), a raw bytes print (`<print value="s" length="n"/>`)
+# or a console text print (`<print>text</print>`), and the compiler refuses a
+# value plus a text body (HK105_TEXT) -- one rule cannot say "one or the other"
+# while keeping the refused mix out. A bytes print pairs value with length; a
+# length alone is refused, so it never appears by itself.
 SPECIAL = {
     "print": [
-        'el-print ::= "<" "print" at-print-value ws "/>" | "<" "print" ">" text "</" "print" ">"',
+        'el-print ::= "<" "print" ( at-print-value ws ( at-print-length ws )? '
+        '| at-print-length ws at-print-value ws ) "/>" | "<" "print" ">" text "</" "print" ">"',
         'at-print-value ::= ws "value" ws "=" ws ' + QUOTE + ' exp ' + QUOTE,
+        'at-print-length ::= ws "length" ws "=" ws ' + QUOTE + ' exp ' + QUOTE,
     ],
 }
 
