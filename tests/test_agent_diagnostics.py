@@ -69,11 +69,16 @@ class NearLimitDiagnostics(unittest.TestCase):
 
     def test_array_length_over_the_limit_reports_the_request(self):
         diagnostic = self.diagnose(program(
-            '<array name="a" type="u64" length="101"/>\n'
+            '<array name="a" type="u64" length="65537"/>\n'
             '    <print value="a[0]"/>\n    <halt/>\n'))
         self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
-        self.assertIn("got '101'", diagnostic["message"])
-        self.assertIn("37 over the 64 limit", diagnostic["hint"])
+        self.assertIn("got '65537'", diagnostic["message"])
+        self.assertIn("1 over the 65536 limit", diagnostic["hint"])
+        bounded = self.diagnose_kernel(program(
+            '<array name="a" type="u64" length="101"/>\n'
+            '    <print value="a[0]"/>\n    <halt/>\n', root="kernel"))
+        self.assertEqual(bounded["code"], "HK301_BOUNDS")
+        self.assertIn("37 over the 64 limit", bounded["hint"])
 
     def test_for_range_over_the_limit_reports_span_and_headroom(self):
         diagnostic = self.diagnose_kernel(program(

@@ -765,9 +765,12 @@ Rules an agent can rely on without reading the resolver:
   scalar functions only. That is the fragment shape `htmlk bundle --library`
   takes, except that a bundled library may not declare `<import>` (bundle
   answers `HK230_IMPORT`): a bundle is already the one file an import would
-  compose. An array is never a function parameter, so array work (search, sort,
-  a bitset's words) stays in the program that declares the array and a module
-  wraps the per-element arithmetic.
+  compose. Kernel and Ring3 functions take scalars or structs only, never an
+  array; on Linux a numeric array can be passed by reference (`params="a:u64[]"`,
+  runtime capacity checks, 65,536-element top-level `.bss` arrays in
+  `examples/sort-input.html`), so array work (search, sort, a bitset's words)
+  still stays in the program that declares the array or calls its own Linux
+  functions, and a module wraps the per-element arithmetic.
 - **Bounded, deterministic resolution.** Imports expand in document order, each
   module at most once (a diamond import is fine), nesting at most 4 levels, at
   most 16 module files, composed source within the 128 KiB limit. A cycle is

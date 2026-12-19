@@ -401,8 +401,8 @@ class ExampleTypedIRTests(unittest.TestCase):
                 self.assertEqual(program.budget.max_runtime_steps, 20000)
                 expressions = list(program.expressions())
                 for expr in expressions:
-                    if isinstance(expr.type, BytesType):
-                        # A bytes reference argument names its buffer binding.
+                    if isinstance(expr.type, (BytesType, ArrayType)):
+                        # A bytes or array reference argument names its binding.
                         self.assertIsInstance(expr, VarIR)
                         continue
                     if isinstance(expr.type, StructType):
@@ -436,7 +436,10 @@ class ExampleTypedIRTests(unittest.TestCase):
                             self.assertTrue(1 <= len(element.fields) <= 8)
                         else:
                             self.assertIn(element, ALL_TYPES - {Type.BOOL})
-                        self.assertTrue(1 <= binding.type.length <= 64)
+                        if binding.type.length is None:
+                            self.assertEqual(binding.kind, "param")
+                        else:
+                            self.assertTrue(1 <= binding.type.length <= 65536)
 
     def test_canonical_c_types_match_every_checked_expression(self):
         for path in _example_paths():

@@ -66,14 +66,23 @@ aspirations.
   for remainder); division/remainder by zero faults.
 * Bitwise and shift operators are unsigned-only; a shift count `>= width`
   yields `0` instead of x86's masked shift count.
-* Bounded arrays: 1..64 elements, ≤16 declarations, literal out-of-range index
-  rejected at compile time, dynamic index guarded at runtime. An element is a
-  scalar, or — M2-UX21 — a declared struct value whose fields are read/written
-  one at a time (`pts[i].x`).
+* Bounded arrays: 1..64 elements and ≤16 declarations on kernel/user and for
+  arrays inside functions or nested blocks. On Linux only, top-level numeric
+  arrays (direct children of `<main>`) accept up to 65,536 elements and 64
+  declarations; an array above 64 elements lives in the zero-file-size RW `.bss`
+  `PT_LOAD` after the 64 KiB I/O buffers (static in generated C), so the stack
+  and ELF file size do not grow. Literal out-of-range index rejected at compile
+  time, dynamic index guarded at runtime. An element is a scalar, or — M2-UX21 —
+  a declared struct value whose fields are read/written one at a time
+  (`pts[i].x`).
 * Pure functions: ≤32 functions, ≤4 parameters, call depth ≤8, no recursion, no
   global state, no I/O inside a function. A parameter is a scalar, or — M2-UX21
   — a **by-value struct** (`params="p:Point"`), which the callee receives as a
-  copy.
+  copy. On Linux only, a numeric array (`params="a:u64[]"`) or `bytes` buffer
+  (`params="b:bytes"`) is passed **by reference** as a `{data pointer,
+  capacity}` view pair; mutations affect the caller, forwarding passes the same
+  view, and every indexed read/`<store>` checks the runtime caller capacity
+  (exit 66 `HTMLK_ARRAY_BOUNDS`). Kernel and Ring3 refuse both parameters.
 * Bounded control flow: `repeat times`, `while max`, `for from/to`, each ≤64
   iterations; `break`/`continue`; `if`/single final `else`; and — M2-UX21 — a
   `<switch expr>` with up to 64 `<case value>` branches and one final

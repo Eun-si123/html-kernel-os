@@ -78,6 +78,25 @@ On the Linux target only, `<while max>` is optional and the 64-iteration and
 2,147,483,647 iterations; `<while>` without `max=` runs until its guard is
 false). The `kernel` and Ring3 targets keep every bound below unchanged.
 
+On the Linux target only, a **top-level numeric `<array>`** (a direct child of
+`<main>`/`<onboot>`) may hold **1..65,536 elements**, with up to **64** array
+declarations per program, and an array above 64 elements is placed in **static
+memory (`static` in generated C, a zero-file-size RW `.bss` `PT_LOAD` in the
+direct x86-64 image)** so the stack and executable file stay small. Arrays
+declared inside a function or a nested `if`/loop block stay on the stack and
+keep the **1..64 element** cap (a frame must stay bounded); kernel and Ring3
+keep **64 elements and 16 declarations** everywhere. On Linux, a numeric array
+(`u32[]`, `u64[]`, `i32[]`, `i64[]`) can also be passed to a function **by
+reference** with `params="a:u64[]"`: the caller's array name is passed with its
+capacity, mutations are visible in the caller (zero copy), forwarding
+`outer(a) -> inner(a)` works, and every read or `<store>` inside the function
+is bounds-checked against the caller's capacity (exit `66` with
+`HTMLK_ARRAY_BOUNDS` when out of range). Kernel, Ring3 and the browser refuse
+array reference parameters with `HK211_TARGET`. `examples/sort-input.html`
+reads N and N integers from stdin, calls a heapsort function taking the array by
+reference, and prints the sorted numbers (verified byte-identical in generated
+C and the direct backend at N=50000 by `tests/test_large_arrays_ref.py`).
+
 `<for>` is an inclusive ascending literal range that reuses the `<repeat>`
 analysis. `<main>`/`<program>` are aliases of `<onboot>`/`<kernel>`; both
 spellings share one typed AST, so equivalent sources generate identical C.
@@ -218,8 +237,10 @@ backslash escapes (`\n`, `\t`, `\\`, `\"`) to that decoded text.
 | `estimated_output_bytes` | 16384 |
 | `estimated_steps` | 20000 |
 | `loop_max` | 64 |
-| `array_declarations` | 16 |
-| `array_length` | 64 |
+| `array_declarations` | 16 (Linux: 64) |
+| `array_length` | 64 (Linux top-level numeric arrays: 65536) |
+| `linux_array_length` | 65536 |
+| `linux_array_declarations` | 64 |
 | `bytes_length` | 65536 |
 | `bytes_declarations` | 16 |
 | `functions` | 32 |
@@ -291,7 +312,8 @@ whole. No invalid input is accepted silently — each case raises
 | `<switch>` shape | no `<case>`, a duplicate case value, a `<case>` after `<default>`, a second `<default>`, a case value that is not an integer literal, more than 64 cases | positioned `a <switch> needs at least one <case>` / `duplicate <case> value 0x1 in one <switch>` / `<case> cannot follow the final <default>` / `a <switch> may contain at most one <default>` / `<case> value 'x' must be an integer literal` / `a <switch> supports at most 64 <case> elements` |
 | `<case>`/`<default>`/`<else>`/`<elseif>` placed wrongly around a switch | `<case>` under `<onboot>`, `<else>` after `</switch>` | positioned `<case> is not allowed under <onboot>` / `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |
 | Array attribute conflict | `values` with `length` | positioned `array values and length are mutually exclusive` |
-| Array literal / length problems | `values="1, 2.5"`, `values` with 101 entries, `length="65"` | positioned `array values require 1..64 decimal integer literals (this list has 101)` / `array length must be a decimal integer between 1 and 64 (got '65')`; code `HK301_BOUNDS` with the headroom and a split or two-word-bitset alternative |
+| Array literal / length problems | `values="1, 2.5"`, `values` with 101 entries, `length="65"` on kernel/user or inside a Linux function/nested block, `length="65537"` on Linux | positioned `array values require 1..64 decimal integer literals (this list has 101)` / `array length must be a decimal integer between 1 and 64 (got '65')` / `array length must be a decimal integer between 1 and 65536 (got '65537')` / `array length inside a function or nested block must be between 1 and 64 (got '65'); only a top-level Linux <array> may hold up to 65536 elements (static .bss)`; code `HK301_BOUNDS` with the headroom and a split or two-word-bitset alternative |
+| Array reference parameter mistakes | `params="a:u64[]"` on kernel/user, calling `f(x)` with a scalar or a different element type, passing a bare array to a scalar parameter | positioned `array reference parameters are only supported on the Linux target` (`HK211_TARGET`) / `function 'f' parameter 'a' requires a u64 array; 'x' is u64, not a u64 array` / `... holds u32 elements, not u64` / `array 'xs' requires an indexed element; use xs[index]` (`HK202_TYPE`) |
 | Bad literal range | `from="3" to="1"`, `from="2" to="100"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)` / `while max must be between 0 and 64 (got 65)` / `repeat times must be between 0 and 64 (got 65)`; `HK301_BOUNDS` names the remaining headroom |
 | Bad `halt code` | `code="256"`, or `code` on `kernel`/`linux` | positioned `halt code must be a decimal integer between 0 and 255` / `halt code is only valid for native Ring3 user programs` |
 | Output limit | 16,385 estimated bytes on `kernel`/`user` (Linux lifts the cap) | positioned `estimated output exceeds 16384 bytes (worst case 16385: 1 over)` |

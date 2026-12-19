@@ -126,7 +126,7 @@ class RepairLoop(unittest.TestCase):
     @unittest.skipUnless(HTMLK.available(), "HTMLK native backend needs linux x86-64")
     def test_htmlk_compile_failure_shows_a_stable_code_and_hint(self):
         adapter = StubAdapter([
-            ('```html\n<program><main><array name="a" type="u64" length="101"/>'
+            ('```html\n<program><main><array name="a" type="u64" length="65537"/>'
              '<print value="a[0]"/><halt/></main></program>\n```'),
             ('```html\n<program><main><array name="a" type="u64" length="64"/>'
              '<print value="a[0]"/><halt/></main></program>\n```'),

@@ -15,6 +15,7 @@ ws ::= [ \t\n]*
 ident ::= [A-Za-z_] [A-Za-z_0-9]*
 num ::= [0-9]+ | "0x" [0-9A-Fa-f]+
 type ::= "u32" | "u64" | "i32" | "i64" | ident
+arrtype ::= ( "u32" | "u64" | "i32" | "i64" ) "[]"
 
 # ---- integer expressions (a value, never a condition) --------------------
 exp ::= unary ( ws op ws unary )*
@@ -42,7 +43,7 @@ newlineval ::= "true" | "false"
 # A bytes text="..." literal: any character except a double quote or backslash,
 # or one of the four supported backslash escapes (\n, \t, \\, \").
 attrtext ::= ( [^"\\] | "\\" ( "n" | "t" | "\\" | "\"" ) )*
-params ::= ( ident ws ":" ws type ( ws "," ws ident ws ":" ws type )* )?
+params ::= ( ident ws ":" ws ( type | arrtype ) ( ws "," ws ident ws ":" ws ( type | arrtype ) )* )?
 modulepath ::= [A-Za-z0-9._/-]+
 
 # ---- a module file (functions and imports only); not a generation root --

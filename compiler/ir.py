@@ -54,7 +54,7 @@ if __package__:
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
         SCALAR_TYPES, UINT64_MAX,
-        array_code, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
+        array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
         is_bytes_kind, value_kind_text,
@@ -74,7 +74,7 @@ else:
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
         SCALAR_TYPES, UINT64_MAX,
-        array_code, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
+        array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
         is_bytes_kind, value_kind_text,
@@ -117,14 +117,10 @@ class Type(Enum):
 
 @dataclass(frozen=True)
 class ArrayType:
-    """Bounded stack array type: element type plus fixed length.
-
-    The element is a scalar ``Type`` or a declared ``StructType``; a struct
-    array is a fixed-length array of value structs, one slot block per element.
-    """
+    """Fixed-length array type; ``length`` None is a by-reference param view."""
 
     element: TypeRef
-    length: int
+    length: int | None
 
 
 @dataclass(frozen=True)
@@ -879,9 +875,11 @@ class _Lowerer:
         return None
 
     def _param_type(self, kind: str) -> TypeRef:
-        """One declared parameter type: scalar, struct, or bytes reference."""
+        """One declared parameter type: scalar, struct, bytes or array reference."""
         if kind == BYTES_REF:
             return BytesType(None)
+        if array_is_ref(kind):
+            return ArrayType(Type(kind[len("array:"):-2]), None)
         struct_name = struct_details(kind)
         if struct_name is not None:
             return self.structs[struct_name]
@@ -896,7 +894,8 @@ class _Lowerer:
             element = type_ref.element
             element_kind = (element.value if isinstance(element, Type)
                             else struct_code(element.name))
-            return array_code(element_kind, type_ref.length)
+            return array_code(element_kind, "*" if type_ref.length is None
+                              else type_ref.length)
         if isinstance(type_ref, StructType):
             return struct_code(type_ref.name)
         return type_ref.value
@@ -951,6 +950,28 @@ class _Lowerer:
             actual = value_kind_text(self._symbolic_type(binding.type))
             fail(node, f"function {name!r} parameter {param!r} requires a bytes "
                        f"buffer; {argument.id!r} is {actual}, not bytes")
+        return VarIR(binding.type, _pos(node), binding)
+
+    def _array_ref_argument(self, argument: ast.AST, node: Node, name: str,
+                            param: str, required: str) -> ExprIR:
+        """Check one by-reference numeric array argument and return its binding view."""
+        element = required[len("array:"):-2]
+        if not isinstance(argument, ast.Name):
+            fail(node, f"function {name!r} parameter {param!r} requires a {element} "
+                       f"array variable; pass an array name")
+        binding = self._lookup(argument.id)
+        if binding is None:
+            fail(node, f"undefined variable {argument.id!r}")
+        if not isinstance(binding.type, ArrayType):
+            actual = value_kind_text(self._symbolic_type(binding.type))
+            fail(node, f"function {name!r} parameter {param!r} requires a {element} "
+                       f"array; {argument.id!r} is {actual}, not a {element} array")
+        actual_element = binding.type.element
+        if not isinstance(actual_element, Type) or actual_element.value != element:
+            found = (actual_element.value if isinstance(actual_element, Type)
+                     else self._symbolic_type(actual_element))
+            fail(node, f"function {name!r} parameter {param!r} requires a {element} "
+                       f"array; {argument.id!r} holds {found} elements, not {element}")
         return VarIR(binding.type, _pos(node), binding)
 
     def _struct_argument_value(self, argument: ast.AST, node: Node, name: str,
@@ -1117,6 +1138,9 @@ class _Lowerer:
             required = definition.param_types.get(param, "u64")
             if required == BYTES_REF:
                 built.append(self._bytes_argument(argument, node, name, param))
+                continue
+            if array_is_ref(required):
+                built.append(self._array_ref_argument(argument, node, name, param, required))
                 continue
             struct_name = struct_details(required)
             if struct_name is not None:
@@ -1836,6 +1860,9 @@ class _Lowerer:
                 if required == BYTES_REF:
                     self._bytes_argument(argument, node, name, param)
                     continue
+                if array_is_ref(required):
+                    self._array_ref_argument(argument, node, name, param, required)
+                    continue
                 if isinstance(argument, ast.Name):
                     existing = self._lookup(argument.id)
                     if existing is not None and isinstance(existing.type, BytesType):
@@ -2121,10 +2148,10 @@ class _Lowerer:
         assert isinstance(binding.type, ArrayType)
         element, length = binding.type.element, binding.type.length
         constant = self._constant(index)
-        if constant is not None and not 0 <= constant < length:
+        if length is not None and constant is not None and not 0 <= constant < length:
             fail(node, f"array index {constant} out of bounds for length {length} "
                            f"(valid indexes are 0..{length - 1})")
-        bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
+        bounds = (BoundsRule.STATIC_IN_RANGE if length is not None and constant is not None
                   else BoundsRule.RUNTIME_CHECKED)
         return ArrayLoadIR(element, index.pos, binding, index, bounds,
                            FaultRule.ARRAY_BOUNDS)

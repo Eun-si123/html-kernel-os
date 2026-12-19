@@ -335,7 +335,7 @@ class HtmlkLspTests(unittest.TestCase):
         bad = GOOD.replace('<print value="4294967296"/>', '<prnit value="4294967296"/>')
         self.assertNotEqual(bad, GOOD)
         heavy = ('<program>\n  <main>\n'
-                 '    <array name="a" type="u64" length="65"/>\n'
+                 '    <array name="a" type="u64" length="65537"/>\n'
                  '    <print value="a[0]"/>\n    <halt/>\n  </main>\n</program>\n')
         done, frames = run_server([
             request('initialize', {'initializationOptions': {'target': 'linux'}}, 1),
