@@ -21,6 +21,7 @@ from .language import (
     MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES, MAX_BYTES_LENGTH, MAX_BYTES_DECLS,
     MAX_ARRAY_DECLS, MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
     MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, MAX_STRUCT_DEPTH,
+    BYTES_TYPE, BYTES_TEXT_ESCAPES, INPUT_KIND, READ_MODES,
     source_size_error,
 )
 
@@ -673,6 +674,57 @@ def _anchored(error: CompileError, document, file: str) -> CompileError:
         hint=getattr(error, "hint", None), line=line, column=column)
 
 
+def capabilities() -> dict[str, Any]:
+    """Compiler-table-derived summary of the value, text and input features.
+
+    Every tag spelling, attribute list, mode, type option and bound below is
+    read from the language.py tables and constants (ALLOWED, REQUIRED,
+    SCALAR_TYPES, INPUT_KIND, READ_MODES, BYTES_TEXT_ESCAPES, MAX_*), so the
+    describe sheet, the brief and site/llms.txt follow the compiler instead of
+    hand-copied prose. The Linux-only target list is the compiler's own rule
+    (the *_LINUX_ONLY diagnostics refuse these features on kernel/Ring3).
+    """
+    return {
+        "scalar_types": sorted(SCALAR_TYPES),
+        "storage_types": [BYTES_TYPE],
+        "bytes": {
+            "targets": ["linux"],
+            "type": BYTES_TYPE,
+            "let_attributes": sorted(ALLOWED["let"] & {"length", "text", "count"}),
+            "max_length": MAX_BYTES_LENGTH,
+            "max_declarations": MAX_BYTES_DECLS,
+            "text_escapes": sorted(BYTES_TEXT_ESCAPES),
+            "count_variable_type": "u64",
+        },
+        "read": {
+            "targets": ["linux"],
+            "modes": list(READ_MODES),
+            "attributes": sorted(ALLOWED["read"]),
+            "required_attributes": sorted(REQUIRED["read"]),
+        },
+        "input": {
+            "targets": ["linux"],
+            "types": sorted(INPUT_KIND),
+            "attributes": sorted(ALLOWED["input"]),
+            "required_attributes": sorted(REQUIRED["input"]),
+        },
+        "print": {
+            "attributes": sorted(ALLOWED["print"]),
+            "forms": ["number", "text", BYTES_TYPE],
+            "newline_default": "true",
+            "newline_values": ["true", "false"],
+            "newline_false_targets": ["linux", "kernel"],
+        },
+        "linux_unbounded": {
+            "targets": ["linux"],
+            "loop_iterations": MAX_LINUX_LOOP_TIMES,
+            "while_max_required": False,
+            "static_steps_and_output_capped": False,
+            "bounded_targets": ["kernel", "user"],
+        },
+    }
+
+
 def describe() -> dict[str, Any]:
     """Agent-readable supported grammar assembled from canonical tables.
 
@@ -719,6 +771,10 @@ def describe() -> dict[str, Any]:
         # same tag as <elseif> under another name.
         "tag_aliases": dict(sorted(TAG_ALIASES.items())),
         "types": sorted(SCALAR_TYPES),
+        # Derived from the same tables as `tags` and the compiler constants;
+        # brief() and scripts/build_llms_txt.py read this block instead of
+        # restating the language in prose.
+        "capabilities": capabilities(),
         "limits": {
             "source_bytes": MAX_SOURCE_BYTES, "ast_nodes": MAX_NODES,
             "estimated_steps": MAX_RUNTIME_STEPS,
@@ -825,6 +881,12 @@ BRIEF_PATTERNS: tuple[dict[str, str], ...] = (
 )
 
 
+def _escape_grammar(escapes: list[str]) -> str:
+    """Render BYTES_TEXT_ESCAPES keys the way source text spells them."""
+    return " ".join("\\\\" + escape if escape == "\\" else "\\" + escape
+                    for escape in escapes)
+
+
 def brief() -> dict[str, Any]:
     """A compact, compiler-true sheet to read *before* the first attempt.
 
@@ -832,40 +894,92 @@ def brief() -> dict[str, Any]:
     agent that has not been told the array, loop, step and boolean boundaries
     spends its first attempt on `HK301_BOUNDS` or `HK202_TYPE` and repairs
     without knowing the remaining headroom. The sheet states the limits, the
-    number/condition boundary and three patterns inside them; every pattern is
-    compiled and run by tests/test_agent_diagnostics.py, so it cannot drift
-    from the compiler. It adds no grammar and relaxes no check.
+    number/condition boundary, the Linux text/bytes/input capabilities and
+    three patterns inside them; every list is read from describe() and the
+    compiler tables, and every pattern is compiled and run by
+    tests/test_agent_diagnostics.py, so neither can drift from the compiler.
+    It adds no grammar and relaxes no check.
     """
+    schema = describe()
+    limits = schema["limits"]
+    caps = schema["capabilities"]
+    bytes_caps = caps["bytes"]
+    read_caps = caps["read"]
+    input_caps = caps["input"]
+    print_caps = caps["print"]
+    scalars = "/".join(caps["scalar_types"])
+    read_order = ("into", "count", "mode", "eof")
+    read_names = ([name for name in read_order if name in read_caps["attributes"]]
+                  + [name for name in read_caps["attributes"] if name not in read_order])
+    read_signature = " ".join(f'{name}="..."' for name in read_names)
+    required_read = ", ".join(read_caps["required_attributes"])
+    input_types = "|".join(input_caps["types"])
+    bounded = "/".join(caps["linux_unbounded"]["bounded_targets"])
     return {
         "schema_version": 1,
-        "dialect": "HTML Kernel Language",
+        "dialect": schema["dialect"],
         "read_before": "before the first attempt: these bounds are checked before code is generated",
         "limits": {
-            "array_elements": MAX_ARRAY_LENGTH,
-            "arrays_per_program": MAX_ARRAY_DECLS,
-            "loop_iterations": MAX_LOOP_TIMES,
-            "estimated_steps": MAX_RUNTIME_STEPS,
-            "output_bytes": MAX_OUTPUT_BYTES,
-            "ast_nodes": MAX_NODES,
-            "source_bytes": MAX_SOURCE_BYTES,
-            "functions": MAX_FUNCTIONS,
-            "function_parameters": MAX_FUNCTION_ARGS,
-            "function_depth": MAX_FUNCTION_DEPTH,
-            "structs": MAX_STRUCTS,
-            "struct_fields": MAX_STRUCT_FIELDS,
-            "switch_cases": MAX_SWITCH_CASES,
+            "array_elements": limits["array_length"],
+            "arrays_per_program": limits["array_declarations"],
+            "loop_iterations": limits["loop_max"],
+            "linux_loop_iterations": limits["linux_loop_max"],
+            "estimated_steps": limits["estimated_steps"],
+            "output_bytes": limits["estimated_output_bytes"],
+            "bytes_length": limits["bytes_length"],
+            "bytes_declarations": limits["bytes_declarations"],
+            "ast_nodes": limits["ast_nodes"],
+            "source_bytes": limits["source_bytes"],
+            "functions": limits["functions"],
+            "function_parameters": limits["function_parameters"],
+            "function_depth": limits["function_depth"],
+            "structs": limits["structs"],
+            "struct_fields": limits["struct_slots"],
+            "switch_cases": limits["switch_cases"],
         },
         "numbers": [
-            "Only u32, u64, i32, i64 and bool values exist: no float, string, pointer or array value.",
+            (f"Scalar value types are {scalars}: no float or pointer value. An <array> "
+             f"and a fixed-length {bytes_caps['type']} buffer are separate storage, "
+             "not scalar values."),
             "A comparison is a condition, not a number: it is accepted in test=... only.",
-            "Keep it in one value with <let name=\"flag\" type=\"bool\" value=\"a == b\"/> (true/false, <set>, params, returns and struct fields too), or as a number by starting at 0 and setting 1 inside an <if> (pattern 2).",
-            "<print value=\"...\"> prints one number; use one <print> per number.",
+            'Keep it in one value with <let name="flag" type="bool" value="a == b"/> (true/false, <set>, params, returns and struct fields too), or as a number by starting at 0 and setting 1 inside an <if> (pattern 2).',
+            (f"<print> prints a number (<print value=\"x\"/>), text (<print>hello</print>) "
+             f"or {bytes_caps['type']} (<print value=\"s\" length=\"n\"/>); attributes: "
+             f"{', '.join(print_caps['attributes'])}. Every <print> appends a newline by "
+             "default; newline=\"false\" omits it on "
+             f"{'/'.join(print_caps['newline_false_targets'])} (Ring3 refuses it)."),
+            (f"Linux only: <let name=\"s\" type=\"{bytes_caps['type']}\" length=\"N\" "
+             f"text=\"...\" count=\"n\"/> declares a byte buffer (attributes: "
+             f"{', '.join(bytes_caps['let_attributes'])}; length 1..{bytes_caps['max_length']}, "
+             f"{bytes_caps['max_declarations']} buffers). text=\"...\" takes the escapes "
+             f"{_escape_grammar(bytes_caps['text_escapes'])}; count=\"n\" stores its encoded "
+             f"UTF-8 byte length in a declared {bytes_caps['count_variable_type']}. Read s[i] "
+             "(0..255) and write <store name=\"s\" index=\"i\" value=\"v\"/>."),
+            (f"Linux only: <read {read_signature}/> fills a bytes buffer from stdin "
+             f"(required: {required_read}; mode is {'|'.join(read_caps['modes'])}; "
+             "count= receives the byte count; optional eof= names a bool set true on EOF)."),
+            (f"Linux only: <input name=\"n\" type=\"{input_types}\" arg=\"k\"/> reads one "
+             "integer token from stdin, or argv[k] with arg= (attributes: "
+             f"{', '.join(input_caps['attributes'])})."),
+            ("Linux lifts the loop, step and static-output caps: <while test=\"...\"> needs no "
+             f"max=, loops accept up to {limits['linux_loop_max']} iterations and <print> "
+             f"inside them compiles; {bounded} keep {limits['loop_max']} iterations, "
+             f"{limits['estimated_steps']} steps and {limits['estimated_output_bytes']} "
+             "output bytes."),
             "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64 or non-negative literals.",
         ],
+        # The same structured, compiler-derived block describe() publishes, so
+        # `describe --brief --json` carries tag attributes and target rules too.
+        "capabilities": caps,
         "entry": {
-            "linux-native": '<program><main>...</main></program>, ending with <print> then <halt/>; on Linux loops are not capped at 64/20000, static output is not capped at 16384, and <input name="n" type="u64" arg="1"/> reads argv[1]',
-            "kernel": '<kernel arch="x86_64"><onboot>...</onboot></kernel>',
-            "user": 'target user, a final <print> then <halt code="N"/>',
+            "linux-native": (f'<program><main>...</main></program>, ending with <print> then <halt/>; '
+                             f'on Linux <while> needs no max= and loops accept up to {limits["linux_loop_max"]}, '
+                             'static output is uncapped, <input name="n" type="u64" arg="1"/> reads argv[1], '
+                             '<read into="buf" count="n" mode="line"/> reads stdin into bytes, and <print> '
+                             'prints text or bytes with a trailing newline by default'),
+            "kernel": ('<kernel arch="x86_64"><onboot>...</onboot></kernel> (<print> text and '
+                       'newline="false" allowed; bytes, <read> and <input> refused)'),
+            "user": 'target user, a final <print> then <halt code="N"/> (newline="false" refused)',
         },
         "patterns": [dict(pattern) for pattern in BRIEF_PATTERNS],
         "commands": [
@@ -886,7 +1000,10 @@ def render_brief(document: dict[str, Any]) -> str:
         (f"  arrays {limits['array_elements']} elements, "
          f"{limits['arrays_per_program']} arrays; literal index 0..length-1"),
         (f"  loops {limits['loop_iterations']} iterations (<for> from/to, <while> max, "
-         f"<repeat> times)"),
+         f"<repeat> times); Linux accepts up to {limits['linux_loop_iterations']} and "
+         "<while> without max"),
+        (f"  bytes {limits['bytes_length']} length, {limits['bytes_declarations']} "
+         "buffers (<let type=\"bytes\" length=\"N\" text=\"...\" count=\"n\"/>, Linux only)"),
         (f"  program {limits['estimated_steps']} estimated steps, "
          f"{limits['output_bytes']} output bytes (steps and output capped on "
          f"Kernel/Ring3 only, lifted on Linux), {limits['ast_nodes']} nodes, "
@@ -895,7 +1012,7 @@ def render_brief(document: dict[str, Any]) -> str:
          f"depth {limits['function_depth']}), structs {limits['structs']} "
          f"({limits['struct_fields']} fields), switch {limits['switch_cases']} cases"),
         "",
-        "numbers and conditions",
+        "numbers, conditions and Linux text/input",
     ]
     lines += [f"  {note}" for note in document["numbers"]]
     lines += ["", "entry"]

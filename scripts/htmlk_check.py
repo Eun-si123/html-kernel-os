@@ -55,8 +55,9 @@ def main() -> int:
     parser.add_argument("--describe", action="store_true",
                         help="Print supported tags/attributes/limits for humans or agents")
     parser.add_argument("--brief", action="store_true",
-                        help="Print the short pre-flight sheet: limits, the boolean/number "
-                             "boundary and three patterns inside them")
+                        help="Print the short pre-flight sheet: limits, capabilities "
+                             "(bytes, <read>, <input>, <print> newline) and three "
+                             "patterns inside them")
     args = parser.parse_args()
     fmt = "json" if args.json else args.format
     if args.brief:
