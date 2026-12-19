@@ -4,8 +4,6 @@
     <let name="buf" type="bytes" length="256"/>
     <let name="n" type="u64" value="0"/>
     <let name="done" type="bool" value="false"/>
-    <let name="newline" type="bytes" length="1"/>
-    <store name="newline" index="0" value="10"/>
     <read into="buf" count="n" mode="line" eof="done"/>
     <let name="words" type="u64" value="0"/>
     <let name="inword" type="u64" value="0"/>
@@ -26,9 +24,9 @@
       </if>
       <set name="i" value="i + 1"/>
     </while>
+    <print newline="false">words: </print>
     <print value="words"/>
     <print value="buf" length="n"/>
-    <print value="newline" length="1"/>
     <halt/>
   </main>
 </program>

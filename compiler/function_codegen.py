@@ -12,8 +12,8 @@ if __package__:
         BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, READ_LINUX_ONLY,
         READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        bytes_code, bytes_length, bytes_set_error, c_declaration, check_read_targets,
-        element_code, function_costs, scatter_name, struct_code,
+        bytes_code, bytes_length, bytes_set_error, bytes_text_literal, c_declaration,
+        check_read_targets, element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from .numeric_types import c_type
@@ -22,8 +22,8 @@ else:
         BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, READ_LINUX_ONLY,
         READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        bytes_code, bytes_length, bytes_set_error, c_declaration, check_read_targets,
-        element_code, function_costs, scatter_name, struct_code,
+        bytes_code, bytes_length, bytes_set_error, bytes_text_literal, c_declaration,
+        check_read_targets, element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from numeric_types import c_type
@@ -139,7 +139,10 @@ def compile_functions(functions: dict[str, FunctionDef],
                         bindings += 1
                         scopes[-1][name] = symbol
                         type_scopes[-1][name] = bytes_code(size)
-                        code.extend((f"{pad}uint8_t {symbol}[{size}] = {{0}};",
+                        initial = (bytes_text_literal(node)
+                                   if "text" in node.attrs else b"")
+                        values = ", ".join(str(b) for b in initial) if initial else "0"
+                        code.extend((f"{pad}uint8_t {symbol}[{size}] = {{{values}}};",
                                      f"{pad}(void){symbol};"))
                         continue
                     if declared is not None and declared not in SCALAR_TYPES:

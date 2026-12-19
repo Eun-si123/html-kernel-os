@@ -221,7 +221,8 @@ INPUT_KIND_CODES = {"u32": 0, "u64": 1, "i32": 2, "i64": 3, "bool": 4}
 
 # Fixed emission order for runtime helpers. Only used helpers are emitted, so a
 # program without division carries no division-fault code at all.
-HELPER_ORDER = ("out_byte", "write_fd", "print_u64", "print_i64",
+HELPER_ORDER = ("out_byte", "write_fd", "print_u64_raw", "print_u64",
+                "print_i64_raw", "print_i64",
                 "fault_divide_by_zero", "fault_array_bounds", "abort_syscall",
                 "fault_input_eof", "fault_input_missing_arg",
                 "fault_input_invalid_token", "fault_input_out_of_range",
@@ -3068,7 +3069,9 @@ class _CodeGen:
             # and the same two output ports the generated C kernel uses.
             self._helper_bodies = {
                 "out_byte": self._emit_out_byte,
+                "print_u64_raw": self._emit_kernel_print_u64_raw,
                 "print_u64": self._emit_kernel_print_u64,
+                "print_i64_raw": self._emit_kernel_print_i64_raw,
                 "print_i64": self._emit_kernel_print_i64,
                 "fault_divide_by_zero": self._emit_kernel_fault_divide_by_zero,
                 "fault_array_bounds": self._emit_kernel_fault_array_bounds,
@@ -3076,7 +3079,9 @@ class _CodeGen:
         else:
             self._helper_bodies = {
                 "write_fd": self._emit_write_fd,
+                "print_u64_raw": self._emit_print_u64_raw,
                 "print_u64": self._emit_print_u64,
+                "print_i64_raw": self._emit_print_i64_raw,
                 "print_i64": self._emit_print_i64,
                 "fault_divide_by_zero": self._emit_fault_divide_by_zero,
                 "fault_array_bounds": self._emit_fault_array_bounds,
@@ -3395,11 +3400,15 @@ class _CodeGen:
             self._emit_expr(node.value, frame)
             asm.mov_rr(RDI, RAX)
             if self.ring3:
+                if not node.newline:  # pragma: no cover - parser refuses this
+                    raise NativeBackendError(
+                        "native backend: Ring3 reports must end with a newline")
                 asm.mov_ri(RAX, SYS_REPORT_I64 if node.signed_output
                            else SYS_REPORT_U64, bits=32)
                 asm.int80()
             else:
-                asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
+                name = "print_i64" if node.signed_output else "print_u64"
+                asm.call(self._helper(name if node.newline else name + "_raw"))
         elif isinstance(node, PrintBytesIR):
             self._emit_print_bytes(node, frame)
         elif isinstance(node, LetIR):
@@ -3452,6 +3461,12 @@ class _CodeGen:
                 asm.rep_stosq()                       # zero-initialise, like the C path
             for home in homes:
                 asm.alu_rr(_ALU["xor"], home, home)   # XOR r, r: 3 bytes, no flags live
+            if node.initial:
+                # A bytes text="..." literal: the zeroed slot block already holds
+                # the zero-filled tail, so only the literal bytes are stored.
+                base = frame.slot(node.binding.id)
+                for index, byte in enumerate(node.initial):
+                    asm.mov_byte_imm(base + index, byte)
         elif isinstance(node, StructDeclIR):
             if not isinstance(node.binding.type, StructType):  # pragma: no cover
                 raise NativeBackendError("native backend: struct declaration without a struct type")
@@ -3720,6 +3735,9 @@ class _CodeGen:
         asm.lea(RDI, frame.slot(node.buffer.id))
         asm.mov_ri(RDX, 1, bits=32)
         asm.call(self._helper("write_fd"))
+        if node.newline:
+            # Every <print> appends a trailing LF unless newline="false".
+            self._emit_text_write(b"\n", 1)
 
     def _emit_store(self, node: StoreIR | ArraySetFieldIR, frame: _Frame) -> None:
         asm = self.asm
@@ -5011,6 +5029,33 @@ class _CodeGen:
         asm.leave()
         asm.ret()
 
+    def _emit_print_u64_raw(self) -> None:
+        """print_u64_raw(rdi=value): decimal digits only, on stdout (no newline)."""
+        asm = self.asm
+        digits = asm.label()
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -32)
+        asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
+        asm.mov_rr(R8, RSI)          # end position
+        asm.mov_rr(RAX, RDI)
+        asm.mov_ri(RCX, 10)
+        asm.bind(digits)
+        asm.mov_ri(RDX, 0, bits=32)
+        asm.unary_group3(6, RCX)     # div rcx -> rax quotient, rdx digit
+        asm.code += b"\x80\xC2\x30"  # ADD DL, '0'
+        asm.code += b"\x48\xFF\xCE"  # DEC RSI
+        asm.mov_byte_reg(RSI, RDX)   # MOV [RSI], DL
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["ne"], digits)
+        asm.mov_rr(RDX, R8)
+        asm.alu_rr(_ALU["sub"], RDX, RSI)
+        asm.mov_ri(RDI, 1, bits=32)
+        asm.mov_ri(RAX, 1, bits=32)
+        asm.syscall()
+        asm.leave()
+        asm.ret()
+
     def _emit_print_u64(self) -> None:
         """print_u64(rdi=value): decimal digits, then a newline, on stdout."""
         asm = self.asm
@@ -5037,6 +5082,30 @@ class _CodeGen:
         asm.mov_ri(RDI, 1, bits=32)
         asm.mov_ri(RAX, 1, bits=32)
         asm.syscall()
+        asm.leave()
+        asm.ret()
+
+    def _emit_print_i64_raw(self) -> None:
+        """print_i64_raw(rdi=sign-extended value): optional '-' then digits."""
+        asm = self.asm
+        negative = asm.label()
+        asm.alu_rr(_ALU["test"], RDI, RDI)
+        asm.jcc(CONDITIONS["s"], negative)
+        asm.jmp(self._helper("print_u64_raw"))
+        asm.bind(negative)
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -16)
+        asm.mov_store(-16, RDI)
+        asm.mov_byte_imm(-1, 0x2D)   # '-'
+        asm.lea(RSI, -1)
+        asm.mov_ri(RDI, 1, bits=32)
+        asm.mov_ri(RDX, 1, bits=32)
+        asm.mov_ri(RAX, 1, bits=32)
+        asm.syscall()
+        asm.mov_load(RDI, -16)
+        asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
+        asm.call(self._helper("print_u64_raw"))
         asm.leave()
         asm.ret()
 
@@ -5535,6 +5604,37 @@ class _CodeGen:
         asm.out_dx_al()
         asm.ret()
 
+    def _emit_kernel_print_u64_raw(self) -> None:
+        """print_u64_raw(rdi=value): decimal digits only, through out_byte."""
+        asm = self.asm
+        digits = asm.label()
+        emit = asm.label()
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -32)
+        asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
+        asm.mov_rr(R8, RSI)          # end position
+        asm.mov_rr(RAX, RDI)
+        asm.mov_ri(RCX, 10, bits=32)
+        asm.bind(digits)
+        asm.mov_ri(RDX, 0, bits=32)
+        asm.unary_group3(6, RCX)     # div rcx -> rax quotient, rdx digit
+        asm.code += b"\x80\xC2\x30"  # ADD DL, '0'
+        asm.dec_rr(RSI)
+        asm.mov_byte_reg(RSI, RDX)   # MOV [RSI], DL
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["ne"], digits)
+        asm.mov_rr(R9, R8)
+        asm.alu_rr(_ALU["sub"], R9, RSI)
+        asm.bind(emit)
+        asm.mov_byte_load(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.call(self._helper("out_byte"))
+        asm.dec_rr(R9)
+        asm.jcc(CONDITIONS["ne"], emit)
+        asm.leave()
+        asm.ret()
+
     def _emit_kernel_print_u64(self) -> None:
         """print_u64(rdi=value): decimal digits then a newline, through out_byte.
 
@@ -5572,6 +5672,16 @@ class _CodeGen:
         asm.jcc(CONDITIONS["ne"], emit)
         asm.leave()
         asm.ret()
+
+    def _emit_kernel_print_i64_raw(self) -> None:
+        """print_i64_raw(rdi=sign-extended value): optional '-' then digits."""
+        asm = self.asm
+        asm.alu_rr(_ALU["test"], RDI, RDI)
+        asm.jcc(CONDITIONS["ns"], self._helper("print_u64_raw"))
+        asm.mov_al_imm8(0x2D)        # '-'
+        asm.call(self._helper("out_byte"))
+        asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
+        asm.jmp(self._helper("print_u64_raw"))
 
     def _emit_kernel_print_i64(self) -> None:
         """print_i64(rdi=sign-extended value): optional '-' then print_u64."""
