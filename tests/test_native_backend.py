@@ -87,7 +87,9 @@ def build_example(path: Path) -> NativeImage:
 def run_image(image: NativeImage, work: Path, name: str = "program") -> subprocess.CompletedProcess:
     target = work / name
     image.write(target)
-    return subprocess.run([str(target)], capture_output=True, timeout=20, check=False)
+    # stdin is an empty stream, so a <read> example sees a deterministic EOF.
+    return subprocess.run([str(target)], stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=20, check=False)
 
 
 def run_source(source: str, work: Path) -> subprocess.CompletedProcess:
@@ -240,9 +242,10 @@ class NativeExecutionTests(unittest.TestCase):
             work = Path(directory)
             for path in example_paths():
                 source = path.read_text(encoding="utf-8")
-                if "<input" in source:
-                    # A Linux <input> example needs a runtime token/argv and is
-                    # executed with its inputs in tests/test_linux_input_loops.py.
+                if "<input" in source or "<read" in source:
+                    # A Linux <input>/<read> example needs a runtime token or
+                    # stdin and is executed with its inputs in
+                    # tests/test_linux_input_loops.py and tests/test_read_text.py.
                     continue
                 with self.subTest(example=path.name):
                     result = run_image(build_example(path), work, path.stem)
@@ -775,7 +778,8 @@ class NativeDifferentialTests(unittest.TestCase):
                      str(c_source), "-o", str(binary)],
                     capture_output=True, text=True, timeout=60, check=False)
                 self.assertEqual(compiled.returncode, 0, compiled.stderr)
-                expected = subprocess.run([str(binary)], capture_output=True,
+                expected = subprocess.run([str(binary)], stdin=subprocess.DEVNULL,
+                                          capture_output=True,
                                           timeout=20, check=False)
                 native = run_image(build_example(path), work, "native-program")
                 with self.subTest(example=path.name):

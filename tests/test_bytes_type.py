@@ -3,7 +3,8 @@
 ``<let name="s" type="bytes" length="N"/>`` declares a zero-initialised,
 stack-allocated byte buffer on the Linux target only. ``s[i]`` reads one
 unsigned byte (0..255, typed u64); ``<store name="s" index="i" value="v"/>``
-writes the low 8 bits of a u64 value or literal; ``<print value="s" length="n"/>``
+writes a runtime u64 value's low 8 bits (v mod 256), while a literal value=
+outside 0..255 is refused at compile time; ``<print value="s" length="n"/>``
 writes n raw bytes. Out-of-range indexes and lengths share the array bounds
 contract: stderr ``HTMLK_ARRAY_BOUNDS\\n`` and exit code 66, byte-identical in
 generated C (GCC) and the direct x86-64 backend (N2).
@@ -100,9 +101,12 @@ class SemanticsTests(unittest.TestCase):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # Each value is bound to a u64 variable first, so the store writes a
+        # runtime value (low 8 bits kept) instead of a literal (0..255 only).
         self.edge_source = program(
             '<let name="b" type="bytes" length="8"/>'
-            + "".join(f'<store name="b" index="{i}" value="{v}"/>'
+            + "".join(f'<let name="v{i}" type="u64" value="{v}"/>'
+                      f'<store name="b" index="{i}" value="v{i}"/>'
                       for i, v in enumerate(self.EDGE_VALUES))
             + "".join(f'<print value="b[{i}]"/>' for i in range(len(self.EDGE_VALUES)))
             + '<print value="b[0] + b[1]"/>'
@@ -110,6 +114,33 @@ class SemanticsTests(unittest.TestCase):
         # Values are truncated to the low 8 bits on store and read as u64.
         self.edge_stdout = b"".join(f"{v & 0xFF}\n".encode() for v in self.EDGE_VALUES) \
             + b"65\n"
+
+    def test_literal_store_outside_0_to_255_is_a_compile_error(self):
+        """A literal value= is checked; only runtime values truncate."""
+        for literal, shown in (("300", "300"), ("256", "256"),
+                               ("255 + 1", "256"),
+                               ("-1", "18446744073709551615")):
+            source = program('<let name="b" type="bytes" length="4"/>'
+                             f'<store name="b" index="0" value="{literal}"/>'
+                             "<print>ok</print><halt/>")
+            expected = f"bytes store literal value must be in 0..255 (got {shown})"
+            with self.subTest(literal=literal):
+                with self.assertRaisesRegex(CompileError, re.escape(expected)):
+                    compile_html(source, target="linux")
+                with self.assertRaisesRegex(CompileError, re.escape(expected)):
+                    lower(source, target="linux")
+                report = diagnostics.check(source, target="linux", file="bytes.html")
+                self.assertFalse(report["ok"])
+                self.assertEqual(report["diagnostics"][0]["code"], "HK301_BOUNDS")
+                self.assertIn(expected, report["diagnostics"][0]["message"])
+                self.assertTrue(report["diagnostics"][0]["hint"])
+        for literal in ("0", "65", "255"):
+            source = program('<let name="b" type="bytes" length="4"/>'
+                             f'<store name="b" index="0" value="{literal}"/>'
+                             f'<print value="b[0]"/><halt/>')
+            with self.subTest(literal=literal):
+                compile_html(source, target="linux")
+                lower(source, target="linux")
 
     @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
     def test_edge_values_are_truncated_and_zero_extended(self):

@@ -9,19 +9,21 @@ from collections import Counter
 
 if __package__:
     from .language import (
-        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
+        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, READ_LINUX_ONLY,
+        READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        bytes_code, bytes_length, bytes_set_error, c_declaration, element_code,
-        function_costs, scatter_name, struct_code,
+        bytes_code, bytes_length, bytes_set_error, c_declaration, check_read_targets,
+        element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from .numeric_types import c_type
 else:
     from language import (
-        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
+        BYTES_TYPE, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, READ_LINUX_ONLY,
+        READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
-        bytes_code, bytes_length, bytes_set_error, c_declaration, element_code,
-        function_costs, scatter_name, struct_code,
+        bytes_code, bytes_length, bytes_set_error, c_declaration, check_read_targets,
+        element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
     )
     from numeric_types import c_type
@@ -105,13 +107,15 @@ def compile_functions(functions: dict[str, FunctionDef],
                 def checked(expr: str, *, boolean: bool = False,
                             expected_type: str | None = None,
                             struct_expected: str | None = None,
-                            type_out: list[str] | None = None) -> str:
+                            type_out: list[str] | None = None,
+                            byte_store: bool = False) -> str:
                     called: list[str] = []
                     value = expression(expr, node, resolve(), boolean=boolean,
                                        functions=functions, calls=called,
                                        variable_types=resolve_types(),
                                        expected_type=expected_type, type_out=type_out,
-                                       structs=structs, struct_expected=struct_expected)
+                                       structs=structs, struct_expected=struct_expected,
+                                       byte_store=byte_store)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return value
 
@@ -172,6 +176,21 @@ def compile_functions(functions: dict[str, FunctionDef],
                         ctype = c_type(typ)
                         code.extend((f"{pad}{ctype} {symbol} = {value};",
                                      f"{pad}(void){symbol};"))
+                elif node.tag == "read":
+                    if not linux:  # pragma: no cover - parser gate
+                        fail(node, READ_LINUX_ONLY)
+                    capacity, count_name, eof_name = check_read_targets(
+                        node, resolve_types())
+                    mode = node.attrs["mode"]
+                    if mode not in READ_MODES:  # pragma: no cover - parser gate
+                        fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+                    variables = resolve()
+                    helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
+                    done_arg = (f"&{variables[eof_name]}"
+                                if eof_name is not None else "NULL")
+                    code.append(f"{pad}{variables[count_name]} = {helper}("
+                                f"{variables[node.attrs['into']]}, "
+                                f"UINT64_C({capacity}), {done_arg});")
                 elif node.tag == "input":
                     name = validate_name(node)
                     if name in scopes[-1]:
@@ -221,7 +240,8 @@ def compile_functions(functions: dict[str, FunctionDef],
                     capacity = bytes_length(raw_type)
                     if capacity is not None:
                         index_c = checked_index(node.attrs["index"], capacity, "bytes")
-                        value = checked(node.attrs["value"], expected_type="u64")
+                        value = checked(node.attrs["value"], expected_type="u64",
+                                        byte_store=True)
                         code.append(f"{pad}{resolve()[name]}[htmlk_checked_index((uint64_t)("
                                     f"{index_c}), UINT64_C({capacity}))] = "
                                     f"(unsigned char)({value});")

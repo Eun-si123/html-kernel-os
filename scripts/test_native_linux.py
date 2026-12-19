@@ -41,7 +41,10 @@ def examples() -> list[Path]:
 
 
 def run(binary: Path) -> subprocess.CompletedProcess:
-    return subprocess.run([str(binary)], capture_output=True, timeout=TIMEOUT, check=False)
+    # stdin is an empty stream, so examples that read stdin (<input>/<read>)
+    # see a deterministic EOF instead of whatever the host terminal holds.
+    return subprocess.run([str(binary)], stdin=subprocess.DEVNULL,
+                          capture_output=True, timeout=TIMEOUT, check=False)
 
 
 def native_build(source: str, work: Path, name: str) -> Path:

@@ -64,6 +64,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<onboot>` | — | — | `kernel` |
 | `<print>` | `length`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while` |
 | `<program>` | `arch` | — | document root |
+| `<read>` | `count`, `eof`, `into`, `mode` | `count`, `into`, `mode` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<return>` | `value` | `value` | `else`, `for`, `function`, `if`, `repeat`, `while` |
 | `<set>` | `name`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
@@ -94,14 +95,28 @@ On the Linux target only, `<let name="s" type="bytes" length="N"/>` declares a
 zero-initialised fixed-length stack byte buffer: `N` is a decimal literal in
 `1..65536`, at most 16 buffers are allowed per program, and `value=` is refused.
 `s[i]` reads one unsigned byte (`0..255`, typed `u64`);
-`<store name="s" index="i" value="v"/>` writes the low 8 bits of a `u64` value
-or literal (`v mod 256`, so `256` stores `0`); and
+`<store name="s" index="i" value="v"/>` writes the low 8 bits of a runtime `u64`
+value or expression (`v mod 256`), while a literal integer constant outside
+`0..255` (for example `256`, `300` or `-1`) is refused at compile time; and
 `<print value="s" length="n"/>` writes `n` raw bytes (`n` is `u32`/`u64` or a
 non-negative literal, `0..N`). An index at or above `N` or a length above `N`
 writes `HTMLK_ARRAY_BOUNDS\n` to stderr and exits 66 on both generated C and the
 direct x86-64 backend; a literal out-of-range index or length is refused at
 compile time. The kernel and Ring3 targets refuse bytes buffers and bytes prints
 with `HK211_TARGET` (`bytes is only supported on the Linux target`).
+
+On the Linux target only, `<read into="buf" count="n" mode="line|word" eof="done"/>`
+reads text from stdin into a declared `bytes` buffer. `into=` is a declared
+`bytes` buffer, `count=` a declared `u64` variable that receives the number of
+stored bytes, `mode=` is required (`"line"` reads one line, dropping the
+trailing LF or CRLF; `"word"` skips ASCII whitespace `0x20`/`0x09..0x0D` and
+reads one word), and `eof=` is an optional declared `bool` variable set `true`
+when stdin ends before any content byte (`count=0`) and `false` after any line
+or word. Without `eof=` that EOF writes `HTMLK_INPUT_ERROR: EOF\n` to stderr and
+exits 67; input that exceeds the buffer capacity writes
+`HTMLK_INPUT_ERROR: OUT_OF_RANGE\n` and exits 67, identically on generated C and
+the direct x86-64 backend. The kernel and Ring3 targets refuse `<read>` with
+`HK211_TARGET` (`<read> is only supported on the Linux target`).
 `<struct>` declarations are siblings of the entrypoint, exactly like
 `<function>`: each holds 1..8 `<field name="f" type="u32|u64|i32|i64"/>`
 children, and a `<let>` naming that type declares a zero-initialised struct
@@ -250,6 +265,8 @@ whole. No invalid input is accepted silently — each case raises
 | Literal array index | `a[9]` on `length="4"` | positioned `array index 9 out of bounds for length 4 (valid indexes are 0..3)` |
 | bytes declaration / limit | `<let type="bytes"/>` (no `length`), `length="0"`, `length="65537"`, `value="65"`, `type="byte" length="8"`, `type="bytes"` on `kernel`/`user` | positioned `bytes buffer requires length=: write <let name="s" type="bytes" length="64"/>` / `bytes length must be a decimal integer between 1 and 65536 (got '0')` / `a bytes buffer is zero-initialised and takes no value=; …` / `length= is only valid with type="bytes"; …` / `bytes is only supported on the Linux target` (`HK211_TARGET`) |
 | bytes read/write/print mistakes | `<print value="s"/>`, `<print value="12" length="4"/>`, `<set name="s[0]" value="1"/>`, `s[5]` on `length="4"`, `<print value="s" length="5"/>` on `length="4"` | positioned `bytes buffer 's' requires an indexed byte; use s[index] or <print value="s" length="n"/>` / `<print length=...> needs the name of a declared bytes buffer in value= (got '12'); …` / `bytes buffer 's' holds raw bytes, not a scalar or struct: …` / `bytes index 5 out of bounds for length 4 (valid indexes are 0..3)` / `bytes length 5 out of bounds for length 4 (valid lengths are 0..4)` |
+| bytes literal store out of range | `<store name="s" index="0" value="300"/>`, `value="256"`, `value="-1"` on a bytes buffer | positioned `bytes store literal value must be in 0..255 (got 300); …` (`HK301_BOUNDS`); a runtime `u64` value keeps the low 8 bits instead |
+| `<read>` declaration or target mistakes | `<read into="buf" count="n" mode="line"/>` without the buffer/count declarations, `count=` naming a `u32`, `mode="token"`, `<read .../>` on `kernel`/`user` | positioned `<read> into= names 'buf', which is not declared here; declare <let name="buf" type="bytes" length="64"/> before it` / `<read> count= must name a declared u64 variable; 'n' is u32, not u64` / `<read> mode must be "line" or "word" (got 'token')` / `<read> is only supported on the Linux target` (`HK211_TARGET`) |
 | Text limit | `<print>` with 4097 bytes | positioned `<print> must contain 1..4096 UTF-8 bytes` |
 | Expression size / complexity | 401-byte expression, 83-node expression | positioned `expression must contain 1..256 UTF-8 bytes` / `expression too complex (over 64 AST nodes)` |
 | Structural size | 14 nested repeats, 1030 elements | positioned `source contains too many nodes or deeply nested elements` |

@@ -7,24 +7,24 @@ from pathlib import Path
 
 if __package__:
     from .language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
-                           SCALAR_TYPES, array_code, array_details, array_element,
-                           bytes_code, bytes_length, bytes_print_value_error,
-                           bytes_set_error, c_declaration, element_code, expression,
-                           fail, nested_member_helpers, parse, scatter_name,
-                           set_target, struct_code, struct_details,
-                           struct_equality_helpers, struct_member, struct_store,
-                           struct_target_type, validate_name)
+                           READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
+                           array_details, array_element, bytes_code, bytes_length,
+                           bytes_print_value_error, bytes_set_error, c_declaration,
+                           check_read_targets, element_code, expression, fail,
+                           nested_member_helpers, parse, scatter_name, set_target,
+                           struct_code, struct_details, struct_equality_helpers,
+                           struct_member, struct_store, struct_target_type, validate_name)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
     from language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
-                          SCALAR_TYPES, array_code, array_details, array_element,
-                          bytes_code, bytes_length, bytes_print_value_error,
-                          bytes_set_error, c_declaration, element_code, expression,
-                          fail, nested_member_helpers, parse, scatter_name,
-                          set_target, struct_code, struct_details,
-                          struct_equality_helpers, struct_member, struct_store,
-                          struct_target_type, validate_name)
+                          READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
+                          array_details, array_element, bytes_code, bytes_length,
+                          bytes_print_value_error, bytes_set_error, c_declaration,
+                          check_read_targets, element_code, expression, fail,
+                          nested_member_helpers, parse, scatter_name, set_target,
+                          struct_code, struct_details, struct_equality_helpers,
+                          struct_member, struct_store, struct_target_type, validate_name)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -43,9 +43,11 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     contains_arrays = False
     contains_input = False
     contains_arg_input = False
+    contains_read = False
 
     def scan(nodes: list[Node]) -> None:
         nonlocal contains_numeric_print, contains_arrays, contains_input, contains_arg_input
+        nonlocal contains_read
         for node in nodes:
             contains_numeric_print |= (node.tag == "print"
                                        and "value" in node.attrs
@@ -56,6 +58,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                 or (node.tag == "print" and "length" in node.attrs))
             contains_input |= node.tag == "input"
             contains_arg_input |= node.tag == "input" and "arg" in node.attrs
+            contains_read |= node.tag == "read"
             scan(node.children)
     scan(program)
     if target == "user":
@@ -215,11 +218,12 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  return count;",
             "}",
         ]
-    if contains_input:
-        # <input> is Linux-only (the parser refuses it elsewhere). A token is
-        # read the same way by the generated C and the direct backend: optional
-        # leading whitespace, optional '-', digits, then whitespace/end; every
-        # grammar or range failure exits 67 with the same stderr marker.
+    if contains_input or contains_read:
+        # <input> and <read> are Linux-only (the parser refuses them elsewhere).
+        # A token is read the same way by the generated C and the direct backend:
+        # optional leading whitespace, optional '-', digits, then whitespace/end;
+        # every grammar or range failure exits 67 with the same stderr marker.
+        # <read> shares that marker and the same whitespace predicate.
         lines += [
             "static inline __attribute__((noreturn)) void htmlk_input_error(const char *reason) {",
             '  (void)fputs("HTMLK_INPUT_ERROR: ", stderr);',
@@ -312,6 +316,68 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 "    }",
                 "  }",
                 "  return htmlk_input_finish(magnitude, flags, kind);",
+                "}",
+            ]
+        if contains_read:
+            # <read into="buf" count="n" mode="line|word" eof="done"/>: one line
+            # or word of stdin into a fixed bytes buffer, byte-for-byte the same
+            # state machine as the direct backend's read_line/read_word helpers.
+            # done==NULL means EOF before any content byte is the exit-67 EOF
+            # failure; otherwise *done is 1 on that EOF sentinel and 0 after any
+            # line/word (including an empty line). Exceeding the capacity is
+            # always OUT_OF_RANGE with exit 67.
+            lines += [
+                "static inline uint64_t htmlk_read_line(uint8_t *buf, uint64_t cap, uint64_t *done) {",
+                "  uint64_t n = 0;",
+                "  int pushed = -1;",
+                "  int c;",
+                "  for (;;) {",
+                "    if (pushed >= 0) {",
+                "      c = pushed; pushed = -1;",
+                "    } else {",
+                "      c = getchar();",
+                "    }",
+                "    if (c == EOF) {",
+                "      if (n == 0) {",
+                "        if (done != NULL) { *done = UINT64_C(1); return 0; }",
+                '        htmlk_input_error("EOF");',
+                "      }",
+                "      break;",
+                "    }",
+                "    if (c == 10) break;",
+                "    if (c == 13) {",
+                "      int next = getchar();",
+                "      if (next == 10) break;",
+                "      if (n >= cap) htmlk_input_error(\"OUT_OF_RANGE\");",
+                "      buf[n++] = (uint8_t)13;",
+                "      if (next == EOF) break;",
+                "      pushed = next;",
+                "      continue;",
+                "    }",
+                "    if (n >= cap) htmlk_input_error(\"OUT_OF_RANGE\");",
+                "    buf[n++] = (uint8_t)c;",
+                "  }",
+                "  if (done != NULL) *done = UINT64_C(0);",
+                "  return n;",
+                "}",
+                "static inline uint64_t htmlk_read_word(uint8_t *buf, uint64_t cap, uint64_t *done) {",
+                "  uint64_t n = 0;",
+                "  int c;",
+                "  do {",
+                "    c = getchar();",
+                "    if (c == EOF) {",
+                "      if (done != NULL) { *done = UINT64_C(1); return 0; }",
+                '      htmlk_input_error("EOF");',
+                "    }",
+                "  } while (htmlk_input_space(c));",
+                "  for (;;) {",
+                "    if (n >= cap) htmlk_input_error(\"OUT_OF_RANGE\");",
+                "    buf[n++] = (uint8_t)c;",
+                "    c = getchar();",
+                "    if (c == EOF || htmlk_input_space(c)) break;",
+                "  }",
+                "  if (done != NULL) *done = UINT64_C(0);",
+                "  return n;",
                 "}",
             ]
     lines.extend(c_helpers())
@@ -408,14 +474,15 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         expected_type: str | None = None,
                         type_out: list[str] | None = None,
                         struct_expected: str | None = None,
-                        evaluations: int = 1) -> str:
+                        evaluations: int = 1,
+                        byte_store: bool = False) -> str:
                 nonlocal work_done
                 called: list[str] = []
                 result = expression(source, node, resolve(scopes),
                                     boolean=boolean, functions=functions, calls=called,
                                     variable_types=resolve(type_scopes), expected_type=expected_type,
                                     type_out=type_out, structs=structs,
-                                    struct_expected=struct_expected)
+                                    struct_expected=struct_expected, byte_store=byte_store)
                 work_done += multiplier * evaluations * sum(costs[name] for name in called)
                 if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
@@ -543,6 +610,19 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     lines.append(f"{pad}{ctype} {symbol} = {value};")
                     # An unused declaration is legal source, not a C -Werror failure.
                     lines.append(f"{pad}(void){symbol};")
+            elif tag == "read":
+                if target != "linux":  # pragma: no cover - parser gate
+                    fail(node, READ_LINUX_ONLY)
+                capacity, count_name, eof_name = check_read_targets(
+                    node, resolve(type_scopes))
+                mode = node.attrs["mode"]
+                if mode not in READ_MODES:  # pragma: no cover - parser gate
+                    fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+                symbols = resolve(scopes)
+                helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
+                done_arg = f"&{symbols[eof_name]}" if eof_name is not None else "NULL"
+                lines.append(f"{pad}{symbols[count_name]} = {helper}({symbols[node.attrs['into']]}, "
+                             f"UINT64_C({capacity}), {done_arg});")
             elif tag == "input":
                 name = validate_name(node)
                 if name in scopes[-1]:
@@ -594,7 +674,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     # One byte write: the index is bounds-checked with the same
                     # guard as a read and the value keeps the low 8 bits.
                     index_c = checked_index(node.attrs["index"], capacity, "bytes")
-                    value = checked(node.attrs["value"], expected_type="u64")
+                    value = checked(node.attrs["value"], expected_type="u64",
+                                    byte_store=True)
                     symbol = resolve(scopes)[name]
                     lines.append(f"{pad}{symbol}[htmlk_checked_index((uint64_t)("
                                  f"{index_c}), UINT64_C({capacity}))] = "

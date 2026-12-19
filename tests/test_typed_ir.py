@@ -36,7 +36,7 @@ from compiler.ir import (
     BinaryOp, BoolOpIR, BoundsRule, BreakIR, BytesType, CallIR, CompareIR, ContinueIR,
     ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR, InputIR, LetIR,
     LiteralIR, NotIR, OverflowRule, PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR,
-    RepeatIR, ReturnIR, SetFieldIR, SetIR, ShiftRule, StoreIR, StructDeclIR,
+    ReadIR, RepeatIR, ReturnIR, SetFieldIR, SetIR, ShiftRule, StoreIR, StructDeclIR,
     StructType, Target, Type, UnaryIR, VarIR, WhileIR, lower,
 )
 from compiler.language import (CompileError, SCALAR_TYPES, array_code,
@@ -136,6 +136,9 @@ def _statement_references(stmt) -> list:
         expr = stmt.value
     elif isinstance(stmt, PrintBytesIR):
         return [stmt.buffer] + _expr_bindings(stmt.length)
+    elif isinstance(stmt, ReadIR):
+        return ([stmt.buffer, stmt.count]
+                + ([stmt.eof] if stmt.eof is not None else []))
     elif isinstance(stmt, StoreIR):
         return [stmt.array] + _expr_bindings(stmt.index) + _expr_bindings(stmt.value)
     elif isinstance(stmt, (IfIR, WhileIR)):
@@ -255,6 +258,21 @@ class _Checker:
                     self.problems.append(f"{self.where}: input type mismatch")
                 self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
                 self.scopes[-1][1][node.attrs["name"]] = declared
+            elif tag == "read":
+                if not isinstance(stmt, ReadIR):
+                    self.problems.append(f"{self.where}: read not ReadIR")
+                    continue
+                if not isinstance(stmt.buffer.type, BytesType):
+                    self.problems.append(f"{self.where}: read buffer not BytesType")
+                if stmt.count.type.value != "u64":
+                    self.problems.append(f"{self.where}: read count not u64")
+                if stmt.mode != node.attrs["mode"]:
+                    self.problems.append(f"{self.where}: read mode mismatch")
+                if "eof" in node.attrs:
+                    if stmt.eof is None or stmt.eof.type.value != "bool":
+                        self.problems.append(f"{self.where}: read eof not bool")
+                elif stmt.eof is not None:
+                    self.problems.append(f"{self.where}: read eof should be absent")
             elif tag == "array":
                 self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
                 self.scopes[-1][1][node.attrs["name"]] = array_code(

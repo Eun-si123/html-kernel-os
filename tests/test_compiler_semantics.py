@@ -109,6 +109,17 @@ SURFACE: list[tuple[str, str, str]] = [
      program('<input name="n" type="u64"/><print value="n"/><halt/>'), "linux"),
     ("input from argv (Linux only)",
      program('<input name="n" type="u64" arg="1"/><print value="n"/><halt/>'), "linux"),
+    ("read a line into a bytes buffer (Linux only)",
+     program('<let name="buf" type="bytes" length="8"/>'
+             '<let name="n" type="u64" value="0"/>'
+             '<let name="done" type="bool" value="false"/>'
+             '<read into="buf" count="n" mode="line" eof="done"/>'
+             '<print value="n"/><halt/>'), "linux"),
+    ("read a word into a bytes buffer (Linux only)",
+     program('<let name="buf" type="bytes" length="8"/>'
+             '<let name="n" type="u64" value="0"/>'
+             '<read into="buf" count="n" mode="word"/>'
+             '<print value="n"/><halt/>'), "linux"),
 ]
 
 # (label, source, target, diagnostic fragment, must carry line/column)
