@@ -61,6 +61,16 @@ INPUT_ARG_ERROR = ("<input> arg must be a positive decimal integer argv index "
 INPUT_ARG_LIMIT = 2147483647
 MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
+#: Fixed-length byte buffers (<let type="bytes" length="N"/>), Linux only:
+#: one byte per element in a stack block, bounded so a frame stays small.
+MAX_BYTES_LENGTH = 65536
+MAX_BYTES_DECLS = 16
+BYTES_TYPE = "bytes"
+BYTES_LINUX_ONLY = "bytes is only supported on the Linux target"
+BYTES_INDEX_TYPE_ERROR = ("bytes index must be u32/u64 or a non-negative "
+                          "integer literal")
+BYTES_LENGTH_TYPE_ERROR = ("bytes length must be u32/u64 or a non-negative "
+                           "integer literal")
 MAX_STRUCTS = 16
 MAX_STRUCT_FIELDS = 8
 # A value struct nests by value: a declared <struct> may be a <field> type, and
@@ -111,8 +121,8 @@ CHILDREN["switch"] = set(CHILDREN["if"])
 CHILDREN["case"] = {"switch"}
 CHILDREN["default"] = {"switch"}
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
-           "program": {"arch"}, "main": set(), "print": {"value"},
-           "let": {"name", "type", "value"}, "set": {"name", "value"},
+           "program": {"arch"}, "main": set(), "print": {"value", "length"},
+           "let": {"name", "type", "value", "length"}, "set": {"name", "value"},
            "struct": {"name"}, "field": {"name", "type"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
@@ -331,6 +341,47 @@ class Program:
 def array_code(kind: str, length: int) -> str:
     """Internal-only symbolic type, never accepted as a user scalar type."""
     return f"array:{kind}:{length}"
+
+
+def bytes_code(length: int) -> str:
+    """Internal-only symbolic type of a fixed-length bytes buffer."""
+    return f"bytes:{length}"
+
+
+def bytes_length(kind: str) -> int | None:
+    """The capacity of a bytes buffer type, or None for any other type."""
+    if not kind.startswith("bytes:"):
+        return None
+    return int(kind[len("bytes:"):])
+
+
+def bytes_used_as_number(name: str) -> str:
+    """The one message for a bytes buffer read or used where a number belongs."""
+    return (f"bytes buffer {name!r} requires an indexed byte; use {name}[index] "
+            f"or <print value=\"{name}\" length=\"n\"/>")
+
+
+def bytes_set_error(base: str) -> str:
+    """The one message for a <set> that targets a bytes buffer."""
+    return (f"bytes buffer {base!r} holds raw bytes, not a scalar or struct: "
+            f"write one byte with <store name=\"{base}\" index=\"i\" "
+            f"value=\"...\"/> and read {base}[index]")
+
+
+def bytes_print_value_error(text: str) -> str:
+    """The one message for a bytes <print> whose value= is not a buffer name."""
+    return (f"<print length=...> needs the name of a declared bytes buffer in "
+            f"value= (got {text!r}); write <print value=\"s\" length=\"n\"/>")
+
+
+def bytes_index_out_of_bounds(constant: int, length: int) -> str:
+    return (f"bytes index {constant} out of bounds for length {length} "
+            f"(valid indexes are 0..{length - 1})")
+
+
+def bytes_length_out_of_bounds(constant: int, length: int) -> str:
+    return (f"bytes length {constant} out of bounds for length {length} "
+            f"(valid lengths are 0..{length})")
 
 
 def element_code(declared: str) -> str:
@@ -660,6 +711,7 @@ class KernelParser(HTMLParser):
         self.nodes = 0
         self.saw_print = False
         self.array_declarations = 0
+        self.bytes_declarations = 0
         self.source_lines: list[str] = []
         self.root_form = "kernel"
         self.implicit_main = False
@@ -765,6 +817,10 @@ class KernelParser(HTMLParser):
                 fail(node, "type names are reserved: u32/u64/i32/i64/bool cannot "
                            "name a <function> or <struct>")
             returned = pairs["returns"]
+            if returned == BYTES_TYPE:
+                fail(node, "bytes is not a function return type: declare "
+                           '<let name="s" type="bytes" length="64"/> inside the '
+                           "function that uses it")
             if returned not in SCALAR_TYPES:
                 # A struct return type is resolved in finish(), because a
                 # <struct> may be declared after the function that returns it.
@@ -784,6 +840,10 @@ class KernelParser(HTMLParser):
                 fail(node, f"at most {MAX_STRUCTS} <struct> definitions are supported")
         elif tag == "field":
             validate_name(node)
+            if pairs["type"] == BYTES_TYPE:
+                fail(node, "a bytes buffer cannot be a struct field: declare "
+                           '<let name="s" type="bytes" length="64"/> in the '
+                           "function that uses it")
             if pairs["type"] not in SCALAR_TYPES:
                 # A struct field type is resolved in finish(), because a
                 # <struct> may be declared after the struct that nests it.
@@ -795,17 +855,42 @@ class KernelParser(HTMLParser):
         elif tag == "let":
             validate_name(node)
             declared = pairs.get("type")
-            if declared is not None and declared not in SCALAR_TYPES:
-                if re.fullmatch(r"[ui][0-9]{1,3}", declared):
-                    fail(node, "only type=u32/u64/i32/i64/bool is implemented")
-                if not NAME.fullmatch(declared) or keyword.iskeyword(declared):
-                    fail(node, f"invalid type {declared!r}; use u32/u64/i32/i64, "
-                               "bool or a declared <struct> name")
-            if declared is None and "value" not in pairs:
-                fail(node, "<let> requires value= or a struct type=")
-            if declared in SCALAR_TYPES and "value" not in pairs:
-                fail(node, f"<let> of scalar type {declared!r} requires value=; "
-                           "only a declared struct type is zero-initialised")
+            if declared == BYTES_TYPE:
+                if self.target != "linux":
+                    fail(node, BYTES_LINUX_ONLY)
+                if "length" not in pairs:
+                    fail(node, "bytes buffer requires length=: write "
+                               '<let name="s" type="bytes" length="64"/>')
+                if "value" in pairs:
+                    fail(node, "a bytes buffer is zero-initialised and takes no "
+                               "value=; write bytes with <store name=\"s\" "
+                               'index="i" value="65"/>')
+                size = pairs["length"]
+                if (not size.isascii() or not size.isdecimal()
+                        or len(size) > 5 or not 1 <= int(size) <= MAX_BYTES_LENGTH):
+                    fail(node, "bytes length must be a decimal integer between 1 "
+                               f"and {MAX_BYTES_LENGTH} (got {size!r})")
+                self.bytes_declarations += 1
+                if self.bytes_declarations > MAX_BYTES_DECLS:
+                    fail(node, f"at most {MAX_BYTES_DECLS} bytes buffers are "
+                               f"supported (this program declares "
+                               f"{self.bytes_declarations})")
+            else:
+                if "length" in pairs:
+                    fail(node, "length= is only valid with type=\"bytes\"; "
+                               f'write <let name="{node.attrs["name"]}" '
+                               'type="bytes" length="64"/>')
+                if declared is not None and declared not in SCALAR_TYPES:
+                    if re.fullmatch(r"[ui][0-9]{1,3}", declared):
+                        fail(node, "only type=u32/u64/i32/i64/bool is implemented")
+                    if not NAME.fullmatch(declared) or keyword.iskeyword(declared):
+                        fail(node, f"invalid type {declared!r}; use u32/u64/i32/i64, "
+                                   "bool or a declared <struct> name")
+                if declared is None and "value" not in pairs:
+                    fail(node, "<let> requires value= or a struct type=")
+                if declared in SCALAR_TYPES and "value" not in pairs:
+                    fail(node, f"<let> of scalar type {declared!r} requires value=; "
+                               "only a declared struct type is zero-initialised")
         elif tag == "array":
             validate_name(node)
             if "values" in pairs:
@@ -832,6 +917,10 @@ class KernelParser(HTMLParser):
                 fail(node, "bool is not an array element type; keep one <let "
                            'type="bool"> per flag, or store 0/1 in <array '
                            'type="u64"> and compare a[i] with 1')
+            if pairs["type"] == BYTES_TYPE:
+                fail(node, "bytes is not an array element type: declare a fixed "
+                           'byte buffer with <let name="s" type="bytes" '
+                           'length="64"/> and write it with <store')
             if pairs["type"] not in INT_TYPES:
                 # A struct element type is a declared <struct> name. The name is
                 # resolved after the whole document is read, because a <struct>
@@ -853,6 +942,13 @@ class KernelParser(HTMLParser):
             if self.array_declarations > MAX_ARRAY_DECLS:
                 fail(node, f"at most {MAX_ARRAY_DECLS} bounded arrays are supported "
                            f"(this program declares {self.array_declarations})")
+        elif tag == "print":
+            if "length" in pairs:
+                if self.target != "linux":
+                    fail(node, BYTES_LINUX_ONLY)
+                if "value" not in pairs:
+                    fail(node, "bytes print requires value= naming the buffer: "
+                               '<print value="s" length="n"/>')
         elif tag == "case":
             # Placement is checked by CHILDREN; the value must be a literal that
             # the switch compares against, not a second expression.
@@ -1230,6 +1326,10 @@ class KernelParser(HTMLParser):
                 if len(bits) != 2 or not NAME.fullmatch(bits[0]) or keyword.iskeyword(bits[0]):
                     fail(fn, entered)
                 declared = bits[1]
+                if declared == BYTES_TYPE:
+                    fail(fn, "bytes is not a function parameter type: declare "
+                             '<let name="s" type="bytes" length="64"/> inside '
+                             "the function that uses it")
                 if declared in SCALAR_TYPES:
                     param_type = declared
                 elif declared in structs:
@@ -1293,7 +1393,7 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
     for node in nodes:
         if node.tag == "let":
             declared = node.attrs.get("type")
-            if declared is not None and declared not in SCALAR_TYPES:
+            if declared is not None and declared not in SCALAR_TYPES and declared != BYTES_TYPE:
                 if declared not in structs:
                     fail(node, f"unknown struct type {declared!r}; "
                                f'declare <struct name="{declared}"> first')
@@ -1322,8 +1422,14 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
         direct = call_cost(node) if call_cost is not None else 0
         nout, nsteps = 0, 1 + direct
         if tag == "print":
-            nout = (21 if "value" in node.attrs
-                    else len("".join(node.text).encode("utf-8")) + 1)
+            if "length" in node.attrs:
+                size = node.attrs["length"]
+                nout = (int(size) if size.isascii() and size.isdecimal()
+                        else MAX_OUTPUT_BYTES + 1)
+            elif "value" in node.attrs:
+                nout = 21
+            else:
+                nout = len("".join(node.text).encode("utf-8")) + 1
         elif tag == "if":
             alternate = (node.children[-1] if node.children and
                          node.children[-1].tag == "else" else None)
@@ -1527,7 +1633,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                type_out: list[str] | None = None,
                structs: dict[str, StructDef] | None = None,
                struct_expected: str | None = None,
-               index_only: int | None = None) -> str:
+               index_only: int | None = None,
+               index_label: str = "array",
+               count_only: int | None = None) -> str:
     """Typecheck/emit arithmetic as C11 without overflowing signed C integers.
 
     Unsigned values use modulo-2**width; signed i32/i64 arithmetic uses the
@@ -1702,13 +1810,20 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
             name = item.value.id
-            detail = array_details(types.get(name, ""))
-            if name not in variables or detail is None:
+            declared = types.get(name, "")
+            detail = array_details(declared)
+            capacity = bytes_length(declared)
+            if name not in variables or (detail is None and capacity is None):
                 fail(node, f"undefined array {name!r}; declare <array> first")
-            element, length = detail
             index_type = kind(item.slice)
             if index_type not in unsigned | {"literal"}:
+                if capacity is not None:
+                    fail(node, BYTES_INDEX_TYPE_ERROR)
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
+            if capacity is not None:
+                # One byte read is an unsigned 0..255 value, typed u64.
+                return "u64"
+            element, length = detail
             # A whole element of a struct array is one struct value, the same
             # shape a struct variable has; only a struct context accepts it.
             return element
@@ -1724,6 +1839,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             item_type = types.get(item.id, "u64")
             if array_details(item_type) is not None:
                 fail(node, f"array {item.id!r} requires an indexed element; use {item.id}[index]")
+            if bytes_length(item_type) is not None:
+                fail(node, bytes_used_as_number(item.id))
             # A struct name is a whole struct value here; a context that needs
             # a number refuses it with one message (see the root check).
             return item_type
@@ -1828,7 +1945,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     root_kind = None
     actual_type = None
-    if index_only is None:
+    if index_only is None and count_only is None:
         root_kind = kind(tree.body)
         root_struct = struct_details(root_kind)
         if root_struct is not None:
@@ -1931,8 +2048,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 return wrap(operations[op]())
         return None
 
-    def checked_index(item: ast.AST, length: int) -> str:
-        """Emit one array index under the one documented index rule.
+    def checked_index(item: ast.AST, length: int, label: str = "array") -> str:
+        """Emit one array or bytes index under the one documented index rule.
 
         A struct array element field goes through exactly the same rule and the
         same runtime guard as a scalar element, so `p[i].x` can never be less
@@ -1940,13 +2057,29 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         """
         index_type = kind(item)
         if index_type not in unsigned | {"literal"}:
+            if label == "bytes":
+                fail(node, BYTES_INDEX_TYPE_ERROR)
             fail(node, "array index must be u32/u64 or a non-negative integer literal")
         preferred_index = "u64" if index_type == "literal" else None
         emitted = emit(item, preferred_index)
         constant = constant_integer(item, preferred_index)
         if constant is not None and not 0 <= constant < length:
+            if label == "bytes":
+                fail(node, bytes_index_out_of_bounds(constant, length))
             fail(node, f"array index {constant} out of bounds for length {length} "
                        f"(valid indexes are 0..{length - 1})")
+        return emitted
+
+    def checked_count(item: ast.AST, capacity: int) -> str:
+        """Emit one raw-bytes print length under the buffer's capacity rule."""
+        count_type = kind(item)
+        if count_type not in unsigned | {"literal"}:
+            fail(node, BYTES_LENGTH_TYPE_ERROR)
+        preferred_count = "u64" if count_type == "literal" else None
+        emitted = emit(item, preferred_count)
+        constant = constant_integer(item, preferred_count)
+        if constant is not None and not 0 <= constant <= capacity:
+            fail(node, bytes_length_out_of_bounds(constant, capacity))
         return emitted
 
     def emit(item: ast.AST, preferred: str | None = None) -> str:
@@ -1975,8 +2108,13 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             return f"{literal_macro(resolved)}({item.value})"
         if isinstance(item, ast.Subscript):
             name = item.value.id  # kind() already restricted this to a declared array.
-            _, length = array_details(types[name])
             symbol = variables[name] if isinstance(variables, dict) else "htmlk_" + name
+            capacity = bytes_length(types[name])
+            if capacity is not None:
+                index_c = checked_index(item.slice, capacity, "bytes")
+                return (f"((uint64_t)({symbol}[htmlk_checked_index((uint64_t)("
+                        f"{index_c}), UINT64_C({capacity}))]))")
+            _, length = array_details(types[name])
             return array_element(symbol, checked_index(item.slice, length), length)
         if isinstance(item, ast.Name):
             if item.id in BOOL_LITERALS:
@@ -2085,7 +2223,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     if index_only is not None:
         # <set name="p[i].x">: the index obeys the same rule and guard a load uses.
-        return checked_index(tree.body, index_only)
+        return checked_index(tree.body, index_only, index_label)
+    if count_only is not None:
+        # <print value="s" length="n"/>: the count obeys the buffer capacity.
+        return checked_count(tree.body, count_only)
     output = emit(tree.body, expected_type if struct_expected is None else struct_expected)
     if type_out is not None:
         type_out.append(actual_type)

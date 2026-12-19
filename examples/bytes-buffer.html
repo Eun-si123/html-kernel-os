@@ -1,0 +1,16 @@
+<!-- Linux-only: a fixed-length bytes buffer, filled and transformed in loops, printed raw. -->
+<program>
+  <main>
+    <let name="text" type="bytes" length="32"/>
+    <for name="i" from="0" to="25">
+      <store name="text" index="i" value="97 + i"/>
+    </for>
+    <for name="j" from="0" to="25">
+      <store name="text" index="j" value="text[j] - 32"/>
+    </for>
+    <store name="text" index="26" value="10"/>
+    <print value="text" length="27"/>
+    <print value="text[0]"/>
+    <halt/>
+  </main>
+</program>

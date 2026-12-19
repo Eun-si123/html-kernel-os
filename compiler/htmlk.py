@@ -6,21 +6,25 @@ import argparse
 from pathlib import Path
 
 if __package__:
-    from .language import (CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
-                           array_code, array_details, array_element, c_declaration,
-                           element_code, expression, fail, nested_member_helpers,
-                           parse, scatter_name, set_target, struct_code,
-                           struct_details, struct_equality_helpers, struct_member,
-                           struct_store, struct_target_type, validate_name)
+    from .language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
+                           SCALAR_TYPES, array_code, array_details, array_element,
+                           bytes_code, bytes_length, bytes_print_value_error,
+                           bytes_set_error, c_declaration, element_code, expression,
+                           fail, nested_member_helpers, parse, scatter_name,
+                           set_target, struct_code, struct_details,
+                           struct_equality_helpers, struct_member, struct_store,
+                           struct_target_type, validate_name)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
-    from language import (CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
-                          array_code, array_details, array_element, c_declaration,
-                          element_code, expression, fail, nested_member_helpers,
-                          parse, scatter_name, set_target, struct_code,
-                          struct_details, struct_equality_helpers, struct_member,
-                          struct_store, struct_target_type, validate_name)
+    from language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
+                          SCALAR_TYPES, array_code, array_details, array_element,
+                          bytes_code, bytes_length, bytes_print_value_error,
+                          bytes_set_error, c_declaration, element_code, expression,
+                          fail, nested_member_helpers, parse, scatter_name,
+                          set_target, struct_code, struct_details,
+                          struct_equality_helpers, struct_member, struct_store,
+                          struct_target_type, validate_name)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -43,8 +47,13 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     def scan(nodes: list[Node]) -> None:
         nonlocal contains_numeric_print, contains_arrays, contains_input, contains_arg_input
         for node in nodes:
-            contains_numeric_print |= node.tag == "print" and "value" in node.attrs
-            contains_arrays |= node.tag == "array"
+            contains_numeric_print |= (node.tag == "print"
+                                       and "value" in node.attrs
+                                       and "length" not in node.attrs)
+            contains_arrays |= (node.tag == "array"
+                                or (node.tag == "let"
+                                    and node.attrs.get("type") == BYTES_TYPE)
+                                or (node.tag == "print" and "length" in node.attrs))
             contains_input |= node.tag == "input"
             contains_arg_input |= node.tag == "input" and "arg" in node.attrs
             scan(node.children)
@@ -200,6 +209,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "static inline uint64_t htmlk_checked_index(uint64_t index, uint64_t length) {",
             "  if (index >= length) htmlk_array_bounds_fault();",
             "  return index;",
+            "}",
+            "static inline uint64_t htmlk_checked_count(uint64_t count, uint64_t length) {",
+            "  if (count > length) htmlk_array_bounds_fault();",
+            "  return count;",
             "}",
         ]
     if contains_input:
@@ -408,19 +421,51 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     fail(node, "expanded function work budget exceeded")
                 return result
 
-            def checked_index(source: str, length: int) -> str:
-                """Type-check one array index with the same rule as a load."""
+            def checked_index(source: str, length: int, label: str = "array") -> str:
+                """Type-check one array or bytes index with the same rule as a load."""
                 nonlocal work_done
                 called: list[str] = []
                 text = expression(source, node, resolve(scopes), functions=functions,
                                   calls=called,
                                   variable_types=resolve(type_scopes), structs=structs,
-                                  index_only=length)
+                                  index_only=length, index_label=label)
+                work_done += multiplier * sum(costs[name] for name in called)
+                if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+                    fail(node, "expanded function work budget exceeded")
+                return text
+
+            def checked_count(source: str, capacity: int) -> str:
+                """Type-check one raw-bytes print length against the buffer size."""
+                nonlocal work_done
+                called: list[str] = []
+                text = expression(source, node, resolve(scopes), functions=functions,
+                                  calls=called,
+                                  variable_types=resolve(type_scopes), structs=structs,
+                                  count_only=capacity)
                 work_done += multiplier * sum(costs[name] for name in called)
                 if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return text
             if tag == "print":
+                if "length" in node.attrs:
+                    # Linux-only raw byte output from a declared bytes buffer:
+                    # <print value="s" length="n"/> writes n bytes (0..capacity).
+                    base = node.attrs.get("value", "").strip()
+                    types = resolve(type_scopes)
+                    capacity = bytes_length(types.get(base, "")) if base else None
+                    if capacity is None:
+                        fail(node, bytes_print_value_error(node.attrs.get("value", "")))
+                    count = checked_count(node.attrs["length"], capacity)
+                    symbol = resolve(scopes)[base]
+                    lines.extend([
+                        f"{pad}{{",
+                        f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                        f"UINT64_C({capacity}));",
+                        f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
+                        f"++htmlk_byte) outb({symbol}[htmlk_byte]);",
+                        f"{pad}}}",
+                    ])
+                    continue
                 if "value" in node.attrs:
                     detected: list[str] = []
                     value = checked(node.attrs["value"], type_out=detected)
@@ -458,6 +503,13 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if name in scopes[-1]:
                     fail(node, f"variable {name!r} is already declared in this scope")
                 declared = node.attrs.get("type")
+                if declared == BYTES_TYPE:
+                    # Fixed-length stack byte buffer (Linux only, parser-gated).
+                    size = int(node.attrs["length"])
+                    symbol = bind(name, bytes_code(size))
+                    lines.append(f"{pad}uint8_t {symbol}[{size}] = {{0}};")
+                    lines.append(f"{pad}(void){symbol};")
+                    continue
                 if declared is not None and declared not in SCALAR_TYPES:
                     definition = structs.get(declared)
                     if definition is None:
@@ -536,7 +588,19 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     ])
             elif tag == "store":
                 name = validate_name(node)
-                detail = array_details(resolve(type_scopes).get(name, ""))
+                raw_type = resolve(type_scopes).get(name, "")
+                capacity = bytes_length(raw_type)
+                if capacity is not None:
+                    # One byte write: the index is bounds-checked with the same
+                    # guard as a read and the value keeps the low 8 bits.
+                    index_c = checked_index(node.attrs["index"], capacity, "bytes")
+                    value = checked(node.attrs["value"], expected_type="u64")
+                    symbol = resolve(scopes)[name]
+                    lines.append(f"{pad}{symbol}[htmlk_checked_index((uint64_t)("
+                                 f"{index_c}), UINT64_C({capacity}))] = "
+                                 f"(unsigned char)({value});")
+                    continue
+                detail = array_details(raw_type)
                 if detail is None:
                     fail(node, f"undefined array {name!r}; declare <array> first")
                 element, _ = detail
@@ -553,6 +617,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 types = resolve(type_scopes)
                 if base not in symbols:
                     fail(node, f"undefined variable {base!r}")
+                if bytes_length(types.get(base, "")) is not None:
+                    fail(node, bytes_set_error(base))
                 if index is not None:
                     detail = array_details(types[base])
                     if detail is None:

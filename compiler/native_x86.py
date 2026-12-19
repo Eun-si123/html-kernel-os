@@ -74,11 +74,11 @@ from pathlib import Path
 if __package__:
     from .ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
-        BinaryIR, BinaryOp, BoolOpIR,
+        BinaryIR, BinaryOp, BoolOpIR, BytesType,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
-        PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
-        SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
+        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR,
+        SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
@@ -86,11 +86,11 @@ if __package__:
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
-        BinaryIR, BinaryOp, BoolOpIR,
+        BinaryIR, BinaryOp, BoolOpIR, BytesType,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
-        PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
-        SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
+        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR,
+        SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
@@ -454,6 +454,11 @@ class _Assembler:
             raise NativeBackendError("native backend: unsupported byte store base")
         self.code += (self._rex(0, src, 0, base) + b"\x88"
                       + self._modrm(0, src, base & 7))
+
+    def mov_byte_store_disp(self, disp: int, src: int) -> None:
+        """MOV byte [rbp + disp32], src8 for a static bytes buffer element."""
+        self.code += (self._byte_rex(r=src, b=0) + b"\x88"
+                      + self._frame_operand(src, disp))
 
     def mov_r32_data(self, reg: int, data: int) -> None:
         """MOV r32, <absolute address of data blob> with a build-time fixup."""
@@ -1134,10 +1139,12 @@ def _reduced_binary(expr: BinaryIR) -> tuple[str, int] | None:
 _SHORT_DISPLACEMENT_BYTES = 128
 
 
-def _slot_count(kind: Type | ArrayType | StructType) -> int:
+def _slot_count(kind: Type | ArrayType | StructType | BytesType) -> int:
     """Number of 8-byte words allocated and zeroed for one binding."""
     if isinstance(kind, ArrayType):
         return kind.length * _slot_count(kind.element)
+    if isinstance(kind, BytesType):
+        return (kind.length + 7) // 8
     if isinstance(kind, StructType):
         return len(kind.fields)
     return 1
@@ -1306,6 +1313,8 @@ def _variable_reads(statements: tuple) -> dict[int, int]:
         for node in nodes:
             if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
                 note_expr(node.value)
+            elif isinstance(node, PrintBytesIR):
+                note_expr(node.length)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index)
                 note_expr(node.value)
@@ -1397,6 +1406,8 @@ def _register_locals(statements: tuple, params: tuple = (),
                 if isinstance(node, SetIR) and node.binding.id in starts:
                     key = node.binding.id
                     ends[key] = max(ends[key], position)
+            elif isinstance(node, PrintBytesIR):
+                note_expr(node.length, weight, position)
             elif isinstance(node, InputIR):
                 pass                              # declares a fresh binding only
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -1461,6 +1472,8 @@ def _array_element_homes(
     computed: set[int] = set()          # arrays with at least one non-literal access
 
     def note_access(array, index: ExprIR, bounds: BoundsRule, weight: int) -> None:
+        if not isinstance(array.type, ArrayType):
+            return  # bytes buffers keep their byte layout, never 8-byte homes
         length = array.type.length
         counts.setdefault(array.id, [0] * length)
         if (bounds is not BoundsRule.STATIC_IN_RANGE
@@ -1488,6 +1501,8 @@ def _array_element_homes(
                 declared.append(node.binding)
             elif isinstance(node, PrintValueIR):
                 note_expr(node.value, weight)
+            elif isinstance(node, PrintBytesIR):
+                note_expr(node.length, weight)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
                 note_expr(node.value, weight)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -1511,6 +1526,8 @@ def _array_element_homes(
     ranked: list[tuple[int, int, int, int]] = []
     for order, binding in enumerate(declared):
         if binding.id in computed:
+            continue
+        if not isinstance(binding.type, ArrayType):
             continue
         if isinstance(binding.type.element, StructType):
             # One struct element is a block of slots, not one home: it keeps its
@@ -1637,6 +1654,8 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
             weight = max(1, node.weight)
             if isinstance(node, PrintValueIR):
                 note_expr(node.value, weight)
+            elif isinstance(node, PrintBytesIR):
+                note_expr(node.length, weight)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
                 note_expr(node.value, weight)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -1683,7 +1702,7 @@ def _call_free_body(statements: tuple) -> bool:
         for node in nodes:
             if not isinstance(node, StmtIR):
                 return True
-            if isinstance(node, (PrintValueIR, PrintTextIR, HaltIR, InputIR)):
+            if isinstance(node, (PrintValueIR, PrintTextIR, PrintBytesIR, HaltIR, InputIR)):
                 return True
             if isinstance(node, (LetIR, SetIR, SetFieldIR, ReturnIR)):
                 if expr_calls(node.value):
@@ -1829,6 +1848,8 @@ def _struct_call_sites(statements: tuple) -> dict[int, int]:
     for node in _walk_stmts(statements):
         if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
             note(node.value)
+        elif isinstance(node, PrintBytesIR):
+            note(node.length)
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
             note(node.index)
             note(node.value)
@@ -1875,6 +1896,9 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
         for node in nodes:
             if isinstance(node, (PrintValueIR, ReturnIR)):
                 note_expr(node.value)
+            elif isinstance(node, PrintBytesIR):
+                note(node.buffer.id)
+                note_expr(node.length)
             elif isinstance(node, LetIR):
                 note(node.binding.id)          # the initialising store
                 note_expr(node.value)
@@ -1994,6 +2018,9 @@ def _make_frame(statements: tuple, params: tuple = (),
                     if isinstance(n, (LetIR, SetIR, SetFieldIR, PrintValueIR, ReturnIR)):
                         if reads(n.value) or (isinstance(n, SetIR) and n.binding.id == binding_id):
                             return True
+                    elif isinstance(n, PrintBytesIR):
+                        if reads(n.length):
+                            return True
                     elif isinstance(n, (StoreIR, ArraySetFieldIR)):
                         if reads(n.index) or reads(n.value):
                             return True
@@ -2047,7 +2074,9 @@ def _make_frame(statements: tuple, params: tuple = (),
         for node in nodes:
             if isinstance(node, (LetIR, InputIR, ArrayDeclIR, StructDeclIR)):
                 homed = registers is not None and node.binding.id in registers
-                if isinstance(node, ArrayDeclIR) and not homed and elements is not None:
+                if (isinstance(node, ArrayDeclIR) and not homed
+                        and isinstance(node.binding.type, ArrayType)
+                        and elements is not None):
                     # Every element of this array keeps a register, and
                     # ``_array_element_homes`` accepts an array only when every
                     # access to it is static and literal -- so nothing ever
@@ -2570,6 +2599,8 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
                 live = set()
             elif isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR)):
                 pass
+            elif isinstance(node, PrintBytesIR):
+                live.update(reads(node.length))
             else:
                 # Includes break/continue, both branches and loop back edges.
                 # Analyze each nested block, but never infer liveness across
@@ -3343,6 +3374,8 @@ class _CodeGen:
                 asm.int80()
             else:
                 asm.call(self._helper("print_i64" if node.signed_output else "print_u64"))
+        elif isinstance(node, PrintBytesIR):
+            self._emit_print_bytes(node, frame)
         elif isinstance(node, LetIR):
             if isinstance(node.binding.type, StructType):
                 self._emit_struct_copy(node.value, frame.slot(node.binding.id),
@@ -3413,6 +3446,9 @@ class _CodeGen:
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
             if isinstance(node.value.type, StructType):
                 self._emit_struct_element_store(node, frame)
+                return
+            if isinstance(node, StoreIR) and isinstance(node.array.type, BytesType):
+                self._emit_bytes_store(node, frame)
                 return
             self._emit_store(node, frame)
         elif isinstance(node, IfIR):
@@ -3504,6 +3540,9 @@ class _CodeGen:
         if not (self._optimize_operands and bounds is BoundsRule.STATIC_IN_RANGE
                 and isinstance(index, LiteralIR)):
             return None
+        if not isinstance(array.type, ArrayType):
+            # bytes buffers keep one-byte elements and byte addressing.
+            return None
         if not 0 <= index.value < array.type.length:
             raise NativeBackendError("native backend: inconsistent literal array bounds")
         home = frame.element_home(array.id, index.value)
@@ -3567,6 +3606,69 @@ class _CodeGen:
                 self.asm.imul_imm(RAX, RAX, len(element.fields))
             disp += 8 * access.field_index
         return disp
+
+    def _emit_bytes_load(self, expr: ArrayLoadIR, frame: _Frame) -> None:
+        """Load one unsigned byte from a bytes buffer, zero-extended to u64."""
+        asm = self.asm
+        binding = expr.array
+        capacity = binding.type.length
+        if (expr.bounds is BoundsRule.STATIC_IN_RANGE
+                and isinstance(expr.index, LiteralIR)):
+            if not 0 <= expr.index.value < capacity:  # pragma: no cover - IR checked
+                raise NativeBackendError("native backend: inconsistent bytes literal index")
+            asm.movzx_load(RAX, frame.slot(binding.id) + expr.index.value)
+            return
+        self._emit_expr(expr.index, frame)
+        if expr.bounds is BoundsRule.RUNTIME_CHECKED:
+            if id(expr) not in self._unguarded:
+                self._guard_index(capacity)
+        elif expr.bounds is not BoundsRule.STATIC_IN_RANGE:  # pragma: no cover
+            raise NativeBackendError("native backend: unknown bytes bounds rule")
+        asm.lea_scaled_disp(RAX, RBP, RAX, 1, frame.slot(binding.id))
+        asm.movzx_load_base(RAX, RAX)
+
+    def _emit_bytes_store(self, node: StoreIR, frame: _Frame) -> None:
+        """Store the low 8 bits of one u64 value into a bytes buffer byte."""
+        asm = self.asm
+        binding = node.array
+        capacity = binding.type.length
+        base = frame.slot(binding.id)
+        if (node.bounds is BoundsRule.STATIC_IN_RANGE
+                and isinstance(node.index, LiteralIR)):
+            if not 0 <= node.index.value < capacity:  # pragma: no cover - IR checked
+                raise NativeBackendError("native backend: inconsistent bytes literal index")
+            self._emit_expr(node.value, frame)
+            asm.mov_byte_store_disp(base + node.index.value, RAX)
+            return
+        self._emit_expr(node.index, frame)
+        if node.bounds is BoundsRule.RUNTIME_CHECKED:
+            if id(node) not in self._unguarded:
+                self._guard_index(capacity)
+        elif node.bounds is not BoundsRule.STATIC_IN_RANGE:  # pragma: no cover
+            raise NativeBackendError("native backend: unknown bytes bounds rule")
+        asm.push(RAX)
+        self._emit_expr(node.value, frame)
+        asm.pop(RCX)
+        asm.lea_scaled_disp(RCX, RBP, RCX, 1, base)
+        asm.mov_byte_reg(RCX, RAX)
+
+    def _emit_print_bytes(self, node: PrintBytesIR, frame: _Frame) -> None:
+        """Write ``length`` raw bytes from a bytes buffer to stdout (Linux)."""
+        if self.ring3 or self.kernel:  # pragma: no cover - parser refuses bytes there
+            raise NativeBackendError(
+                "native backend: bytes output is only supported on the Linux target")
+        asm = self.asm
+        capacity = node.buffer.type.length
+        self._emit_expr(node.length, frame)
+        if node.bounds is BoundsRule.RUNTIME_CHECKED:
+            # count <= capacity is the same unsigned test as count < capacity + 1.
+            self._guard_index(capacity + 1)
+        elif node.bounds is not BoundsRule.STATIC_IN_RANGE:  # pragma: no cover
+            raise NativeBackendError("native backend: unknown bytes length rule")
+        asm.mov_rr(RSI, RAX)
+        asm.lea(RDI, frame.slot(node.buffer.id))
+        asm.mov_ri(RDX, 1, bits=32)
+        asm.call(self._helper("write_fd"))
 
     def _emit_store(self, node: StoreIR | ArraySetFieldIR, frame: _Frame) -> None:
         asm = self.asm
@@ -4054,6 +4156,9 @@ class _CodeGen:
                 asm.mov_load(RAX, frame.field_slot(expr.binding.id, expr.index))
                 self._note_forward(key)
         elif isinstance(expr, (ArrayLoadIR, ArrayFieldIR)):
+            if isinstance(expr, ArrayLoadIR) and isinstance(expr.array.type, BytesType):
+                self._emit_bytes_load(expr, frame)
+                return
             location = (self._static_element(expr.array, expr.index, expr.bounds, frame)
                         if isinstance(expr, ArrayLoadIR) else None)
             if location is not None:

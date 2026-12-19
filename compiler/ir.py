@@ -48,10 +48,13 @@ from typing import Iterator
 
 if __package__:
     from .language import (
-        BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, CONDITIONS,
+        BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_TYPE, CONDITIONS,
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
-        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, comparison_symbol,
+        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, bytes_index_out_of_bounds,
+        bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
+        bytes_used_as_number, comparison_symbol,
         described_kind, estimate_bounds, fail, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
@@ -60,10 +63,13 @@ if __package__:
     from .numeric_types import INTEGER_TYPE_SET
 else:
     from language import (
-        BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, CONDITIONS,
+        BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_TYPE, CONDITIONS,
         CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
-        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, comparison_symbol,
+        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, bytes_index_out_of_bounds,
+        bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
+        bytes_used_as_number, comparison_symbol,
         described_kind, estimate_bounds, fail, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
@@ -112,6 +118,19 @@ class ArrayType:
 
 
 @dataclass(frozen=True)
+class BytesType:
+    """Fixed-length stack byte buffer (Linux only): one byte per element.
+
+    A ``bytes`` value is never a scalar number: ``s[i]`` reads one unsigned
+    byte (0..255, typed u64) and a store keeps the low 8 bits. The buffer lives
+    in the frame as ``ceil(length / 8)`` 8-byte words, zero-initialised at its
+    declaration, and every access carries the same bounds guard as an array.
+    """
+
+    length: int
+
+
+@dataclass(frozen=True)
 class StructType:
     """Declared value struct: ordered, unique scalar fields in 8-byte slots.
 
@@ -151,7 +170,7 @@ class StructType:
         return indexes[0], len(indexes)
 
 
-TypeRef = Type | ArrayType | StructType
+TypeRef = Type | ArrayType | StructType | BytesType
 
 
 @dataclass(frozen=True)
@@ -175,7 +194,7 @@ class Binding:
     name: str
     type: TypeRef
     scope_id: int
-    kind: str  # "param" | "local" | "array" | "index"
+    kind: str  # "param" | "local" | "array" | "index" | "bytes"
     pos: Pos
 
 
@@ -465,6 +484,21 @@ class PrintValueIR(StmtIR):
 
 
 @dataclass(frozen=True)
+class PrintBytesIR(StmtIR):
+    """``<print value="s" length="n"/>``: raw bytes from a Linux bytes buffer.
+
+    ``length`` is a u32/u64 value (or literal) equal to how many leading bytes
+    to write; a count above the buffer's capacity faults with the same exit 66
+    ``HTMLK_ARRAY_BOUNDS`` contract as an out-of-range array index.
+    """
+
+    buffer: Binding
+    length: ExprIR
+    bounds: BoundsRule
+    fault: FaultRule
+
+
+@dataclass(frozen=True)
 class LetIR(StmtIR):
     binding: Binding
     value: ExprIR
@@ -620,6 +654,8 @@ class ProgramIR:
         for node in self.statements():
             if isinstance(node, PrintValueIR):
                 yield from walk_expr(node.value)
+            elif isinstance(node, PrintBytesIR):
+                yield from walk_expr(node.length)
             elif isinstance(node, (LetIR, SetIR, ReturnIR)):
                 yield from walk_expr(node.value)
             elif isinstance(node, SetFieldIR):
@@ -1112,6 +1148,23 @@ class _Lowerer:
         pos = _pos(node)
         scope = self._scope_path()
         if tag == "print":
+            if "length" in node.attrs:
+                if self.target is not Target.LINUX:  # pragma: no cover - parser gate
+                    fail(node, BYTES_LINUX_ONLY)
+                text = node.attrs.get("value", "").strip()
+                buffer = self._lookup(text) if text else None
+                if buffer is None or not isinstance(buffer.type, BytesType):
+                    fail(node, bytes_print_value_error(node.attrs.get("value", "")))
+                length = self._lower_expr(node.attrs["length"], node)
+                if length.type not in (Type.U32, Type.U64):
+                    fail(node, BYTES_LENGTH_TYPE_ERROR)
+                constant = self._constant(length)
+                if constant is not None and not 0 <= constant <= buffer.type.length:
+                    fail(node, bytes_length_out_of_bounds(constant, buffer.type.length))
+                bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
+                          else BoundsRule.RUNTIME_CHECKED)
+                return PrintBytesIR(pos, scope, weight, buffer, length, bounds,
+                                    FaultRule.ARRAY_BOUNDS)
             if "value" in node.attrs:
                 value = self._lower_expr(node.attrs["value"], node)
                 return PrintValueIR(pos, scope, weight, value,
@@ -1122,6 +1175,12 @@ class _Lowerer:
         if tag == "let":
             name = validate_name(node)
             declared = node.attrs.get("type")
+            if declared == BYTES_TYPE:
+                if self.target is not Target.LINUX:  # pragma: no cover - parser gate
+                    fail(node, BYTES_LINUX_ONLY)
+                binding = self._declare(node, name,
+                                        BytesType(int(node.attrs["length"])), "bytes")
+                return ArrayDeclIR(pos, scope, weight, binding)
             if declared is not None and declared not in SCALAR_TYPES:
                 struct_type = self.structs.get(declared)
                 if struct_type is None:
@@ -1156,8 +1215,16 @@ class _Lowerer:
         if tag == "store":
             name = validate_name(node)
             array = self._lookup(name)
-            if array is None or not isinstance(array.type, ArrayType):
+            if array is None or not isinstance(array.type, (ArrayType, BytesType)):
                 fail(node, f"undefined array {name!r}; declare <array> first")
+            if isinstance(array.type, BytesType):
+                index = self._lower_expr(node.attrs["index"], node)
+                index = self._checked_index_ir(index, node, array.type.length,
+                                               label="bytes")
+                value = self._lower_expr(node.attrs["value"], node, expected=Type.U64)
+                return StoreIR(pos, scope, weight, array, index, value,
+                               self._bounds_rule(index, array.type.length),
+                               FaultRule.ARRAY_BOUNDS)
             if isinstance(array.type.element, StructType):
                 fail(node, f"array {name!r} holds struct "
                            f"{array.type.element.name} elements; write one field "
@@ -1169,6 +1236,9 @@ class _Lowerer:
                            load.bounds, FaultRule.ARRAY_BOUNDS)
         if tag == "set":
             base, index_source, field = set_target(node)
+            direct = self._lookup(base)
+            if direct is not None and isinstance(direct.type, BytesType):
+                fail(node, bytes_set_error(base))
             if index_source is not None:
                 binding = self._lookup(base)
                 if binding is None:
@@ -1420,19 +1490,25 @@ class _Lowerer:
         return (binding, path, fields[path],
                 struct_type.field_index(path), index, struct_type)
 
-    def _checked_index_ir(self, index: ExprIR, node: Node, length: int) -> ExprIR:
+    def _checked_index_ir(self, index: ExprIR, node: Node, length: int,
+                           *, label: str = "array") -> ExprIR:
         """Apply the one documented index rule and static bounds check."""
         if index.type not in (Type.U32, Type.U64):
+            if label == "bytes":
+                fail(node, BYTES_INDEX_TYPE_ERROR)
             fail(node, "array index must be u32/u64 or a non-negative integer literal")
         constant = self._constant(index)
         if constant is not None and not 0 <= constant < length:
+            if label == "bytes":
+                fail(node, bytes_index_out_of_bounds(constant, length))
             fail(node, f"array index {constant} out of bounds for length {length} "
                            f"(valid indexes are 0..{length - 1})")
         return index
 
-    def _build_index(self, item: ast.AST, node: Node, length: int) -> ExprIR:
+    def _build_index(self, item: ast.AST, node: Node, length: int,
+                     *, label: str = "array") -> ExprIR:
         """Build one array index expression (from `p[i].x`) under that rule."""
-        return self._checked_index_ir(self._build(item, node), node, length)
+        return self._checked_index_ir(self._build(item, node), node, length, label=label)
 
     def _lower_index_source(self, source: str, node: Node, length: int) -> ExprIR:
         """Build one array index written as text (`<set name="p[i].x">`)."""
@@ -1566,9 +1642,14 @@ class _Lowerer:
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
             binding = self._lookup(item.value.id)
-            if binding is None or not isinstance(binding.type, ArrayType):
+            if binding is None or not isinstance(binding.type, (ArrayType, BytesType)):
                 fail(node, f"undefined array {item.value.id!r}; declare <array> first")
             index_kind = self._kind(item.slice, node)
+            if isinstance(binding.type, BytesType):
+                if index_kind not in ("u32", "u64", "literal"):
+                    fail(node, BYTES_INDEX_TYPE_ERROR)
+                # One byte read is an unsigned 0..255 value, typed u64.
+                return "u64"
             if index_kind not in ("u32", "u64", "literal"):
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
             element = binding.type.element
@@ -1589,6 +1670,8 @@ class _Lowerer:
             if isinstance(binding.type, ArrayType):
                 fail(node, f"array {item.id!r} requires an indexed element; "
                            f"use {item.id}[index]")
+            if isinstance(binding.type, BytesType):
+                fail(node, bytes_used_as_number(item.id))
             # A struct name is a whole struct value here; a context that needs
             # a number refuses it in ``_build`` with the C path's own words.
             if isinstance(binding.type, StructType):
@@ -1755,6 +1838,15 @@ class _Lowerer:
 
         if isinstance(item, ast.Subscript):
             binding = self._lookup(item.value.id)
+            if isinstance(binding.type, BytesType):
+                index = self._build(item.slice, node,
+                                    preferred=Type.U64 if self._kind(item.slice, node) == "literal"
+                                    else None)
+                checked = self._checked_index_ir(index, node, binding.type.length,
+                                                 label="bytes")
+                bounds = self._bounds_rule(checked, binding.type.length)
+                return ArrayLoadIR(Type.U64, checked.pos, binding, checked, bounds,
+                                   FaultRule.ARRAY_BOUNDS)
             assert binding is not None and isinstance(binding.type, ArrayType)
             index = self._build(item.slice, node,
                                 preferred=Type.U64 if self._kind(item.slice, node) == "literal"
@@ -1980,14 +2072,17 @@ def _check_target(program: Program, target: str) -> Target:
                            "use <kernel><onboot> for native kernel code")
     statements = program.statements
     if target != "linux":
-        def refuse_input(nodes: list[Node]) -> None:
+        def refuse_linux_only(nodes: list[Node]) -> None:
             for node in nodes:
                 if node.tag == "input":
                     fail(node, "<input> is only supported on the Linux target")
-                refuse_input(node.children)
-        refuse_input(statements)
+                if ((node.tag == "let" and node.attrs.get("type") == BYTES_TYPE)
+                        or (node.tag == "print" and "length" in node.attrs)):
+                    fail(node, BYTES_LINUX_ONLY)
+                refuse_linux_only(node.children)
+        refuse_linux_only(statements)
         for definition in program.functions.values():
-            refuse_input(definition.body)
+            refuse_linux_only(definition.body)
     if target != "user" and statements and "code" in statements[-1].attrs:
         fail(statements[-1], "halt code is only valid for native Ring3 user programs")
     if target == "user":

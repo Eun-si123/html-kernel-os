@@ -18,7 +18,7 @@ from .language import (
     CompileError,
     MAX_SOURCE_BYTES,
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
-    MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES,
+    MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES, MAX_BYTES_LENGTH, MAX_BYTES_DECLS,
     MAX_ARRAY_DECLS, MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
     MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, MAX_STRUCT_DEPTH,
     source_size_error,
@@ -88,6 +88,102 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    if "bytes is only supported on the Linux target" in message:
+        return "HK211_TARGET", (
+            'A bytes buffer is fixed-length stack byte storage for Linux processes: '
+            f'declare <let name="s" type="bytes" length="64"/> and build with '
+            '--target linux. The kernel and Ring3 targets have no Linux byte-output '
+            'channel and refuse bytes buffers and bytes prints by name (exit 66 on '
+            'Linux for an out-of-bounds index).')
+    if "bytes buffer requires length=" in message:
+        return "HK102_ATTRS", (
+            'A bytes buffer needs an explicit literal capacity: write '
+            '<let name="s" type="bytes" length="64"/>. length= is a positive decimal '
+            f'literal from 1 to {MAX_BYTES_LENGTH}; it is not a formula, a variable or a '
+            'missing default. The buffer starts zeroed and stores bytes with '
+            '<store name="s" index="0" value="65"/>.')
+    if "a bytes buffer is zero-initialised and takes no value=" in message:
+        return "HK102_ATTRS", (
+            'Like a struct, a bytes buffer is declared empty and zero-initialised: '
+            'omit value= (there is no string literal in HTMLK), then write bytes one '
+            'at a time with <store name="s" index="i" value="65"/> and read them '
+            'with s[i] or print the whole range with <print value="s" length="n"/>.')
+    if "bytes length must be a decimal integer between 1 and" in message:
+        return "HK301_BOUNDS", (
+            f'A bytes buffer holds 1..{MAX_BYTES_LENGTH} bytes and up to {MAX_BYTES_DECLS} '
+            'buffers may be declared per program. Write length= as one positive '
+            'decimal integer literal (for example length="256"); 0, negative numbers, '
+            'expressions and variables are refused. Print a range with '
+            '<print value="s" length="n"/> where 0..length is accepted.')
+    if "bytes buffers are supported (this program declares" in message:
+        return "HK301_BOUNDS", (
+            f'A program may declare at most {MAX_BYTES_DECLS} bytes buffers '
+            f'(each up to {MAX_BYTES_LENGTH} bytes). Reuse one buffer or move '
+            'unrelated byte work into a separate program.')
+    if 'length= is only valid with type="bytes"' in message:
+        return "HK102_ATTRS", (
+            'length= belongs only to a bytes buffer, and its type spelling is exactly '
+            '<let name="s" type="bytes" length="64"/> — not type="byte", '
+            'type="string" or type="u8". Numeric scalars keep <let name="n" '
+            'value="0"/> and structs keep <let name="p" type="Point"/>.')
+    if "bytes is not an array element type" in message:
+        return "HK202_TYPE", (
+            'Declare a fixed byte buffer with <let name="s" type="bytes" length="64"/> '
+            'instead of <array>: read one byte as s[i] (unsigned 0..255) and write '
+            'one with <store name="s" index="i" value="..."/>. A numeric <array> '
+            'still holds u32/u64/i32/i64 or struct elements.')
+    if ("bytes is not a function return type" in message
+            or "bytes is not a function parameter type" in message
+            or "a bytes buffer cannot be a struct field" in message):
+        return "HK202_TYPE", (
+            'A bytes buffer is a local stack block, not a scalar, return or parameter '
+            'value: declare <let name="s" type="bytes" length="N"/> inside the '
+            'entrypoint or function that reads and writes it, and pass or return '
+            'individual bytes (u64) instead.')
+    if "bytes print requires value= naming the buffer" in message:
+        return "HK102_ATTRS", (
+            'Raw byte output names the buffer in value= and gives the count in '
+            'length=: <print value="s" length="n"/>. Use a plain <print value="x"/> '
+            'for one number and <print value="s" length="s_len"/> for n raw bytes.')
+    if "<print length=...> needs the name of a declared bytes buffer" in message:
+        return "HK202_TYPE", (
+            'The value= of a bytes print must be the bare name of a declared bytes '
+            'buffer (not a number, string or expression): keep the buffer in a variable '
+            'such as s and write <print value="s" length="n"/>.')
+    if "bytes index must be u32/u64 or a non-negative integer literal" in message:
+        return "HK202_TYPE", (
+            'A bytes index is a u32/u64 value or a non-negative integer literal, '
+            'exactly like an array index: write s[i] with i declared as u64 or an '
+            'expression such as i + 1. The runtime check faults with exit 66 and '
+            'HTMLK_ARRAY_BOUNDS when the index is at or above the buffer capacity.')
+    if "bytes length must be u32/u64 or a non-negative integer literal" in message:
+        return "HK202_TYPE", (
+            'The length= of <print value="s" length="n"/> is a u32/u64 value or a '
+            'non-negative integer literal from 0 to the buffer capacity: pass a '
+            'u64 variable n or a literal such as length="5"; negative numbers, '
+            'booleans and signed values are refused.')
+    if "bytes index" in message and "out of bounds for length" in message:
+        return "HK301_BOUNDS", (
+            'A bytes buffer of length N has valid indexes 0..N-1: read s[0] for the '
+            'first byte and s[N - 1] for the last. A literal index is checked before '
+            'code generation, and a runtime index at or above N exits 66 with '
+            'HTMLK_ARRAY_BOUNDS on both generated C and the direct x86-64 backend.')
+    if "bytes length" in message and "out of bounds for length" in message:
+        return "HK301_BOUNDS", (
+            'A bytes print length must be 0..N for a buffer of capacity N: 0 writes '
+            'nothing and N writes the whole buffer. The same out-of-range count '
+            'exits 66 with HTMLK_ARRAY_BOUNDS at run time when it is not a literal.')
+    if "requires an indexed byte; use" in message:
+        return "HK202_TYPE", (
+            'A bytes buffer is not a number: read one unsigned byte (0..255, typed u64) '
+            'with s[i], or write raw bytes with <print value="s" length="n"/>. '
+            'Store a byte with <store name="s" index="i" value="65"/>; values keep '
+            'the low 8 bits (256 stores as 0).')
+    if "holds raw bytes, not a scalar or struct" in message:
+        return "HK102_ATTRS", (
+            'Write one byte with <store name="s" index="i" value="..."/>; <set> '
+            'assigns whole scalar variables and struct fields, never a bytes buffer '
+            'or its indexed byte. Read a byte as s[i].')
     if "<input> is only supported on the Linux target" in message:
         return "HK211_TARGET", (
             'HTMLK <input> reads one token from the Linux process stdin or argv: '
@@ -497,6 +593,8 @@ def describe() -> dict[str, Any]:
             "linux_loop_max": MAX_LINUX_LOOP_TIMES,
             "array_length": MAX_ARRAY_LENGTH,
             "array_declarations": MAX_ARRAY_DECLS,
+            "bytes_length": MAX_BYTES_LENGTH,
+            "bytes_declarations": MAX_BYTES_DECLS,
             "functions": MAX_FUNCTIONS, "function_parameters": MAX_FUNCTION_ARGS,
             "function_depth": MAX_FUNCTION_DEPTH,
             "structs": MAX_STRUCTS, "struct_slots": MAX_STRUCT_FIELDS,
@@ -528,6 +626,7 @@ def describe() -> dict[str, Any]:
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
+            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a zero-initialised fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; no value=). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits (v mod 256; v is u64 or a literal), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N). An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",

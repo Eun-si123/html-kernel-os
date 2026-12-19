@@ -608,7 +608,7 @@ class StructuralPositionTests(unittest.TestCase):
                 cwd=ROOT, capture_output=True, text=True, timeout=60)
             diagnostic, = json.loads(result.stdout)["diagnostics"]
             self.assertEqual(diagnostic["code"], "HK102_ATTRS")
-            self.assertIn("Allowed attributes: value", diagnostic["hint"])
+            self.assertIn("Allowed attributes: length, value", diagnostic["hint"])
             self.assertIn("bare name has no value", diagnostic["hint"])
 
 

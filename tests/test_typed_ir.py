@@ -33,15 +33,16 @@ from pathlib import Path
 from compiler.htmlk import compile_html
 from compiler.ir import (
     ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
-    BinaryOp, BoolOpIR, BoundsRule, BreakIR, CallIR, CompareIR, ContinueIR,
+    BinaryOp, BoolOpIR, BoundsRule, BreakIR, BytesType, CallIR, CompareIR, ContinueIR,
     ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR, InputIR, LetIR,
-    LiteralIR, NotIR, OverflowRule, PrintTextIR, PrintValueIR, ProgramIR,
+    LiteralIR, NotIR, OverflowRule, PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR,
     RepeatIR, ReturnIR, SetFieldIR, SetIR, ShiftRule, StoreIR, StructDeclIR,
     StructType, Target, Type, UnaryIR, VarIR, WhileIR, lower,
 )
 from compiler.language import (CompileError, SCALAR_TYPES, array_code,
-                               array_details, element_code, expression, parse,
-                               set_target, struct_code, struct_details)
+                               array_details, bytes_code, bytes_length, element_code,
+                               expression, parse, set_target, struct_code, struct_details,
+                               MAX_BYTES_LENGTH)
 from scripts.htmlk_bundle import bundle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,6 +134,8 @@ def _statement_references(stmt) -> list:
                 + _expr_bindings(stmt.value))
     if isinstance(stmt, (LetIR, SetIR, ReturnIR, PrintValueIR)):
         expr = stmt.value
+    elif isinstance(stmt, PrintBytesIR):
+        return [stmt.buffer] + _expr_bindings(stmt.length)
     elif isinstance(stmt, StoreIR):
         return [stmt.array] + _expr_bindings(stmt.index) + _expr_bindings(stmt.value)
     elif isinstance(stmt, (IfIR, WhileIR)):
@@ -203,7 +206,15 @@ class _Checker:
         for node, stmt in zip(nodes, statements):
             self.where = f"line {node.line}"
             tag = node.tag
-            if tag == "print" and "value" in node.attrs:
+            if tag == "print" and "length" in node.attrs:
+                if not isinstance(stmt, PrintBytesIR):
+                    self.problems.append(f"{self.where}: bytes print not PrintBytesIR")
+                    continue
+                if not isinstance(stmt.buffer.type, BytesType):
+                    self.problems.append(f"{self.where}: bytes print buffer not BytesType")
+                self._expect("print length", stmt.length.type,
+                             self._type_of(node.attrs["length"], node))
+            elif tag == "print" and "value" in node.attrs:
                 if not isinstance(stmt, PrintValueIR):
                     self.problems.append(f"{self.where}: print value not PrintValueIR")
                     continue
@@ -217,6 +228,15 @@ class _Checker:
                     self.problems.append(f"{self.where}: struct let not StructType")
                 elif stmt.binding.type.name != declared:
                     self.problems.append(f"{self.where}: struct let type mismatch")
+            elif tag == "let" and node.attrs.get("type") == "bytes":
+                if (not isinstance(stmt, ArrayDeclIR)
+                        or not isinstance(stmt.binding.type, BytesType)):
+                    self.problems.append(f"{self.where}: bytes let not ArrayDeclIR(BytesType)")
+                    continue
+                if stmt.binding.type.length != int(node.attrs["length"]):
+                    self.problems.append(f"{self.where}: bytes let length mismatch")
+                self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
+                self.scopes[-1][1][node.attrs["name"]] = bytes_code(int(node.attrs["length"]))
             elif tag == "let":
                 if not isinstance(stmt, LetIR):
                     self.problems.append(f"{self.where}: let not LetIR")
@@ -244,6 +264,14 @@ class _Checker:
                     self.problems.append(f"{self.where}: store not StoreIR")
                     continue
                 _, types = self._env()
+                capacity = bytes_length(types[node.attrs["name"]])
+                if capacity is not None:
+                    self._expect("store index", stmt.index.type,
+                                 self._type_of(node.attrs["index"], node))
+                    self._expect("store value", stmt.value.type,
+                                 self._type_of(node.attrs["value"], node,
+                                               expected="u64"))
+                    continue
                 element = array_details(types[node.attrs["name"]])[0]
                 oracle = self._type_of(
                     f"{node.attrs['name']}[{node.attrs['index']}]", node,
@@ -356,7 +384,9 @@ class ExampleTypedIRTests(unittest.TestCase):
                 ids = [b.id for b in bindings]
                 self.assertEqual(len(ids), len(set(ids)))
                 for binding in bindings:
-                    self.assertIn(binding.kind, {"param", "local", "array", "index"})
+                    self.assertIn(binding.kind, {"param", "local", "array", "index", "bytes"})
+                    if isinstance(binding.type, BytesType):
+                        self.assertTrue(1 <= binding.type.length <= MAX_BYTES_LENGTH)
                     if isinstance(binding.type, ArrayType):
                         element = binding.type.element
                         if isinstance(element, StructType):
