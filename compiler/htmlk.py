@@ -10,7 +10,8 @@ if __package__:
                            READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
                            array_details, array_element, bytes_code, bytes_length,
                            bytes_print_value_error, bytes_set_error, bytes_text_literal,
-                           c_declaration, check_read_targets, element_code, expression, fail,
+                           c_declaration, check_bytes_count_target, check_read_targets,
+                           element_code, expression, fail,
                            nested_member_helpers, parse, print_newline, print_text_payload,
                            scatter_name, set_target, struct_code, struct_details,
                            struct_equality_helpers, struct_member, struct_store,
@@ -22,7 +23,8 @@ else:
                           READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
                           array_details, array_element, bytes_code, bytes_length,
                           bytes_print_value_error, bytes_set_error, bytes_text_literal,
-                          c_declaration, check_read_targets, element_code, expression, fail,
+                          c_declaration, check_bytes_count_target, check_read_targets,
+                          element_code, expression, fail,
                           nested_member_helpers, parse, print_newline, print_text_payload,
                           scatter_name, set_target, struct_code, struct_details,
                           struct_equality_helpers, struct_member, struct_store,
@@ -590,12 +592,18 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if declared == BYTES_TYPE:
                     # Fixed-length stack byte buffer (Linux only, parser-gated).
                     size = int(node.attrs["length"])
+                    count_name = (check_bytes_count_target(node, resolve(type_scopes), name)
+                                  if "count" in node.attrs else None)
                     symbol = bind(name, bytes_code(size))
                     initial = bytes_text_literal(node) if "text" in node.attrs else b""
                     # C zero-fills the unfilled tail of a partial initializer.
                     values = ", ".join(str(b) for b in initial) if initial else "0"
                     lines.append(f"{pad}uint8_t {symbol}[{size}] = {{{values}}};")
                     lines.append(f"{pad}(void){symbol};")
+                    if count_name is not None:
+                        # count="n": the encoded UTF-8 byte length of the literal.
+                        lines.append(f"{pad}{resolve(scopes)[count_name]} = "
+                                     f"UINT64_C({len(initial)});")
                     continue
                 if declared is not None and declared not in SCALAR_TYPES:
                     definition = structs.get(declared)

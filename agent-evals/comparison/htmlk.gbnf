@@ -113,7 +113,8 @@ at-kernel ::= ( at-kernel-arch )*
 at-kernel-arch ::= ws "arch" ws "=" ws "\"" ident "\""
 body-kernel ::= ws ( ( el-function | el-import | el-onboot | el-struct ) ws )*
 el-let ::= "<" "let" at-let ws "/>"
-at-let ::= ( at-let-length | at-let-name | at-let-text | at-let-type | at-let-value )*
+at-let ::= ( at-let-count | at-let-length | at-let-name | at-let-text | at-let-type | at-let-value )*
+at-let-count ::= ws "count" ws "=" ws "\"" ident "\""
 at-let-length ::= ws "length" ws "=" ws "\"" num "\""
 at-let-name ::= ws "name" ws "=" ws "\"" path "\""
 at-let-text ::= ws "text" ws "=" ws "\"" attrtext "\""

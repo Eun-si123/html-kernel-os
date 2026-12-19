@@ -1,11 +1,12 @@
-<!-- Linux-only: UTF-8 text output — a text print without a trailing newline, a UTF-8 bytes literal label, and default newlines. -->
+<!-- Linux-only: UTF-8 text output — a text print without a trailing newline, a UTF-8 bytes literal label with count="label_len", and default newlines. -->
 <program>
   <main>
     <let name="total" type="u64" value="42"/>
-    <let name="label" type="bytes" length="16" text="합계: "/>
+    <let name="label_len" type="u64" value="0"/>
+    <let name="label" type="bytes" length="16" text="합계: " count="label_len"/>
     <print newline="false">합계: </print>
     <print value="total"/>
-    <print value="label" length="8" newline="false"/>
+    <print value="label" length="label_len" newline="false"/>
     <print value="total"/>
     <print>끝</print>
     <halt/>

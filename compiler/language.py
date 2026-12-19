@@ -107,6 +107,12 @@ BYTES_VALUE_TEXT_ERROR = ("a bytes buffer cannot take both value= and text=; use
                           'text="..." for a literal initializer or <store> for bytes')
 LET_TEXT_ERROR = ('text= is only valid with type="bytes"; write <let name="s" '
                   'type="bytes" length="64" text="..."/>')
+#: Optional count="n" on a bytes text literal (Linux only, like bytes).
+BYTES_COUNT_LINUX_ONLY = "bytes count= is only supported on the Linux target"
+LET_COUNT_ERROR = ('count= is only valid with type="bytes" and text="..."; write '
+                   '<let name="s" type="bytes" length="16" text="hello" count="n"/>')
+LET_COUNT_REQUIRES_TEXT = ('bytes count= needs a text="..." literal to count: write '
+                           '<let name="s" type="bytes" length="16" text="hello" count="n"/>')
 MAX_STRUCTS = 16
 MAX_STRUCT_FIELDS = 8
 # A value struct nests by value: a declared <struct> may be a <field> type, and
@@ -161,7 +167,7 @@ CHILDREN["case"] = {"switch"}
 CHILDREN["default"] = {"switch"}
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "program": {"arch"}, "main": set(), "print": {"value", "length", "newline"},
-           "let": {"name", "type", "value", "length", "text"}, "set": {"name", "value"},
+           "let": {"name", "type", "value", "length", "text", "count"}, "set": {"name", "value"},
            "struct": {"name"}, "field": {"name", "type"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
@@ -520,6 +526,21 @@ def read_eof_undeclared(name: str) -> str:
 def read_eof_not_bool(name: str, kind: str) -> str:
     return (f"<read> eof= must name a declared bool variable; {name!r} is "
             f"{value_kind_text(kind)}, not bool")
+
+
+def check_bytes_count_target(node: Node, types: dict[str, str], buffer_name: str) -> str:
+    """Validate a bytes text literal's count="n" u64 target (C and typed IR)."""
+    count = node.attrs["count"]
+    if count == buffer_name:
+        fail(node, f"<let> count= cannot name the bytes buffer {count!r} itself; "
+                   "declare another u64 variable before it")
+    if count not in types:
+        fail(node, f"<let> count= names {count!r}, which is not declared here; "
+                   "declare a u64 variable before it")
+    if types[count] != "u64":
+        fail(node, f"<let> count= must name a declared u64 variable; {count!r} is "
+                   f"{value_kind_text(types[count])}, not u64")
+    return count
 
 
 def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str | None]:
@@ -1133,6 +1154,13 @@ class KernelParser(HTMLParser):
         elif tag == "let":
             validate_name(node)
             declared = pairs.get("type")
+            if "count" in pairs:
+                if self.target != "linux": fail(node, BYTES_COUNT_LINUX_ONLY)
+                count_name = pairs["count"]
+                if (not NAME.fullmatch(count_name) or keyword.iskeyword(count_name)
+                        or count_name in BOOL_LITERALS):
+                    fail(node, f'<let> count= must be the plain name of a declared '
+                               f'u64 variable (got {count_name!r}); write count="n"')
             if declared == BYTES_TYPE:
                 if self.target != "linux":
                     fail(node, BYTES_LINUX_ONLY)
@@ -1153,12 +1181,16 @@ class KernelParser(HTMLParser):
                 if "text" in pairs:
                     # Decode and check the UTF-8 byte count, not characters.
                     bytes_text_size(node)
+                elif "count" in pairs:
+                    fail(node, LET_COUNT_REQUIRES_TEXT)
                 self.bytes_declarations += 1
                 if self.bytes_declarations > MAX_BYTES_DECLS:
                     fail(node, f"at most {MAX_BYTES_DECLS} bytes buffers are "
                                f"supported (this program declares "
                                f"{self.bytes_declarations})")
             else:
+                if "count" in pairs:
+                    fail(node, LET_COUNT_ERROR)
                 if "text" in pairs:
                     fail(node, LET_TEXT_ERROR)
                 if "length" in pairs:
