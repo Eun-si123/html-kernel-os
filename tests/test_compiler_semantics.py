@@ -65,6 +65,12 @@ SURFACE: list[tuple[str, str, str]] = [
     ("program/main root aliases", program('<print value="1"/>'), "linux"),
     ("print text", kernel("<print>plain text</print>"), "kernel"),
     ("print value", kernel('<let name="x" value="1"/><print value="x + 1"/>'), "kernel"),
+    ("print text without a newline",
+     kernel('<let name="x" value="1"/><print newline="false">n=</print><print value="x"/>'),
+     "kernel"),
+    ("bytes text literal (Linux only)",
+     program('<let name="s" type="bytes" length="8" text="hi"/>'
+             '<print value="s" length="2"/><halt/>'), "linux"),
     ("let with type", kernel('<let name="x" type="u32" value="1"/><print value="x"/>'), "kernel"),
     ("let inferred", kernel('<let name="x" value="1"/><set name="x" value="x + 1"/><print value="x"/>'), "kernel"),
     ("struct fields and field write",
@@ -619,7 +625,7 @@ class StructuralPositionTests(unittest.TestCase):
                 cwd=ROOT, capture_output=True, text=True, timeout=60)
             diagnostic, = json.loads(result.stdout)["diagnostics"]
             self.assertEqual(diagnostic["code"], "HK102_ATTRS")
-            self.assertIn("Allowed attributes: length, value", diagnostic["hint"])
+            self.assertIn("Allowed attributes: length, newline, value", diagnostic["hint"])
             self.assertIn("bare name has no value", diagnostic["hint"])
 
 

@@ -179,7 +179,7 @@ class SemanticsTests(unittest.TestCase):
             '<store name="local" index="1" value="2"/>'
             '<set name="sum" value="sum + local[0] + local[1]"/>'
             '</repeat>'
-            '<print value="buf" length="8"/>'
+            '<print value="buf" length="8" newline="false"/>'
             '<print value="sum"/>'
             '<print value="fill()"/>'
             '<halt/>',
@@ -208,9 +208,9 @@ class SemanticsTests(unittest.TestCase):
                 '<store name="b" index="3" value="128"/>'
                 '<let name="n" type="u64" value="4"/>'
                 '<let name="z" type="u32" value="0"/>'
-                '<print value="b" length="n"/>'
-                '<print value="b" length="z"/>'
-                '<print value="b" length="1"/>')
+                '<print value="b" length="n" newline="false"/>'
+                '<print value="b" length="z" newline="false"/>'
+                '<print value="b" length="1" newline="false"/>')
         expected = b"\x00\xffA\x80\x00"
         source = program(body + "<halt/>")
         with tempfile.TemporaryDirectory(prefix="htmlk-bytes-raw-") as directory:
@@ -229,7 +229,7 @@ class SemanticsTests(unittest.TestCase):
             '<let name="i" type="u32" value="2"/>'
             '<store name="b" index="i" value="90"/>'
             '<print value="b[i]"/>'
-            '<print value="b" length="3"/>'
+            '<print value="b" length="3" newline="false"/>'
             '<halt/>')
         expected = b"90\n\x00\x00Z"
         with tempfile.TemporaryDirectory(prefix="htmlk-bytes-u32-") as directory:
@@ -266,7 +266,7 @@ class BoundsTests(unittest.TestCase):
         "print-count-above-capacity": program(
             '<let name="b" type="bytes" length="4"/>'
             '<let name="n" type="u64" value="5"/>'
-            '<print value="b" length="n"/><halt/>'),
+            '<print value="b" length="n" newline="false"/><halt/>'),
     }
 
     @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
@@ -307,7 +307,7 @@ class BoundsTests(unittest.TestCase):
             ('<let name="b" type="bytes" length="4"/><print value="b" length="-1"/>',
              'bytes length must be u32/u64 or a non-negative integer literal'),
             ('<let name="b" type="bytes" length="4"/>'
-             '<let name="n" type="i64" value="1"/><print value="b" length="n"/>',
+             '<let name="n" type="i64" value="1"/><print value="b" length="n" newline="false"/>',
              'bytes length must be u32/u64 or a non-negative integer literal'),
         ]
         for body, expected in cases:

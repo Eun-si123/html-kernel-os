@@ -84,6 +84,29 @@ BYTES_INDEX_TYPE_ERROR = ("bytes index must be u32/u64 or a non-negative "
                           "integer literal")
 BYTES_LENGTH_TYPE_ERROR = ("bytes length must be u32/u64 or a non-negative "
                            "integer literal")
+#: Every <print> form (numeric value, text body, raw bytes) appends a trailing
+#: LF by default (newline="true"); newline="false" omits it on Linux and
+#: kernel. Ring3 text/numeric reports are line-oriented syscalls, so the user
+#: target refuses newline="false" instead of silently ignoring it.
+PRINT_NEWLINE_ERROR = 'newline must be "true" or "false" (got {value!r})'
+PRINT_NEWLINE_USER_ERROR = ("<print newline=\"false\"> is not supported on the "
+                            "Ring3 user target; every report must end with a newline")
+PRINT_TEXT_ATTR_ERROR = ("<print> has no text= attribute: write <print>text</print>, "
+                         'or <print newline="false">text</print> to omit the '
+                         "trailing newline")
+#: The four backslash escapes allowed in a bytes text="..." literal. Any other
+#: escape, or a trailing lone backslash, is a compile error.
+BYTES_TEXT_ESCAPES = {"n": b"\n", "t": b"\t", "\\": b"\\", '"': b'"'}
+BYTES_TEXT_ESCAPE_ERROR = ("bytes text has unsupported escape '{escape}'; "
+                           "supported escapes are \\n, \\t, \\\\ and \\\"")
+BYTES_TEXT_TRAILING = ("bytes text ends with a lone backslash; write \\\\ for one "
+                       "backslash, or \\n / \\t for a newline or tab")
+BYTES_TEXT_TOO_LONG = ("bytes text encodes to {size} UTF-8 bytes, which exceeds "
+                       "length {length}; count encoded UTF-8 bytes (e.g. '가' is 3)")
+BYTES_VALUE_TEXT_ERROR = ("a bytes buffer cannot take both value= and text=; use "
+                          'text="..." for a literal initializer or <store> for bytes')
+LET_TEXT_ERROR = ('text= is only valid with type="bytes"; write <let name="s" '
+                  'type="bytes" length="64" text="..."/>')
 MAX_STRUCTS = 16
 MAX_STRUCT_FIELDS = 8
 # A value struct nests by value: a declared <struct> may be a <field> type, and
@@ -137,8 +160,8 @@ CHILDREN["switch"] = set(CHILDREN["if"])
 CHILDREN["case"] = {"switch"}
 CHILDREN["default"] = {"switch"}
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
-           "program": {"arch"}, "main": set(), "print": {"value", "length"},
-           "let": {"name", "type", "value", "length"}, "set": {"name", "value"},
+           "program": {"arch"}, "main": set(), "print": {"value", "length", "newline"},
+           "let": {"name", "type", "value", "length", "text"}, "set": {"name", "value"},
            "struct": {"name"}, "field": {"name", "type"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
@@ -400,6 +423,56 @@ def bytes_index_out_of_bounds(constant: int, length: int) -> str:
 def bytes_length_out_of_bounds(constant: int, length: int) -> str:
     return (f"bytes length {constant} out of bounds for length {length} "
             f"(valid lengths are 0..{length})")
+
+
+def bytes_text_literal(node: Node) -> bytes:
+    """Decode the text="..." literal of a bytes <let> into its UTF-8 bytes.
+
+    HTML character references in the attribute are already decoded by the HTML
+    parser; this one pass then handles the four supported backslash escapes
+    (\\n, \\t, \\\\, \\") and encodes every other character verbatim as UTF-8.
+    Called by the parser for validation and by both code generators, so one
+    rule decides every diagnostic.
+    """
+    text = node.attrs["text"]
+    out = bytearray()
+    index = 0
+    while index < len(text):
+        character = text[index]
+        if character != "\\":
+            end = index
+            while end < len(text) and text[end] != "\\":
+                end += 1
+            out.extend(text[index:end].encode("utf-8"))
+            index = end
+            continue
+        if index + 1 == len(text):
+            fail(node, BYTES_TEXT_TRAILING)
+        escaped = text[index + 1]
+        if escaped not in BYTES_TEXT_ESCAPES:
+            fail(node, BYTES_TEXT_ESCAPE_ERROR.format(escape="\\" + escaped))
+        out.extend(BYTES_TEXT_ESCAPES[escaped])
+        index += 2
+    return bytes(out)
+
+
+def bytes_text_size(node: Node) -> int:
+    """Encoded UTF-8 byte length of a bytes text="..." literal (validated)."""
+    literal = bytes_text_literal(node)
+    capacity = int(node.attrs["length"])
+    if len(literal) > capacity:
+        fail(node, BYTES_TEXT_TOO_LONG.format(size=len(literal), length=capacity))
+    return len(literal)
+
+
+def print_newline(node: Node) -> bool:
+    """True unless <print newline="false"> was written (validated at parse)."""
+    return node.attrs.get("newline", "true") != "false"
+
+
+def print_text_payload(node: Node) -> bytes:
+    """The bytes a text <print> body emits: UTF-8 text plus its newline."""
+    return ("".join(node.text) + ("\n" if print_newline(node) else "")).encode("utf-8")
 
 
 def value_kind_text(kind: str) -> str:
@@ -981,6 +1054,10 @@ class KernelParser(HTMLParser):
             fail(node, f"<{tag}> requires an enclosing <repeat> or <while>")
         if len(pairs) != len(attrs):
             fail(node, f"duplicate attributes on <{tag}>")
+        if table_tag == "print" and "text" in pairs:
+            # There is no text= attribute on <print>: the literal goes in the
+            # element body so HTML entities and UTF-8 text stay natural.
+            fail(node, PRINT_TEXT_ATTR_ERROR)
         # A bare allowed name such as <print value> carries no value at all;
         # name it instead of a generic summary with empty unknown/missing lists.
         valueless = sorted(name for name, value in pairs.items()
@@ -1063,20 +1140,27 @@ class KernelParser(HTMLParser):
                     fail(node, "bytes buffer requires length=: write "
                                '<let name="s" type="bytes" length="64"/>')
                 if "value" in pairs:
+                    if "text" in pairs:
+                        fail(node, BYTES_VALUE_TEXT_ERROR)
                     fail(node, "a bytes buffer is zero-initialised and takes no "
                                "value=; write bytes with <store name=\"s\" "
-                               'index="i" value="65"/>')
+                               'index="i" value="65"/> or initialise it with text="..."')
                 size = pairs["length"]
                 if (not size.isascii() or not size.isdecimal()
                         or len(size) > 5 or not 1 <= int(size) <= MAX_BYTES_LENGTH):
                     fail(node, "bytes length must be a decimal integer between 1 "
                                f"and {MAX_BYTES_LENGTH} (got {size!r})")
+                if "text" in pairs:
+                    # Decode and check the UTF-8 byte count, not characters.
+                    bytes_text_size(node)
                 self.bytes_declarations += 1
                 if self.bytes_declarations > MAX_BYTES_DECLS:
                     fail(node, f"at most {MAX_BYTES_DECLS} bytes buffers are "
                                f"supported (this program declares "
                                f"{self.bytes_declarations})")
             else:
+                if "text" in pairs:
+                    fail(node, LET_TEXT_ERROR)
                 if "length" in pairs:
                     fail(node, "length= is only valid with type=\"bytes\"; "
                                f'write <let name="{node.attrs["name"]}" '
@@ -1144,6 +1228,11 @@ class KernelParser(HTMLParser):
                 fail(node, f"at most {MAX_ARRAY_DECLS} bounded arrays are supported "
                            f"(this program declares {self.array_declarations})")
         elif tag == "print":
+            if "newline" in pairs:
+                if pairs["newline"] not in ("true", "false"):
+                    fail(node, PRINT_NEWLINE_ERROR.format(value=pairs["newline"]))
+                if pairs["newline"] == "false" and self.target == "user":
+                    fail(node, PRINT_NEWLINE_USER_ERROR)
             if "length" in pairs:
                 if self.target != "linux":
                     fail(node, BYTES_LINUX_ONLY)
@@ -1637,14 +1726,16 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
         direct = call_cost(node) if call_cost is not None else 0
         nout, nsteps = 0, 1 + direct
         if tag == "print":
+            # Every <print> form appends a trailing LF unless newline="false".
+            tail = 1 if print_newline(node) else 0
             if "length" in node.attrs:
                 size = node.attrs["length"]
                 nout = (int(size) if size.isascii() and size.isdecimal()
-                        else MAX_OUTPUT_BYTES + 1)
+                        else MAX_OUTPUT_BYTES + 1) + tail
             elif "value" in node.attrs:
-                nout = 21
+                nout = 21 if tail else 20
             else:
-                nout = len("".join(node.text).encode("utf-8")) + 1
+                nout = len("".join(node.text).encode("utf-8")) + tail
         elif tag == "if":
             alternate = (node.children[-1] if node.children and
                          node.children[-1].tag == "else" else None)

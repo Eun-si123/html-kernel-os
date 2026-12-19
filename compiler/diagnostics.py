@@ -88,6 +88,45 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    if "<print> has no text= attribute" in message:
+        return "HK102_ATTRS", (
+            'Put literal text in the element body: <print>...</print> prints the text '
+            'and a trailing newline. Write <print newline="false">...</print> to omit '
+            'the newline, or <print value="x"/> for one number.')
+    if "newline must be" in message:
+        return "HK102_ATTRS", (
+            'newline= accepts exactly "true" (the default: append a trailing LF) or '
+            '"false" (omit it): <print newline="false">words: </print>. Any other '
+            'value is refused at compile time.')
+    if '<print newline="false"> is not supported on the' in message:
+        return "HK211_TARGET", (
+            'Ring3 and browser reports are line-oriented syscalls that require a final '
+            'newline and printable ASCII. Build with --target linux (or the kernel '
+            'target) to use <print newline="false">.')
+    if "bytes text has unsupported escape" in message:
+        return "HK102_ATTRS", (
+            'A bytes text="..." literal supports only four backslash escapes: \\n '
+            '(newline), \\t (tab), \\\\ (backslash) and \\" (double quote). Write \\n '
+            'for a newline instead of \\r or \\0; store any other byte with <store>.')
+    if "bytes text ends with a lone backslash" in message:
+        return "HK102_ATTRS", (
+            'Every backslash in a bytes text="..." literal starts an escape: write '
+            '\\\\ for one literal backslash, or end the text before the backslash.')
+    if "bytes text encodes to" in message:
+        return "HK301_BOUNDS", (
+            'length= is the buffer capacity in bytes, not characters: UTF-8 text such '
+            'as Korean takes 3 bytes per Hangul syllable ("가" is 3 bytes). Raise '
+            'length= to at least the encoded byte count, or shorten the text.')
+    if "a bytes buffer cannot take both value= and text=" in message:
+        return "HK102_ATTRS", (
+            'Choose one bytes initializer: text="..." for a literal (UTF-8 bytes, '
+            'with \\n, \\t, \\\\ and \\" escapes), or no initializer plus <store> for '
+            'runtime bytes. value= is not accepted on a bytes buffer.')
+    if 'text= is only valid with type="bytes"' in message:
+        return "HK102_ATTRS", (
+            'text= initialises a bytes buffer only: write <let name="s" type="bytes" '
+            'length="16" text="hello"/>. Numeric scalars keep <let name="n" '
+            'value="1"/> and print text with <print>text</print>.')
     if "<read> is only supported on the Linux target" in message:
         return "HK211_TARGET", (
             'HTMLK <read> fills a bytes buffer from the Linux process stdin: build '
@@ -147,10 +186,11 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if "bytes is only supported on the Linux target" in message:
         return "HK211_TARGET", (
             'A bytes buffer is fixed-length stack byte storage for Linux processes: '
-            f'declare <let name="s" type="bytes" length="64"/> and build with '
-            '--target linux. The kernel and Ring3 targets have no Linux byte-output '
-            'channel and refuse bytes buffers and bytes prints by name (exit 66 on '
-            'Linux for an out-of-bounds index).')
+            f'declare <let name="s" type="bytes" length="64"/> (optionally with '
+            'text="literal") and build with --target linux. The kernel and Ring3 '
+            'targets have no Linux byte-output channel and refuse bytes buffers, '
+            'bytes text literals and bytes prints by name (exit 66 on Linux for an '
+            'out-of-bounds index).')
     if "bytes buffer requires length=" in message:
         return "HK102_ATTRS", (
             'A bytes buffer needs an explicit literal capacity: write '
@@ -161,7 +201,8 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if "a bytes buffer is zero-initialised and takes no value=" in message:
         return "HK102_ATTRS", (
             'Like a struct, a bytes buffer is declared empty and zero-initialised: '
-            'omit value= (there is no string literal in HTMLK), then write bytes one '
+            'omit value=, then either initialise it with a literal '
+            '<let name="s" type="bytes" length="16" text="hello"/> or write bytes one '
             'at a time with <store name="s" index="i" value="65"/> and read them '
             'with s[i] or print the whole range with <print value="s" length="n"/>.')
     if "bytes length must be a decimal integer between 1 and" in message:
@@ -683,7 +724,8 @@ def describe() -> dict[str, Any]:
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
-            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a zero-initialised fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; no value=). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N). A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). Kernel and Ring3 refuse bytes with HK211_TARGET.",
+            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). Kernel and Ring3 refuse bytes with HK211_TARGET.",
+            "Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
             "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67, identically in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",

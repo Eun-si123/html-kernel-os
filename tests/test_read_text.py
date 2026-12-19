@@ -82,7 +82,7 @@ def line_program(capacity: int, *, with_eof: bool = True) -> str:
         f'<read into="buf" count="n" mode="line"{eof}/>'
         '<if test="done"><print value="1"/><else><print value="0"/></else></if>'
         '<print value="n"/>'
-        '<print value="buf" length="n"/>'
+        '<print value="buf" length="n" newline="false"/>'
         "<halt/>")
 
 
@@ -96,7 +96,7 @@ def word_program(capacity: int, *, with_eof: bool = True) -> str:
         f'<read into="buf" count="n" mode="word"{eof}/>'
         '<if test="done"><print value="1"/><else><print value="0"/></else></if>'
         '<print value="n"/>'
-        '<print value="buf" length="n"/>'
+        '<print value="buf" length="n" newline="false"/>'
         "<halt/>")
 
 
@@ -109,7 +109,7 @@ def line_loop_program(capacity: int) -> str:
         '<while test="done == false">'
         '<read into="buf" count="n" mode="line" eof="done"/>'
         '<if test="done == false">'
-        '<print value="n"/><print value="buf" length="n"/><print>|</print>'
+        '<print value="n"/><print value="buf" length="n" newline="false"/><print>|</print>'
         '</if></while>'
         "<print>END</print><halt/>")
 
@@ -123,7 +123,7 @@ def word_loop_program(capacity: int) -> str:
         '<while test="done == false">'
         '<read into="buf" count="n" mode="word" eof="done"/>'
         '<if test="done == false">'
-        '<print value="n"/><print value="buf" length="n"/><print>|</print>'
+        '<print value="n"/><print value="buf" length="n" newline="false"/><print>|</print>'
         '</if></while>'
         "<print>END</print><halt/>")
 
@@ -132,15 +132,15 @@ class ExampleTests(unittest.TestCase):
     """Both required examples are byte-identical between GCC C and N2."""
 
     LINE_CASES = (
-        (b"Hello World\n", b"2\nHELLO WORLD\n"),
-        (b"  leading and trailing  \n", b"3\n  LEADING AND TRAILING  \n"),
-        (b"multiple   spaces\tand\ttabs\n", b"4\nMULTIPLE   SPACES\tAND\tTABS\n"),
-        (b"\n", b"0\n\n"),
-        (b"abc123 punctuation! ok\n", b"3\nABC123 PUNCTUATION! OK\n"),
-        (b"no trailing newline", b"3\nNO TRAILING NEWLINE\n"),
-        (b"UPPER already\n", b"2\nUPPER ALREADY\n"),
-        (b"", b"0\n\n"),
-        (b"a b\r\n", b"2\nA B\n"),
+        (b"Hello World\n", b"words: 2\nHELLO WORLD\n"),
+        (b"  leading and trailing  \n", b"words: 3\n  LEADING AND TRAILING  \n"),
+        (b"multiple   spaces\tand\ttabs\n", b"words: 4\nMULTIPLE   SPACES\tAND\tTABS\n"),
+        (b"\n", b"words: 0\n\n"),
+        (b"abc123 punctuation! ok\n", b"words: 3\nABC123 PUNCTUATION! OK\n"),
+        (b"no trailing newline", b"words: 3\nNO TRAILING NEWLINE\n"),
+        (b"UPPER already\n", b"words: 2\nUPPER ALREADY\n"),
+        (b"", b"words: 0\n\n"),
+        (b"a b\r\n", b"words: 2\nA B\n"),
     )
     LINES_CASES = (
         (b"one\ntwo\nthree\n", b"3\n11\n"),
@@ -439,15 +439,15 @@ class ScopeTests(unittest.TestCase):
             '<let name="n" type="u64" value="0"/>'
             '<if test="1 == 1">'
             '<read into="buf" count="n" mode="word"/>'
-            '<print value="n"/><print value="buf" length="n"/>'
+            '<print value="n"/><print value="buf" length="n" newline="false"/>'
             '</if>'
             '<repeat times="2">'
             '<read into="buf" count="n" mode="word"/>'
-            '<print value="n"/><print value="buf" length="n"/>'
+            '<print value="n"/><print value="buf" length="n" newline="false"/>'
             '</repeat>'
             '<for name="i" from="0" to="1">'
             '<read into="buf" count="n" mode="word"/>'
-            '<print value="n"/><print value="buf" length="n"/>'
+            '<print value="n"/><print value="buf" length="n" newline="false"/>'
             '</for>'
             '<print value="take()"/>'
             '<halt/>',
@@ -480,7 +480,7 @@ class ScopeTests(unittest.TestCase):
             '<if test="flag == 1"><print value="0"/></if>'
             '<elseif test="flag == 2">'
             '<read into="buf" count="n" mode="word"/>'
-            '<print value="n"/><print value="buf" length="n"/>'
+            '<print value="n"/><print value="buf" length="n" newline="false"/>'
             '</elseif>'
             '<else>'
             '<read into="buf" count="n" mode="word"/>'
@@ -506,7 +506,7 @@ class ScopeTests(unittest.TestCase):
                   '<let name="buf" type="bytes" length="4"/>'
                   '<let name="n" type="u64" value="0"/>'
                   '<read into="buf" count="n" mode="line"/>'
-                  '<print value="n"/><print value="buf" length="n"/>'
+                  '<print value="n"/><print value="buf" length="n" newline="false"/>'
                   '<halt/></onboot></kernel>')
         stdin = b"ok\n"
         expected = b"2\nok"
@@ -532,7 +532,7 @@ class ScopeTests(unittest.TestCase):
             '<if test="done == false"><print value="n"/></if>'
             '<if test="done"><print value="11"/><else><print value="n + 1"/></else></if>'
             '<print value="n + 2"/>'
-            '<print value="buf" length="n"/>'
+            '<print value="buf" length="n" newline="false"/>'
             '<halt/>')
         stdin = b"abc\n"
         expected = b"3\n4\n5\nabc"
@@ -714,7 +714,7 @@ class BytesLiteralTests(unittest.TestCase):
             '<store name="b" index="3" value="255"/>'
             '<print value="b[0]"/><print value="b[1]"/>'
             '<print value="b[2]"/><print value="b[3]"/>'
-            '<print value="b" length="4"/>'
+            '<print value="b" length="4" newline="false"/>'
             "<halt/>")
         expected = b"0\n255\n44\n255\n\x00\xff\x2c\xff"
         with tempfile.TemporaryDirectory(prefix="htmlk-bytes-wrap-") as directory:

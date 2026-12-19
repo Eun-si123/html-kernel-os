@@ -81,6 +81,11 @@ cond ::= ( "not" ws )? cterm ( ws ( "and" | "or" ) ws ( "not" ws )? cterm )*
 numlist ::= num ( ws "," ws num )*
 # Console text inside <print>...</print>: no child elements, no < character.
 text ::= ( [^<>] )*
+# <print newline="true|false"> values.
+newlineval ::= "true" | "false"
+# A bytes text="..." literal: any character except a double quote or backslash,
+# or one of the four supported backslash escapes (\n, \t, \\, \").
+attrtext ::= ( [^"\\] | "\\" ( "n" | "t" | "\\" | "\"" ) )*
 params ::= ( ident ws ":" ws type ( ws "," ws ident ws ":" ws type )* )?
 modulepath ::= [A-Za-z0-9._/-]+
 
@@ -99,10 +104,15 @@ QUOTE = r'"\""'
 # length alone is refused, so it never appears by itself.
 SPECIAL = {
     "print": [
-        'el-print ::= "<" "print" ( at-print-value ws ( at-print-length ws )? '
-        '| at-print-length ws at-print-value ws ) "/>" | "<" "print" ">" text "</" "print" ">"',
+        # Attributes are order-free on every tag; <print> needs value= (plus
+        # optional length= and newline= in any order) when self-closing, and only
+        # newline= before a text body, so the refused value+text mix stays out.
+        'el-print ::= "<" "print" ( at-print-newline | at-print-length )* at-print-value '
+        '( at-print-newline | at-print-length )* ws "/>" | "<" "print" ( at-print-newline ws )* '
+        '">" text "</" "print" ">"',
         'at-print-value ::= ws "value" ws "=" ws ' + QUOTE + ' exp ' + QUOTE,
         'at-print-length ::= ws "length" ws "=" ws ' + QUOTE + ' exp ' + QUOTE,
+        'at-print-newline ::= ws "newline" ws "=" ws ' + QUOTE + ' newlineval ' + QUOTE,
     ],
 }
 
@@ -134,6 +144,8 @@ VALUES = {
     "count": "ident",
     "mode": "ident",
     "eof": "ident",
+    "newline": "newlineval",
+    "text": "attrtext",
     "path": "modulepath",
 }
 

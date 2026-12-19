@@ -9,22 +9,24 @@ if __package__:
     from .language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
                            READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
                            array_details, array_element, bytes_code, bytes_length,
-                           bytes_print_value_error, bytes_set_error, c_declaration,
-                           check_read_targets, element_code, expression, fail,
-                           nested_member_helpers, parse, scatter_name, set_target,
-                           struct_code, struct_details, struct_equality_helpers,
-                           struct_member, struct_store, struct_target_type, validate_name)
+                           bytes_print_value_error, bytes_set_error, bytes_text_literal,
+                           c_declaration, check_read_targets, element_code, expression, fail,
+                           nested_member_helpers, parse, print_newline, print_text_payload,
+                           scatter_name, set_target, struct_code, struct_details,
+                           struct_equality_helpers, struct_member, struct_store,
+                           struct_target_type, validate_name)
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
     from language import (BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
                           READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
                           array_details, array_element, bytes_code, bytes_length,
-                          bytes_print_value_error, bytes_set_error, c_declaration,
-                          check_read_targets, element_code, expression, fail,
-                          nested_member_helpers, parse, scatter_name, set_target,
-                          struct_code, struct_details, struct_equality_helpers,
-                          struct_member, struct_store, struct_target_type, validate_name)
+                          bytes_print_value_error, bytes_set_error, bytes_text_literal,
+                          c_declaration, check_read_targets, element_code, expression, fail,
+                          nested_member_helpers, parse, print_newline, print_text_payload,
+                          scatter_name, set_target, struct_code, struct_details,
+                          struct_equality_helpers, struct_member, struct_store,
+                          struct_target_type, validate_name)
     from function_codegen import compile_functions
     from numeric_types import c_type, c_helpers
 
@@ -68,7 +70,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         def ensure_bounded_reports(nodes: list[Node]) -> None:
             for node in nodes:
                 if node.tag == "print" and "value" not in node.attrs:
-                    payload = ("".join(node.text) + "\n").encode("utf-8")
+                    payload = print_text_payload(node)
                     if len(payload) > 96 or any(b < 32 or b > 126 for b in payload[:-1]):
                         fail(node, "user text output allows only printable ASCII <=95 bytes")
                 ensure_bounded_reports(node.children)
@@ -395,7 +397,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     lines.extend(struct_equality_helpers(structs))
     if contains_numeric_print and target != "user":
         lines += [
-            "static void htmlk_print_u64(uint64_t value) {",
+            # The trailing newline is part of the default print; the _raw form
+            # is the newline="false" variant. static inline keeps every helper
+            # warning-free under -Werror even when one variant is unused.
+            "static inline void htmlk_print_u64_raw(uint64_t value) {",
             "  unsigned char buffer[20];",
             "  unsigned count = 0;",
             "  do {",
@@ -403,15 +408,22 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "    value /= UINT64_C(10);",
             "  } while (value != 0);",
             "  while (count) outb(buffer[--count]);",
+            "}",
+            "static inline void htmlk_print_u64(uint64_t value) {",
+            "  htmlk_print_u64_raw(value);",
             "  outb(10);",
             "}",
-            "static inline void htmlk_print_i64(int64_t value) {",
+            "static inline void htmlk_print_i64_raw(int64_t value) {",
             "  if (value < 0) {",
             "    outb('-');",
-            "    htmlk_print_u64(UINT64_C(0) - (uint64_t)value);",
+            "    htmlk_print_u64_raw(UINT64_C(0) - (uint64_t)value);",
             "  } else {",
-            "    htmlk_print_u64((uint64_t)value);",
+            "    htmlk_print_u64_raw((uint64_t)value);",
             "  }",
+            "}",
+            "static inline void htmlk_print_i64(int64_t value) {",
+            "  htmlk_print_i64_raw(value);",
+            "  outb(10);",
             "}",
         ]
     definitions, costs = compile_functions(functions, structs, target=target)
@@ -514,9 +526,11 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     fail(node, "expanded function work budget exceeded")
                 return text
             if tag == "print":
+                newline = print_newline(node)
                 if "length" in node.attrs:
                     # Linux-only raw byte output from a declared bytes buffer:
-                    # <print value="s" length="n"/> writes n bytes (0..capacity).
+                    # <print value="s" length="n"/> writes n bytes (0..capacity)
+                    # followed by a newline unless newline="false".
                     base = node.attrs.get("value", "").strip()
                     types = resolve(type_scopes)
                     capacity = bytes_length(types.get(base, "")) if base else None
@@ -524,12 +538,13 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         fail(node, bytes_print_value_error(node.attrs.get("value", "")))
                     count = checked_count(node.attrs["length"], capacity)
                     symbol = resolve(scopes)[base]
+                    tail = f"\n{pad}  outb(10);" if newline else ""
                     lines.extend([
                         f"{pad}{{",
                         f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
                         f"UINT64_C({capacity}));",
                         f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
-                        f"++htmlk_byte) outb({symbol}[htmlk_byte]);",
+                        f"++htmlk_byte) outb({symbol}[htmlk_byte]);" + tail,
                         f"{pad}}}",
                     ])
                     continue
@@ -544,13 +559,15 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                             lines.append(f"{pad}htmlk_user_call(UINT64_C(4), (uint64_t)(int64_t)({value}));")
                         else:
                             lines.append(f"{pad}htmlk_user_call(UINT64_C(2), (uint64_t)({value}));")
-                    elif detected[0] in {"i32", "i64"}:
-                        lines.append(f"{pad}htmlk_print_i64((int64_t)({value}));")
                     else:
-                        lines.append(f"{pad}htmlk_print_u64({value});")
+                        suffix = "" if newline else "_raw"
+                        helper = "htmlk_print_i64" if detected[0] in {"i32", "i64"} else "htmlk_print_u64"
+                        if helper == "htmlk_print_i64":
+                            lines.append(f"{pad}{helper}{suffix}((int64_t)({value}));")
+                        else:
+                            lines.append(f"{pad}{helper}{suffix}({value});")
                 else:
-                    data = ", ".join(f"0x{b:02x}" for b in
-                                     ("".join(node.text) + "\n").encode("utf-8"))
+                    data = ", ".join(f"0x{b:02x}" for b in print_text_payload(node))
                     if target == "user":
                         lines.extend([
                             f"{pad}{{",
@@ -574,7 +591,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     # Fixed-length stack byte buffer (Linux only, parser-gated).
                     size = int(node.attrs["length"])
                     symbol = bind(name, bytes_code(size))
-                    lines.append(f"{pad}uint8_t {symbol}[{size}] = {{0}};")
+                    initial = bytes_text_literal(node) if "text" in node.attrs else b""
+                    # C zero-fills the unfilled tail of a partial initializer.
+                    values = ", ".join(str(b) for b in initial) if initial else "0"
+                    lines.append(f"{pad}uint8_t {symbol}[{size}] = {{{values}}};")
                     lines.append(f"{pad}(void){symbol};")
                     continue
                 if declared is not None and declared not in SCALAR_TYPES:
