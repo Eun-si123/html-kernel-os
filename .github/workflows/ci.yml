@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      heavy: ${{ steps.classify.outputs.heavy }}
+      lane: ${{ steps.classify.outputs.validation_lane }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -31,7 +31,7 @@ jobs:
   docs:
     name: Markdown-only documentation validation
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'false'
+    if: needs.change-scope.outputs.lane == 'docs'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -45,9 +45,25 @@ jobs:
           python3 scripts/roadmap.py --check
           python3 scripts/check_docs.py
 
-  test:
+  site-verification:
+    name: Homepage ownership metadata validation
     needs: change-scope
-    if: needs.change-scope.outputs.heavy == 'true'
+    if: needs.change-scope.outputs.lane == 'site-verification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify change classification and scan publication source
+        run: |
+          python3 -m unittest scripts.test_ci_changed_files scripts.test_verify_published_secrets -v
+          python3 scripts/verify_published_secrets.py site
+
+  full-validation:
+    name: Full compiler, kernel, and site validation
+    needs: change-scope
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || (needs.change-scope.outputs.lane != 'docs' && needs.change-scope.outputs.lane != 'site-verification')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -400,3 +416,30 @@ jobs:
             build/html-kernel-video.iso
             build/html-kernel-video.elf
             build/html-kernel-video-visible-screen.png
+
+
+  test:
+    # Keep the required GitHub check name stable, and never report success
+    # for a failed classifier or a selected lane that did not execute.
+    name: test
+    needs: [change-scope, docs, site-verification, full-validation]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      SCOPE_RESULT: ${{ needs.change-scope.result }}
+      LANE: ${{ needs.change-scope.outputs.lane }}
+      DOCS_RESULT: ${{ needs.docs.result }}
+      SITE_RESULT: ${{ needs.site-verification.result }}
+      FULL_RESULT: ${{ needs.full-validation.result }}
+    steps:
+      - name: Require the selected validation job to succeed
+        run: |
+          set -euo pipefail
+          test "$SCOPE_RESULT" = success
+          case "$LANE" in
+            docs) test "$DOCS_RESULT" = success ;;
+            site-verification) test "$SITE_RESULT" = success ;;
+            full) test "$FULL_RESULT" = success ;;
+            *) echo "Unknown validation route" >&2; exit 1 ;;
+          esac
