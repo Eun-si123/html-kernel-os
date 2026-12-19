@@ -65,7 +65,6 @@ class ErgonomicLanguageTests(unittest.TestCase):
 
     def test_negative_and_resource_bounds(self):
         cases=[
-            '<for name="i" from="0" to="64"/>',
             '<for name="i" from="5" to="1"/>',
             '<for name="i" from="-1" to="2"/>',
             '<for name="i" from="0" to="18446744073709551616"/>',
@@ -82,11 +81,22 @@ class ErgonomicLanguageTests(unittest.TestCase):
             '<array name="a" values="18446744073709551616"/>',
             '<array name="a" values="'+','.join(['1']*65)+'"/>',
             '<array name="a" type="u64"/>',
-            '<for name="i" from="1" to="64"><for name="j" from="1" to="64"><for name="k" from="1" to="64"/></for></for>',
         ]
         for body in cases:
             with self.subTest(body=body),self.assertRaises(CompileError):
                 compile_html(program(body+'<print>done</print>'),target='linux')
+        # The 64-iteration loop cap and the 20,000-step budget are lifted on
+        # Linux only; the kernel target still refuses both shapes.
+        lifted = (
+            '<for name="i" from="0" to="64"/>',
+            '<for name="i" from="1" to="64"><for name="j" from="1" to="64">'
+            '<for name="k" from="1" to="64"/></for></for>',
+        )
+        for body in lifted:
+            with self.subTest(body=body, target='kernel'),self.assertRaises(CompileError):
+                compile_html('<kernel><onboot>'+body+'<print>done</print></onboot></kernel>',
+                             target='kernel')
+            compile_html(program(body+'<print>done</print>'),target='linux')
         for source in ('<program><print>hi</print><main><print>bye</print></main></program>',
             '<program><main><print>hi</print></main><print>bye</print></program>',
             '<program><print>hi</print><halt/><print>bye</print></program>',
