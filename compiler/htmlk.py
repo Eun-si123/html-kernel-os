@@ -457,6 +457,16 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  return view;",
             "}",
         ]
+    if target == "linux" and any(fn.recursive and fn.max_depth > 0
+                                 for fn in functions.values()):
+        lines += [
+            "static uint64_t htmlk_call_depth = 0;",
+            "static inline __attribute__((noreturn)) void htmlk_stack_overflow(void) {",
+            "  (void)fflush(stdout);",
+            '  (void)fputs("HTMLK_STACK_OVERFLOW\\n", stderr);',
+            "  exit(68);",
+            "}",
+        ]
     definitions, costs = compile_functions(functions, structs, target=target)
     lines.extend(definitions)
     lines.append("void kernel_main(void) {" if target == "kernel" else

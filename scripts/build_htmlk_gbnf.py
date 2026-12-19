@@ -140,6 +140,7 @@ VALUES = {
     "type": "type",
     "params": "params",
     "returns": "type",
+    "max_depth": "num",
     "arch": "ident",
     "into": "ident",
     "count": "ident",

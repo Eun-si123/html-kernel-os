@@ -153,8 +153,10 @@ class BranchBoundsTests(unittest.TestCase):
                     check(chain(8, "0"), target="linux")
                     with self.assertRaisesRegex(CompileError, "function call depth exceeds 8"):
                         check(chain(9, "0"), target="linux")
+                    # Linux allows bounded recursion (bounded at runtime by max_depth).
+                    check(chain(2, "f0()"), target="linux")
                     with self.assertRaisesRegex(CompileError, "recursive function calls"):
-                        check(chain(2, "f0()"), target="linux")
+                        check(kernel_form(chain(2, "f0()")), target="kernel")
 
     def test_guard_and_branch_calls_are_added_not_maxed(self):
         fn='<function name="one" params="" returns="u64"><return value="1"/></function>'
@@ -178,8 +180,9 @@ class BranchBoundsTests(unittest.TestCase):
         # Linux lifts the 64-iteration cap, so times=65 is accepted there.
         compile_html(program('<let name="n" value="0"/><repeat times="65"><set name="n" value="n + 1"/></repeat><print value="n"/>'), target="linux")
         fn='<function name="f" params="" returns="u64"><if test="1 == 1"><return value="0"/><else><return value="f()"/></else></if><return value="0"/></function>'
-        with self.assertRaisesRegex(CompileError,"recursive function"):
-            compile_html(program('<print value="f()"/>',fn),target="linux")
+        compile_html(program('<print value="f()"/>',fn),target="linux")
+        with self.assertRaisesRegex(CompileError,"recursive function calls"):
+            compile_html(kernel_form(program('<print value="f()"/>',fn)),target="kernel")
 
     def test_ring3_report_limit_not_changed(self):
         body='<if test="1 == 1">'+'<print value="1"/>'*7+'<else>'+'<print value="2"/>'*7+'</else></if><print value="0"/><halt/>'

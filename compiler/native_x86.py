@@ -181,7 +181,8 @@ BSS_STDOUT_BUFFER = IO_BUFFER_BYTES
 BSS_STDIN_PTR = 2 * IO_BUFFER_BYTES
 BSS_STDIN_END = BSS_STDIN_PTR + 8
 BSS_STDOUT_COUNT = BSS_STDIN_END + 8
-BSS_SIZE = BSS_STDOUT_COUNT + 8
+BSS_CALL_DEPTH = BSS_STDOUT_COUNT + 8
+BSS_SIZE = BSS_CALL_DEPTH + 8
 LINUX_EINTR = 4          # x86-64 errno for an interrupted read
 
 # x86-64 register numbers (their encoding, not their ABI names).
@@ -226,6 +227,8 @@ ARGUMENT_REGISTERS = (RDI, RSI, RDX, RCX)
 
 DIVIDE_BY_ZERO_MESSAGE = b"HTMLK_DIVIDE_BY_ZERO\n"
 ARRAY_BOUNDS_MESSAGE = b"HTMLK_ARRAY_BOUNDS\n"
+STACK_OVERFLOW_MESSAGE = b"HTMLK_STACK_OVERFLOW\n"
+STACK_OVERFLOW_EXIT = 68
 # <input> failure contract shared byte-for-byte with the generated C path.
 INPUT_ERROR_EXIT = 67
 INPUT_EOF_MESSAGE = b"HTMLK_INPUT_ERROR: EOF\n"
@@ -239,8 +242,8 @@ INPUT_KIND_CODES = {"u32": 0, "u64": 1, "i32": 2, "i64": 3, "bool": 4}
 HELPER_ORDER = ("out_byte", "write_fd", "flush_stdout", "out_bytes", "stdin_getc",
                 "print_u64_raw", "print_u64",
                 "print_i64_raw", "print_i64",
-                "fault_divide_by_zero", "fault_array_bounds", "abort_syscall",
-                "fault_input_eof", "fault_input_missing_arg",
+                "fault_divide_by_zero", "fault_array_bounds", "fault_stack_overflow",
+                "abort_syscall", "fault_input_eof", "fault_input_missing_arg",
                 "fault_input_invalid_token", "fault_input_out_of_range",
                 "input_stdin", "input_arg", "read_line", "read_word")
 
@@ -3237,6 +3240,7 @@ class _CodeGen:
                 self._helper_bodies.update({
                     "flush_stdout": self._emit_flush_stdout,
                     "out_bytes": self._emit_out_bytes,
+                    "fault_stack_overflow": self._emit_fault_stack_overflow,
                     "stdin_getc": self._emit_stdin_getc,
                     "fault_input_eof": lambda: self._emit_fault_input(INPUT_EOF_MESSAGE),
                     "fault_input_missing_arg": lambda: self._emit_fault_input(INPUT_MISSING_ARG_MESSAGE),
@@ -3464,6 +3468,16 @@ class _CodeGen:
             asm.mov_rr(RBP, RSP)
             if frame.size:
                 asm.add_ri32(RSP, -frame.size)
+        if function.recursive and function.max_depth > 0:
+            asm.mov_load_rip_bss(RAX, BSS_CALL_DEPTH)
+            asm.add_ri32(RAX, 1)
+            asm.mov_store_rip_bss(RAX, BSS_CALL_DEPTH)
+            asm.mov_ri(R10, function.max_depth)
+            asm.alu_rr(_ALU["cmp"], RAX, R10)
+            within = asm.label()
+            asm.jcc(CONDITIONS["be"], within)
+            asm.call(self._helper("fault_stack_overflow"))
+            asm.bind(within)
         self._emit_constant_homes(frame)
         if frame.return_slot is not None:
             # The caller's block address for this struct return arrives in R11;
@@ -3520,6 +3534,10 @@ class _CodeGen:
             # defensive zero is unreachable for checked sources.
             asm.mov_ri(RAX, 0, bits=32)
         asm.bind(self._return_label)
+        if function.recursive and function.max_depth > 0:
+            asm.mov_load_rip_bss(R10, BSS_CALL_DEPTH)
+            asm.dec_rr(R10)
+            asm.mov_store_rip_bss(R10, BSS_CALL_DEPTH)
         if framed:
             asm.leave()
         for reg in reversed(saved):
@@ -5618,6 +5636,16 @@ class _CodeGen:
         self._emit_text_write(ARRAY_BOUNDS_MESSAGE, 2)
         asm.mov_ri(RAX, 231, bits=32)
         asm.mov_ri(RDI, 66, bits=32)
+        asm.syscall()
+        asm.ud2()
+
+    def _emit_fault_stack_overflow(self) -> None:
+        """Bounded recursion overflow: flush stdout, stderr marker, exit 68."""
+        asm = self.asm
+        asm.call(self._helper("flush_stdout"))
+        self._emit_text_write(STACK_OVERFLOW_MESSAGE, 2)
+        asm.mov_ri(RAX, 231, bits=32)
+        asm.mov_ri(RDI, STACK_OVERFLOW_EXIT, bits=32)
         asm.syscall()
         asm.ud2()
 

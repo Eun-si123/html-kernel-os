@@ -130,6 +130,11 @@ SURFACE: list[tuple[str, str, str]] = [
              '<let name="n" type="u64" value="0"/>'
              '<read into="buf" count="n" mode="word"/>'
              '<print value="n"/><halt/>'), "linux"),
+    ("bounded recursion with max_depth (Linux only)",
+     '<program><function name="down" params="n:u64" returns="u64" max_depth="100">'
+     '<if test="n == 0"><return value="0"/></if>'
+     '<return value="down(n - 1)"/></function>'
+     '<main><print value="down(3)"/><halt/></main></program>', "linux"),
 ]
 
 # (label, source, target, diagnostic fragment, must carry line/column)
@@ -398,7 +403,7 @@ class SurfaceTests(unittest.TestCase):
         used_attributes = set()
         for _, source, _ in SURFACE:
             used_tags |= set(re.findall(r"<([a-z]+)[\s/>]", source))
-            used_attributes |= set(re.findall(r"\b([a-z]+)=\"", source))
+            used_attributes |= set(re.findall(r"\b([a-z_]+)=\"", source))
         self.assertEqual(set(CHILDREN) - used_tags, set())
         missing = set().union(*ALLOWED.values()) - used_attributes
         self.assertEqual(missing, set(),

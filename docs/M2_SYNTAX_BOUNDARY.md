@@ -54,7 +54,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<elseif>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<field>` | `name`, `type` | `name`, `type` | `struct` |
 | `<for>` | `from`, `name`, `to` | `from`, `name`, `to` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
-| `<function>` | `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
+| `<function>` | `max_depth`, `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
 | `<halt>` | `code` | — | `onboot` |
 | `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<input>` | `arg`, `name`, `type` | `name`, `type` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
@@ -96,6 +96,32 @@ array reference parameters with `HK211_TARGET`. `examples/sort-input.html`
 reads N and N integers from stdin, calls a heapsort function taking the array by
 reference, and prints the sorted numbers (verified byte-identical in generated
 C and the direct backend at N=50000 by `tests/test_large_arrays_ref.py`).
+
+On the Linux target only, `<function>` may call itself directly or mutually:
+any function that lies on a call-graph cycle is **bounded recursion**. Kernel,
+Ring3 and browser keep rejecting cycles with `recursive function calls` and
+refuse `max_depth=` with `HK211_TARGET`. Linux budgets every recursive
+function against a shared **4 MiB stack budget (`4,194,304` bytes)** using one
+conservative `frame_size` estimate that generated C and the direct N2 backend
+both enforce exactly: 64 bytes of call overhead, plus 8 bytes per scalar/bool/
+input parameter or local, 16 per `bytes`/array reference parameter, 8 bytes per
+struct field slot for a struct parameter/local, `8 * ceil(length / 8)` for a
+local `bytes` buffer, `8 * slots * length` for a local array, and 8 bytes per
+`<repeat>`/`<for>`/bounded-`<while>` loop counter, rounded up to a multiple of
+16. With no explicit attribute the limit is
+`max_depth = min(16384, 4194304 // frame_size)` (so an ordinary recursive sum
+supports depth 16384, well above 5000). An explicit `max_depth="N"` must be a
+positive decimal integer literal and must satisfy `N * frame_size <= 4194304`;
+an over-budget request is a compile error naming the 4 MiB budget, the frame
+size, the requested `max_depth` and the maximum allowed depth. At runtime both
+backends keep one shared call-depth counter (a `static uint64_t` in generated
+C and a `.bss` qword in N2): each recursive function increments it on entry,
+compares it with its own `max_depth` (N allows N nested active calls), and
+decrements it on return. On overflow both first flush buffered stdout, write
+`HTMLK_STACK_OVERFLOW\n` to stderr and exit with code **68**, byte-identical
+(`examples/recursion-fib.html`, `tests/test_recursion.py`). Because every
+recursive function in a cycle runs the same counter, mutual recursion is
+bounded too.
 
 `<for>` is an inclusive ascending literal range that reuses the `<repeat>`
 analysis. `<main>`/`<program>` are aliases of `<onboot>`/`<kernel>`; both

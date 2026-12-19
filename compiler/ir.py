@@ -660,6 +660,9 @@ class FunctionIR:
     body: tuple[StmtIR, ...]
     pos: Pos
     estimated_steps: int
+    recursive: bool = False
+    max_depth: int = 0
+    frame_size: int = 0
 
 
 @dataclass(frozen=True)
@@ -1236,6 +1239,9 @@ class _Lowerer:
             body=body,
             pos=_pos(definition.source_node),
             estimated_steps=0,  # resolved once all function bodies are typed
+            recursive=definition.recursive,
+            max_depth=definition.max_depth,
+            frame_size=definition.frame_size,
         )
 
     # -- statements -----------------------------------------------------

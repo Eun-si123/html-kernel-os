@@ -75,7 +75,9 @@ aspirations.
   time, dynamic index guarded at runtime. An element is a scalar, or — M2-UX21 —
   a declared struct value whose fields are read/written one at a time
   (`pts[i].x`).
-* Pure functions: ≤32 functions, ≤4 parameters, call depth ≤8, no recursion, no
+* Pure functions: ≤32 functions, ≤4 parameters, acyclic call depth ≤8, no
+  recursion except Linux bounded recursion (`max_depth`, shared 4 MiB stack
+  budget, overflow exits 68 with `HTMLK_STACK_OVERFLOW`), no
   global state, no I/O inside a function. A parameter is a scalar, or — M2-UX21
   — a **by-value struct** (`params="p:Point"`), which the callee receives as a
   copy. On Linux only, a numeric array (`params="a:u64[]"`) or `bytes` buffer

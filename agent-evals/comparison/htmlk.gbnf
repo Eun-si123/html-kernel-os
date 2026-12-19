@@ -89,7 +89,8 @@ at-for-name ::= ws "name" ws "=" ws "\"" path "\""
 at-for-to ::= ws "to" ws "=" ws "\"" num "\""
 body-for ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-function ::= "<" "function" at-function ( "/>" | ">" body-function "</" "function" ">" )
-at-function ::= ( at-function-name | at-function-params | at-function-returns )*
+at-function ::= ( at-function-max_depth | at-function-name | at-function-params | at-function-returns )*
+at-function-max_depth ::= ws "max_depth" ws "=" ws "\"" num "\""
 at-function-name ::= ws "name" ws "=" ws "\"" path "\""
 at-function-params ::= ws "params" ws "=" ws "\"" params "\""
 at-function-returns ::= ws "returns" ws "=" ws "\"" type "\""

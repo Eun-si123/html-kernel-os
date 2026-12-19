@@ -91,18 +91,14 @@ BYTES_INDEX_TYPE_ERROR = ("bytes index must be u32/u64 or a non-negative "
                           "integer literal")
 BYTES_LENGTH_TYPE_ERROR = ("bytes length must be u32/u64 or a non-negative "
                            "integer literal")
-#: Every <print> form (numeric value, text body, raw bytes) appends a trailing
-#: LF by default (newline="true"); newline="false" omits it on Linux and
-#: kernel. Ring3 text/numeric reports are line-oriented syscalls, so the user
-#: target refuses newline="false" instead of silently ignoring it.
+#: Every <print> form appends a trailing LF unless newline="false" (Linux/kernel).
 PRINT_NEWLINE_ERROR = 'newline must be "true" or "false" (got {value!r})'
 PRINT_NEWLINE_USER_ERROR = ("<print newline=\"false\"> is not supported on the "
                             "Ring3 user target; every report must end with a newline")
 PRINT_TEXT_ATTR_ERROR = ("<print> has no text= attribute: write <print>text</print>, "
                          'or <print newline="false">text</print> to omit the '
                          "trailing newline")
-#: The four backslash escapes allowed in a bytes text="..." literal. Any other
-#: escape, or a trailing lone backslash, is a compile error.
+#: The four backslash escapes allowed in a bytes text="..." literal.
 BYTES_TEXT_ESCAPES = {"n": b"\n", "t": b"\t", "\\": b"\\", '"': b'"'}
 BYTES_TEXT_ESCAPE_ERROR = ("bytes text has unsupported escape '{escape}'; "
                            "supported escapes are \\n, \\t, \\\\ and \\\"")
@@ -129,6 +125,11 @@ MAX_SWITCH_CASES = 64
 MAX_FUNCTIONS = 32
 MAX_FUNCTION_ARGS = 4
 MAX_FUNCTION_DEPTH = 8
+#: Linux-only bounded recursion: a 4 MiB stack budget shared by both backends.
+MAX_STACK_BUDGET = 4194304
+MAX_DEFAULT_DEPTH = 16384
+MAX_DEPTH_LINUX_ONLY = "max_depth is only supported on the Linux target"
+MAX_DEPTH_ERROR = "max_depth must be a positive decimal integer literal (got {value!r})"
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*\Z")
 CHILDREN = {"kernel": {None}, "onboot": {"kernel"},
             "program": {None}, "main": {"program"},
@@ -153,9 +154,7 @@ for parents in CHILDREN.values():
     if "repeat" in parents:
         parents.add("for")
 # A flat branch chain: <elseif> continues the nearest preceding </if> or
-# </elseif> in the same block, and <else> may close that chain at the same
-# level instead of nesting <else><if>. Both are lowered in the parser into the
-# existing <if>/<else> statement tree, so every backend sees one shape.
+# </elseif>; both forms lower into the existing <if>/<else> statement tree.
 CHILDREN["elseif"] = set(CHILDREN["if"])
 CHILDREN["else"] = set(CHILDREN["if"])
 # <input> is a declaration statement like <let>: it binds a new local to one
@@ -164,8 +163,7 @@ CHILDREN["input"] = set(CHILDREN["let"])
 # <read> is a statement that fills a pre-declared bytes buffer from stdin; it
 # may sit anywhere <let>/<store> may.
 CHILDREN["read"] = set(CHILDREN["let"])
-# A <switch> is a statement where an <if> may appear, and only <case>/<default>
-# may appear inside it. It is lowered as it is read, so no backend knows it.
+# A <switch> is a statement where an <if> may appear; it lowers as read.
 CHILDREN["switch"] = set(CHILDREN["if"])
 CHILDREN["case"] = {"switch"}
 CHILDREN["default"] = {"switch"}
@@ -175,7 +173,7 @@ ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "struct": {"name"}, "field": {"name", "type"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
            "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"}, "halt": {"code"},
-           "function": {"name", "params", "returns"}, "return": {"value"},
+           "function": {"name", "params", "returns", "max_depth"}, "return": {"value"},
            "elseif": {"test"},
            "switch": {"expr"}, "case": {"value"}, "default": set(),
            "input": {"name", "type", "arg"},
@@ -333,6 +331,9 @@ class FunctionDef:
     body: list[Node]
     param_types: dict[str, str] = field(default_factory=dict)
     return_type: str = "u64"
+    max_depth: int = 0
+    recursive: bool = False
+    frame_size: int = 0
 
 
 @dataclass
@@ -1053,6 +1054,12 @@ class KernelParser(HTMLParser):
             if validate_name(node) in SCALAR_TYPES:
                 fail(node, "type names are reserved: u32/u64/i32/i64/bool cannot "
                            "name a <function> or <struct>")
+            if "max_depth" in pairs:
+                if self.target != "linux":
+                    fail(node, MAX_DEPTH_LINUX_ONLY)
+                depth = pairs["max_depth"]
+                if not depth.isascii() or not depth.isdecimal() or not depth.strip("0"):
+                    fail(node, MAX_DEPTH_ERROR.format(value=depth))
             returned = pairs["returns"]
             if returned == BYTES_TYPE:
                 fail(node, "bytes is not a function return type: declare "
@@ -1654,6 +1661,8 @@ class KernelParser(HTMLParser):
                          "name is implemented")
             funcs[name] = FunctionDef(name, tuple(params), fn.children[-1], fn,
                                       fn.children, types, return_type)
+        if self.target == "linux":
+            apply_linux_recursion(funcs, structs)
         check_struct_uses(self.program, structs)
         for function in funcs.values():
             check_struct_uses(function.body, structs)
@@ -1734,6 +1743,74 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
     return output, steps
 
 
+def _frame_size(fn: FunctionDef, structs: dict[str, StructDef]) -> int:
+    """Conservative per-call stack estimate shared by the C and N2 backends."""
+    total = 64
+    for kind in fn.param_types.values():
+        name = struct_details(kind)
+        total += (16 if kind == BYTES_REF or array_is_ref(kind) else
+                  8 * len(structs[name].fields) if name else 8)
+
+    def walk(nodes):
+        nonlocal total
+        for node in nodes:
+            declared = node.attrs.get("type")
+            if node.tag in ("let", "input"):
+                if node.tag == "let" and declared == BYTES_TYPE:
+                    total += (int(node.attrs["length"]) + 7) // 8 * 8
+                else:
+                    total += 8 * len(structs[declared].fields) if declared in structs else 8
+            elif node.tag == "array":
+                slots = len(structs[declared].fields) if declared in structs else 1
+                total += 8 * slots * max(1, int(node.attrs.get("length", "1")))
+            elif node.tag == "repeat" or (node.tag == "while" and "max" in node.attrs):
+                total += 8
+            walk(node.children)
+
+    walk(fn.body)
+    return (total + 15) // 16 * 16
+
+
+def apply_linux_recursion(funcs: dict[str, FunctionDef],
+                          structs: dict[str, StructDef]) -> None:
+    names = set(funcs)
+    graph: dict[str, set[str]] = {}
+    for name, fn in funcs.items():
+        callees: set[str] = set()
+        def scan(nodes):
+            for node in nodes:
+                for key in ("value", "test", "index", "expr", "length", "name"):
+                    callees.update(n for n in re.findall(
+                        r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", node.attrs.get(key, ""))
+                        if n in names)
+                scan(node.children)
+        scan(fn.body)
+        graph[name] = callees
+    for name, fn in funcs.items():
+        seen: set[str] = set()
+        stack = list(graph[name])
+        while stack and not fn.recursive:
+            cur = stack.pop()
+            if cur == name:
+                fn.recursive = True
+            elif cur not in seen:
+                seen.add(cur)
+                stack.extend(graph[cur])
+        fn.frame_size = _frame_size(fn, structs)
+        max_allowed = MAX_STACK_BUDGET // fn.frame_size
+        raw = fn.source_node.attrs.get("max_depth")
+        if raw is None:
+            fn.max_depth = min(MAX_DEFAULT_DEPTH, max_allowed)
+            continue
+        requested = int(raw) if len(raw) <= 18 else MAX_STACK_BUDGET
+        if requested > max_allowed:
+            fail(fn.source_node,
+                 f"max_depth={raw} exceeds the 4 MiB stack budget ({MAX_STACK_BUDGET} "
+                 f"bytes): frame size is {fn.frame_size} bytes, so the maximum max_depth "
+                 f"is {max_allowed}")
+        fn.max_depth = requested
+
+
 def function_costs(functions: dict[str, FunctionDef],
                    calls_by_function: dict[str, dict[int, Counter[str]]],
                    *, target: str = "kernel") -> dict[str, int]:
@@ -1741,23 +1818,31 @@ def function_costs(functions: dict[str, FunctionDef],
     costs: dict[str, tuple[int, int]] = {}
 
     def visit(name: str, chain: tuple[str, ...] = ()) -> tuple[int, int]:
-        if name in chain:
+        if name in chain and target != "linux":
             fail(functions[name].source_node,
                  "recursive function calls: " + " -> ".join((*chain, name)))
         if name not in costs:
             # Recursion and depth checks include zero-trip and unreachable calls.
             callees = {callee for calls in calls_by_function[name].values()
                        for callee in calls}
-            children = {child: visit(child, (*chain, name)) for child in sorted(callees)}
+            children = {}
+            for child in sorted(callees):
+                if target == "linux" and functions[child].recursive:
+                    children[child] = (0, 0)  # runtime max_depth bounds the cycle
+                else:
+                    children[child] = visit(child, (*chain, name))
             depth = 1 + max((height for _, height in children.values()), default=0)
+
             def call_cost(node):
                 return sum(count * children[callee][0] for callee, count in
                            calls_by_function[name].get(id(node), {}).items())
+
             _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
             if target != "linux" and steps > MAX_RUNTIME_STEPS:
                 fail(functions[name].source_node, "function invocation work limit exceeded")
             costs[name] = (steps, depth)
-        if len(chain) + costs[name][1] > MAX_FUNCTION_DEPTH:
+        if (target != "linux" or not functions[name].recursive) and \
+                len(chain) + costs[name][1] > MAX_FUNCTION_DEPTH:
             fail(functions[name].source_node,
                  f"function call depth exceeds {MAX_FUNCTION_DEPTH}")
         return costs[name]
