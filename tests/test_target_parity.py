@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
 
 from compiler import diagnostics, modules, native_x86  # noqa: E402
 from compiler.htmlk import compile_html  # noqa: E402
+from compiler.language import CompileError  # noqa: E402
 from scripts import ir_export  # noqa: E402
 from scripts.build_public_browser_compiler import COMPILER_FILES, build  # noqa: E402
 
@@ -96,6 +97,10 @@ MATRIX = {
     # channel and refuse it by name (HK211_TARGET).
     'halt_code': {'linux': 'none', 'kernel': 'none', 'ring3': 'ring3',
                   'browser': 'ring3'},
+    # <input> reads the Linux process's stdin/argv; the kernel and Ring3 targets
+    # have no input channel and refuse it by name (HK211_TARGET).
+    'input': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
+              'browser': 'none'},
     'diagnostics': dict.fromkeys(TARGETS, 'full'),
 }
 
@@ -180,6 +185,7 @@ BODIES = {
              '<if test="f.on == true"><print value="2"/></if>'),
     'text_output': '<print>bounded ascii text</print>',
     'numeric_report': '<print value="4294967296"/>',
+    'input': '<input name="v" type="u64" arg="1"/><print value="v"/>',
 }
 
 
@@ -282,7 +288,11 @@ class LanguageParityTests(unittest.TestCase):
                 with self.subTest(feature=feature, target=target):
                     generated = compile_html(wrap(body, target, declarations),
                                             target=target)
-                    self.assertIn(entry, generated)
+                    if target == 'linux' and 'arg="' in body:
+                        # argv access needs the process arguments in main.
+                        self.assertIn('int main(int argc, char **argv)', generated)
+                    else:
+                        self.assertIn(entry, generated)
                     self.assertTrue(check(wrap(body, target, declarations),
                                           target)['ok'])
             for target in ('ring3', 'browser'):
@@ -306,6 +316,34 @@ class LanguageParityTests(unittest.TestCase):
                 # The canonical slot form: signed fields sign-extended, never a
                 # type-punned 32-bit store.
                 self.assertIn('htmlk_f_x = (uint64_t)(int64_t)(', generated)
+
+    def test_input_is_linux_only_and_refused_by_name_elsewhere(self):
+        body = BODIES['input']
+        linux = wrap(body, 'linux')
+        self.assertTrue(check(linux, 'linux')['ok'])
+        self.assertIn('int main(int argc, char **argv)',
+                      compile_html(linux, target='linux'))
+        for target in ('kernel', 'user'):
+            with self.subTest(target=target):
+                source = wrap(body, target)
+                result = check(source, target)
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['diagnostics'][0]['code'], 'HK211_TARGET')
+                self.assertIn('only supported on the Linux target',
+                              result['diagnostics'][0]['message'])
+                with self.assertRaisesRegex(CompileError,
+                                            'only supported on the Linux target'):
+                    compile_html(source, target=target)
+                with self.assertRaisesRegex(CompileError,
+                                            'only supported on the Linux target'):
+                    if target == 'kernel':
+                        native_x86.compile_kernel_source(source)
+                    else:
+                        native_x86.compile_user_source(source)
+        # The kernel native object refuses it through the same front end.
+        with self.assertRaisesRegex(CompileError,
+                                    'only supported on the Linux target'):
+            native_x86.compile_kernel_source(wrap(body, 'kernel'))
 
     def test_halt_code_is_ring3_only_and_named_everywhere_else(self):
         for target in ('linux', 'kernel'):
@@ -724,12 +762,20 @@ class NativeBackendParityTests(unittest.TestCase):
                 continue
             body = BODIES[feature]
             declarations = DECLARATIONS.get(feature, '')
-            with self.subTest(feature=feature, backend='linux'):
-                native_x86.compile_source(wrap(body, 'linux', declarations))
-            with self.subTest(feature=feature, backend='ring3'):
-                native_x86.compile_user_source(wrap(body, 'user', declarations))
-            with self.subTest(feature=feature, backend='kernel'):
-                native_x86.compile_kernel_source(wrap(body, 'kernel', declarations))
+            for backend, matrix_key, wrap_target in (
+                    ('linux', 'linux', 'linux'),
+                    ('ring3', 'ring3', 'user'),
+                    ('kernel', 'kernel', 'kernel')):
+                if cells[matrix_key] == 'none':
+                    continue
+                with self.subTest(feature=feature, backend=backend):
+                    source = wrap(body, wrap_target, declarations)
+                    if backend == 'linux':
+                        native_x86.compile_source(source)
+                    elif backend == 'ring3':
+                        native_x86.compile_user_source(source)
+                    else:
+                        native_x86.compile_kernel_source(source)
 
 
 class SharedDiagnosticsTests(unittest.TestCase):

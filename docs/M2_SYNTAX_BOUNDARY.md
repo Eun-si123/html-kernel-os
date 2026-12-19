@@ -57,6 +57,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<function>` | `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
 | `<halt>` | `code` | — | `onboot` |
 | `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<input>` | `arg`, `name`, `type` | `name`, `type` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<kernel>` | `arch` | — | document root |
 | `<let>` | `name`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
@@ -71,9 +72,23 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<switch>` | `expr` | `expr` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<while>` | `max`, `test` | `max`, `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 
+On the Linux target only, `<while max>` is optional and the 64-iteration and
+20,000-step limits below are lifted (a single Linux loop may run up to
+2,147,483,647 iterations; `<while>` without `max=` runs until its guard is
+false). The `kernel` and Ring3 targets keep every bound below unchanged.
+
 `<for>` is an inclusive ascending literal range that reuses the `<repeat>`
 analysis. `<main>`/`<program>` are aliases of `<onboot>`/`<kernel>`; both
 spellings share one typed AST, so equivalent sources generate identical C.
+
+`<input name="n" type="u32|u64|i32|i64|bool"/>` reads one whitespace-separated
+integer token from stdin; with `arg="k"` (a literal positive decimal index,
+`1..2147483647`) it reads `argv[k]` instead. It is accepted only on the Linux
+target: the kernel and Ring3 targets refuse it with
+`<input> is only supported on the Linux target`. A grammar or range failure
+writes `HTMLK_INPUT_ERROR: <reason>` (one of `EOF`, `MISSING_ARG`,
+`INVALID_TOKEN`, `OUT_OF_RANGE`) to stderr and exits 67 on both generated C and
+the direct x86-64 backend. `bool` reads `0` or `1`.
 `<struct>` declarations are siblings of the entrypoint, exactly like
 `<function>`: each holds 1..8 `<field name="f" type="u32|u64|i32|i64"/>`
 children, and a `<let>` naming that type declares a zero-initialised struct

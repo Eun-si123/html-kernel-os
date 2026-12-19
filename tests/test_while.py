@@ -16,8 +16,9 @@ class WhileTests(unittest.TestCase):
                 self.assertTrue("htmlk_loop_" in generated or "htmlk_repeat_" in generated,
                                 "no generated bounded loop for " + target)
 
-    def reject(self, body: str, reason: str, functions: str = "") -> None:
-        for target in ("kernel", "linux"):
+    def reject(self, body: str, reason: str, functions: str = "",
+               targets: tuple[str, ...] = ("kernel", "linux")) -> None:
+        for target in targets:
             with self.subTest(target=target):
                 with self.assertRaisesRegex(CompileError, reason):
                     compile_html(kernel(body, functions), target=target)
@@ -64,9 +65,13 @@ class WhileTests(unittest.TestCase):
                                       '<continue/><set name="y" value="temp + 1"/>'))
 
     def test_reject_bad_bounds_attributes_and_types(self):
-        self.reject('<while test="1 == 1"><print>x</print></while>', "invalid attributes")
+        # The kernel keeps the required max= and the 64-iteration cap; the
+        # Linux target makes max= optional and lifts the flat loop cap.
+        self.reject('<while test="1 == 1"><print>x</print></while>', "invalid attributes",
+                    targets=("kernel",))
         self.reject('<while max="2"><print>x</print></while>', "invalid attributes")
-        self.reject('<while test="1 == 1" max="65"><print>x</print></while>', "while max")
+        self.reject('<while test="1 == 1" max="65"><print>x</print></while>', "while max",
+                    targets=("kernel",))
         self.reject('<while test="1 == 1" max="-1"><print>x</print></while>', "while max")
         self.reject('<while test="1 == 1" max="2" extra="x"><print>x</print></while>',
                     "invalid attributes")
@@ -75,13 +80,25 @@ class WhileTests(unittest.TestCase):
                     '<let name="local" type="u64" value="1"/></while><print value="local"/>',
                     "undefined variable")
         self.reject('<break/>', "requires|not allowed")
+        linux = compile_html(kernel(
+            '<let name="i" value="0"/><while test="i &lt; 100">'
+            '<set name="i" value="i + 1"/></while><print value="i"/>'), target="linux")
+        self.assertIn('while ((htmlk_v_i < UINT64_C(100))) {', linux)
+        compile_html(kernel('<while test="1 == 1" max="65"><break/></while>'), target="linux")
 
     def test_static_work_and_output_budget(self):
-        # Even a run-time condition that may be false cannot bypass worst-case budgets.
+        # Even a run-time condition that may be false cannot bypass worst-case
+        # budgets on the kernel target; Linux lifts only the step budget.
         self.reject('<while test="1 == 0" max="64">'
                     '<repeat times="64"><repeat times="64">'
                     '<set name="x" value="1"/>'
-                    '</repeat></repeat></while>', "estimated work exceeds")
+                    '</repeat></repeat></while>', "estimated work exceeds",
+                    targets=("kernel",))
+        compile_html(kernel('<let name="x" value="0"/>'
+                            '<while test="1 == 0" max="64">'
+                            '<repeat times="64"><repeat times="64">'
+                            '<set name="x" value="1"/>'
+                            '</repeat></repeat></while><print value="x"/>'), target="linux")
         self.reject('<while test="1 == 0" max="64">'
                     '<repeat times="64"><print>lots of output</print></repeat>'
                     '</while>', "estimated output exceeds")
@@ -96,7 +113,9 @@ class WhileTests(unittest.TestCase):
         body = ('<repeat times="6">'
                 '<while test="heavy(0) == 64" max="64"><break/></while>'
                 '</repeat>')
-        self.reject(body, "expanded function work budget exceeded", functions)
+        self.reject(body, "expanded function work budget exceeded", functions,
+                    targets=("kernel",))
+        compile_html(kernel(body, functions), target="linux")
 
 
 if __name__ == "__main__":

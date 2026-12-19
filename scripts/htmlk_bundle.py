@@ -17,8 +17,8 @@ class RootPosition(KernelParser):
     """The canonical HTMLK parser, recording only the root opening tag end."""
     root_end: int | None = None
 
-    def __init__(self, source: str) -> None:
-        super().__init__()
+    def __init__(self, source: str, target: str = "kernel") -> None:
+        super().__init__(target=target)
         self.source_lines = source.split("\n")
         # HTMLParser positions advance on LF, not arbitrary Unicode separators.
 
@@ -44,7 +44,7 @@ def bundle(source: str, libraries: list[str], *, target: str) -> str:
             "bundle writes one self-contained file from explicit --library "
             "arguments; this application declares <import>, which htmlk check, "
             "build, run and fmt resolve directly from the saved file")
-    app = RootPosition(source)
+    app = RootPosition(source, target)
     app.feed(source)
     app.close()
     app.finish()
@@ -60,7 +60,8 @@ def bundle(source: str, libraries: list[str], *, target: str) -> str:
         # fragments without adding a second grammar or accepting extra roots.
         try:
             parsed = parse("<kernel>\n" + library +
-                           "\n<onboot><print>library check</print><halt/></onboot></kernel>")
+                           "\n<onboot><print>library check</print><halt/></onboot></kernel>",
+                           target=target)
             if not parsed.functions:
                 raise CompileError("library must contain at least one function")
         except CompileError as exc:

@@ -470,6 +470,21 @@ class LetIR(StmtIR):
 
 
 @dataclass(frozen=True)
+class InputIR(StmtIR):
+    """``<input name="n" type="u64" arg="k"/>``: one Linux input token.
+
+    ``source`` is "stdin" (no ``arg``) or "arg" (the 1-based argv index in
+    ``arg``). The binding holds the canonical 64-bit value of its type; every
+    input failure is the same stderr marker and exit status 67 on both C and
+    the direct x86-64 backend.
+    """
+
+    binding: Binding
+    source: str
+    arg: int | None
+
+
+@dataclass(frozen=True)
 class SetIR(StmtIR):
     binding: Binding
     value: ExprIR
@@ -537,7 +552,8 @@ class RepeatIR(StmtIR):
 
 @dataclass(frozen=True)
 class WhileIR(StmtIR):
-    max_iterations: int
+    # None means an unbounded Linux <while test="..."> with no max= attribute.
+    max_iterations: int | None
     test: ExprIR
     body: tuple[StmtIR, ...]
 
@@ -621,7 +637,7 @@ class ProgramIR:
     def bindings(self) -> Iterator[Binding]:
         """Declarations only (references are reachable from statements/exprs)."""
         for node in self.statements():
-            if isinstance(node, (LetIR, ArrayDeclIR, StructDeclIR)):
+            if isinstance(node, (LetIR, InputIR, ArrayDeclIR, StructDeclIR)):
                 yield node.binding
             elif isinstance(node, RepeatIR) and node.index is not None:
                 yield node.index
@@ -1015,7 +1031,8 @@ class _Lowerer:
             self._calls = {}
             functions.append(self._function_ir(name, definition))
             calls_by_function[name] = self._calls
-        costs = function_costs(self.functions, calls_by_function)
+        costs = function_costs(self.functions, calls_by_function,
+                               target=self.target.value)
 
         def call_cost(node: Node) -> int:
             return sum(count * costs[name] for name, count in
@@ -1026,7 +1043,7 @@ class _Lowerer:
             size, work = estimate_bounds([node], call_cost=call_cost)
             output += size
             steps += work
-            if steps > MAX_RUNTIME_STEPS:
+            if self.target is not Target.LINUX and steps > MAX_RUNTIME_STEPS:
                 fail(node, "expanded function work budget exceeded")
         return ProgramIR(
             target=self.target,
@@ -1116,6 +1133,16 @@ class _Lowerer:
             value = self._lower_expr(node.attrs["value"], node, expected=declared)
             binding = self._declare(node, name, value.type, "local")
             return LetIR(pos, scope, weight, binding, value)
+        if tag == "input":
+            name = validate_name(node)
+            declared = node.attrs["type"]
+            if declared not in SCALAR_TYPES:  # pragma: no cover - parser checked
+                fail(node, f"<input> type must be one of u32, u64, i32, i64, bool "
+                           f"(got {declared!r})")
+            binding = self._declare(node, name, Type(declared), "local")
+            if "arg" in node.attrs:
+                return InputIR(pos, scope, weight, binding, "arg", int(node.attrs["arg"]))
+            return InputIR(pos, scope, weight, binding, "stdin", None)
         if tag == "array":
             name = validate_name(node)
             declared = node.attrs["type"]
@@ -1232,9 +1259,12 @@ class _Lowerer:
                             index, node.source_tag,
                             int(node.attrs["from"]) if node.source_tag == "for" else None)
         if tag == "while":
-            maximum = int(node.attrs["max"])
+            maximum = int(node.attrs["max"]) if "max" in node.attrs else None
+            if maximum is None and self.target is not Target.LINUX:  # pragma: no cover
+                fail(node, "<while> requires max= on this target")
             test = self._lower_expr(node.attrs["test"], node, boolean=True)
-            body = self._block(node.children, weight * maximum)
+            body = self._block(node.children,
+                               weight * (maximum if maximum is not None else 1))
             return WhileIR(pos, scope, weight, maximum, test, body)
         if tag == "break":
             return BreakIR(pos, scope, weight)
@@ -1947,6 +1977,15 @@ def _check_target(program: Program, target: str) -> Target:
         raise CompileError("<program><main> is for Linux or Ring3 user apps; "
                            "use <kernel><onboot> for native kernel code")
     statements = program.statements
+    if target != "linux":
+        def refuse_input(nodes: list[Node]) -> None:
+            for node in nodes:
+                if node.tag == "input":
+                    fail(node, "<input> is only supported on the Linux target")
+                refuse_input(node.children)
+        refuse_input(statements)
+        for definition in program.functions.values():
+            refuse_input(definition.body)
     if target != "user" and statements and "code" in statements[-1].attrs:
         fail(statements[-1], "halt code is only valid for native Ring3 user programs")
     if target == "user":
@@ -2004,4 +2043,4 @@ def lower(source: str, *, target: str = "kernel") -> ProgramIR:
     """Parse with the one canonical parser, then lower to the typed IR."""
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise CompileError(f"source exceeds {MAX_SOURCE_BYTES} bytes")
-    return lower_program(parse(source), target=target, source=source)
+    return lower_program(parse(source, target=target), target=target, source=source)

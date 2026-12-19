@@ -17,6 +17,15 @@ def program(body, functions=""):
     return f"<program>{functions}<main>{body}</main></program>"
 
 
+def kernel_form(source):
+    """The same <program><main> source under the kernel root, which keeps the
+    20,000-step work budget the Linux target lifts."""
+    return (source.replace("<program>", '<kernel arch="x86_64">')
+                  .replace("</program>", "</kernel>")
+                  .replace("<main>", "<onboot>")
+                  .replace("</main>", "</onboot>"))
+
+
 def native(source):
     with tempfile.TemporaryDirectory() as directory:
         p=Path(directory)
@@ -57,7 +66,8 @@ class BranchBoundsTests(unittest.TestCase):
         self.assertEqual(native(s),b"12288\n")
         self.assertEqual(native(s.replace('test="n == 0"','test="n == 1"')),b"12288\n")
         with self.assertRaisesRegex(CompileError,"estimated work exceeds"):
-            compile_html(program('<let name="n" value="0"/>'+branch+branch+'<print value="n"/>'),target="linux")
+            compile_html(kernel_form(program('<let name="n" value="0"/>'+branch+branch+'<print value="n"/>')),target="kernel")
+        compile_html(program('<let name="n" value="0"/>'+branch+branch+'<print value="n"/>'),target="linux")
 
     def test_expanded_function_branch_calls_and_main_calls(self):
         funcs=parse(EXAMPLE).functions
@@ -69,9 +79,12 @@ class BranchBoundsTests(unittest.TestCase):
                                '<if test="1 == 1"><print value="choose(0)"/><else><print value="choose(1)"/></else></if><print>done</print>')
         self.assertEqual(native(source),b"12288\ndone\n")
         with self.assertRaisesRegex(CompileError,"expanded function work budget"):
-            compile_html(EXAMPLE.replace("choose(0)","choose(0)+choose(1)"),target="linux")
+            compile_html(kernel_form(EXAMPLE.replace("choose(0)","choose(0)+choose(1)")),target="kernel")
         with self.assertRaisesRegex(CompileError,"function invocation work limit"):
-            compile_html(EXAMPLE.replace("bump(bump(bump(n)))","bump(bump(bump(bump(bump(n)))))"),target="linux")
+            compile_html(kernel_form(EXAMPLE.replace("bump(bump(bump(n)))","bump(bump(bump(bump(bump(n)))))")),target="kernel")
+        # Linux lifts the 20,000-step work budget: the same sources compile.
+        compile_html(EXAMPLE.replace("choose(0)","choose(0)+choose(1)"),target="linux")
+        compile_html(EXAMPLE.replace("bump(bump(bump(n)))","bump(bump(bump(bump(bump(n)))))"),target="linux")
 
     def test_direct_work_includes_nested_calls_and_exclusive_branches(self):
         ir = lower(EXAMPLE, target="linux")
@@ -91,7 +104,10 @@ class BranchBoundsTests(unittest.TestCase):
             for check in (compile_html, lower):
                 with self.subTest(check=check, message=message), self.assertRaisesRegex(
                         CompileError, message):
-                    check(source, target="linux")
+                    check(kernel_form(source), target="kernel")
+            # Linux accepts the same over-budget source (work budget lifted).
+            lower(source, target="linux")
+            compile_html(source, target="linux")
 
     def test_record_index_and_value_calls_count_once_per_occurrence(self):
         definitions = (
@@ -151,9 +167,11 @@ class BranchBoundsTests(unittest.TestCase):
         for bad in ('<set name="missing" value="0"/>',
                     '<repeat times="65"/>',
                     '<set name="n" value="1/0"/>'):
-            s=program('<let name="n" value="0"/><if test="1 == 1"><set name="n" value="1"/><else>'+bad+'</else></if><print value="n"/>')
+            s=kernel_form(program('<let name="n" value="0"/><if test="1 == 1"><set name="n" value="1"/><else>'+bad+'</else></if><print value="n"/>'))
             with self.subTest(bad=bad),self.assertRaises(CompileError):
-                compile_html(s,target="linux")
+                compile_html(s,target="kernel")
+        # Linux lifts the 64-iteration cap, so times=65 is accepted there.
+        compile_html(program('<let name="n" value="0"/><repeat times="65"><set name="n" value="n + 1"/></repeat><print value="n"/>'), target="linux")
         fn='<function name="f" params="" returns="u64"><if test="1 == 1"><return value="0"/><else><return value="f()"/></else></if><return value="0"/></function>'
         with self.assertRaisesRegex(CompileError,"recursive function"):
             compile_html(program('<print value="f()"/>',fn),target="linux")

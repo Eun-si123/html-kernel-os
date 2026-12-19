@@ -130,7 +130,7 @@ class LayoutTests(unittest.TestCase):
             source = Path(path).read_text(encoding="utf-8")
             with self.subTest(example=Path(path).name):
                 try:
-                    parse(source)
+                    parse(source, target="linux")
                 except CompileError:
                     continue  # examples/libraries/math.html is a bundle fragment
                 result = fmt.format_source(source, require_program=False)
@@ -142,14 +142,14 @@ class LayoutTests(unittest.TestCase):
         for path in EXAMPLES + STARTERS:
             source = Path(path).read_text(encoding="utf-8")
             try:
-                before = parse(source)
+                before = parse(source, target="linux")
             except CompileError:
                 continue
             if not accepted_targets(source):
                 continue  # a library application only compiles after bundling
             with self.subTest(example=Path(path).name):
                 result = fmt.format_source(source)
-                after = parse(result.text)
+                after = parse(result.text, target="linux")
                 self.assertEqual(fmt.ast_fingerprint(before), fmt.ast_fingerprint(after))
                 self.assertEqual(result.ast_sha256, fmt.ast_fingerprint(after))
                 self.assertEqual(result.targets, accepted_targets(source))
@@ -249,10 +249,10 @@ class LayoutTests(unittest.TestCase):
                 variant = relayout(original, seed)
                 self.assertNotEqual(variant, original)
                 with self.subTest(example=Path(path).name, seed=seed):
-                    before = parse(variant)
+                    before = parse(variant, target="linux")
                     result = fmt.format_source(variant)
                     self.assertEqual(fmt.ast_fingerprint(before),
-                                     fmt.ast_fingerprint(parse(result.text)))
+                                     fmt.ast_fingerprint(parse(result.text, target="linux")))
                     self.assertEqual(generated_c(result.text), expected)
                     self.assertEqual(fmt.canonical_layout(result.text), result.text)
                 checked += 1

@@ -105,6 +105,10 @@ SURFACE: list[tuple[str, str, str]] = [
      '<print value="get(p)"/><print value="pts[1].x"/><halt/></onboot></kernel>', "kernel"),
     ("halt", kernel("<print>x</print><halt/>"), "kernel"),
     ("halt code for Ring3", program('<print value="1"/><halt code="0"/>'), "user"),
+    ("input from stdin (Linux only)",
+     program('<input name="n" type="u64"/><print value="n"/><halt/>'), "linux"),
+    ("input from argv (Linux only)",
+     program('<input name="n" type="u64" arg="1"/><print value="n"/><halt/>'), "linux"),
 ]
 
 # (label, source, target, diagnostic fragment, must carry line/column)
@@ -361,7 +365,12 @@ class SurfaceTests(unittest.TestCase):
                  "user": "void htmlk_user_main(void)"}
         for label, source, target in SURFACE:
             with self.subTest(label=label, target=target):
-                self.assertIn(entry[target], compile_html(source, target=target))
+                generated = compile_html(source, target=target)
+                if 'arg="' in source:
+                    # argv access needs the process arguments in main.
+                    self.assertIn("int main(int argc, char **argv)", generated)
+                else:
+                    self.assertIn(entry[target], generated)
 
     def test_matrix_covers_the_whole_compiler_table(self):
         used_tags = set()
