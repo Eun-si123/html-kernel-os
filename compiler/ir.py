@@ -49,13 +49,14 @@ from typing import Iterator
 if __package__:
     from .language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
-        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_TYPE, CONDITIONS,
-        CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_STORE_LITERAL_ERROR, BYTES_TYPE,
+        CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
-        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, bytes_index_out_of_bounds,
+        Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
+        array_code, bytes_code, bytes_index_out_of_bounds,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_used_as_number, comparison_symbol,
-        described_kind, estimate_bounds, fail, parse, set_target,
+        bytes_used_as_number, check_read_targets, comparison_symbol,
+        described_kind, estimate_bounds, fail, literal_constant_u64, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -64,13 +65,14 @@ if __package__:
 else:
     from language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
-        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_TYPE, CONDITIONS,
-        CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_STORE_LITERAL_ERROR, BYTES_TYPE,
+        CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
         MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
-        Program, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX, bytes_index_out_of_bounds,
+        Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
+        array_code, bytes_code, bytes_index_out_of_bounds,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_used_as_number, comparison_symbol,
-        described_kind, estimate_bounds, fail, parse, set_target,
+        bytes_used_as_number, check_read_targets, comparison_symbol,
+        described_kind, estimate_bounds, fail, literal_constant_u64, parse, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -520,6 +522,26 @@ class InputIR(StmtIR):
 
 
 @dataclass(frozen=True)
+class ReadIR(StmtIR):
+    """``<read into="buf" count="n" mode="line|word" eof="done"/>``.
+
+    Linux only. Reads one line (trailing LF or CRLF stripped) or one ASCII
+    whitespace-separated word from stdin into the pre-declared bytes buffer
+    ``buffer``, then writes the number of stored bytes into the u64 variable
+    ``count``. When ``eof`` names a bool variable, an EOF before any content
+    byte sets it true with count 0; without it that EOF is the exit-67
+    ``HTMLK_INPUT_ERROR: EOF`` failure shared with <input>. Input that does
+    not fit the buffer's capacity is always exit 67 with
+    ``HTMLK_INPUT_ERROR: OUT_OF_RANGE``.
+    """
+
+    buffer: Binding
+    count: Binding
+    mode: str
+    eof: Binding | None
+
+
+@dataclass(frozen=True)
 class SetIR(StmtIR):
     binding: Binding
     value: ExprIR
@@ -841,6 +863,20 @@ class _Lowerer:
         if struct_name is not None:
             return self.structs[struct_name]
         return Type(kind)
+
+    @staticmethod
+    def _symbolic_type(type_ref: TypeRef) -> str:
+        """The generated-C side's symbolic type string for one IR type."""
+        if isinstance(type_ref, BytesType):
+            return bytes_code(type_ref.length)
+        if isinstance(type_ref, ArrayType):
+            element = type_ref.element
+            element_kind = (element.value if isinstance(element, Type)
+                            else struct_code(element.name))
+            return array_code(element_kind, type_ref.length)
+        if isinstance(type_ref, StructType):
+            return struct_code(type_ref.name)
+        return type_ref.value
 
     def _check_struct_argument(self, argument: ast.AST, node: Node, name: str,
                                param: str, required: str) -> None:
@@ -1204,6 +1240,27 @@ class _Lowerer:
             if "arg" in node.attrs:
                 return InputIR(pos, scope, weight, binding, "arg", int(node.attrs["arg"]))
             return InputIR(pos, scope, weight, binding, "stdin", None)
+        if tag == "read":
+            if self.target is not Target.LINUX:  # pragma: no cover - parser gate
+                fail(node, READ_LINUX_ONLY)
+            mode = node.attrs["mode"]
+            if mode not in READ_MODES:  # pragma: no cover - parser gate
+                fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+            named = {node.attrs["into"], node.attrs["count"]}
+            if "eof" in node.attrs:
+                named.add(node.attrs["eof"])
+            visible: dict[str, str] = {}
+            for name in named:
+                binding = self._lookup(name)
+                if binding is not None:
+                    visible[name] = self._symbolic_type(binding.type)
+            # One shared validator, so the C path and the IR quote one message.
+            check_read_targets(node, visible)
+            buffer = self._lookup(node.attrs["into"])
+            count = self._lookup(node.attrs["count"])
+            eof = self._lookup(node.attrs["eof"]) if "eof" in node.attrs else None
+            assert buffer is not None and count is not None
+            return ReadIR(pos, scope, weight, buffer, count, mode, eof)
         if tag == "array":
             name = validate_name(node)
             declared = node.attrs["type"]
@@ -1221,7 +1278,8 @@ class _Lowerer:
                 index = self._lower_expr(node.attrs["index"], node)
                 index = self._checked_index_ir(index, node, array.type.length,
                                                label="bytes")
-                value = self._lower_expr(node.attrs["value"], node, expected=Type.U64)
+                value = self._lower_expr(node.attrs["value"], node,
+                                         expected=Type.U64, byte_store=True)
                 return StoreIR(pos, scope, weight, array, index, value,
                                self._bounds_rule(index, array.type.length),
                                FaultRule.ARRAY_BOUNDS)
@@ -1366,7 +1424,8 @@ class _Lowerer:
 
     # -- expressions ----------------------------------------------------
     def _lower_expr(self, source: str, node: Node, *, boolean: bool = False,
-                    expected: str | Type | None = None) -> ExprIR:
+                    expected: str | Type | None = None,
+                    byte_store: bool = False) -> ExprIR:
         if not source or len(source.encode("utf-8")) > 256:
             fail(node, "expression must contain 1..256 UTF-8 bytes")
         try:
@@ -1375,6 +1434,12 @@ class _Lowerer:
             fail(node, f"invalid expression {source!r}: {exc.msg}")
         if sum(1 for _ in ast.walk(tree)) > 64:
             fail(node, "expression too complex (over 64 AST nodes)")
+        if byte_store:
+            # A literal stored into a bytes buffer must be 0..255; only a
+            # runtime value keeps the low-8-bit truncation (v mod 256).
+            constant = literal_constant_u64(tree.body)
+            if constant is not None and not 0 <= constant <= 255:
+                fail(node, BYTES_STORE_LITERAL_ERROR.format(value=constant))
         expected_type = expected if isinstance(expected, Type) else (
             Type(expected) if expected is not None else None)
         if (expected_type is not None and expected_type is not Type.BOOL
@@ -2076,6 +2141,8 @@ def _check_target(program: Program, target: str) -> Target:
             for node in nodes:
                 if node.tag == "input":
                     fail(node, "<input> is only supported on the Linux target")
+                if node.tag == "read":
+                    fail(node, READ_LINUX_ONLY)
                 if ((node.tag == "let" and node.attrs.get("type") == BYTES_TYPE)
                         or (node.tag == "print" and "length" in node.attrs)):
                     fail(node, BYTES_LINUX_ONLY)

@@ -88,6 +88,62 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    if "<read> is only supported on the Linux target" in message:
+        return "HK211_TARGET", (
+            'HTMLK <read> fills a bytes buffer from the Linux process stdin: build '
+            'with --target linux. Declare the buffer first '
+            '(<let name="buf" type="bytes" length="64"/>), a u64 count variable '
+            'and optionally a bool eof flag, then write <read into="buf" '
+            'count="n" mode="line|word" eof="done"/>. The kernel and Ring3 targets '
+            'have no stdin channel and refuse <read> by name.')
+    if "<read> mode must be" in message:
+        return "HK202_TYPE", (
+            'mode= chooses how many bytes one <read> takes: mode="line" reads one '
+            'line (strips the trailing LF or CRLF) and mode="word" skips ASCII '
+            'whitespace and reads one word. Any other spelling is refused at compile '
+            'time; write mode="line" or mode="word".')
+    if "<read>" in message and "must be the plain name of a declared variable" in message:
+        return "HK202_TYPE", (
+            'into=, count= and eof= take bare declared variable names (no brackets, '
+            'expressions or quotes): <read into="buf" count="n" mode="line" '
+            'eof="done"/>. Declare the bytes buffer, a u64 count and a bool eof flag '
+            'before the element.')
+    if "<read> into=" in message:
+        return "HK202_TYPE", (
+            'into= names a bytes buffer declared earlier in the same or an enclosing '
+            'scope: <let name="buf" type="bytes" length="64"/>. A numeric, bool, '
+            'struct or array variable is not a byte buffer.')
+    if "<read> count=" in message:
+        return "HK202_TYPE", (
+            'count= names a u64 variable declared earlier, which receives the number '
+            'of bytes <read> stored: <let name="n" type="u64" value="0"/> before '
+            '<read into="buf" count="n" mode="line"/>. u32, i64 or bool variables '
+            'are refused.')
+    if "<read> eof=" in message:
+        return "HK202_TYPE", (
+            'eof= names a bool variable declared earlier, set true when stdin ends '
+            'before any content byte and false otherwise: <let name="done" '
+            'type="bool" value="false"/> then <read into="buf" count="n" '
+            'mode="line" eof="done"/>. Without eof= an immediate EOF ends the '
+            'process with exit 67 and HTMLK_INPUT_ERROR: EOF.')
+    if "invalid attributes on <read>" in message:
+        return "HK102_ATTRS", (
+            '<read> takes into= (a declared bytes buffer), count= (a declared u64 '
+            'variable), mode="line" or mode="word", and optional eof= (a declared '
+            'bool variable): <read into="buf" count="n" mode="line" eof="done"/>. '
+            'All three of into, count and mode are required.')
+    if "bytes store literal value must be in 0..255" in message:
+        return "HK301_BOUNDS", (
+            'One byte holds 0..255. A literal value= stored into a bytes buffer is '
+            'checked at compile time and refused outside that range (for example '
+            '256 or -1). Store a u64 variable or computed expression instead when '
+            'you want the low 8 bits kept (v mod 256, so a runtime 256 stores 0).')
+    if "<input> reads one numeric token and cannot read a bytes buffer" in message:
+        return "HK202_TYPE", (
+            '<input> reads one number token, not text. For a bytes buffer declare '
+            '<let name="buf" type="bytes" length="64"/> and a count variable '
+            '<let name="n" type="u64" value="0"/> first, then read one line or word '
+            'with <read into="buf" count="n" mode="line|word"/>.')
     if "bytes is only supported on the Linux target" in message:
         return "HK211_TARGET", (
             'A bytes buffer is fixed-length stack byte storage for Linux processes: '
@@ -177,8 +233,9 @@ def hint_for(message: str) -> tuple[str, str | None]:
         return "HK202_TYPE", (
             'A bytes buffer is not a number: read one unsigned byte (0..255, typed u64) '
             'with s[i], or write raw bytes with <print value="s" length="n"/>. '
-            'Store a byte with <store name="s" index="i" value="65"/>; values keep '
-            'the low 8 bits (256 stores as 0).')
+            'Store a byte with <store name="s" index="i" value="65"/>; a literal '
+            'value must be 0..255, while a runtime value keeps its low 8 bits '
+            '(256 stores as 0).')
     if "holds raw bytes, not a scalar or struct" in message:
         return "HK102_ATTRS", (
             'Write one byte with <store name="s" index="i" value="..."/>; <set> '
@@ -626,7 +683,8 @@ def describe() -> dict[str, Any]:
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
-            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a zero-initialised fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; no value=). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits (v mod 256; v is u64 or a literal), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N). An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). Kernel and Ring3 refuse bytes with HK211_TARGET.",
+            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a zero-initialised fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; no value=). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N). A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). Kernel and Ring3 refuse bytes with HK211_TARGET.",
+            "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67, identically in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",

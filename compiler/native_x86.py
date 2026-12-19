@@ -77,7 +77,7 @@ if __package__:
         BinaryIR, BinaryOp, BoolOpIR, BytesType,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
-        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR,
+        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
@@ -89,7 +89,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         BinaryIR, BinaryOp, BoolOpIR, BytesType,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
-        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR,
+        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
@@ -225,7 +225,7 @@ HELPER_ORDER = ("out_byte", "write_fd", "print_u64", "print_i64",
                 "fault_divide_by_zero", "fault_array_bounds", "abort_syscall",
                 "fault_input_eof", "fault_input_missing_arg",
                 "fault_input_invalid_token", "fault_input_out_of_range",
-                "input_stdin", "input_arg")
+                "input_stdin", "input_arg", "read_line", "read_word")
 
 
 class NativeBackendError(CompileError):
@@ -1410,6 +1410,13 @@ def _register_locals(statements: tuple, params: tuple = (),
                 note_expr(node.length, weight, position)
             elif isinstance(node, InputIR):
                 pass                              # declares a fresh binding only
+            elif isinstance(node, ReadIR):
+                # <read> writes the count and optional eof variables, so their
+                # homes stay reserved through this statement.
+                for binding_id in (node.count.id,
+                                   node.eof.id if node.eof is not None else None):
+                    if binding_id in ends:
+                        ends[binding_id] = max(ends[binding_id], position)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index, weight, position)
                 note_expr(node.value, weight, position)
@@ -1702,7 +1709,8 @@ def _call_free_body(statements: tuple) -> bool:
         for node in nodes:
             if not isinstance(node, StmtIR):
                 return True
-            if isinstance(node, (PrintValueIR, PrintTextIR, PrintBytesIR, HaltIR, InputIR)):
+            if isinstance(node, (PrintValueIR, PrintTextIR, PrintBytesIR, HaltIR, InputIR,
+                                 ReadIR)):
                 return True
             if isinstance(node, (LetIR, SetIR, SetFieldIR, ReturnIR)):
                 if expr_calls(node.value):
@@ -1904,6 +1912,11 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
                 note_expr(node.value)
             elif isinstance(node, InputIR):
                 note(node.binding.id)          # the input value's store
+            elif isinstance(node, ReadIR):
+                note(node.buffer.id)           # the buffer is filled bytewise
+                note(node.count.id)            # the count store
+                if node.eof is not None:
+                    note(node.eof.id)          # the eof flag store
             elif isinstance(node, (SetIR, SetFieldIR)):
                 note(node.binding.id)          # the store
                 note_expr(node.value)
@@ -2647,6 +2660,10 @@ def _written_bindings(statements: tuple) -> set[int]:
         for node in nodes:
             if isinstance(node, SetIR):
                 written.add(node.binding.id)
+            elif isinstance(node, ReadIR):
+                written.add(node.count.id)
+                if node.eof is not None:
+                    written.add(node.eof.id)
             elif isinstance(node, IfIR):
                 walk(node.body)
                 walk(node.alternative)
@@ -2901,6 +2918,13 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
             elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR)):
                 value = rewrite_expr(node.value, current)
                 out.append(node if value is node.value else _replace_ir(node, value=value))
+            elif isinstance(node, ReadIR):
+                # <read> overwrites count and eof with runtime values, so no
+                # earlier interval fact about them survives it.
+                current.pop(node.count.id, None)
+                if node.eof is not None:
+                    current.pop(node.eof.id, None)
+                out.append(node)
             else:
                 out.append(node)
         return tuple(out)
@@ -3066,6 +3090,8 @@ class _CodeGen:
                     "fault_input_out_of_range": lambda: self._emit_fault_input(INPUT_OUT_OF_RANGE_MESSAGE),
                     "input_stdin": self._emit_input_stdin,
                     "input_arg": self._emit_input_arg,
+                    "read_line": self._emit_read_line,
+                    "read_word": self._emit_read_word,
                 })
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
@@ -3410,6 +3436,8 @@ class _CodeGen:
                 asm.call(self._helper("input_arg"))
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
+        elif isinstance(node, ReadIR):
+            self._emit_read(node, frame)
         elif isinstance(node, ArrayDeclIR):
             length = _slot_count(node.binding.type)
             homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
@@ -3651,6 +3679,29 @@ class _CodeGen:
         asm.pop(RCX)
         asm.lea_scaled_disp(RCX, RBP, RCX, 1, base)
         asm.mov_byte_reg(RCX, RAX)
+
+    def _emit_read(self, node: ReadIR, frame: _Frame) -> None:
+        """``<read into=... count=... mode=... eof=.../>``: fill a bytes buffer.
+
+        The helper takes the buffer address and capacity, fills the bytes and
+        returns the count in RAX and the eof flag (0/1) in RDX; the count and
+        optional eof variable are then written to their homes (frame slot or
+        register), exactly like any other assignment.
+        """
+        if self.ring3 or self.kernel:  # pragma: no cover - parser refuses <read>
+            raise NativeBackendError(
+                "native backend: <read> is only supported on the Linux target")
+        asm = self.asm
+        asm.lea(RDI, frame.slot(node.buffer.id))
+        asm.mov_ri(RSI, node.buffer.type.length, bits=32)
+        if node.eof is not None:
+            asm.mov_ri(RDX, 1, bits=32)
+        else:
+            asm.alu_rr(_ALU["xor"], RDX, RDX)
+        asm.call(self._helper("read_line" if node.mode == "line" else "read_word"))
+        if node.eof is not None:
+            frame.store_from(asm, node.eof.id, RDX)
+        frame.store(asm, node.count.id)
 
     def _emit_print_bytes(self, node: PrintBytesIR, frame: _Frame) -> None:
         """Write ``length`` raw bytes from a bytes buffer to stdout (Linux)."""
@@ -5270,6 +5321,194 @@ class _CodeGen:
         asm.bind(done)
         asm.leave()
         asm.ret()
+
+    # -- Linux <read> helpers --------------------------------------------
+    def _emit_read_char(self, entry: int) -> None:
+        """Local getc() subroutine: RAX = one stdin byte (0..255) or -1 at EOF.
+
+        Reads exactly one byte from fd 0 into the caller's [rbp-32] slot. Only
+        RAX, RSI, RDI, RDX, RCX and R11 are touched (syscall clobbers RCX/R11),
+        so the caller's R8-R10 loop state survives every call.
+        """
+        asm = self.asm
+        eof = asm.label()
+        asm.bind(entry)
+        asm.alu_rr(_ALU["xor"], RAX, RAX)      # SYS_read = 0
+        asm.alu_rr(_ALU["xor"], RDI, RDI)      # fd 0
+        asm.lea(RSI, -32)
+        asm.mov_ri(RDX, 1, bits=32)
+        asm.syscall()
+        asm.cmp_ri32(RAX, 1)
+        asm.jcc(CONDITIONS["ne"], eof)
+        asm.movzx_load(RAX, -32)
+        asm.ret()
+        asm.bind(eof)
+        asm.mov_ri(RAX, -1)
+        asm.ret()
+
+    def _emit_read_line(self) -> None:
+        """read_line(rdi=buf, rsi=cap, rdx=allow_eof) -> RAX=count, RDX=done.
+
+        The same byte-at-a-time state machine as htmlk_read_line() in the
+        generated C: LF ends a line without being stored, a CR immediately
+        followed by LF is stripped, any other CR is a content byte whose
+        next byte is reprocessed, and EOF ends the line. EOF before any
+        content byte sets done=1/count=0 (allow_eof) or exits 67 with
+        HTMLK_INPUT_ERROR: EOF. A content byte beyond cap exits 67 with
+        HTMLK_INPUT_ERROR: OUT_OF_RANGE.
+
+        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof, [rbp-32]
+        getc byte. R8 = n, R9 = byte/pending byte, R10 = pending flag.
+        """
+        asm = self.asm
+        getc = asm.label()
+        loop, have_pending, have_char = asm.label(), asm.label(), asm.label()
+        at_cr, at_eof, finish, store = (asm.label(), asm.label(),
+                                        asm.label(), asm.label())
+        fault_eof, out_of_range = asm.label(), asm.label()
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -48)
+        asm.mov_store(-8, RDI)
+        asm.mov_store(-16, RSI)
+        asm.mov_store(-24, RDX)
+        asm.alu_rr(_ALU["xor"], R8, R8)       # n = 0
+        asm.alu_rr(_ALU["xor"], R10, R10)     # no pending byte
+        asm.bind(loop)
+        asm.alu_rr(_ALU["test"], R10, R10)
+        asm.jcc(CONDITIONS["ne"], have_pending)
+        asm.call(getc)
+        asm.jmp(have_char)
+        asm.bind(have_pending)
+        asm.mov_rr(RAX, R9)
+        asm.alu_rr(_ALU["xor"], R10, R10)
+        asm.bind(have_char)
+        asm.cmp_ri32(RAX, -1)                  # EOF
+        asm.jcc(CONDITIONS["e"], at_eof)
+        asm.cmp_ri32(RAX, 10)                  # LF ends the line
+        asm.jcc(CONDITIONS["e"], finish)
+        asm.cmp_ri32(RAX, 13)                  # CR needs a one-byte lookahead
+        asm.jcc(CONDITIONS["e"], at_cr)
+        asm.mov_rr(R9, RAX)
+        asm.call(store)
+        asm.jmp(loop)
+        asm.bind(at_cr)
+        asm.call(getc)
+        asm.cmp_ri32(RAX, 10)
+        asm.jcc(CONDITIONS["e"], finish)       # CRLF is stripped
+        asm.mov_ri(R9, 13, bits=32)            # lone CR is a content byte
+        asm.call(store)
+        asm.cmp_ri32(RAX, -1)
+        asm.jcc(CONDITIONS["e"], finish)       # content ended at EOF
+        asm.mov_rr(R9, RAX)
+        asm.mov_ri(R10, 1, bits=32)
+        asm.jmp(loop)
+        asm.bind(store)
+        asm.mov_load(RDX, -16)
+        asm.alu_rr(_ALU["cmp"], R8, RDX)
+        asm.jcc(CONDITIONS["ae"], out_of_range)
+        asm.mov_load(RDX, -8)
+        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+        asm.mov_byte_reg(RDX, R9)
+        asm.inc_rr(R8)
+        asm.ret()
+        asm.bind(at_eof)
+        asm.alu_rr(_ALU["test"], R8, R8)
+        asm.jcc(CONDITIONS["ne"], finish)
+        asm.mov_load(RAX, -24)                 # allow_eof
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["e"], fault_eof)
+        asm.alu_rr(_ALU["xor"], RAX, RAX)     # count = 0
+        asm.mov_ri(RDX, 1, bits=32)            # done = true
+        asm.leave()
+        asm.ret()
+        asm.bind(finish)
+        asm.mov_rr(RAX, R8)
+        asm.alu_rr(_ALU["xor"], RDX, RDX)     # done = false
+        asm.leave()
+        asm.ret()
+        asm.bind(fault_eof)
+        asm.call(self._helper("fault_input_eof"))
+        asm.ud2()
+        asm.bind(out_of_range)
+        asm.call(self._helper("fault_input_out_of_range"))
+        asm.ud2()
+        self._emit_read_char(getc)
+
+    def _emit_read_word(self) -> None:
+        """read_word(rdi=buf, rsi=cap, rdx=allow_eof) -> RAX=count, RDX=done.
+
+        Skips ASCII whitespace (space 0x20 and 0x09..0x0D, the same predicate
+        as htmlk_input_space / the <input> token reader), then stores
+        non-whitespace bytes up to cap or the next whitespace/EOF byte, never
+        storing the terminator. EOF while skipping is the EOF sentinel/fault;
+        a content byte beyond cap is OUT_OF_RANGE.
+
+        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof, [rbp-32]
+        getc byte. R8 = n, R9 = current byte, R10 = scratch.
+        """
+        asm = self.asm
+        getc = asm.label()
+        skip, eof_skip = asm.label(), asm.label()
+        word_loop, finish = asm.label(), asm.label()
+        fault_eof, out_of_range = asm.label(), asm.label()
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -48)
+        asm.mov_store(-8, RDI)
+        asm.mov_store(-16, RSI)
+        asm.mov_store(-24, RDX)
+        asm.alu_rr(_ALU["xor"], R8, R8)       # n = 0
+        asm.bind(skip)
+        asm.call(getc)
+        asm.cmp_ri32(RAX, -1)
+        asm.jcc(CONDITIONS["e"], eof_skip)
+        asm.mov_rr(R9, RAX)
+        asm.cmp_ri32(R9, 0x20)
+        asm.jcc(CONDITIONS["e"], skip)
+        asm.mov_rr(R10, R9)
+        asm.alu_imm(5, R10, 0x09)              # SUB R10, 9
+        asm.cmp_ri32(R10, 4)
+        asm.jcc(CONDITIONS["be"], skip)        # 0x09..0x0D is whitespace
+        asm.bind(word_loop)
+        asm.mov_load(RDX, -16)
+        asm.alu_rr(_ALU["cmp"], R8, RDX)
+        asm.jcc(CONDITIONS["ae"], out_of_range)
+        asm.mov_load(RDX, -8)
+        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+        asm.mov_byte_reg(RDX, R9)
+        asm.inc_rr(R8)
+        asm.call(getc)
+        asm.cmp_ri32(RAX, -1)
+        asm.jcc(CONDITIONS["e"], finish)
+        asm.mov_rr(R9, RAX)
+        asm.cmp_ri32(R9, 0x20)
+        asm.jcc(CONDITIONS["e"], finish)
+        asm.mov_rr(R10, R9)
+        asm.alu_imm(5, R10, 0x09)
+        asm.cmp_ri32(R10, 4)
+        asm.jcc(CONDITIONS["be"], finish)
+        asm.jmp(word_loop)
+        asm.bind(eof_skip)
+        asm.mov_load(RAX, -24)                 # allow_eof
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["e"], fault_eof)
+        asm.alu_rr(_ALU["xor"], RAX, RAX)     # count = 0
+        asm.mov_ri(RDX, 1, bits=32)            # done = true
+        asm.leave()
+        asm.ret()
+        asm.bind(finish)
+        asm.mov_rr(RAX, R8)
+        asm.alu_rr(_ALU["xor"], RDX, RDX)     # done = false
+        asm.leave()
+        asm.ret()
+        asm.bind(fault_eof)
+        asm.call(self._helper("fault_input_eof"))
+        asm.ud2()
+        asm.bind(out_of_range)
+        asm.call(self._helper("fault_input_out_of_range"))
+        asm.ud2()
+        self._emit_read_char(getc)
 
     def _emit_abort_syscall(self) -> None:
         """Ring3 fault path: syscall 99, then UD2 if the kernel ever returns.

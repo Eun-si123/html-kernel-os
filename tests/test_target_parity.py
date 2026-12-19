@@ -101,6 +101,10 @@ MATRIX = {
     # have no input channel and refuse it by name (HK211_TARGET).
     'input': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
               'browser': 'none'},
+    # <read> fills a Linux bytes buffer from stdin; it is Linux-only for the
+    # same reason and refused by name elsewhere (HK211_TARGET).
+    'read': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
+             'browser': 'none'},
     # bytes buffers are fixed-length Linux stack byte storage; the kernel, Ring3
     # and browser targets have no Linux output channel and refuse them by name.
     'bytes': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
@@ -190,6 +194,11 @@ BODIES = {
     'text_output': '<print>bounded ascii text</print>',
     'numeric_report': '<print value="4294967296"/>',
     'input': '<input name="v" type="u64" arg="1"/><print value="v"/>',
+    'read': ('<let name="buf" type="bytes" length="8"/>'
+             '<let name="n" type="u64" value="0"/>'
+             '<let name="done" type="bool" value="false"/>'
+             '<read into="buf" count="n" mode="line" eof="done"/>'
+             '<print value="n"/>'),
     'bytes': ('<let name="buf" type="bytes" length="8"/>'
               '<store name="buf" index="0" value="65"/>'
               '<print value="buf[0]"/>'
@@ -352,6 +361,35 @@ class LanguageParityTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError,
                                     'only supported on the Linux target'):
             native_x86.compile_kernel_source(wrap(body, 'kernel'))
+
+    def test_read_is_linux_only_and_refused_by_name_elsewhere(self):
+        body = BODIES['read']
+        linux = wrap(body, 'linux')
+        self.assertTrue(check(linux, 'linux')['ok'])
+        self.assertIn('htmlk_read_line(', compile_html(linux, target='linux'))
+        for target in ('kernel', 'user'):
+            with self.subTest(target=target):
+                # <read> is placed first so the refusal names <read> itself
+                # (a preceding bytes <let> would be refused on its own).
+                refuse_body = ('<read into="buf" count="n" mode="line"/>'
+                               '<let name="buf" type="bytes" length="8"/>'
+                               '<let name="n" type="u64" value="0"/>'
+                               '<print value="n"/>')
+                source = wrap(refuse_body, target)
+                result = check(source, target)
+                self.assertFalse(result['ok'])
+                self.assertEqual(result['diagnostics'][0]['code'], 'HK211_TARGET')
+                self.assertIn('only supported on the Linux target',
+                              result['diagnostics'][0]['message'])
+                with self.assertRaisesRegex(CompileError,
+                                            'only supported on the Linux target'):
+                    compile_html(source, target=target)
+                with self.assertRaisesRegex(CompileError,
+                                            'only supported on the Linux target'):
+                    if target == 'kernel':
+                        native_x86.compile_kernel_source(source)
+                    else:
+                        native_x86.compile_user_source(source)
 
     def test_bytes_is_linux_only_and_refused_by_name_elsewhere(self):
         body = BODIES['bytes']

@@ -59,6 +59,19 @@ INPUT_ARG_ERROR = ("<input> arg must be a positive decimal integer argv index "
                    "from 1 to 2147483647 (got {value!r}); argv[0] is the "
                    "program name and is not accepted")
 INPUT_ARG_LIMIT = 2147483647
+#: <read> reads one line or one whitespace-separated word of stdin into a
+#: bytes buffer (Linux only). EOF before any content byte is either done=true
+#: (when eof= names a bool variable) or this shared input failure.
+READ_LINUX_ONLY = "<read> is only supported on the Linux target"
+READ_MODES = ("line", "word")
+READ_MODE_ERROR = '<read> mode must be "line" or "word" (got {value!r})'
+INPUT_BYTES_ERROR = ("<input> reads one numeric token and cannot read a bytes "
+                     'buffer: declare <let name="buf" type="bytes" length="64"/> '
+                     'and read text with <read into="buf" count="n" '
+                     'mode="line|word"/>')
+BYTES_STORE_LITERAL_ERROR = ("bytes store literal value must be in 0..255 "
+                             "(got {value}); store a u64 value or expression to "
+                             "write its low 8 bits (v mod 256)")
 MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
 #: Fixed-length byte buffers (<let type="bytes" length="N"/>), Linux only:
@@ -115,6 +128,9 @@ CHILDREN["else"] = set(CHILDREN["if"])
 # <input> is a declaration statement like <let>: it binds a new local to one
 # token read from stdin (or argv[k]), so it may sit anywhere a <let> may.
 CHILDREN["input"] = set(CHILDREN["let"])
+# <read> is a statement that fills a pre-declared bytes buffer from stdin; it
+# may sit anywhere <let>/<store> may.
+CHILDREN["read"] = set(CHILDREN["let"])
 # A <switch> is a statement where an <if> may appear, and only <case>/<default>
 # may appear inside it. It is lowered as it is read, so no backend knows it.
 CHILDREN["switch"] = set(CHILDREN["if"])
@@ -130,6 +146,7 @@ ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "elseif": {"test"},
            "switch": {"expr"}, "case": {"value"}, "default": set(),
            "input": {"name", "type", "arg"},
+           "read": {"into", "count", "mode", "eof"},
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "struct": {"name"}, "field": {"name", "type"},
@@ -137,6 +154,7 @@ REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"},
             "elseif": {"test"},
             "input": {"name", "type"},
+            "read": {"into", "count", "mode"},
             "switch": {"expr"}, "case": {"value"},
             "function": {"name", "params", "returns"}, "return": {"value"}}
 # Surface spelling -> canonical tag. <elif> is an accepted alias of <elseif>;
@@ -382,6 +400,189 @@ def bytes_index_out_of_bounds(constant: int, length: int) -> str:
 def bytes_length_out_of_bounds(constant: int, length: int) -> str:
     return (f"bytes length {constant} out of bounds for length {length} "
             f"(valid lengths are 0..{length})")
+
+
+def value_kind_text(kind: str) -> str:
+    """What one declared binding's internal type reads as in a diagnostic."""
+    if bytes_length(kind) is not None:
+        return "a bytes buffer"
+    if array_details(kind) is not None:
+        return "an array"
+    struct_name = struct_details(kind)
+    if struct_name is not None:
+        return f"struct {struct_name}"
+    return kind
+
+
+def read_attr_name_error(attr: str, value: str) -> str:
+    return (f"<read> {attr}= must be the plain name of a declared variable "
+            f"(got {value!r}); write {attr}=\"name\", not an expression")
+
+
+def read_into_undeclared(name: str) -> str:
+    return (f"<read> into= names {name!r}, which is not declared here; declare "
+            f'<let name="{name}" type="bytes" length="64"/> before it')
+
+
+def read_into_not_bytes(name: str, kind: str) -> str:
+    return (f"<read> into= must name a declared bytes buffer; {name!r} is "
+            f"{value_kind_text(kind)}, not a bytes buffer")
+
+
+def read_count_undeclared(name: str) -> str:
+    return (f"<read> count= names {name!r}, which is not declared here; declare "
+            f'<let name="{name}" type="u64" value="0"/> before it')
+
+
+def read_count_not_u64(name: str, kind: str) -> str:
+    return (f"<read> count= must name a declared u64 variable; {name!r} is "
+            f"{value_kind_text(kind)}, not u64")
+
+
+def read_eof_undeclared(name: str) -> str:
+    return (f"<read> eof= names {name!r}, which is not declared here; declare "
+            f'<let name="{name}" type="bool" value="false"/> before it')
+
+
+def read_eof_not_bool(name: str, kind: str) -> str:
+    return (f"<read> eof= must name a declared bool variable; {name!r} is "
+            f"{value_kind_text(kind)}, not bool")
+
+
+def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str | None]:
+    """Validate one <read>'s names against a scope table; return its targets.
+
+    Both the generated-C path and the typed-IR lowerer call this so a bad
+    into=/count=/eof= reads the same whichever artifact is built. Returns
+    (buffer capacity, count variable name, optional eof variable name).
+    """
+    into = node.attrs["into"]
+    if into not in types:
+        fail(node, read_into_undeclared(into))
+    capacity = bytes_length(types[into])
+    if capacity is None:
+        fail(node, read_into_not_bytes(into, types[into]))
+    count = node.attrs["count"]
+    if count not in types:
+        fail(node, read_count_undeclared(count))
+    if types[count] != "u64":
+        fail(node, read_count_not_u64(count, types[count]))
+    eof = node.attrs.get("eof")
+    if eof is not None:
+        if eof not in types:
+            fail(node, read_eof_undeclared(eof))
+        if types[eof] != "bool":
+            fail(node, read_eof_not_bool(eof, types[eof]))
+    return capacity, count, eof
+
+
+def literal_constant_u64(item: ast.AST) -> int | None:
+    """Evaluate a variable-free integer literal expression, or None.
+
+    Only literal constants (optional signs, + - * / % bitwise/shift operators
+    and explicit integer conversions) are answered; anything naming a variable,
+    a function or a boolean literal returns None. Unsigned arithmetic wraps
+    modulo 2**64 and signed conversions keep their own width, matching the C
+    front half's constant folding, so both front halves classify one literal
+    store the same way.
+    """
+    literals = ("literal", "negative_literal")
+
+    def kind_of(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return "literal" if 0 <= node.value <= UINT64_MAX else None
+        if isinstance(node, ast.Call):
+            if (isinstance(node.func, ast.Name) and len(node.args) == 1
+                    and not node.keywords and node.func.id in INT_TYPES):
+                if kind_of(node.args[0]) is not None:
+                    return node.func.id
+            return None
+        if isinstance(node, ast.UnaryOp):
+            inner = kind_of(node.operand)
+            if inner is None or inner == BOOL_TYPE:
+                return None
+            if isinstance(node.op, ast.USub):
+                if inner == "literal":
+                    return "negative_literal"
+                return inner if inner in ("i32", "i64") else None
+            if isinstance(node.op, ast.UAdd):
+                return inner
+            if isinstance(node.op, ast.Invert):
+                return inner if inner in ("literal", "u32", "u64") else None
+            return None
+        if isinstance(node, ast.BinOp):
+            if type(node.op) not in (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod,
+                                     ast.BitAnd, ast.BitOr, ast.BitXor,
+                                     ast.LShift, ast.RShift):
+                return None
+            left, right = kind_of(node.left), kind_of(node.right)
+            if left is None or right is None or left == BOOL_TYPE or right == BOOL_TYPE:
+                return None
+            if left not in literals and right not in literals and left != right:
+                return None
+            if left in literals and right in literals:
+                result = ("negative_literal" if "negative_literal" in (left, right)
+                          else "literal")
+            else:
+                result = left if left not in literals else right
+            if (type(node.op) in (ast.BitAnd, ast.BitOr, ast.BitXor, ast.LShift, ast.RShift)
+                    and result in ("i32", "i64", "negative_literal")):
+                return None
+            return result
+        return None
+
+    def evaluate(node: ast.AST, preferred: str | None = None) -> int | None:
+        inferred = kind_of(node)
+        if inferred is None:
+            return None
+        typ = inferred if inferred not in literals else (
+            preferred or ("i64" if inferred == "negative_literal" else "u64"))
+        bits = width(typ)
+
+        def wrap(value: int) -> int:
+            value %= 1 << bits
+            if typ in ("i32", "i64") and value >= 1 << (bits - 1):
+                value -= 1 << bits
+            return value
+
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.UnaryOp):
+            if isinstance(node.op, ast.USub) and isinstance(node.operand, ast.Constant):
+                return wrap(-node.operand.value)
+            if isinstance(node.op, ast.UAdd):
+                return evaluate(node.operand, preferred)
+            value = evaluate(node.operand, typ)
+            if value is None:
+                return None
+            return wrap(-value if isinstance(node.op, ast.USub) else ~value)
+        if isinstance(node, ast.Call):
+            value = evaluate(node.args[0])
+            return None if value is None else wrap(value)
+        left = evaluate(node.left, typ)
+        right = evaluate(node.right, typ)
+        if left is None or right is None:
+            return None
+        op = type(node.op)
+        if op in (ast.Div, ast.Mod):
+            if right == 0:
+                return None
+            quotient = abs(left) // abs(right)
+            if (left < 0) != (right < 0):
+                quotient = -quotient
+            return wrap(quotient if op is ast.Div else left - quotient * right)
+        if op in (ast.LShift, ast.RShift):
+            if right >= bits:
+                return 0
+            return wrap(left << right if op is ast.LShift else left >> right)
+        operations = {ast.Add: lambda: left + right, ast.Sub: lambda: left - right,
+                      ast.Mult: lambda: left * right, ast.BitAnd: lambda: left & right,
+                      ast.BitOr: lambda: left | right, ast.BitXor: lambda: left ^ right}
+        if op in operations:
+            return wrap(operations[op]())
+        return None
+
+    return evaluate(item, "u64")
 
 
 def element_code(declared: str) -> str:
@@ -959,6 +1160,8 @@ class KernelParser(HTMLParser):
             if self.target != "linux":
                 fail(node, INPUT_LINUX_ONLY)
             declared = pairs["type"]
+            if declared == BYTES_TYPE:
+                fail(node, INPUT_BYTES_ERROR)
             if declared not in SCALAR_TYPES:
                 fail(node, INPUT_TYPE_ERROR.format(value=declared))
             if "arg" in pairs:
@@ -966,6 +1169,18 @@ class KernelParser(HTMLParser):
                 if (not re.fullmatch(r"[1-9][0-9]{0,9}", arg)
                         or int(arg) > INPUT_ARG_LIMIT):
                     fail(node, INPUT_ARG_ERROR.format(value=arg))
+        elif tag == "read":
+            if self.target != "linux":
+                fail(node, READ_LINUX_ONLY)
+            for attr in ("into", "count", "eof"):
+                if attr in pairs:
+                    value = pairs[attr]
+                    if (not NAME.fullmatch(value) or keyword.iskeyword(value)
+                            or value in BOOL_LITERALS):
+                        fail(node, read_attr_name_error(attr, value))
+            mode = pairs["mode"]
+            if mode not in READ_MODES:
+                fail(node, READ_MODE_ERROR.format(value=mode))
         elif tag in {"set", "store"}:
             if tag == "store":
                 validate_name(node)
@@ -1635,7 +1850,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                struct_expected: str | None = None,
                index_only: int | None = None,
                index_label: str = "array",
-               count_only: int | None = None) -> str:
+               count_only: int | None = None,
+               byte_store: bool = False) -> str:
     """Typecheck/emit arithmetic as C11 without overflowing signed C integers.
 
     Unsigned values use modulo-2**width; signed i32/i64 arithmetic uses the
@@ -1656,6 +1872,12 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         fail(node, f"invalid expression {source!r}: {exc.msg}")
     if sum(1 for _ in ast.walk(tree)) > 64:
         fail(node, "expression too complex (over 64 AST nodes)")
+    if byte_store:
+        # A bytes <store> literal is checked before code generation: only a
+        # runtime value keeps the low-8-bit truncation (v mod 256).
+        constant = literal_constant_u64(tree.body)
+        if constant is not None and not 0 <= constant <= 255:
+            fail(node, BYTES_STORE_LITERAL_ERROR.format(value=constant))
     if expected_type is not None and expected_type not in SCALAR_TYPES:
         fail(node, f"unsupported expression type {expected_type!r}")
     types = variable_types or {}

@@ -130,6 +130,10 @@ VALUES = {
     "params": "params",
     "returns": "type",
     "arch": "ident",
+    "into": "ident",
+    "count": "ident",
+    "mode": "ident",
+    "eof": "ident",
     "path": "modulepath",
 }
 
