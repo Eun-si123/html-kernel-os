@@ -74,6 +74,9 @@ BYTES_STORE_LITERAL_ERROR = ("bytes store literal value must be in 0..255 "
                              "write its low 8 bits (v mod 256)")
 MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
+MAX_LINUX_ARRAY_LENGTH = 65536
+MAX_LINUX_ARRAY_DECLS = 64
+ARRAY_REF_LINUX_ONLY = "array reference parameters are only supported on the Linux target"
 #: Fixed-length byte buffers (<let type="bytes" length="N"/>), Linux only:
 #: one byte per element in a stack block, bounded so a frame stays small.
 MAX_BYTES_LENGTH = 65536
@@ -334,13 +337,7 @@ class FunctionDef:
 
 @dataclass
 class StructDef:
-    """One top-level value type: a name plus ordered, unique members.
-
-    A member is an integer field or another declared struct (nests by value).
-    ``members`` is the declared list; ``leaves`` is the flattened 8-byte slot
-    table reached by dotted path (``inner.x``); ``paths`` maps every member
-    path to its declared type text.
-    """
+    """One top-level value type: a name plus ordered, unique members."""
 
     name: str
     members: tuple[tuple[str, str], ...]
@@ -436,12 +433,7 @@ def bytes_length_out_of_bounds(constant: int, length: int) -> str:
 
 
 def bytes_text_literal(node: Node) -> bytes:
-    """Decode the text="..." literal of a bytes <let> into its UTF-8 bytes.
-
-    HTML references are already decoded; this pass handles the four backslash
-    escapes (\\n, \\t, \\\\, \\") and encodes other characters verbatim as UTF-8.
-    One rule, shared by parser validation and both code generators.
-    """
+    """Decode the text="..." literal of a bytes <let> into its UTF-8 bytes."""
     text = node.attrs["text"]
     out = bytearray()
     index = 0
@@ -546,12 +538,7 @@ def check_bytes_count_target(node: Node, types: dict[str, str], buffer_name: str
 
 
 def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str | None]:
-    """Validate one <read>'s names against a scope table; return its targets.
-
-    Both the generated-C path and the typed-IR lowerer call this so a bad
-    into=/count=/eof= reads the same whichever artifact is built. Returns
-    (buffer capacity, count variable name, optional eof variable name).
-    """
+    """Validate one <read>'s names against a scope table; return its targets."""
     into = node.attrs["into"]
     if into not in types:
         fail(node, read_into_undeclared(into))
@@ -573,13 +560,7 @@ def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str
 
 
 def literal_constant_u64(item: ast.AST) -> int | None:
-    """Evaluate a variable-free integer literal expression, or None.
-
-    Only literal constants (signs, + - * / % bitwise/shift, explicit integer
-    conversions) are answered; a variable, function or bool literal returns
-    None. Unsigned math wraps modulo 2**64 and signed conversions keep their
-    width, matching the C front half's constant folding.
-    """
+    """Evaluate a variable-free integer literal expression, or None."""
     literals = ("literal", "negative_literal")
 
     def kind_of(node: ast.AST) -> str | None:
@@ -689,11 +670,15 @@ def element_code(declared: str) -> str:
     return declared if declared in INTEGER_TYPE_SET else struct_code(declared)
 
 
+def array_is_ref(kind: str) -> bool:
+    return kind.startswith("array:") and kind.endswith(":*")
+
+
 def array_details(kind: str) -> tuple[str, int] | None:
     if not kind.startswith("array:"):
         return None
-    # The element may itself be a symbolic type ("struct:Point"), so the length
-    # is split from the right: "array:struct:Point:4" -> ("struct:Point", 4).
+    if kind.endswith(":*"):
+        return kind[len("array:"):-2], DYNAMIC_LENGTH
     element, _, length = kind[len("array:"):].rpartition(":")
     return element, int(length)
 
@@ -739,12 +724,7 @@ def leaf_not_struct_error(struct_name: str, path: str, leaf_type: str,
 
 def struct_target_type(node: Node, definition: "StructDef", path: str,
                        *symbol_text: str) -> str:
-    """Resolve one member path to an integer field type or a struct member.
-
-    An integer field is one slot; a path ending at another declared struct is
-    a whole nested value gathered from or scattered to all slots under it.
-    ``symbol_text`` is how the path reads in a diagnostic.
-    """
+    """Resolve one member path to an integer field type or a struct member."""
     base = symbol_text[0] if symbol_text else path.split(".")[0]
     current = ""
     parts = path.split(".")
@@ -761,12 +741,7 @@ def struct_target_type(node: Node, definition: "StructDef", path: str,
 
 def nested_member_leaves(definition: "StructDef", path: str
                          ) -> tuple[tuple[str, str], ...]:
-    """Every integer slot under one whole nested member, in declaration order.
-
-    ``r.tl`` on a four-slot ``Rect`` is its first two slots; the tuple keeps
-    each slot's own path fragment (``x``) with its integer type so generated C
-    copies the exact leaves, never a guessed C sub-object.
-    """
+    """Every integer slot under one whole nested member, in declaration order."""
     prefix = path + "."
     return tuple((leaf_path[len(prefix):], leaf_type)
                  for leaf_path, leaf_type in definition.leaves
@@ -789,25 +764,12 @@ def scatter_name(struct_name: str, path: str) -> str:
 
 
 def nested_member_source(struct_name: str, path: str, parent: str) -> str:
-    """One whole nested member as a C value, read from its parent object.
-
-    ``parent`` is the lvalue that holds the struct (a variable or one checked
-    array element), so the index is evaluated exactly once here and the helper
-    copies each leaf slot by name. No C sub-object is assumed, so this works
-    for a member nested any number of levels deep.
-    """
+    """One whole nested member as a C value, read from its parent object."""
     return f"{gather_name(struct_name, path)}(&({parent}))"
 
 
 def nested_member_helpers(structs: dict[str, "StructDef"]) -> list[str]:
-    """The generated C helpers that carry one whole nested member as a value.
-
-    A value struct is a flat record, so ``r.tl`` is not a C sub-object: per
-    nested member, ``htmlk_gather_<S>_<path>`` reads its slots into a struct
-    value and ``htmlk_scatter_<S>_<path>`` writes one back. Both walk the
-    flattened table, so they keep value semantics at any depth; ``static
-    inline`` avoids unused-function warnings under ``-Werror``.
-    """
+    """C gather/scatter helpers for one whole nested struct member."""
     lines: list[str] = []
     for definition in structs.values():
         for path, member_type in definition.paths.items():
@@ -843,13 +805,7 @@ def struct_eq_name(struct_name: str) -> str:
 
 
 def struct_equality_helpers(structs: dict[str, "StructDef"]) -> list[str]:
-    """The generated C helpers that compare two whole struct values.
-
-    Every write stores one canonical 64-bit slot form, so two values are equal
-    exactly when every slot is bit-identical. One comparison is one call with
-    two by-value arguments, as a struct parameter already is: each operand is
-    built once and no aggregate ABI is implied.
-    """
+    """The generated C helpers that compare two whole struct values."""
     lines: list[str] = []
     for definition in structs.values():
         lines.append(f"/* M2-UX26: equality of one {definition.name} value, "
@@ -872,13 +828,7 @@ def struct_cycle_error(chain: tuple[str, ...]) -> str:
 
 
 def struct_store(typ: str, value: str) -> str:
-    """Store a checked value into a struct field's canonical 64-bit slot.
-
-    Every field keeps one 8-byte slot holding the value's canonical form:
-    unsigned values zero-extended, signed values sign-extended, bool 1 or 0.
-    Both the C path and the direct machine-code path use that one layout, so a
-    field read/write pair is identical on every target.
-    """
+    """Store a checked value into a struct field's canonical 64-bit slot."""
     if typ in SIGNED_TYPES:
         return f"(uint64_t)(int64_t)({value})"
     return f"(uint64_t)({value})"
@@ -896,14 +846,11 @@ def struct_load(typ: str, raw: str) -> str:
 
 
 def c_declaration(kind: str, name: str) -> str:
-    """The C declaration of one local or parameter of an internal type name.
-
-    A scalar keeps its fixed-width type; a struct value keeps the canonical
-    ``struct htmlk_struct_Name`` type, so the generated C copies exactly the
-    slots a value struct owns, by value, at every call.
-    """
+    """The C declaration of one local or parameter of an internal type name."""
     if kind == BYTES_REF:
         return f"struct htmlk_bytes {name}"
+    if array_is_ref(kind):
+        return f"struct htmlk_aref_{kind[len('array:'):-2]} {name}"
     struct_name = struct_details(kind)
     if struct_name is not None:
         return f"struct htmlk_struct_{struct_name} {name}"
@@ -917,12 +864,7 @@ def array_element(symbol: str, index_c: str, length: int) -> str:
 
 
 def set_target(node: Node) -> tuple[str, str | None, str | None]:
-    """Split a <set> target into a base name, an optional index and a field.
-
-    Accepts ``name``, ``name.field``, ``name[index]`` and
-    ``name[index].field``; the index source text is type-checked like any
-    other index. ``parse_set_target`` is the one parser of this spelling.
-    """
+    """Split a <set> target into a base name, an optional index and a field."""
     parsed = parse_set_target(node.attrs["name"])
     if parsed is None:  # pragma: no cover - the parser rejects this earlier
         fail(node, SET_NAME_ERROR.format(name=node.attrs["name"]))
@@ -1245,12 +1187,23 @@ class KernelParser(HTMLParser):
                                "values=; every element is a zero-initialised "
                                "struct value")
             size = pairs["length"]
-            if not size.isascii() or not size.isdecimal() or len(size) > 3 or not 1 <= int(size) <= MAX_ARRAY_LENGTH:
+            numeric = pairs["type"] in INT_TYPES
+            top = bool(self.stack) and self.stack[-1].tag in {"onboot", "program"}
+            big = self.target == "linux" and numeric and top
+            limit = MAX_LINUX_ARRAY_LENGTH if big else MAX_ARRAY_LENGTH
+            if not size.isascii() or not size.isdecimal() or len(size) > len(str(limit)) or not 1 <= int(size) <= limit:
+                if (self.target == "linux" and numeric and not top and size.isdecimal()
+                        and int(size) > MAX_ARRAY_LENGTH):
+                    fail(node, "array length inside a function or nested block must be "
+                               f"between 1 and {MAX_ARRAY_LENGTH} (got {size!r}); only a "
+                               f"top-level Linux <array> may hold up to {MAX_LINUX_ARRAY_LENGTH} "
+                               "elements (static .bss)")
                 fail(node, "array length must be a decimal integer between 1 and "
-                           f"{MAX_ARRAY_LENGTH} (got {size!r})")
+                           f"{limit} (got {size!r})")
             self.array_declarations += 1
-            if self.array_declarations > MAX_ARRAY_DECLS:
-                fail(node, f"at most {MAX_ARRAY_DECLS} bounded arrays are supported "
+            decl_limit = MAX_LINUX_ARRAY_DECLS if self.target == "linux" else MAX_ARRAY_DECLS
+            if self.array_declarations > decl_limit:
+                fail(node, f"at most {decl_limit} bounded arrays are supported "
                            f"(this program declares {self.array_declarations})")
         elif tag == "print":
             if "newline" in pairs:
@@ -1369,14 +1322,7 @@ class KernelParser(HTMLParser):
                 return name
 
     def _lower_switch(self, node: Node) -> Node:
-        """Lower one <switch> into the <if>/<else> tree every backend already has.
-
-        The subject expression is bound to one temporary <let> before the chain
-        unless it is already a bare variable or literal, so a call or arithmetic
-        subject is evaluated exactly once, as in C and Zig. Each <case> becomes
-        one <if> comparing that subject with a literal and <default> becomes the
-        final <else>, so no backend learns a second conditional form.
-        """
+        """Lower one <switch> into the <if>/<else> tree every backend already has."""
         expr = node.attrs["expr"]
         cases: list[Node] = []
         values: dict[int, int] = {}
@@ -1448,12 +1394,7 @@ class KernelParser(HTMLParser):
         return node
 
     def _continues_chain(self, parent: str | None) -> bool:
-        """True when this <else> closes a sibling <elseif> chain.
-
-        Inside an <if> body, <else> keeps its original meaning (this <if>'s
-        alternative) unless an <elseif> chain was actually opened there, which
-        is the nearest preceding <if> rule C and Python readers expect.
-        """
+        """True when this <else> closes a sibling <elseif> chain."""
         if parent != "if":
             return False
         siblings = self.stack[-1].children
@@ -1464,13 +1405,7 @@ class KernelParser(HTMLParser):
                     self._chain_tail(last).source_tag in {"elseif", "elif"})
 
     def _chain_head(self, node: Node) -> Node:
-        """Check branch placement and return the <if> this element continues.
-
-        A flat <else> is accepted here on purpose. Without an <elseif> before
-        it, `<if>...</if><else>...</else>` can only mean that <if>'s
-        alternative, so refusing it would reject an unambiguous source; the
-        older nested spelling keeps working beside it.
-        """
+        """Check branch placement and return the <if> this element continues."""
         siblings = self.stack[-1].children if self.stack else []
         previous = siblings[-1] if siblings else None
         if previous is not None and previous.inner:
@@ -1661,7 +1596,7 @@ class KernelParser(HTMLParser):
             for part in parts:
                 bits = [bit.strip() for bit in part.split(":")]
                 entered = (f"bad typed parameter {part!r}; expected "
-                           "name:u32/u64/i32/i64, name:bool or name:StructName")
+                           "name:u32/u64/i32/i64, name:bool, name:StructName or name:u64[]")
                 if len(bits) != 2 or not NAME.fullmatch(bits[0]) or keyword.iskeyword(bits[0]):
                     fail(fn, entered)
                 declared = bits[1]
@@ -1669,6 +1604,10 @@ class KernelParser(HTMLParser):
                     if self.target != "linux":
                         fail(fn, BYTES_LINUX_ONLY)
                     param_type = BYTES_REF
+                elif declared.endswith("[]") and declared[:-2] in INT_TYPES:
+                    if self.target != "linux":
+                        fail(fn, ARRAY_REF_LINUX_ONLY)
+                    param_type = f"array:{declared[:-2]}:*"
                 elif declared in SCALAR_TYPES:
                     param_type = declared
                 elif declared in structs:
@@ -1722,13 +1661,7 @@ class KernelParser(HTMLParser):
 
 
 def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
-    """Reject struct uses that the declaration table itself can settle.
-
-    Scope resolution and field typing live in the two backends (both read the
-    same table); this pass only answers the whole-document questions: does the
-    named type exist, and is a struct array written without element values (a
-    struct is zero-initialised, never built from a numeric literal list).
-    """
+    """Reject struct uses the declaration table itself can settle."""
     for node in nodes:
         if node.tag == "let":
             declared = node.attrs.get("type")
@@ -1749,12 +1682,7 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
 
 
 def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple[int, int]:
-    """Conservative path bound for output bytes and source-level work.
-
-    The optional call_cost(node) is the sum of already type-checked direct
-    callee costs in that statement's expressions, not its children.
-    No constant condition, early return, break or short circuit is assumed.
-    """
+    """Conservative path bound for output bytes and source-level work."""
     output = steps = 0
     for node in nodes:
         tag = node.tag
@@ -1809,12 +1737,7 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
 def function_costs(functions: dict[str, FunctionDef],
                    calls_by_function: dict[str, dict[int, Counter[str]]],
                    *, target: str = "kernel") -> dict[str, int]:
-    """Validate the call graph and expand calls at their source statements.
-
-    Each checker records calls independently, keyed by the source node's
-    identity. Multiplicity matters for work, but only distinct callees matter
-    for depth. Branches and loops use the same estimate as the entry block.
-    """
+    """Validate the call graph and expand calls at their source statements."""
     costs: dict[str, tuple[int, int]] = {}
 
     def visit(name: str, chain: tuple[str, ...] = ()) -> tuple[int, int]:
@@ -1845,17 +1768,7 @@ def function_costs(functions: dict[str, FunctionDef],
 
 
 def flatten_structs(structs: dict[str, StructDef]) -> None:
-    """Give every declared struct its flattened leaf slot table (M2-UX24).
-
-    A struct's slot table is its members' tables in declaration order: an
-    integer member is one 8-byte slot and a struct member contributes its
-    leaves under its own name. Both front halves and every backend read this
-    one flat table.
-
-    Refused here: an undeclared member struct, a struct containing itself, a
-    leaf deeper than ``MAX_STRUCT_DEPTH``, more than ``MAX_STRUCT_FIELDS``
-    leaves, and member paths whose generated slot names collide.
-    """
+    """Give every declared struct its flattened leaf slot table (M2-UX24)."""
     state: dict[str, int] = {}  # 1 = being built, 2 = finished
 
     def build(name: str, chain: tuple[str, ...]) -> None:
@@ -1919,12 +1832,7 @@ def flatten_structs(structs: dict[str, StructDef]) -> None:
 
 
 def check_nested_helper_names(structs: dict[str, StructDef]) -> None:
-    """Refuse two nested members whose generated C helper names would collide.
-
-    ``htmlk_gather_<Struct>_<path>`` joins path parts with ``__``, so names
-    containing underscores (``A.b__c`` and ``A_b.c``) could name one helper
-    twice. Refuse it here, next to the struct that completed the collision.
-    """
+    """Refuse two nested members whose generated C helper names would collide."""
     used: dict[str, tuple[str, str]] = {}
     for definition in structs.values():
         for path, member_type in definition.paths.items():
@@ -1966,15 +1874,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                index_label: str = "array",
                count_only: int | None = None,
                byte_store: bool = False) -> str:
-    """Typecheck/emit arithmetic as C11 without overflowing signed integers.
-
-    Unsigned values use modulo-2**width; signed i32/i64 use the same
-    bit-pattern wrap with explicit signed interpretation. Conversions need
-    i32(...), i64(...), u32(...) or u64(...). ``struct_expected`` names a
-    declared struct (``struct:Name``): the expression must be a whole value of
-    it and the returned C text copies it by value; otherwise a struct is
-    refused as a number.
-    """
+    """Typecheck/emit one expression as C11 with explicit wrap and conversions."""
     if not source or len(source.encode("utf-8")) > 256:
         fail(node, "expression must contain 1..256 UTF-8 bytes")
     try:
@@ -1999,12 +1899,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
     unsigned = {"u32", "u64"}
 
     def field_info(item: ast.Attribute) -> tuple[str, str, str, str, ast.AST | None]:
-        """Resolve ``name.field``, ``name.inner.field`` or ``name[index].field``.
-
-        Returns (base, struct name, dotted path, field type, index or None).
-        Each path is walked through the declared table; the index is checked
-        and guarded like any scalar array element.
-        """
+        """Resolve ``name.field``, ``name.inner.field`` or ``name[index].field``."""
         parts: list[str] = []
         head: ast.AST = item
         while isinstance(head, ast.Attribute):
@@ -2065,13 +1960,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     def struct_argument(arg: ast.AST, name: str, param: str,
                         required: str) -> None:
-        """Check one by-value struct argument and its value semantics.
-
-        The parameter gets a copy, as in C: the callee may change its fields
-        and the caller's value never changes. A whole variable or whole nested
-        member (``r.tl``, gathered slot by slot) is accepted; a field or a
-        number is never copied into a struct parameter implicitly.
-        """
+        """Check one by-value struct argument and its value semantics."""
         if isinstance(arg, ast.Attribute):
             actual = kind(arg)
             if struct_details(actual) != required:
@@ -2113,6 +2002,24 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if not is_bytes_kind(actual):
             fail(node, f"function {name!r} parameter {param!r} requires a bytes "
                        f"buffer; {arg.id!r} is {value_kind_text(actual)}, not bytes")
+        return arg.id, actual
+
+    def array_ref_argument(arg: ast.AST, name: str, param: str, required: str) -> tuple[str, str]:
+        """Check one by-reference numeric array argument; return its name and type."""
+        element = required[len("array:"):-2]
+        if not isinstance(arg, ast.Name):
+            fail(node, f"function {name!r} parameter {param!r} requires a {element} "
+                       f"array variable; pass an array name")
+        if arg.id not in variables:
+            fail(node, f"undefined variable {arg.id!r}")
+        actual = types.get(arg.id, "u64")
+        detail = array_details(actual)
+        if detail is None:
+            fail(node, f"function {name!r} parameter {param!r} requires a {element} "
+                       f"array; {arg.id!r} is {value_kind_text(actual)}, not a {element} array")
+        if detail[0] != element:
+            fail(node, f"function {name!r} parameter {param!r} requires a {element} "
+                       f"array; {arg.id!r} holds {detail[0]} elements, not {element}")
         return arg.id, actual
 
     def require_pair(a: str, b: str, operation: str) -> str:
@@ -2212,6 +2119,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 required = func.param_types.get(param, "u64")
                 if required == BYTES_REF:
                     bytes_argument(arg, name, param)
+                    continue
+                if array_is_ref(required):
+                    array_ref_argument(arg, name, param, required)
                     continue
                 if isinstance(arg, ast.Name) and is_bytes_kind(types.get(arg.id, "")):
                     fail(node, f"function {name!r} parameter {param!r} requires "
@@ -2337,12 +2247,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 fail(node, f"expected {expected_type} expression but got {root_kind}; use explicit {expected_type}(...) conversion")
 
     def constant_integer(item: ast.AST, preferred: str | None = None) -> int | None:
-        """Evaluate validated, literal-only integer expressions for index checks.
-
-        Unknown values and runtime faults stay unknown; this is not an optimizer.
-        Match emit's contextual widths and native wrapping, never Python floor
-        division or unbounded shift semantics.
-        """
+        """Evaluate validated, literal-only integer expressions for index checks."""
         inferred = kind(item)
         if inferred in CONDITIONS or struct_details(inferred) is not None:
             return None
@@ -2467,6 +2372,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 return (f"((uint64_t)({symbol}[htmlk_checked_index((uint64_t)("
                         f"{index_c}), UINT64_C({capacity}))]))")
             _, length = array_details(types[name])
+            if length == DYNAMIC_LENGTH:
+                index_c = checked_index(item.slice, DYNAMIC_LENGTH)
+                return (f"{symbol}.data[htmlk_checked_index((uint64_t)({index_c}), "
+                        f"{symbol}.len)]")
             return array_element(symbol, checked_index(item.slice, length), length)
         if isinstance(item, ast.Name):
             if item.id in BOOL_LITERALS:
@@ -2518,6 +2427,16 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                     else:
                         arguments.append(f"htmlk_bytes_make({symbol}, "
                                          f"UINT64_C({bytes_length(arg_kind)}))")
+                    continue
+                if array_is_ref(required):
+                    arg_name, arg_kind = array_ref_argument(arg, name, param, required)
+                    symbol = variables[arg_name]
+                    element, length = array_details(arg_kind)
+                    if length == DYNAMIC_LENGTH:
+                        arguments.append(symbol)
+                    else:
+                        arguments.append(f"htmlk_aref_{element}_make({symbol}, "
+                                         f"UINT64_C({length}))")
                     continue
                 required_struct = struct_details(required)
                 if required_struct is not None:

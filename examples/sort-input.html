@@ -1,0 +1,61 @@
+<!-- Linux-only: read N and N numbers from stdin, heapsort them by reference, print sorted. -->
+<program>
+  <function name="sift" params="a:u64[],root:u64,size:u64" returns="u64">
+    <let name="pos" type="u64" value="root"/>
+    <while test="1 == 1">
+      <let name="child" type="u64" value="pos * 2 + 1"/>
+      <if test="child &gt;= size">
+        <return value="0"/>
+      </if>
+      <if test="child + 1 &lt; size">
+        <if test="a[child] &lt; a[child + 1]">
+          <set name="child" value="child + 1"/>
+        </if>
+      </if>
+      <if test="a[pos] &gt;= a[child]">
+        <return value="0"/>
+      </if>
+      <let name="tmp" type="u64" value="a[pos]"/>
+      <store name="a" index="pos" value="a[child]"/>
+      <store name="a" index="child" value="tmp"/>
+      <set name="pos" value="child"/>
+    </while>
+    <return value="0"/>
+  </function>
+  <function name="heapsort" params="a:u64[],n:u64" returns="u64">
+    <if test="n &lt; 2">
+      <return value="0"/>
+    </if>
+    <let name="start" type="u64" value="n / 2"/>
+    <while test="start &gt; 0">
+      <set name="start" value="start - 1"/>
+      <let name="ignore_build" type="u64" value="sift(a, start, n)"/>
+    </while>
+    <let name="end" type="u64" value="n"/>
+    <while test="end &gt; 1">
+      <set name="end" value="end - 1"/>
+      <let name="swap" type="u64" value="a[0]"/>
+      <store name="a" index="0" value="a[end]"/>
+      <store name="a" index="end" value="swap"/>
+      <let name="ignore_heap" type="u64" value="sift(a, 0, end)"/>
+    </while>
+    <return value="n"/>
+  </function>
+  <main>
+    <array name="values" type="u64" length="65536"/>
+    <input name="n" type="u64"/>
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; n">
+      <input name="item" type="u64"/>
+      <store name="values" index="i" value="item"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <let name="sorted" type="u64" value="heapsort(values, n)"/>
+    <let name="j" type="u64" value="0"/>
+    <while test="j &lt; n">
+      <print value="values[j]"/>
+      <set name="j" value="j + 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>

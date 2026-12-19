@@ -82,7 +82,7 @@ if __package__:
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
-    from .language import CompileError, MAX_LINUX_LOOP_TIMES
+    from .language import CompileError, MAX_ARRAY_LENGTH, MAX_LINUX_LOOP_TIMES
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
@@ -94,7 +94,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
-    from language import CompileError, MAX_LINUX_LOOP_TIMES
+    from language import CompileError, MAX_ARRAY_LENGTH, MAX_LINUX_LOOP_TIMES
 
 BACKEND_ID = "htmlk-native-x86-64-n2.4"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
@@ -455,6 +455,20 @@ class _Assembler:
         """MOV [rbp + index*8 + disp32], src (array element store)."""
         self.code += (self._rex(1, src, index, RBP) + b"\x89"
                       + self._frame_operand(src, disp, index=index))
+
+    def mov_load_indexed_base(self, dst: int, base: int, index: int) -> None:
+        """MOV dst, [base + index*8] for a static .bss or by-reference array."""
+        if (base & 7) in (RBP & 7, RSP & 7) or (index & 7) == (RSP & 7):
+            raise NativeBackendError("native backend: invalid indexed base operand")
+        self.code += (self._rex(1, dst, index, base) + b"\x8B"
+                      + self._modrm(0, dst, 4) + self._sib(3, index, base))
+
+    def mov_store_indexed_base(self, base: int, index: int, src: int) -> None:
+        """MOV [base + index*8], src for a static .bss or by-reference array."""
+        if (base & 7) in (RBP & 7, RSP & 7) or (index & 7) == (RSP & 7):
+            raise NativeBackendError("native backend: invalid indexed base operand")
+        self.code += (self._rex(1, src, index, base) + b"\x89"
+                      + self._modrm(0, src, 4) + self._sib(3, index, base))
 
     def lea(self, dst: int, disp: int) -> None:
         """LEA r64, [rbp + disp32]."""
@@ -1198,6 +1212,8 @@ _SHORT_DISPLACEMENT_BYTES = 128
 def _slot_count(kind: Type | ArrayType | StructType | BytesType) -> int:
     """Number of 8-byte words allocated and zeroed for one binding."""
     if isinstance(kind, ArrayType):
+        if kind.length is None:
+            return 2
         return kind.length * _slot_count(kind.element)
     if isinstance(kind, BytesType):
         if kind.length is None:
@@ -1514,7 +1530,8 @@ def _register_locals(statements: tuple, params: tuple = (),
 
 def _array_element_homes(
         statements: tuple, taken: set[int],
-        pool: tuple[int, ...] = ARRAY_REGISTERS) -> dict[int, tuple[int | None, ...]]:
+        pool: tuple[int, ...] = ARRAY_REGISTERS,
+        exclude: frozenset[int] = frozenset()) -> dict[int, tuple[int | None, ...]]:
     """Home the hottest statically indexed array elements in registers.
 
     An ``<array>`` element already lives one per 8-byte frame slot and a literal
@@ -1542,9 +1559,12 @@ def _array_element_homes(
     computed: set[int] = set()          # arrays with at least one non-literal access
 
     def note_access(array, index: ExprIR, bounds: BoundsRule, weight: int) -> None:
-        if not isinstance(array.type, ArrayType):
-            return  # bytes buffers keep their byte layout, never 8-byte homes
+        if not isinstance(array.type, ArrayType) or array.id in exclude:
+            return  # bytes buffers and excluded arrays keep their storage layout
         length = array.type.length
+        if length is None:
+            computed.add(array.id)
+            return
         counts.setdefault(array.id, [0] * length)
         if (bounds is not BoundsRule.STATIC_IN_RANGE
                 or not isinstance(index, LiteralIR)
@@ -1568,7 +1588,8 @@ def _array_element_homes(
                 continue
             weight = max(1, node.weight)
             if isinstance(node, ArrayDeclIR):
-                declared.append(node.binding)
+                if node.binding.id not in exclude:
+                    declared.append(node.binding)
             elif isinstance(node, PrintValueIR):
                 note_expr(node.value, weight)
             elif isinstance(node, PrintBytesIR):
@@ -2045,7 +2066,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                 call_free: bool = False,
                 struct_return: bool = False,
                 compact_layout: bool = False,
-                avoid: frozenset[int] = frozenset()) -> _Frame:
+                avoid: frozenset[int] = frozenset(),
+                static_arrays: frozenset[int] = frozenset()) -> _Frame:
     """Reserve a slot per binding and per bounded loop.
 
     By default the slots follow source order. ``compact_layout`` assigns the
@@ -2079,7 +2101,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                  if register_locals else None)
     coalesced = (_coalesced_parameter(statements, params, registers)
                  if register_locals else None)
-    elements = (_array_element_homes(statements, set(registers.values()), array_pool)
+    elements = (_array_element_homes(statements, set(registers.values()), array_pool,
+                                     static_arrays)
                 if register_locals else None)
     taken = set(registers.values()) if registers is not None else set()
     for homes in (elements or {}).values():
@@ -2155,6 +2178,8 @@ def _make_frame(statements: tuple, params: tuple = (),
         nonlocal top
         for node in nodes:
             if isinstance(node, (LetIR, InputIR, ArrayDeclIR, StructDeclIR)):
+                if isinstance(node, ArrayDeclIR) and node.binding.id in static_arrays:
+                    continue
                 homed = registers is not None and node.binding.id in registers
                 if (isinstance(node, ArrayDeclIR) and not homed
                         and isinstance(node.binding.type, ArrayType)
@@ -2212,6 +2237,23 @@ def _make_frame(statements: tuple, params: tuple = (),
 # --------------------------------------------------------------------------
 # Code generation
 # --------------------------------------------------------------------------
+
+def _static_array_layout(program: ProgramIR) -> tuple[dict[int, int], int]:
+    """Map Linux top-level numeric arrays above MAX_ARRAY_LENGTH to .bss offsets."""
+    if program.target is not Target.LINUX:
+        return {}, BSS_SIZE
+    offsets: dict[int, int] = {}
+    cursor = _align(BSS_SIZE, 8)
+    for statement in program.entry:
+        if not isinstance(statement, ArrayDeclIR):
+            continue
+        kind = statement.binding.type
+        if (isinstance(kind, ArrayType) and isinstance(kind.element, Type)
+                and kind.length is not None and kind.length > MAX_ARRAY_LENGTH):
+            offsets[statement.binding.id] = cursor
+            cursor += 8 * kind.length
+    return offsets, cursor
+
 
 def _small_inline_expression(function) -> ExprIR | None:
     """A tiny, non-faulting return-only expression over scalar parameters.
@@ -3143,6 +3185,7 @@ class _CodeGen:
                                                   for fn in program.functions))
             self.program = program
             self._unguarded = frozenset(proven)
+        self._static_arrays, self.bss_size = _static_array_layout(self.program)
         self.asm = _Assembler(compact_frame=self._optimize_operands,
                               compact_immediates=self._optimize_operands,
                               relax_branches=self._optimize_operands)
@@ -3256,7 +3299,8 @@ class _CodeGen:
                             register_locals=self._optimize_operands,
                             inline_functions=self._inline_functions,
                             compact_layout=self._optimize_operands,
-                            avoid=self._reserved)
+                            avoid=self._reserved,
+                            static_arrays=frozenset(self._static_arrays))
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
         if self._arg_input:
@@ -3443,7 +3487,8 @@ class _CodeGen:
                 for field in range(len(param.type.fields)):
                     asm.load_argument_field(ARGUMENT_REGISTERS[index], field)
                     asm.mov_store(frame.field_slot(param.id, field), RAX)
-            elif isinstance(param.type, BytesType):
+            elif isinstance(param.type, BytesType) or (
+                    isinstance(param.type, ArrayType) and param.type.length is None):
                 # The argument register addresses a {data pointer, capacity}
                 # view block built by the caller; copy both words into the
                 # parameter's frame pair. Only RAX is scratch.
@@ -3565,31 +3610,27 @@ class _CodeGen:
         elif isinstance(node, ReadIR):
             self._emit_read(node, frame)
         elif isinstance(node, ArrayDeclIR):
-            length = _slot_count(node.binding.type)
-            homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
-                          if home is not None)
-            # A partially homed array still zeroes its slot block, exactly as
-            # the C path does; an array whose every element is homed has no slot
-            # left to address, so the block is never read and is skipped.
-            if len(homes) < length:
-                asm.lea(RDI, frame.slot(node.binding.id))
-                asm.mov_ri(RCX, length, bits=32)
-                asm.mov_ri(RAX, 0, bits=32)
-                asm.rep_stosq()                       # zero-initialise, like the C path
-            for home in homes:
-                asm.alu_rr(_ALU["xor"], home, home)   # XOR r, r: 3 bytes, no flags live
-            if node.initial:
-                # A bytes text="..." literal: the zeroed slot block already holds
-                # the zero-filled tail, so only the literal bytes are stored.
-                base = frame.slot(node.binding.id)
-                for index, byte in enumerate(node.initial):
-                    asm.mov_byte_imm(base + index, byte)
-            if node.count is not None:
-                # count="n": store the encoded UTF-8 byte length of the literal
-                # into its pre-declared u64 home (stack slot or register).
-                asm.mov_ri(RAX, len(node.initial))
-                frame.store(asm, node.count.id)
-                self._note_forward(("scalar", node.count.id))
+            if node.binding.id in self._static_arrays:
+                pass  # .bss is zero-initialised by the ELF loader
+            else:
+                length = _slot_count(node.binding.type)
+                homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
+                              if home is not None)
+                if len(homes) < length:
+                    asm.lea(RDI, frame.slot(node.binding.id))
+                    asm.mov_ri(RCX, length, bits=32)
+                    asm.mov_ri(RAX, 0, bits=32)
+                    asm.rep_stosq()
+                for home in homes:
+                    asm.alu_rr(_ALU["xor"], home, home)
+                if node.initial:
+                    base = frame.slot(node.binding.id)
+                    for index, byte in enumerate(node.initial):
+                        asm.mov_byte_imm(base + index, byte)
+                if node.count is not None:
+                    asm.mov_ri(RAX, len(node.initial))
+                    frame.store(asm, node.count.id)
+                    self._note_forward(("scalar", node.count.id))
         elif isinstance(node, StructDeclIR):
             if not isinstance(node.binding.type, StructType):  # pragma: no cover
                 raise NativeBackendError("native backend: struct declaration without a struct type")
@@ -3706,11 +3747,12 @@ class _CodeGen:
         if not (self._optimize_operands and bounds is BoundsRule.STATIC_IN_RANGE
                 and isinstance(index, LiteralIR)):
             return None
-        if not isinstance(array.type, ArrayType):
-            # bytes buffers keep one-byte elements and byte addressing.
+        if not isinstance(array.type, ArrayType) or array.type.length is None:
             return None
         if not 0 <= index.value < array.type.length:
             raise NativeBackendError("native backend: inconsistent literal array bounds")
+        if array.id in self._static_arrays:
+            return ("bss", self._static_arrays[array.id] + 8 * index.value)
         home = frame.element_home(array.id, index.value)
         if home is not None:
             return ("home", home)
@@ -3722,6 +3764,8 @@ class _CodeGen:
         if kind == "home":
             if dst != value:
                 self.asm.mov_rr(dst, value)
+        elif kind == "bss":
+            self.asm.mov_load_rip_bss(dst, value)
         else:
             self.asm.mov_load(dst, value)
 
@@ -3741,6 +3785,10 @@ class _CodeGen:
         """Use a stable scalar register directly, retaining the unsigned guard."""
         if not (self._optimize_operands and isinstance(access.index, VarIR)
                 and access.bounds is BoundsRule.RUNTIME_CHECKED):
+            return None
+        if (not isinstance(access.array.type, ArrayType)
+                or access.array.type.length is None
+                or access.array.id in self._static_arrays):
             return None
         reg = self._homed_operand(access.index, frame)
         if reg is None or reg not in frame.homes():
@@ -3916,9 +3964,16 @@ class _CodeGen:
             if kind == "home":
                 if value != RAX:
                     asm.mov_rr(value, RAX)
+            elif kind == "bss":
+                asm.mov_store_rip_bss(RAX, value)
             else:
                 asm.mov_store(value, RAX)
             self._note_forward(("element", node.array.id, node.index.value))
+            return
+        if isinstance(node, StoreIR) and (
+                node.array.id in self._static_arrays
+                or (isinstance(node.array.type, ArrayType) and node.array.type.length is None)):
+            self._emit_flat_store(node, frame)
             return
         index = self._homed_array_index(node, frame) if isinstance(node, StoreIR) else None
         if index is not None:
@@ -3938,6 +3993,65 @@ class _CodeGen:
         self._emit_expr(node.value, frame)
         asm.pop(RCX)
         asm.mov_store_indexed(RCX, disp, RAX)
+
+    def _emit_flat_load(self, expr: ArrayLoadIR, frame: _Frame) -> None:
+        """Load one element of a static .bss or by-reference numeric array."""
+        asm = self.asm
+        array_type = expr.array.type
+        ref = isinstance(array_type, ArrayType) and array_type.length is None
+        self._emit_expr(expr.index, frame)
+        if expr.bounds is BoundsRule.RUNTIME_CHECKED:
+            if id(expr) not in self._unguarded:
+                if ref:
+                    asm.mov_load(RCX, frame.slot(expr.array.id) + 8)
+                    self._guard_register(RAX, RCX)
+                else:
+                    self._guard_index(array_type.length)
+        elif expr.bounds is not BoundsRule.STATIC_IN_RANGE:
+            raise NativeBackendError("native backend: unknown array bounds rule")
+        if ref:
+            asm.mov_load(RDX, frame.slot(expr.array.id))
+            asm.mov_load_indexed_base(RAX, RDX, RAX)
+        else:
+            asm.lea_rip_bss(RCX, self._static_arrays[expr.array.id])
+            asm.mov_load_indexed_base(RAX, RCX, RAX)
+
+    def _emit_flat_store(self, node: StoreIR, frame: _Frame) -> None:
+        """Store one element of a static .bss or by-reference numeric array."""
+        asm = self.asm
+        array_type = node.array.type
+        ref = isinstance(array_type, ArrayType) and array_type.length is None
+        self._emit_expr(node.index, frame)
+        if node.bounds is BoundsRule.RUNTIME_CHECKED:
+            if id(node) not in self._unguarded:
+                if ref:
+                    asm.mov_load(RCX, frame.slot(node.array.id) + 8)
+                    self._guard_register(RAX, RCX)
+                else:
+                    self._guard_index(array_type.length)
+        elif node.bounds is not BoundsRule.STATIC_IN_RANGE:
+            raise NativeBackendError("native backend: unknown array bounds rule")
+
+        def load_base(reg: int) -> None:
+            if ref:
+                asm.mov_load(reg, frame.slot(node.array.id))
+            else:
+                asm.lea_rip_bss(reg, self._static_arrays[node.array.id])
+
+        value = self._homed_operand(node.value, frame)
+        if value is not None:
+            load_base(RDX)
+            asm.mov_store_indexed_base(RDX, RAX, value)
+            return
+        if self._emit_leaf(node.value, frame, RCX):
+            load_base(RDX)
+            asm.mov_store_indexed_base(RDX, RAX, RCX)
+            return
+        asm.push(RAX)
+        self._emit_expr(node.value, frame)
+        asm.pop(RCX)
+        load_base(RDX)
+        asm.mov_store_indexed_base(RDX, RCX, RAX)
 
     def _select_plan(self, node: IfIR, frame: _Frame) -> tuple[SetIR, SetIR] | None:
         """The two assignments a branchless select can lower, or None (N2.11).
@@ -4406,6 +4520,12 @@ class _CodeGen:
             if location is not None:
                 self._emit_element_load(
                     ("element", expr.array.id, expr.index.value), RAX, location)
+                return
+            if isinstance(expr, ArrayLoadIR) and (
+                    expr.array.id in self._static_arrays
+                    or (isinstance(expr.array.type, ArrayType)
+                        and expr.array.type.length is None)):
+                self._emit_flat_load(expr, frame)
                 return
             index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
             if index is not None:
@@ -5119,42 +5239,61 @@ class _CodeGen:
             self._emit_expr(value, inline_frame)
             self._normalize(expr.type)
             return
-        byte_positions = [position for position, parameter in enumerate(parameters)
-                          if isinstance(parameter.type, BytesType)]
-        byte_blocks = {position: index for index, position in enumerate(byte_positions)}
-        if byte_positions:
-            # One {data pointer, caller capacity} view block per bytes argument,
-            # allocated above the pushed argument words and passed by address in
-            # the parameter's single argument register. The callee copies both
-            # words into its frame, so the pointer keeps referring to the
-            # caller's buffer (zero copy) and every bounds check uses the
-            # caller's capacity. Blocks live across the call and are released
-            # on return.
-            asm.add_ri32(RSP, -16 * len(byte_positions))
-            for position, block in byte_blocks.items():
+        view_positions = [position for position, parameter in enumerate(parameters)
+                          if isinstance(parameter.type, BytesType)
+                          or (isinstance(parameter.type, ArrayType)
+                              and parameter.type.length is None)]
+        view_blocks = {position: index for index, position in enumerate(view_positions)}
+        if view_positions:
+            asm.add_ri32(RSP, -16 * len(view_positions))
+            for position, block in view_blocks.items():
                 argument = expr.args[position]
-                if not (isinstance(argument, VarIR)
-                        and isinstance(argument.binding.type, BytesType)):
-                    raise NativeBackendError("native backend: inconsistent bytes argument")
-                binding = argument.binding
                 disp = 16 * block
-                if binding.type.length is None:
-                    asm.mov_load(RAX, frame.slot(binding.id))
-                    asm.mov_store_base(RSP, disp, RAX)
-                    asm.mov_load(RAX, frame.slot(binding.id) + 8)
-                    asm.mov_store_base(RSP, disp + 8, RAX)
+                if isinstance(parameters[position].type, BytesType):
+                    if not (isinstance(argument, VarIR)
+                            and isinstance(argument.binding.type, BytesType)):
+                        raise NativeBackendError("native backend: inconsistent bytes argument")
+                    binding = argument.binding
+                    if binding.type.length is None:
+                        asm.mov_load(RAX, frame.slot(binding.id))
+                        asm.mov_store_base(RSP, disp, RAX)
+                        asm.mov_load(RAX, frame.slot(binding.id) + 8)
+                        asm.mov_store_base(RSP, disp + 8, RAX)
+                    else:
+                        asm.lea(RAX, frame.slot(binding.id))
+                        asm.mov_store_base(RSP, disp, RAX)
+                        asm.mov_ri(RAX, binding.type.length)
+                        asm.mov_store_base(RSP, disp + 8, RAX)
                 else:
-                    asm.lea(RAX, frame.slot(binding.id))
-                    asm.mov_store_base(RSP, disp, RAX)
-                    asm.mov_ri(RAX, binding.type.length)
-                    asm.mov_store_base(RSP, disp + 8, RAX)
+                    if not (isinstance(argument, VarIR)
+                            and isinstance(argument.binding.type, ArrayType)):
+                        raise NativeBackendError("native backend: inconsistent array argument")
+                    binding = argument.binding
+                    if binding.type.length is None:
+                        asm.mov_load(RAX, frame.slot(binding.id))
+                        asm.mov_store_base(RSP, disp, RAX)
+                        asm.mov_load(RAX, frame.slot(binding.id) + 8)
+                        asm.mov_store_base(RSP, disp + 8, RAX)
+                    else:
+                        if binding.id in self._static_arrays:
+                            asm.lea_rip_bss(RAX, self._static_arrays[binding.id])
+                        else:
+                            asm.lea(RAX, frame.slot(binding.id))
+                        asm.mov_store_base(RSP, disp, RAX)
+                        asm.mov_ri(RAX, binding.type.length)
+                        asm.mov_store_base(RSP, disp + 8, RAX)
         for position, (argument, param) in enumerate(zip(expr.args, parameters)):
-            if isinstance(param.type, BytesType):
-                if not (isinstance(argument, VarIR)
-                        and isinstance(argument.binding.type, BytesType)):
-                    raise NativeBackendError("native backend: inconsistent bytes argument")
+            if isinstance(param.type, BytesType) or (
+                    isinstance(param.type, ArrayType) and param.type.length is None):
+                if isinstance(param.type, BytesType):
+                    if not (isinstance(argument, VarIR)
+                            and isinstance(argument.binding.type, BytesType)):
+                        raise NativeBackendError("native backend: inconsistent bytes argument")
+                elif not (isinstance(argument, VarIR)
+                          and isinstance(argument.binding.type, ArrayType)):
+                    raise NativeBackendError("native backend: inconsistent array argument")
                 asm.mov_rr(RAX, RSP)
-                asm.add_ri32(RAX, 8 * position + 16 * byte_blocks[position])
+                asm.add_ri32(RAX, 8 * position + 16 * view_blocks[position])
             elif isinstance(param.type, StructType):
                 if argument.struct_type != param.type:
                     raise NativeBackendError("native backend: inconsistent struct argument")
@@ -5187,8 +5326,8 @@ class _CodeGen:
                 # block, and the callee writes every slot of the result there.
                 asm.lea(R11, struct_return)
             asm.call(self._function_labels[expr.name])
-            if byte_positions:
-                asm.add_ri32(RSP, 16 * len(byte_positions))
+            if view_positions:
+                asm.add_ri32(RSP, 16 * len(view_positions))
         self._normalize(expr.type)
 
     # -- runtime helpers --------------------------------------------------
@@ -6083,12 +6222,12 @@ def build(program: ProgramIR) -> NativeImage:
     note = struct.pack("<IIQQQQQQ", 4, 4, attestation_offset,
                        ELF_BASE + attestation_offset, ELF_BASE + attestation_offset,
                        len(attestation), len(attestation), NOTE_ALIGN)
-    # RW .bss PT_LOAD: zero file size, BSS_SIZE bytes at the next page after the
-    # file's RX mapping. p_vaddr and p_offset are both page-aligned, so the
-    # kernel maps anonymous zeroed pages there and the file does not grow.
+    # RW .bss PT_LOAD: zero file size, bss_size bytes at the next page after the
+    # file's RX mapping (I/O buffers plus static array storage).
+    bss_size = generator.bss_size
     bss_load = struct.pack("<IIQQQQQQ", 1, 6, bss_offset,
                            ELF_BASE + bss_offset, ELF_BASE + bss_offset,
-                           0, BSS_SIZE, 0x1000)
+                           0, bss_size, 0x1000)
     image = bytearray(total)
     image[0:len(header)] = header
     image[ELF_HEADER_SIZE:ELF_HEADER_SIZE + len(load)] = load

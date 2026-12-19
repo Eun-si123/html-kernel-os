@@ -7,8 +7,9 @@ from pathlib import Path
 
 if __package__:
     from .language import (BYTES_REF, BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
-                           READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
-                           array_details, array_element, bytes_code, bytes_length,
+                           MAX_ARRAY_LENGTH, READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES,
+                           array_code, array_details, array_element, array_is_ref,
+                           bytes_code, bytes_length,
                            bytes_print_value_error, bytes_set_error, bytes_text_literal,
                            c_declaration, check_bytes_count_target, check_read_targets,
                            element_code, expression, fail,
@@ -20,8 +21,9 @@ if __package__:
     from .numeric_types import c_type, c_helpers
 else:
     from language import (BYTES_REF, BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
-                          READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, array_code,
-                          array_details, array_element, bytes_code, bytes_length,
+                          MAX_ARRAY_LENGTH, READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES,
+                          array_code, array_details, array_element, array_is_ref,
+                          bytes_code, bytes_length,
                           bytes_print_value_error, bytes_set_error, bytes_text_literal,
                           c_declaration, check_bytes_count_target, check_read_targets,
                           element_code, expression, fail,
@@ -109,7 +111,9 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         scan(fn.body)
     uses_bytes_ref = any(BYTES_REF in fn.param_types.values()
                          for fn in functions.values())
-    if uses_bytes_ref:
+    aref_elements = sorted({kind[len("array:"):-2] for fn in functions.values()
+                            for kind in fn.param_types.values() if array_is_ref(kind)})
+    if uses_bytes_ref or aref_elements:
         contains_arrays = True
 
     lines = [
@@ -442,6 +446,17 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  return view;",
             "}",
         ]
+    for aref in aref_elements:
+        ctype = c_type(aref)
+        lines += [
+            f"struct htmlk_aref_{aref} {{ {ctype} *data; uint64_t len; }};",
+            f"static inline struct htmlk_aref_{aref} htmlk_aref_{aref}_make({ctype} *data, uint64_t len) {{",
+            f"  struct htmlk_aref_{aref} view;",
+            "  view.data = data;",
+            "  view.len = len;",
+            "  return view;",
+            "}",
+        ]
     definitions, costs = compile_functions(functions, structs, target=target)
     lines.extend(definitions)
     lines.append("void kernel_main(void) {" if target == "kernel" else
@@ -705,8 +720,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     lines.append(f"{pad}}}")
                     lines.append(f"{pad}(void){symbol};")
                 else:
+                    static = ("static " if target == "linux" and len(scopes) == 1
+                              and size > MAX_ARRAY_LENGTH else "")
                     lines.extend([
-                        f"{pad}{c_type(typ)} {symbol}[{size}] = {{0}};",
+                        f"{pad}{static}{c_type(typ)} {symbol}[{size}] = {{0}};",
                         f"{pad}(void){symbol};",
                     ])
             elif tag == "store":

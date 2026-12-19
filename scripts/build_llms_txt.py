@@ -79,6 +79,7 @@ def render() -> str:
     print_caps = caps["print"]
     chain_caps = caps["branch_chains"]
     unbounded = caps["linux_unbounded"]
+    array_caps = caps["arrays"]
     read_order = ("into", "count", "mode", "eof")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"]
@@ -115,6 +116,16 @@ def render() -> str:
         (f"  - `<input>`: <input {input_signature}/> reads one integer token from "
          f"stdin or argv[k] with arg= (types: {'|'.join(input_caps['types'])}; "
          f"required: {_attributes(input_caps['required_attributes'])})."),
+        (f"  - arrays: top-level numeric arrays inside Linux <main> accept "
+         f"1..{array_caps['max_length']} elements and up to "
+         f"{array_caps['max_declarations']} declarations, with arrays above "
+         f"{array_caps['stack_length']} elements in static .bss; function and "
+         f"nested-block arrays stay on the stack at 1..{array_caps['stack_length']}. "
+         f"A Linux function takes a numeric array by reference with "
+         f"params=\"{array_caps['ref_parameter']}\" (element types "
+         f"{', '.join(array_caps['element_types'])}), zero-copy, with runtime "
+         "bounds checks (exit 66 HTMLK_ARRAY_BOUNDS). Kernel and Ring3 keep 64 "
+         "elements, 16 arrays and refuse reference parameters."),
         ("  - unbounded loops and output: "
          + ("<while> needs no max=; " if not unbounded["while_max_required"] else "<while> requires max=; ")
          + f"loops accept up to {unbounded['loop_iterations']} iterations; "
