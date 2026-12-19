@@ -585,19 +585,25 @@ CATALOG: tuple[Entry, ...] = (
         category="language",
         meaning=(
             "A branch element is read from the nearest preceding branch in the "
-            "same block. <elseif> only continues an </if>, </elseif> or </elif> "
-            "directly before it, and an <else> only closes the branch directly "
-            "before it. Placement is checked before the chain is lowered into "
-            "the same tree as nested <else><if>, so a branch can never attach "
-            "itself to the wrong <if>."),
+            "same block. <elseif> takes two forms: the inner form writes it "
+            "inside the <if> (or <elseif>) branch before </if> as a final clause "
+            "matching <else>, and the sibling form continues a </if>, </elseif> "
+            "or </elif> directly before it at the same level; an <else> closes "
+            "either branch. Placement is checked before the chain is lowered "
+            "into the same tree as nested <else><if>, so a branch can never "
+            "attach itself to the wrong <if>. Mixing the inner and sibling forms "
+            "in one chain is refused."),
         causes=("an <elseif> with no <if> or <elseif> directly before it",
+                "a statement after an inner <elseif>/<else> inside its <if>",
                 "an <elseif> after the <else> that closed that branch",
                 "a second <else> for the same branch",
+                "mixing inner <elseif>/<else> with a sibling <elseif>/<else> after </if>",
                 "an <else> with no <if> or <elseif> directly before it"),
-        fix=("Write <if test=\"...\">...</if>, then <elseif test=\"...\">"
-             "...</elseif> as siblings at the same level, then at most one final "
-             "<else>. <else> as the final child of <if> is the same thing; "
-             "`htmlk fmt` prints the canonical chain."),
+        fix=("Write every clause inside one <if>...</if> (preferred, matching "
+             "<else>), or write <if test=\"...\">...</if> and <elseif "
+             "test=\"...\">...</elseif> as siblings at the same level; at most one "
+             "final <else>. Do not mix the two forms in one chain; `htmlk fmt` "
+             "keeps the form you wrote."),
         failing=Example(
             kind="source",
             description="<elseif> is a sibling of <print>, not of an <if>.",
@@ -606,11 +612,14 @@ CATALOG: tuple[Entry, ...] = (
                    '    <elseif test="1 == 1">\n      <print value="7"/>\n'
                    '    </elseif>\n    <halt/>\n  </main>\n</program>\n',
             produces=Observed("HK108_CHAIN", 4, 5,
-                              'Place each <elseif test="..."> (or <elif>) directly '
-                              'after the </if> or </elseif> it continues, at the '
-                              'same level, and at most one <else> after it; '
-                              '<else> is also accepted as the final child of '
-                              '<if>.')),
+                              'Write <elseif test="..."> (or <elif>) either '
+                              'inside its <if> as the final clauses matching '
+                              '<else> (<if>...<elseif>...</elseif><else>'
+                              '...</else></if>, preferred) or directly after the '
+                              '</if> or </elseif> it continues at the same '
+                              'level (<if>...</if><elseif>...</elseif><else>'
+                              '...</else>), with at most one final <else>. Do not '
+                              'mix the inner and sibling forms in one chain.')),
         fixed=Example(
             kind="source",
             description="The <elseif> directly follows the </if> it continues.",

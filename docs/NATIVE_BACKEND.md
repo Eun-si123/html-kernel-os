@@ -53,8 +53,14 @@ aspirations.
 `compiler/language.py` defines a deliberately small typed subset:
 
 * Four integer widths `u32`, `u64`, `i32`, `i64` plus `bool`; declared value
-  structs of those four field types (one 8-byte slot per field); no floats, no
-  pointers, no strings beyond bounded `<print>` text.
+  structs of those four field types (one 8-byte slot per field); no floats and
+  no pointers. The Linux target also has fixed-length `bytes` buffers
+  (`<let type="bytes" length="N"/>`), UTF-8 string literals (`text="..."`
+  with `count="n"`), `<read>` and `<input>`, and the direct N2 x86-64 backend
+  buffers Linux stdin and stdout in two 64 KiB `.bss` buffers (PR #305). The
+  `kernel` and `user` targets stay bounded: they refuse `bytes`, `<read>` and
+  `<input>` by name and keep the bounded `<print>` text, loop, step and output
+  caps.
 * Signed arithmetic wraps on the two's-complement bit pattern without C
   undefined behaviour; `INT_MIN / -1` is defined (`INT_MIN` for division, `0`
   for remainder); division/remainder by zero faults.

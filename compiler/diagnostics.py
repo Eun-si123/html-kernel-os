@@ -347,9 +347,12 @@ def hint_for(message: str) -> tuple[str, str | None]:
     chain = next((fragment for fragment in CHAIN_ERRORS if fragment in message), None)
     if chain:
         return "HK108_CHAIN", (
-            'Place each <elseif test="..."> (or <elif>) directly after the </if> '
-            'or </elseif> it continues, at the same level, and at most one <else> '
-            'after it; <else> is also accepted as the final child of <if>.')
+            'Write <elseif test="..."> (or <elif>) either inside its <if> as the '
+            'final clauses matching <else> (<if>...<elseif>...</elseif><else>'
+            '...</else></if>, preferred) or directly after the </if> or </elseif> '
+            'it continues at the same level (<if>...</if><elseif>...'
+            '</elseif><else>...</else>), with at most one final <else>. Do not mix '
+            'the inner and sibling forms in one chain.')
     switch = next((fragment for fragment in SWITCH_ERRORS if fragment in message), None)
     if switch:
         return "HK110_SWITCH", (
@@ -715,6 +718,14 @@ def capabilities() -> dict[str, Any]:
             "newline_values": ["true", "false"],
             "newline_false_targets": ["linux", "kernel"],
         },
+        "branch_chains": {
+            "tag": "elseif",
+            "aliases": sorted(alias for alias, target in TAG_ALIASES.items()
+                              if target == "elseif"),
+            "inner": "inside <if> before </if>, preferred and matching <else>",
+            "sibling": "after </if> or </elseif> at the same level",
+            "mixing_code": "HK108_CHAIN",
+        },
         "linux_unbounded": {
             "targets": ["linux"],
             "loop_iterations": MAX_LINUX_LOOP_TIMES,
@@ -810,7 +821,7 @@ def describe() -> dict[str, Any]:
             " xs[index] is the only way to read one, so array work (search, sort,"
             " a bitset's words) stays in the program that declares the array and"
             " a module exports scalar functions over those values.",
-            "A flat branch chain writes <if>...</if> then <elseif test=\"...\">...</elseif> (alias <elif>) at the same level and at most one final <else>; it lowers to the same nested tree as <else><if>, so chains cost no nesting depth.",
+            "A branch chain writes <elseif test=\"...\"> (alias <elif>) in two forms: inside its <if> as the final clauses matching <else> (<if>...<elseif>...</elseif><else>...</else></if>, preferred), or as siblings directly after </if> or </elseif> at the same level (<if>...</if><elseif>...</elseif><else>...</else>); at most one final <else>. Both lower to the same nested <if>/<else> tree as <else><if>, so chains cost no nesting depth. Mixing the inner and sibling forms is refused with HK108_CHAIN.",
             "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
             "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
@@ -943,6 +954,7 @@ def brief() -> dict[str, Any]:
              "not scalar values."),
             "A comparison is a condition, not a number: it is accepted in test=... only.",
             'Keep it in one value with <let name="flag" type="bool" value="a == b"/> (true/false, <set>, params, returns and struct fields too), or as a number by starting at 0 and setting 1 inside an <if> (pattern 2).',
+            "A branch chain writes <elseif test=\"...\"> (alias <elif>) either inside its <if> as the final clauses before </if> (matching <else>, preferred) or as siblings after </if>; at most one final <else>, and mixing the two forms is HK108_CHAIN.",
             (f"<print> prints a number (<print value=\"x\"/>), text (<print>hello</print>) "
              f"or {bytes_caps['type']} (<print value=\"s\" length=\"n\"/>); attributes: "
              f"{', '.join(print_caps['attributes'])}. Every <print> appends a newline by "
