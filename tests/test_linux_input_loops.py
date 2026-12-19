@@ -414,5 +414,59 @@ class LoopCapTests(unittest.TestCase):
         self.assertEqual(parsed.statements[-1].tag, "halt")
 
 
+class CliRunStdinTests(unittest.TestCase):
+    """`scripts/htmlk.py run` passes piped stdin through to the Linux program."""
+
+    SOURCE = program(
+        '<input name="a" type="u64"/><input name="b" type="u64"/>'
+        '<print value="a + b"/><halt/>')
+    EOF_MARKER = ERROR_MARKERS["eof"]
+
+    def invoke(self, source: Path, *extra: str,
+               stdin: bytes = b"") -> subprocess.CompletedProcess:
+        command = [sys.executable, str(ROOT / "scripts/htmlk.py"), "run",
+                   *extra, str(source)]
+        return subprocess.run(command, input=stdin, capture_output=True,
+                              timeout=60, check=False)
+
+    def write_source(self, work: Path) -> Path:
+        source = work / "stdin.html"
+        source.write_text(self.SOURCE, encoding="utf-8")
+        return source
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_native_run_receives_piped_stdin(self):
+        with tempfile.TemporaryDirectory(prefix="htmlk-cli-stdin-") as directory:
+            source = self.write_source(Path(directory))
+            observed = self.invoke(source, "--native", stdin=b"5 7\n")
+            assert_same(self, observed, 0, b"12\n", b"")
+
+    @unittest.skipUnless(GCC and HOST, "needs host gcc and x86-64 Linux execution")
+    def test_generated_c_run_receives_piped_stdin(self):
+        with tempfile.TemporaryDirectory(prefix="htmlk-cli-stdin-c-") as directory:
+            source = self.write_source(Path(directory))
+            observed = self.invoke(source, stdin=b"5 7\n")
+            assert_same(self, observed, 0, b"12\n", b"")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_cli_run_empty_stdin_still_reports_clean_eof(self):
+        """An empty pipe or /dev/null stdin keeps the exit-67 EOF contract."""
+        with tempfile.TemporaryDirectory(prefix="htmlk-cli-eof-") as directory:
+            source = self.write_source(Path(directory))
+            for flags in (("--native",), ()):
+                if not flags and not (GCC and HOST):
+                    continue
+                with self.subTest(flags=flags, stdin="empty-pipe"):
+                    observed = self.invoke(source, *flags, stdin=b"")
+                    assert_same(self, observed, 67, b"", self.EOF_MARKER)
+                with self.subTest(flags=flags, stdin="devnull"):
+                    command = [sys.executable, str(ROOT / "scripts/htmlk.py"),
+                               "run", *flags, str(source)]
+                    observed = subprocess.run(command, stdin=subprocess.DEVNULL,
+                                              capture_output=True, timeout=60,
+                                              check=False)
+                    assert_same(self, observed, 67, b"", self.EOF_MARKER)
+
+
 if __name__ == "__main__":
     unittest.main()

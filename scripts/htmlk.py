@@ -440,8 +440,11 @@ def main() -> int:
                                  "kernel and Ring3 artifacts are built, not executed")
             # Only vetted generated Linux userspace code runs here, not kernel
             # binaries or imported HKEX. This is NOT an OS-level sandbox.
+            # stdin is inherited (stdin=None) so `echo 5 | htmlk.py run ...`
+            # reaches the program's <input>; an empty or closed stdin still
+            # gives the program a clean EOF. stdout/stderr stay bounded pipes.
             done = subprocess.run([str(artifact), *args.program_args], cwd=root,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stdin=None, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=RUN_TIMEOUT,
                                   check=False)
             if len(done.stdout) > MAX_RUN_OUTPUT or len(done.stderr) > MAX_RUN_OUTPUT:
