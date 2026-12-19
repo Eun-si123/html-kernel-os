@@ -267,7 +267,10 @@ class ExecutionTests(unittest.TestCase):
                                  '</repeat><return value="v"/>')
         text, generator = emitted(source)
         start = generator.asm._labels[generator._function_labels["mix"]]
-        sites = [(offset, kind) for offset, kind in generator.asm.branches if offset >= start]
+        end = min((generator.asm._labels[label]
+                   for label in generator._helper_labels.values()), default=len(text))
+        sites = [(offset, kind) for offset, kind in generator.asm.branches
+                 if start <= offset < end]
         self.assertEqual({kind for _, kind in sites}, {"jcc"})
         self.assertTrue(all(text[offset] in range(0x70, 0x80) for offset, _ in sites))
         self.assertTrue(self.agree_with_the_c_backend(source).strip())
@@ -316,7 +319,8 @@ class BranchTargetTests(unittest.TestCase):
             asm = generator.asm
             # Resolve the remaining fixups the way build() does, so a branch that
             # kept its rel32 form carries its real displacement.
-            asm.patch(0x400000, [0x1000 + 8 * index for index in range(len(generator._data))])
+            asm.patch(0x400000, [0x1000 + 8 * index for index in range(len(generator._data))],
+                      bss_offset=0x200000, text_offset=0x1000)
             code = bytes(asm.code)
             labels = set(asm._labels.values())
             for offset, kind in asm.branches:

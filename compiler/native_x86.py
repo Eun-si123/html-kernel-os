@@ -164,10 +164,25 @@ EM_X86_64 = 62
 ELF_BASE = 0x00400000
 ELF_HEADER_SIZE = 64
 PROGRAM_HEADER_SIZE = 56
-PROGRAM_HEADER_COUNT = 2
+PROGRAM_HEADER_COUNT = 3   # R+X file load, PT_NOTE attestation, RW .bss load
 NOTE_ALIGN = 4
 CODE_ALIGN = 16
 DATA_ALIGN = 8
+
+# --- Linux I/O buffering (N2 PR1) -----------------------------------------
+# stdout accumulates into a static 64 KiB buffer and is flushed at exit,
+# before every stderr fault marker and before stdin is refilled. stdin is read
+# in 64 KiB chunks into another static buffer. Both buffers and the cursor /
+# end / count words live in a zero-file-size RW PT_LOAD (the ELF .bss), so the
+# executable file itself does not grow by the buffer sizes.
+IO_BUFFER_BYTES = 65536
+BSS_STDIN_BUFFER = 0
+BSS_STDOUT_BUFFER = IO_BUFFER_BYTES
+BSS_STDIN_PTR = 2 * IO_BUFFER_BYTES
+BSS_STDIN_END = BSS_STDIN_PTR + 8
+BSS_STDOUT_COUNT = BSS_STDIN_END + 8
+BSS_SIZE = BSS_STDOUT_COUNT + 8
+LINUX_EINTR = 4          # x86-64 errno for an interrupted read
 
 # x86-64 register numbers (their encoding, not their ABI names).
 RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI = 0, 1, 2, 3, 4, 5, 6, 7
@@ -221,7 +236,8 @@ INPUT_KIND_CODES = {"u32": 0, "u64": 1, "i32": 2, "i64": 3, "bool": 4}
 
 # Fixed emission order for runtime helpers. Only used helpers are emitted, so a
 # program without division carries no division-fault code at all.
-HELPER_ORDER = ("out_byte", "write_fd", "print_u64_raw", "print_u64",
+HELPER_ORDER = ("out_byte", "write_fd", "flush_stdout", "out_bytes", "stdin_getc",
+                "print_u64_raw", "print_u64",
                 "print_i64_raw", "print_i64",
                 "fault_divide_by_zero", "fault_array_bounds", "abort_syscall",
                 "fault_input_eof", "fault_input_missing_arg",
@@ -473,6 +489,32 @@ class _Assembler:
                       + self._modrm(0, reg, 5))
         self._fixups.append(_Fixup(len(self.code), "ripdata", None, data))
         self.code += b"\x00\x00\x00\x00"
+
+    # -- .bss access for the Linux I/O buffers ---------------------------
+    def mov_load_rip_bss(self, dst: int, offset: int) -> None:
+        """MOV r64, [RIP + disp32] reading one qword of the Linux .bss."""
+        self.code += (self._rex(1, dst, 0, 0) + b"\x8B"
+                      + self._modrm(0, dst, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
+    def mov_store_rip_bss(self, src: int, offset: int) -> None:
+        """MOV [RIP + disp32], r64 writing one qword of the Linux .bss."""
+        self.code += (self._rex(1, src, 0, 0) + b"\x89"
+                      + self._modrm(0, src, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
+    def lea_rip_bss(self, dst: int, offset: int) -> None:
+        """LEA r64, [RIP + disp32] of one Linux .bss address."""
+        self.code += (self._rex(1, dst, 0, 0) + b"\x8D"
+                      + self._modrm(0, dst, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
+    def rep_movsb(self) -> None:
+        """REP MOVSB: copy RCX bytes from [RSI] to [RDI], advancing both."""
+        self.code += b"\xF3\xA4"
 
     # -- arithmetic and logic -------------------------------------------
     def alu_rr(self, opcode: int, dst: int, src: int) -> None:
@@ -891,13 +933,17 @@ class _Assembler:
 
     # -- patching --------------------------------------------------------
     def patch(self, base_address: int, data_addresses: list[int], *,
-              relative_data_base: int | None = None) -> None:
+              relative_data_base: int | None = None,
+              bss_offset: int | None = None, text_offset: int = 0) -> None:
         """Resolve labels and data addresses.
 
         ``relative_data_base`` is ``None`` for the Linux image (data blobs are
         absolute addresses at ``base_address + offset``) and the final code
         length for the Ring3 image (data follows the code in the same page, so
         a RIP-relative displacement is ``code_end + offset - next_ip``).
+        ``bss_offset`` is the Linux .bss offset from ``base_address`` and
+        ``text_offset`` the Linux code's file offset, used by the RIP-relative
+        .bss fixups.
         """
         for fixup in self._fixups:
             if fixup.kind == "rel32":
@@ -922,6 +968,15 @@ class _Assembler:
                 if not -2 ** 31 <= value < 2 ** 31:
                     raise NativeBackendError(
                         "native backend: Ring3 data displacement exceeds 32-bit range")
+                self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
+            elif fixup.kind == "ripbss":
+                assert fixup.data is not None
+                if bss_offset is None:  # pragma: no cover - invariant
+                    raise AssertionError("RIP-relative .bss address outside the Linux image")
+                value = (bss_offset + fixup.data) - (text_offset + fixup.offset + 4)
+                if not -2 ** 31 <= value < 2 ** 31:
+                    raise NativeBackendError(
+                        "native backend: .bss displacement exceeds 32-bit range")
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
             elif fixup.kind == "blobrel":
                 assert fixup.data is not None
@@ -3132,6 +3187,9 @@ class _CodeGen:
             }
             if program.target is Target.LINUX:
                 self._helper_bodies.update({
+                    "flush_stdout": self._emit_flush_stdout,
+                    "out_bytes": self._emit_out_bytes,
+                    "stdin_getc": self._emit_stdin_getc,
                     "fault_input_eof": lambda: self._emit_fault_input(INPUT_EOF_MESSAGE),
                     "fault_input_missing_arg": lambda: self._emit_fault_input(INPUT_MISSING_ARG_MESSAGE),
                     "fault_input_invalid_token": lambda: self._emit_fault_input(INPUT_INVALID_TOKEN_MESSAGE),
@@ -3230,6 +3288,10 @@ class _CodeGen:
         if self.kernel:
             self._emit_kernel_halt(KERNEL_QEMU_SUCCESS)
             return
+        # Normal exit / <halt>: every buffered stdout byte must reach fd 1
+        # before exit_group, exactly as the C path's fflush(stdout) at the end
+        # of main does.
+        asm.call(self._helper("flush_stdout"))
         asm.mov_ri(RAX, 231, bits=32)      # exit_group
         asm.mov_ri(RDI, 0, bits=32)
         asm.syscall()
@@ -3437,8 +3499,7 @@ class _CodeGen:
                 index = self._data_blob(node.payload)
                 asm.mov_r32_data(RDI, index)
                 asm.mov_ri(RSI, len(node.payload), bits=32)
-                asm.mov_ri(RDX, 1, bits=32)          # stdout
-                asm.call(self._helper("write_fd"))
+                asm.call(self._helper("out_bytes"))
         elif isinstance(node, PrintValueIR):
             self._emit_expr(node.value, frame)
             asm.mov_rr(RDI, RAX)
@@ -3782,11 +3843,10 @@ class _CodeGen:
             raise NativeBackendError("native backend: unknown bytes length rule")
         asm.mov_rr(RSI, RAX)
         asm.lea(RDI, frame.slot(node.buffer.id))
-        asm.mov_ri(RDX, 1, bits=32)
-        asm.call(self._helper("write_fd"))
+        asm.call(self._helper("out_bytes"))
         if node.newline:
             # Every <print> appends a trailing LF unless newline="false".
-            self._emit_text_write(b"\n", 1)
+            self._emit_stdout_bytes(b"\n")
 
     def _emit_store(self, node: StoreIR | ArraySetFieldIR, frame: _Frame) -> None:
         asm = self.asm
@@ -5032,13 +5092,21 @@ class _CodeGen:
 
     # -- runtime helpers --------------------------------------------------
     def _emit_text_write(self, message: bytes, fd: int) -> None:
-        """Inline ``write(fd, message, len)`` through the shared helper."""
+        """Inline unbuffered ``write(fd, message, len)`` through the helper."""
         asm = self.asm
         index = self._data_blob(message)
         asm.mov_r32_data(RDI, index)
         asm.mov_ri(RSI, len(message), bits=32)
         asm.mov_ri(RDX, fd, bits=32)
         asm.call(self._helper("write_fd"))
+
+    def _emit_stdout_bytes(self, message: bytes) -> None:
+        """Append a literal byte string to the buffered Linux stdout."""
+        asm = self.asm
+        index = self._data_blob(message)
+        asm.mov_r32_data(RDI, index)
+        asm.mov_ri(RSI, len(message), bits=32)
+        asm.call(self._helper("out_bytes"))
 
     def _emit_helpers(self) -> None:
         done: set[str] = set()
@@ -5078,6 +5146,117 @@ class _CodeGen:
         asm.leave()
         asm.ret()
 
+    # -- Linux buffered I/O helpers (PR1) --------------------------------
+    def _emit_flush_stdout(self) -> None:
+        """flush_stdout(): write the buffered stdout bytes to fd 1 and reset.
+
+        Preserves R8-R10 so the stdin refill path can call it while a
+        read_line/read_word/input parser keeps its loop state there. RAX, RCX,
+        RDX, RSI, RDI and R11 are scratch. An empty buffer costs one load and
+        a test; a write error is ignored exactly as write_fd stops on one.
+        """
+        asm = self.asm
+        done = asm.label()
+        asm.mov_load_rip_bss(RSI, BSS_STDOUT_COUNT)
+        asm.alu_rr(_ALU["test"], RSI, RSI)
+        asm.jcc(CONDITIONS["e"], done)
+        asm.push(R8)
+        asm.push(R9)
+        asm.push(R10)
+        asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
+        asm.mov_ri(RDX, 1, bits=32)          # stdout
+        asm.call(self._helper("write_fd"))
+        asm.alu_rr(_ALU["xor"], RAX, RAX)
+        asm.mov_store_rip_bss(RAX, BSS_STDOUT_COUNT)
+        asm.pop(R10)
+        asm.pop(R9)
+        asm.pop(R8)
+        asm.bind(done)
+        asm.ret()
+
+    def _emit_out_bytes(self) -> None:
+        """out_bytes(rdi=src, rsi=len): append bytes to buffered stdout.
+
+        Small writes append to the 64 KiB .bss buffer. A write that does not
+        fit flushes the buffer first; a write of a buffer size or more then
+        goes straight to write_fd instead of being copied through the buffer.
+        """
+        asm = self.asm
+        done, append, direct = asm.label(), asm.label(), asm.label()
+        asm.alu_rr(_ALU["test"], RSI, RSI)
+        asm.jcc(CONDITIONS["e"], done)
+        asm.mov_load_rip_bss(R8, BSS_STDOUT_COUNT)
+        asm.mov_ri(RAX, IO_BUFFER_BYTES, bits=32)
+        asm.alu_rr(_ALU["sub"], RAX, R8)    # free space in the buffer
+        asm.alu_rr(_ALU["cmp"], RSI, RAX)
+        asm.jcc(CONDITIONS["be"], append)
+        # Does not fit: flush the buffered bytes, keeping src/len across it.
+        asm.push(RDI)
+        asm.push(RSI)
+        asm.call(self._helper("flush_stdout"))
+        asm.pop(RSI)
+        asm.pop(RDI)
+        asm.cmp_ri32(RSI, IO_BUFFER_BYTES)
+        asm.jcc(CONDITIONS["ae"], direct)
+        asm.alu_rr(_ALU["xor"], R8, R8)     # buffer is empty after the flush
+        asm.bind(append)
+        asm.mov_rr(RDX, RSI)                 # length, preserved across REP MOVSB
+        asm.mov_rr(RSI, RDI)                 # source pointer
+        asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
+        asm.alu_rr(_ALU["add"], RDI, R8)
+        asm.mov_rr(RCX, RDX)
+        asm.rep_movsb()
+        asm.alu_rr(_ALU["add"], R8, RDX)
+        asm.mov_store_rip_bss(R8, BSS_STDOUT_COUNT)
+        asm.bind(done)
+        asm.ret()
+        asm.bind(direct)
+        asm.mov_ri(RDX, 1, bits=32)
+        asm.call(self._helper("write_fd"))
+        asm.ret()
+
+    def _emit_stdin_getc(self) -> None:
+        """stdin_getc() -> RAX: one stdin byte (0..255) or -1 at EOF.
+
+        Serves the byte from the 64 KiB .bss refill buffer; when it is empty a
+        single read(0, buffer, 65536) refills it. Short reads are used as the
+        returned length; EINTR retries the read; 0 or any other error is EOF.
+        Before blocking on read(0, ...) the buffered stdout is flushed so a
+        prompt printed without a newline is visible first. R8-R10 are preserved
+        for the read_line/read_word/input parsers; RAX, RSI, RDI, RDX, RCX and
+        R11 are scratch (the same contract as the old one-byte getc).
+        """
+        asm = self.asm
+        have, retry, refilled = asm.label(), asm.label(), asm.label()
+        asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+        asm.alu_rr(_ALU["cmp"], RSI, RDX)
+        asm.jcc(CONDITIONS["b"], have)
+        asm.call(self._helper("flush_stdout"))
+        asm.bind(retry)
+        asm.alu_rr(_ALU["xor"], RAX, RAX)    # SYS_read = 0
+        asm.alu_rr(_ALU["xor"], RDI, RDI)    # fd 0
+        asm.lea_rip_bss(RSI, BSS_STDIN_BUFFER)
+        asm.mov_ri(RDX, IO_BUFFER_BYTES, bits=32)
+        asm.syscall()
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["g"], refilled)
+        asm.cmp_ri32(RAX, -LINUX_EINTR)
+        asm.jcc(CONDITIONS["e"], retry)
+        asm.mov_ri(RAX, -1)
+        asm.ret()
+        asm.bind(refilled)
+        asm.lea_rip_bss(RSI, BSS_STDIN_BUFFER)
+        asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.mov_rr(RDX, RSI)
+        asm.alu_rr(_ALU["add"], RDX, RAX)
+        asm.mov_store_rip_bss(RDX, BSS_STDIN_END)
+        asm.bind(have)
+        asm.movzx_load_base(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.ret()
+
     def _emit_print_u64_raw(self) -> None:
         """print_u64_raw(rdi=value): decimal digits only, on stdout (no newline)."""
         asm = self.asm
@@ -5097,11 +5276,10 @@ class _CodeGen:
         asm.mov_byte_reg(RSI, RDX)   # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
-        asm.mov_rr(RDX, R8)
-        asm.alu_rr(_ALU["sub"], RDX, RSI)
-        asm.mov_ri(RDI, 1, bits=32)
-        asm.mov_ri(RAX, 1, bits=32)
-        asm.syscall()
+        asm.mov_rr(RDI, RSI)         # start of digits
+        asm.mov_rr(RSI, R8)
+        asm.alu_rr(_ALU["sub"], RSI, RDI)
+        asm.call(self._helper("out_bytes"))
         asm.leave()
         asm.ret()
 
@@ -5125,12 +5303,11 @@ class _CodeGen:
         asm.mov_byte_reg(RSI, RDX)   # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
-        asm.mov_rr(RDX, R8)
-        asm.alu_rr(_ALU["sub"], RDX, RSI)
-        asm.code += b"\x48\xFF\xC2"  # INC RDX (include the newline byte)
-        asm.mov_ri(RDI, 1, bits=32)
-        asm.mov_ri(RAX, 1, bits=32)
-        asm.syscall()
+        asm.mov_rr(RDI, RSI)         # start of digits (newline is at R8)
+        asm.mov_rr(RSI, R8)
+        asm.alu_rr(_ALU["sub"], RSI, RDI)
+        asm.add_ri32(RSI, 1)         # include the newline byte
+        asm.call(self._helper("out_bytes"))
         asm.leave()
         asm.ret()
 
@@ -5147,11 +5324,9 @@ class _CodeGen:
         asm.add_ri32(RSP, -16)
         asm.mov_store(-16, RDI)
         asm.mov_byte_imm(-1, 0x2D)   # '-'
-        asm.lea(RSI, -1)
-        asm.mov_ri(RDI, 1, bits=32)
-        asm.mov_ri(RDX, 1, bits=32)
-        asm.mov_ri(RAX, 1, bits=32)
-        asm.syscall()
+        asm.lea(RDI, -1)
+        asm.mov_ri(RSI, 1, bits=32)
+        asm.call(self._helper("out_bytes"))
         asm.mov_load(RDI, -16)
         asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
         asm.call(self._helper("print_u64_raw"))
@@ -5171,11 +5346,9 @@ class _CodeGen:
         asm.add_ri32(RSP, -16)
         asm.mov_store(-16, RDI)      # saved value, clear of the '-' byte below
         asm.mov_byte_imm(-1, 0x2D)   # '-'
-        asm.lea(RSI, -1)
-        asm.mov_ri(RDI, 1, bits=32)
-        asm.mov_ri(RDX, 1, bits=32)
-        asm.mov_ri(RAX, 1, bits=32)
-        asm.syscall()
+        asm.lea(RDI, -1)
+        asm.mov_ri(RSI, 1, bits=32)
+        asm.call(self._helper("out_bytes"))
         asm.mov_load(RDI, -16)
         asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
         asm.call(self._helper("print_u64"))
@@ -5187,6 +5360,9 @@ class _CodeGen:
             self._emit_abort_syscall()
             return
         asm = self.asm
+        # Flush buffered stdout before the stderr marker so output printed
+        # before the fault is never lost (the C path's exit() flushes stdio).
+        asm.call(self._helper("flush_stdout"))
         self._emit_text_write(DIVIDE_BY_ZERO_MESSAGE, 2)
         asm.mov_ri(RAX, 231, bits=32)
         asm.mov_ri(RDI, 65, bits=32)
@@ -5198,6 +5374,7 @@ class _CodeGen:
             self._emit_abort_syscall()
             return
         asm = self.asm
+        asm.call(self._helper("flush_stdout"))
         self._emit_text_write(ARRAY_BOUNDS_MESSAGE, 2)
         asm.mov_ri(RAX, 231, bits=32)
         asm.mov_ri(RDI, 66, bits=32)
@@ -5206,8 +5383,9 @@ class _CodeGen:
 
     # -- Linux <input> helpers -------------------------------------------
     def _emit_fault_input(self, message: bytes) -> None:
-        """Input fault: exact stderr marker, exit_group(67), then UD2."""
+        """Input fault: flush stdout, exact stderr marker, exit_group(67), UD2."""
         asm = self.asm
+        asm.call(self._helper("flush_stdout"))
         self._emit_text_write(message, 2)
         asm.mov_ri(RAX, 231, bits=32)
         asm.mov_ri(RDI, INPUT_ERROR_EXIT, bits=32)
@@ -5228,9 +5406,10 @@ class _CodeGen:
         The token grammar and the numeric ranges are byte-for-byte the same
         rules as the generated C helper: optional whitespace, an optional '-'
         only at the first character, decimal digits, then whitespace/end.
-        Frame slots: [rbp-8] kind, [rbp-16] argv text pointer (arg mode),
-        [rbp-24] one-byte read buffer. R8 = magnitude, R9 = flags (1 negative,
-        2 digits seen, 4 invalid, 8 overflow), R10 = kind.
+        Frame slots: [rbp-8] kind, [rbp-16] argv text pointer (arg mode).
+        stdin bytes come from the shared 64 KiB buffered stdin_getc.
+        R8 = magnitude, R9 = flags (1 negative, 2 digits seen, 4 invalid,
+        8 overflow), R10 = kind.
         """
         asm = self.asm
         asm.push(RBP)
@@ -5267,14 +5446,9 @@ class _CodeGen:
                 asm.inc_rr(RSI)
                 asm.mov_store(-16, RSI)
             else:
-                asm.mov_ri(RAX, 0, bits=32)      # read
-                asm.mov_ri(RDI, 0, bits=32)      # fd 0
-                asm.lea(RSI, -24)
-                asm.mov_ri(RDX, 1, bits=32)
-                asm.syscall()
-                asm.cmp_ri32(RAX, 1)
-                asm.jcc(CONDITIONS["ne"], eof_label)
-                asm.movzx_load(RAX, -24)
+                asm.call(self._helper("stdin_getc"))
+                asm.cmp_ri32(RAX, -1)
+                asm.jcc(CONDITIONS["e"], eof_label)
 
         def is_space(space_label: int) -> None:
             asm.cmp_ri32(RAX, 0x20)
@@ -5441,29 +5615,6 @@ class _CodeGen:
         asm.ret()
 
     # -- Linux <read> helpers --------------------------------------------
-    def _emit_read_char(self, entry: int) -> None:
-        """Local getc() subroutine: RAX = one stdin byte (0..255) or -1 at EOF.
-
-        Reads exactly one byte from fd 0 into the caller's [rbp-32] slot. Only
-        RAX, RSI, RDI, RDX, RCX and R11 are touched (syscall clobbers RCX/R11),
-        so the caller's R8-R10 loop state survives every call.
-        """
-        asm = self.asm
-        eof = asm.label()
-        asm.bind(entry)
-        asm.alu_rr(_ALU["xor"], RAX, RAX)      # SYS_read = 0
-        asm.alu_rr(_ALU["xor"], RDI, RDI)      # fd 0
-        asm.lea(RSI, -32)
-        asm.mov_ri(RDX, 1, bits=32)
-        asm.syscall()
-        asm.cmp_ri32(RAX, 1)
-        asm.jcc(CONDITIONS["ne"], eof)
-        asm.movzx_load(RAX, -32)
-        asm.ret()
-        asm.bind(eof)
-        asm.mov_ri(RAX, -1)
-        asm.ret()
-
     def _emit_read_line(self) -> None:
         """read_line(rdi=buf, rsi=cap, rdx=allow_eof) -> RAX=count, RDX=done.
 
@@ -5475,11 +5626,12 @@ class _CodeGen:
         HTMLK_INPUT_ERROR: EOF. A content byte beyond cap exits 67 with
         HTMLK_INPUT_ERROR: OUT_OF_RANGE.
 
-        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof, [rbp-32]
-        getc byte. R8 = n, R9 = byte/pending byte, R10 = pending flag.
+        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof.
+        R8 = n, R9 = byte/pending byte, R10 = pending flag; bytes come from
+        the shared buffered stdin_getc.
         """
         asm = self.asm
-        getc = asm.label()
+        getc = self._helper("stdin_getc")
         loop, have_pending, have_char = asm.label(), asm.label(), asm.label()
         at_cr, at_eof, finish, store = (asm.label(), asm.label(),
                                         asm.label(), asm.label())
@@ -5551,7 +5703,6 @@ class _CodeGen:
         asm.bind(out_of_range)
         asm.call(self._helper("fault_input_out_of_range"))
         asm.ud2()
-        self._emit_read_char(getc)
 
     def _emit_read_word(self) -> None:
         """read_word(rdi=buf, rsi=cap, rdx=allow_eof) -> RAX=count, RDX=done.
@@ -5562,11 +5713,12 @@ class _CodeGen:
         storing the terminator. EOF while skipping is the EOF sentinel/fault;
         a content byte beyond cap is OUT_OF_RANGE.
 
-        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof, [rbp-32]
-        getc byte. R8 = n, R9 = current byte, R10 = scratch.
+        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof.
+        R8 = n, R9 = current byte, R10 = scratch; bytes come from the shared
+        buffered stdin_getc.
         """
         asm = self.asm
-        getc = asm.label()
+        getc = self._helper("stdin_getc")
         skip, eof_skip = asm.label(), asm.label()
         word_loop, finish = asm.label(), asm.label()
         fault_eof, out_of_range = asm.label(), asm.label()
@@ -5626,7 +5778,6 @@ class _CodeGen:
         asm.bind(out_of_range)
         asm.call(self._helper("fault_input_out_of_range"))
         asm.ud2()
-        self._emit_read_char(getc)
 
     def _emit_abort_syscall(self) -> None:
         """Ring3 fault path: syscall 99, then UD2 if the kernel ever returns.
@@ -5817,9 +5968,10 @@ def build(program: ProgramIR) -> NativeImage:
     for blob in generator._data:
         addresses.append(cursor)
         cursor += len(blob)
-    asm.patch(ELF_BASE, addresses)
-    code = bytes(asm.code)
     total = data_offset + len(data)
+    bss_offset = _align(total, 0x1000)
+    asm.patch(ELF_BASE, addresses, bss_offset=bss_offset, text_offset=text_offset)
+    code = bytes(asm.code)
 
     ident = b"\x7fELF" + bytes([2, 1, 1, 0]) + b"\x00" * 8
     header = struct.pack(
@@ -5830,10 +5982,17 @@ def build(program: ProgramIR) -> NativeImage:
     note = struct.pack("<IIQQQQQQ", 4, 4, attestation_offset,
                        ELF_BASE + attestation_offset, ELF_BASE + attestation_offset,
                        len(attestation), len(attestation), NOTE_ALIGN)
+    # RW .bss PT_LOAD: zero file size, BSS_SIZE bytes at the next page after the
+    # file's RX mapping. p_vaddr and p_offset are both page-aligned, so the
+    # kernel maps anonymous zeroed pages there and the file does not grow.
+    bss_load = struct.pack("<IIQQQQQQ", 1, 6, bss_offset,
+                           ELF_BASE + bss_offset, ELF_BASE + bss_offset,
+                           0, BSS_SIZE, 0x1000)
     image = bytearray(total)
     image[0:len(header)] = header
     image[ELF_HEADER_SIZE:ELF_HEADER_SIZE + len(load)] = load
-    image[ELF_HEADER_SIZE + len(load):header_size] = note
+    image[ELF_HEADER_SIZE + len(load):header_size - len(bss_load)] = note
+    image[header_size - len(bss_load):header_size] = bss_load
     image[attestation_offset:attestation_offset + len(attestation)] = attestation
     image[text_offset:text_offset + len(code)] = code
     image[data_offset:data_offset + len(data)] = data
