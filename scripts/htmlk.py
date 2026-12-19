@@ -226,6 +226,10 @@ def main() -> int:
                  "Linux ELF, a Ring3 HKEX image, or a relocatable kernel object. "
                  "It needs no C toolchain; a kernel object is regenerated and "
                  "linked into a bootable ISO by scripts/build_boot.py")
+        if cmd == "run":
+            p.add_argument("program_args", nargs="*", metavar="ARG",
+                           help="Arguments passed to the Linux program as argv[1]... "
+                                "(read with <input arg=\"1\" .../>)")
         if cmd in ("check", "build"):
             p.add_argument("--target", choices=("kernel", "linux", "user"),
                            default="linux" if cmd == "check" else "linux")
@@ -436,8 +440,11 @@ def main() -> int:
                                  "kernel and Ring3 artifacts are built, not executed")
             # Only vetted generated Linux userspace code runs here, not kernel
             # binaries or imported HKEX. This is NOT an OS-level sandbox.
-            done = subprocess.run([str(artifact)], cwd=root,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            # stdin is inherited (stdin=None) so `echo 5 | htmlk.py run ...`
+            # reaches the program's <input>; an empty or closed stdin still
+            # gives the program a clean EOF. stdout/stderr stay bounded pipes.
+            done = subprocess.run([str(artifact), *args.program_args], cwd=root,
+                                  stdin=None, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, timeout=RUN_TIMEOUT,
                                   check=False)
             if len(done.stdout) > MAX_RUN_OUTPUT or len(done.stderr) > MAX_RUN_OUTPUT:

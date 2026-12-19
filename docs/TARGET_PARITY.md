@@ -36,9 +36,10 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 | text_output | full | full | bounded | bounded |
 | numeric_report | full | full | bounded | bounded |
 | halt_code | none | none | ring3 | ring3 |
+| input | full | none | none | none |
 | diagnostics | full | full | full | full |
 
-기능 이름은 `compiler/language.py`와 `compiler/ir.py`의 실제 문법·IR 노드에서 왔다: 정수 타입 4종과 명시 변환(`int_types`), 사칙·나머지(`arithmetic`), 비트 연산·이동(`bitwise`), `and/or/not`(`logic`), `if/else`(`branches`), `<elseif>`/`<elif>` 평면 체인(`branch_chain`), `repeat`/`for`/`while`/`break`/`continue`(`loops`), 경계 검사 배열(`arrays`), 최대 4개 인자 함수(`functions`), 값 구조체(`structs`), 구조체 값 전체(`struct_values`), 구조체 동등 비교(`struct_equality`), 조건 타입 `bool`(`bool`), 파일 모듈(`modules`), `htmlk bundle --library` 합성(`library_bundle`), 텍스트 보고(`text_output`), 숫자 보고(`numeric_report`), 종료 코드(`halt_code`), `HK` 진단(`diagnostics`).
+기능 이름은 `compiler/language.py`와 `compiler/ir.py`의 실제 문법·IR 노드에서 왔다: 정수 타입 4종과 명시 변환(`int_types`), 사칙·나머지(`arithmetic`), 비트 연산·이동(`bitwise`), `and/or/not`(`logic`), `if/else`(`branches`), `<elseif>`/`<elif>` 평면 체인(`branch_chain`), `repeat`/`for`/`while`/`break`/`continue`(`loops`), 경계 검사 배열(`arrays`), 최대 4개 인자 함수(`functions`), 값 구조체(`structs`), 구조체 값 전체(`struct_values`), 구조체 동등 비교(`struct_equality`), 조건 타입 `bool`(`bool`), 파일 모듈(`modules`), `htmlk bundle --library` 합성(`library_bundle`), 텍스트 보고(`text_output`), 숫자 보고(`numeric_report`), 종료 코드(`halt_code`), 프로세스 입력(`input`), `HK` 진단(`diagnostics`).
 
 ## 타깃별 경계와 근거
 
@@ -54,7 +55,8 @@ Browser 타깃은 별도의 언어 구현이 아니다. Pyodide가 `compiler/`�
 
 ### Linux · Kernel
 
-- 두 타깃에는 Ring3 권한 경계가 없으므로 보고 횟수·텍스트 문자 제한이 없다. 다만 정적 작업/출력 한도(`MAX_RUNTIME_STEPS`, `MAX_OUTPUT_BYTES`)는 모든 타깃 공통이다.
+- 두 타깃에는 Ring3 권한 경계가 없으므로 보고 횟수·텍스트 문자 제한이 없다. 다만 64회 루프 상한과 20,000-step 정적 작업 한도(`MAX_RUNTIME_STEPS`)는 Linux 타깃에서만 해제된다: Linux에서는 `<while test="...">`의 `max=`가 선택이며, `<repeat>`·`<for>`·`<while max>`는 최대 2,147,483,647회까지 허용된다. Kernel은 기존처럼 `max=` 필수, 64회 상한, 20,000-step 예산을 그대로 강제한다. 정적 출력 한도(`MAX_OUTPUT_BYTES`)는 두 타깃에서 그대로 검사한다(출력이 있는 무한 `<while>`은 정적 한도로 거부된다).
+- `<input name="n" type="u32|u64|i32|i64|bool"/>`는 stdin에서 공백으로 구분된 정수 토큰 하나를 읽고, `arg="k"`(1 이상의 양의 10진 리터럴)를 주면 `argv[k]`에서 읽는다. Linux에서만 `full`이며 Kernel·Ring3·Browser는 `HK211_TARGET`으로 이름 붙여 거부한다. 문법·범위 오류는 생성 C와 N2 직접 백엔드 모두 같은 stderr 표식(`HTMLK_INPUT_ERROR: EOF|MISSING_ARG|INVALID_TOKEN|OUT_OF_RANGE`)과 종료 코드 67을 낸다. `bool`은 `0` 또는 `1`을 읽는다.
 - `halt_code`는 종료 상태 채널이 없어 `none`이며 `HK211_TARGET`으로 이름 붙여 거부한다. Kernel 루트 대신 `<program><main>`을 주면 역시 컴파일 오류다.
 - 프레임버퍼 콘솔(`--video-console`)은 Kernel 전용 빌드 플래그이고 언어 기능이 아니므로 이 표에 넣지 않았다.
 

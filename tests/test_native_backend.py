@@ -239,6 +239,11 @@ class NativeExecutionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             for path in example_paths():
+                source = path.read_text(encoding="utf-8")
+                if "<input" in source:
+                    # A Linux <input> example needs a runtime token/argv and is
+                    # executed with its inputs in tests/test_linux_input_loops.py.
+                    continue
                 with self.subTest(example=path.name):
                     result = run_image(build_example(path), work, path.stem)
                     self.assertEqual((result.returncode, result.stderr), (0, b""))

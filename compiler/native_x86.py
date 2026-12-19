@@ -76,25 +76,25 @@ if __package__:
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
         BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
-        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR,
+        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
         PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
         SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
-    from .language import CompileError
+    from .language import CompileError, MAX_LINUX_LOOP_TIMES
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
         BinaryIR, BinaryOp, BoolOpIR,
         BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
-        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, LetIR, LiteralIR, NotIR,
+        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
         PrintTextIR, PrintValueIR, ProgramIR, RepeatIR, ReturnIR, SetFieldIR,
         SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
-    from language import CompileError
+    from language import CompileError, MAX_LINUX_LOOP_TIMES
 
 BACKEND_ID = "htmlk-native-x86-64-n2.4"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
@@ -211,11 +211,21 @@ ARGUMENT_REGISTERS = (RDI, RSI, RDX, RCX)
 
 DIVIDE_BY_ZERO_MESSAGE = b"HTMLK_DIVIDE_BY_ZERO\n"
 ARRAY_BOUNDS_MESSAGE = b"HTMLK_ARRAY_BOUNDS\n"
+# <input> failure contract shared byte-for-byte with the generated C path.
+INPUT_ERROR_EXIT = 67
+INPUT_EOF_MESSAGE = b"HTMLK_INPUT_ERROR: EOF\n"
+INPUT_MISSING_ARG_MESSAGE = b"HTMLK_INPUT_ERROR: MISSING_ARG\n"
+INPUT_INVALID_TOKEN_MESSAGE = b"HTMLK_INPUT_ERROR: INVALID_TOKEN\n"
+INPUT_OUT_OF_RANGE_MESSAGE = b"HTMLK_INPUT_ERROR: OUT_OF_RANGE\n"
+INPUT_KIND_CODES = {"u32": 0, "u64": 1, "i32": 2, "i64": 3, "bool": 4}
 
 # Fixed emission order for runtime helpers. Only used helpers are emitted, so a
 # program without division carries no division-fault code at all.
 HELPER_ORDER = ("out_byte", "write_fd", "print_u64", "print_i64",
-                "fault_divide_by_zero", "fault_array_bounds", "abort_syscall")
+                "fault_divide_by_zero", "fault_array_bounds", "abort_syscall",
+                "fault_input_eof", "fault_input_missing_arg",
+                "fault_input_invalid_token", "fault_input_out_of_range",
+                "input_stdin", "input_arg")
 
 
 class NativeBackendError(CompileError):
@@ -697,6 +707,18 @@ class _Assembler:
     def dec_rr(self, reg: int) -> None:
         """DEC r64 (FF /1)."""
         self.code += self._rex(1, 0, 0, reg) + b"\xFF" + self._modrm(3, 1, reg)
+
+    def movzx_load(self, dst: int, disp: int) -> None:
+        """MOVZX r32, byte [rbp + disp32] — zero-extends the byte to 64 bits."""
+        self.code += (self._rex(0, dst, 0, RBP) + b"\x0F\xB6"
+                      + self._frame_operand(dst, disp))
+
+    def movzx_load_base(self, dst: int, base: int) -> None:
+        """MOVZX r32, byte [base] (base must not be RSP/RBP/R12/R13)."""
+        if (base & 7) in (RSP & 7, RBP & 7):
+            raise NativeBackendError("native backend: unsupported byte load base")
+        self.code += (self._rex(0, dst, 0, base) + b"\x0F\xB6"
+                      + self._modrm(0, dst, base & 7))
 
     def mov_byte_load(self, dst: int, base: int) -> None:
         """MOV r8, [base] (ModRM mod=00; base must not be RSP/RBP/R12/R13)."""
@@ -1350,7 +1372,7 @@ def _register_locals(statements: tuple, params: tuple = (),
     """
     starts = {binding.id: -1 for binding in params if isinstance(binding.type, Type)}
     for position, node in enumerate(statements):
-        if isinstance(node, LetIR) and isinstance(node.binding.type, Type):
+        if isinstance(node, (LetIR, InputIR)) and isinstance(node.binding.type, Type):
             starts[node.binding.id] = position
     ends = starts.copy()
     reads: dict[int, int] = {}
@@ -1375,6 +1397,8 @@ def _register_locals(statements: tuple, params: tuple = (),
                 if isinstance(node, SetIR) and node.binding.id in starts:
                     key = node.binding.id
                     ends[key] = max(ends[key], position)
+            elif isinstance(node, InputIR):
+                pass                              # declares a fresh binding only
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index, weight, position)
                 note_expr(node.value, weight, position)
@@ -1526,6 +1550,10 @@ def _loop_counter_homes(statements: tuple, taken: set[int],
                 walk(node.body, depth)
                 walk(node.alternative, depth)
             elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR) and node.max_iterations is None:
+                    # An unbounded Linux <while> has no counter register.
+                    walk(node.body, depth)
+                    continue
                 if depth < len(free):
                     homes[id(node)] = free[depth]
                 walk(node.body, depth + 1)
@@ -1655,7 +1683,7 @@ def _call_free_body(statements: tuple) -> bool:
         for node in nodes:
             if not isinstance(node, StmtIR):
                 return True
-            if isinstance(node, (PrintValueIR, PrintTextIR, HaltIR)):
+            if isinstance(node, (PrintValueIR, PrintTextIR, HaltIR, InputIR)):
                 return True
             if isinstance(node, (LetIR, SetIR, SetFieldIR, ReturnIR)):
                 if expr_calls(node.value):
@@ -1850,6 +1878,8 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
             elif isinstance(node, LetIR):
                 note(node.binding.id)          # the initialising store
                 note_expr(node.value)
+            elif isinstance(node, InputIR):
+                note(node.binding.id)          # the input value's store
             elif isinstance(node, (SetIR, SetFieldIR)):
                 note(node.binding.id)          # the store
                 note_expr(node.value)
@@ -1866,7 +1896,8 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
                     note_expr(node.test)
                 elif node.index is not None:
                     note(node.index.id)        # the loop's own start value
-                note(id(node), 2)              # its compare and its update
+                if not (isinstance(node, WhileIR) and node.max_iterations is None):
+                    note(id(node), 2)          # its compare and its update
                 note_statements(node.body)
 
     note_statements(statements)
@@ -1910,7 +1941,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                 inline_functions: dict | None = None,
                 call_free: bool = False,
                 struct_return: bool = False,
-                compact_layout: bool = False) -> _Frame:
+                compact_layout: bool = False,
+                avoid: frozenset[int] = frozenset()) -> _Frame:
     """Reserve a slot per binding and per bounded loop.
 
     By default the slots follow source order. ``compact_layout`` assigns the
@@ -1930,11 +1962,16 @@ def _make_frame(statements: tuple, params: tuple = (),
     if register_locals and call_free:
         # A call-free function may keep values in caller-saved registers; the
         # same pool feeds every analysis so no register is shared by mistake.
-        scalar_pool = whole_pool = _call_free_homes(statements, params)
+        scalar_pool = whole_pool = tuple(reg for reg in _call_free_homes(statements, params)
+                                         if reg not in avoid)
         array_pool = scalar_pool
     else:
-        scalar_pool, array_pool = LOCAL_REGISTERS, ARRAY_REGISTERS
-        whole_pool = CALLEE_SAVED_HOMES
+        # ``avoid`` keeps a register this program reserved for the process
+        # entry (R15 holds the initial stack pointer when <input arg=...> is
+        # used) out of every home pool.
+        scalar_pool = tuple(reg for reg in LOCAL_REGISTERS if reg not in avoid)
+        array_pool = tuple(reg for reg in ARRAY_REGISTERS if reg not in avoid)
+        whole_pool = tuple(reg for reg in CALLEE_SAVED_HOMES if reg not in avoid)
     registers = (_register_locals(statements, params, scalar_pool)
                  if register_locals else None)
     coalesced = (_coalesced_parameter(statements, params, registers)
@@ -2008,7 +2045,7 @@ def _make_frame(statements: tuple, params: tuple = (),
     def walk(nodes) -> None:
         nonlocal top
         for node in nodes:
-            if isinstance(node, (LetIR, ArrayDeclIR, StructDeclIR)):
+            if isinstance(node, (LetIR, InputIR, ArrayDeclIR, StructDeclIR)):
                 homed = registers is not None and node.binding.id in registers
                 if isinstance(node, ArrayDeclIR) and not homed and elements is not None:
                     # Every element of this array keeps a register, and
@@ -2028,8 +2065,9 @@ def _make_frame(statements: tuple, params: tuple = (),
                 walk(node.body)
                 walk(node.alternative)
             elif isinstance(node, (RepeatIR, WhileIR)):
-                if counters is None or id(node) not in counters:
-                    place(8, "temp", id(node))
+                if not (isinstance(node, WhileIR) and node.max_iterations is None):
+                    if counters is None or id(node) not in counters:
+                        place(8, "temp", id(node))
                 walk(node.body)
 
     walk(statements)
@@ -2900,6 +2938,12 @@ def _bool_bit_registers(expr: ExprIR) -> int | None:
 SELECT_BYTE_SCRATCH = (R9, R10, R11, RSI, RDI, RBX, R12, R13, R14, R15)
 
 
+def _uses_arg_input(program: ProgramIR) -> bool:
+    """True when the program reads argv[k], which needs the entry stack saved."""
+    return any(isinstance(statement, InputIR) and statement.arg is not None
+               for statement in program.statements())
+
+
 class _CodeGen:
     """Lower one typed program into x86-64 machine code.
 
@@ -2959,6 +3003,11 @@ class _CodeGen:
         self._exit_label = self.asm.label()
         self._entry_label = self.asm.label()
         self._helper_labels: dict[str, int] = {}
+        # <input arg="k"> reads argv from the initial process stack. R15 keeps
+        # that stack pointer for the whole process (callee-saved, and no home
+        # pool, helper or scratch allocator uses it while it is reserved).
+        self._arg_input = _uses_arg_input(program)
+        self._reserved = frozenset({R15}) if self._arg_input else frozenset()
         if kernel:
             # Ring 0 speaks port I/O, not syscalls: the same seven UART writes
             # and the same two output ports the generated C kernel uses.
@@ -2978,6 +3027,15 @@ class _CodeGen:
                 "fault_array_bounds": self._emit_fault_array_bounds,
                 "abort_syscall": self._emit_abort_syscall,
             }
+            if program.target is Target.LINUX:
+                self._helper_bodies.update({
+                    "fault_input_eof": lambda: self._emit_fault_input(INPUT_EOF_MESSAGE),
+                    "fault_input_missing_arg": lambda: self._emit_fault_input(INPUT_MISSING_ARG_MESSAGE),
+                    "fault_input_invalid_token": lambda: self._emit_fault_input(INPUT_INVALID_TOKEN_MESSAGE),
+                    "fault_input_out_of_range": lambda: self._emit_fault_input(INPUT_OUT_OF_RANGE_MESSAGE),
+                    "input_stdin": self._emit_input_stdin,
+                    "input_arg": self._emit_input_arg,
+                })
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
         self._loops: list[tuple[int, int]] = []
@@ -3029,9 +3087,14 @@ class _CodeGen:
         frame = _make_frame(self.program.entry,
                             register_locals=self._optimize_operands,
                             inline_functions=self._inline_functions,
-                            compact_layout=self._optimize_operands)
+                            compact_layout=self._optimize_operands,
+                            avoid=self._reserved)
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
+        if self._arg_input:
+            # RSP at process entry points at argc; save it before the frame
+            # prologue in the callee-saved register reserved for argv access.
+            asm.mov_rr(R15, RSP)
         # The process entry never returns to a caller, so its own use of the
         # callee-saved local homes needs no save/restore; the functions it
         # calls save and restore the ones they use.
@@ -3162,7 +3225,8 @@ class _CodeGen:
                             inline_functions=self._inline_functions,
                             call_free=call_free,
                             struct_return=struct_return,
-                            compact_layout=self._optimize_operands)
+                            compact_layout=self._optimize_operands,
+                            avoid=self._reserved)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
@@ -3290,7 +3354,7 @@ class _CodeGen:
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
-        elif isinstance(node, SetIR):
+        elif isinstance(node, (SetIR,)):
             if isinstance(node.binding.type, StructType):
                 self._emit_struct_copy(node.value, frame.slot(node.binding.id),
                                        _slot_count(node.binding.type), frame)
@@ -3299,6 +3363,20 @@ class _CodeGen:
                 self._emit_expr(node.value, frame)
                 frame.store(asm, node.binding.id)
                 self._note_forward(("scalar", node.binding.id))
+        elif isinstance(node, InputIR):
+            if self.ring3 or self.kernel:
+                raise NativeBackendError(
+                    "native backend: <input> is only supported on the Linux target")
+            kind = INPUT_KIND_CODES[node.binding.type.value]
+            if node.arg is None:
+                asm.mov_ri(RDI, kind, bits=32)
+                asm.call(self._helper("input_stdin"))
+            else:
+                asm.mov_ri(RDI, node.arg, bits=32)
+                asm.mov_ri(RSI, kind, bits=32)
+                asm.call(self._helper("input_arg"))
+            frame.store(asm, node.binding.id)
+            self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, ArrayDeclIR):
             length = _slot_count(node.binding.type)
             homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
@@ -3653,7 +3731,7 @@ class _CodeGen:
         ``SELECT_BYTE_SCRATCH`` keeps the emitted bytes a function of the frame
         alone, so the same source compiles to the same code every time.
         """
-        used = frame.homes()
+        used = frame.homes() | self._reserved
         spare = tuple(reg for reg in SELECT_BYTE_SCRATCH
                       if reg not in used and reg not in (RAX, RCX, RDX, R8))
         return spare if len(spare) >= count else None
@@ -3685,8 +3763,11 @@ class _CodeGen:
 
     def _emit_repeat(self, node: RepeatIR, frame: _Frame) -> None:
         asm = self.asm
-        if not 0 <= node.count <= 64:  # pragma: no cover - parser bound
-            raise NativeBackendError("native backend: repeat count outside 0..64")
+        limit = (MAX_LINUX_LOOP_TIMES if self.program.target is Target.LINUX
+                 and not (self.ring3 or self.kernel) else 64)
+        if not 0 <= node.count <= limit:  # pragma: no cover - parser bound
+            raise NativeBackendError(
+                f"native backend: repeat count outside 0..{limit}")
         home = frame.counter(node)
         counter = None if home is not None else frame.temp(node)
         head, advance, end = asm.label(), asm.label(), asm.label()
@@ -3746,7 +3827,11 @@ class _CodeGen:
                 asm.mov_load(RAX, counter)
             else:
                 asm.mov_rr(RAX, home)
-            asm.add_ri32(RAX, first)
+            if 0 <= first < 2 ** 31:
+                asm.add_ri32(RAX, first)
+            else:
+                asm.mov_ri(RCX, first)
+                asm.alu_rr(_ALU["add"], RAX, RCX)
             asm.mov_store(frame.slot(node.index.id), RAX)
         self._loops.append((advance, end))
         self._emit_stmts(node.body, frame)
@@ -3761,6 +3846,21 @@ class _CodeGen:
 
     def _emit_while(self, node: WhileIR, frame: _Frame) -> None:
         asm = self.asm
+        if node.max_iterations is None:
+            # Linux <while test="..."> with no max=: loop while the guard holds.
+            head, advance, end = asm.label(), asm.label(), asm.label()
+            asm.bind(head)
+            if not self._branch_if_false(node.test, frame, end):
+                self._emit_expr(node.test, frame)
+                asm.alu_rr(_ALU["test"], RAX, RAX)
+                asm.jcc(CONDITIONS["e"], end)
+            self._loops.append((advance, end))
+            self._emit_stmts(node.body, frame)
+            self._loops.pop()
+            asm.bind(advance)
+            asm.jmp(head)
+            asm.bind(end)
+            return
         home = frame.counter(node)
         counter = None if home is not None else frame.temp(node)
         head, advance, end = asm.label(), asm.label(), asm.label()
@@ -4829,6 +4929,242 @@ class _CodeGen:
         asm.mov_ri(RDI, 66, bits=32)
         asm.syscall()
         asm.ud2()
+
+    # -- Linux <input> helpers -------------------------------------------
+    def _emit_fault_input(self, message: bytes) -> None:
+        """Input fault: exact stderr marker, exit_group(67), then UD2."""
+        asm = self.asm
+        self._emit_text_write(message, 2)
+        asm.mov_ri(RAX, 231, bits=32)
+        asm.mov_ri(RDI, INPUT_ERROR_EXIT, bits=32)
+        asm.syscall()
+        asm.ud2()
+
+    def _emit_input_stdin(self) -> None:
+        """input_stdin(rdi=kind) -> RAX: one token read from fd 0."""
+        self._emit_input_parse(arg_mode=False)
+
+    def _emit_input_arg(self) -> None:
+        """input_arg(rdi=argv index, rsi=kind) -> RAX: one token from argv[k]."""
+        self._emit_input_parse(arg_mode=True)
+
+    def _emit_input_parse(self, *, arg_mode: bool) -> None:
+        """Token reader shared by the stdin and argv entry points.
+
+        The token grammar and the numeric ranges are byte-for-byte the same
+        rules as the generated C helper: optional whitespace, an optional '-'
+        only at the first character, decimal digits, then whitespace/end.
+        Frame slots: [rbp-8] kind, [rbp-16] argv text pointer (arg mode),
+        [rbp-24] one-byte read buffer. R8 = magnitude, R9 = flags (1 negative,
+        2 digits seen, 4 invalid, 8 overflow), R10 = kind.
+        """
+        asm = self.asm
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -64)
+        if arg_mode:
+            asm.mov_store(-8, RSI)
+            asm.mov_load_base(RAX, R15, 0)       # argc at initial [rsp]
+            present = asm.label()
+            asm.alu_rr(_ALU["cmp"], RAX, RDI)
+            asm.jcc(CONDITIONS["a"], present)    # argc > k (unsigned)
+            asm.call(self._helper("fault_input_missing_arg"))
+            asm.ud2()
+            asm.bind(present)
+            asm.mov_rr(RSI, R15)
+            asm.add_ri32(RSI, 8)                 # &argv[0]
+            asm.mov_ri(RCX, 8)
+            asm.imul_rr(RCX, RDI)                # 8 * k
+            asm.alu_rr(_ALU["add"], RSI, RCX)
+            asm.mov_load_base(RSI, RSI, 0)       # argv[k]
+            asm.mov_store(-16, RSI)
+        else:
+            asm.mov_store(-8, RDI)               # kind
+        asm.mov_load(R10, -8)
+        asm.alu_rr(_ALU["xor"], R8, R8)          # magnitude = 0
+        asm.alu_rr(_ALU["xor"], R9, R9)          # flags = 0
+
+        def next_char(eof_label: int) -> None:
+            if arg_mode:
+                asm.mov_load(RSI, -16)
+                asm.movzx_load_base(RAX, RSI)
+                asm.alu_rr(_ALU["test"], RAX, RAX)
+                asm.jcc(CONDITIONS["e"], eof_label)
+                asm.inc_rr(RSI)
+                asm.mov_store(-16, RSI)
+            else:
+                asm.mov_ri(RAX, 0, bits=32)      # read
+                asm.mov_ri(RDI, 0, bits=32)      # fd 0
+                asm.lea(RSI, -24)
+                asm.mov_ri(RDX, 1, bits=32)
+                asm.syscall()
+                asm.cmp_ri32(RAX, 1)
+                asm.jcc(CONDITIONS["ne"], eof_label)
+                asm.movzx_load(RAX, -24)
+
+        def is_space(space_label: int) -> None:
+            asm.cmp_ri32(RAX, 0x20)
+            asm.jcc(CONDITIONS["e"], space_label)
+            asm.mov_rr(RCX, RAX)
+            asm.alu_imm(5, RCX, 0x09)
+            asm.cmp_ri32(RCX, 4)
+            asm.jcc(CONDITIONS["be"], space_label)
+
+        def feed() -> None:
+            not_dash, multiply, overflow = asm.label(), asm.label(), asm.label()
+            invalid, after = asm.label(), asm.label()
+            asm.cmp_ri32(RAX, 0x2D)              # '-'
+            asm.jcc(CONDITIONS["ne"], not_dash)
+            asm.test_imm(R9, 3)
+            asm.jcc(CONDITIONS["ne"], invalid)
+            asm.alu_imm(1, R9, 1)                # flags |= NEG
+            asm.jmp(after)
+            asm.bind(not_dash)
+            asm.mov_rr(RCX, RAX)
+            asm.alu_imm(5, RCX, 0x30)            # digit = c - '0'
+            asm.cmp_ri32(RCX, 9)
+            asm.jcc(CONDITIONS["a"], invalid)
+            asm.alu_imm(1, R9, 2)                # flags |= DIGITS
+            asm.test_imm(R9, 8)
+            asm.jcc(CONDITIONS["ne"], after)
+            asm.mov_ri(R11, 1844674407370955161)  # UINT64_MAX // 10
+            asm.alu_rr(_ALU["cmp"], R8, R11)
+            asm.jcc(CONDITIONS["b"], multiply)
+            asm.jcc(CONDITIONS["a"], overflow)
+            asm.cmp_ri32(RCX, 5)
+            asm.jcc(CONDITIONS["a"], overflow)
+            asm.bind(multiply)
+            asm.imul_imm(R8, R8, 10)
+            asm.alu_rr(_ALU["add"], R8, RCX)
+            asm.jmp(after)
+            asm.bind(overflow)
+            asm.alu_imm(1, R9, 8)                # flags |= OVERFLOW
+            asm.jmp(after)
+            asm.bind(invalid)
+            asm.alu_imm(1, R9, 4)                # flags |= INVALID
+            asm.bind(after)
+
+        skip = asm.label()
+        skip_eof = asm.label()
+        read_loop = asm.label()
+        ws_seen = asm.label()
+        finish = asm.label()
+        asm.bind(skip)
+        next_char(skip_eof)
+        is_space(skip)
+        feed()
+        asm.bind(read_loop)
+        next_char(finish)
+        is_space(ws_seen)
+        feed()
+        asm.jmp(read_loop)
+        asm.bind(ws_seen)
+        if arg_mode:
+            trail = asm.label()
+            asm.bind(trail)
+            next_char(finish)
+            is_space(trail)
+            asm.alu_imm(1, R9, 4)                # non-space after the token
+            asm.jmp(finish)
+        else:
+            asm.jmp(finish)                      # stdin consumed the space
+        asm.bind(skip_eof)
+        if arg_mode:
+            asm.call(self._helper("fault_input_invalid_token"))
+        else:
+            asm.call(self._helper("fault_input_eof"))
+        asm.ud2()
+        asm.bind(finish)
+        have_digits = asm.label()
+        asm.test_imm(R9, 2)
+        asm.jcc(CONDITIONS["ne"], have_digits)
+        asm.alu_imm(1, R9, 4)                    # empty token is invalid
+        asm.bind(have_digits)
+        valid = asm.label()
+        asm.test_imm(R9, 4)
+        asm.jcc(CONDITIONS["e"], valid)
+        asm.call(self._helper("fault_input_invalid_token"))
+        asm.ud2()
+        asm.bind(valid)
+        in_range = asm.label()
+        asm.test_imm(R9, 8)
+        asm.jcc(CONDITIONS["e"], in_range)
+        asm.call(self._helper("fault_input_out_of_range"))
+        asm.ud2()
+        asm.bind(in_range)
+
+        def range_fault() -> None:
+            asm.call(self._helper("fault_input_out_of_range"))
+            asm.ud2()
+
+        kind_u64, kind_u32, kind_bool = asm.label(), asm.label(), asm.label()
+        kind_i32, kind_i64, done = asm.label(), asm.label(), asm.label()
+        asm.cmp_ri32(R10, 1)
+        asm.jcc(CONDITIONS["e"], kind_u64)
+        asm.cmp_ri32(R10, 0)
+        asm.jcc(CONDITIONS["e"], kind_u32)
+        asm.cmp_ri32(R10, 4)
+        asm.jcc(CONDITIONS["e"], kind_bool)
+        asm.cmp_ri32(R10, 2)
+        asm.jcc(CONDITIONS["e"], kind_i32)
+        asm.jmp(kind_i64)
+
+        def unsigned_limit_check(limit: int) -> None:
+            not_negative = asm.label()
+            asm.test_imm(R9, 1)
+            asm.jcc(CONDITIONS["e"], not_negative)
+            range_fault()
+            asm.bind(not_negative)
+            ok = asm.label()
+            asm.mov_ri(R11, limit)
+            asm.alu_rr(_ALU["cmp"], R8, R11)
+            asm.jcc(CONDITIONS["be"], ok)
+            range_fault()
+            asm.bind(ok)
+            asm.mov_rr(RAX, R8)
+            asm.jmp(done)
+
+        def signed_check(positive: int, negative: int) -> None:
+            neg_label, checked = asm.label(), asm.label()
+            asm.test_imm(R9, 1)
+            asm.jcc(CONDITIONS["ne"], neg_label)
+            asm.mov_ri(R11, positive)
+            asm.jmp(checked)
+            asm.bind(neg_label)
+            asm.mov_ri(R11, negative)
+            asm.bind(checked)
+            ok = asm.label()
+            asm.alu_rr(_ALU["cmp"], R8, R11)
+            asm.jcc(CONDITIONS["be"], ok)
+            range_fault()
+            asm.bind(ok)
+            asm.mov_rr(RAX, R8)
+            positive_done = asm.label()
+            asm.test_imm(R9, 1)
+            asm.jcc(CONDITIONS["e"], positive_done)
+            asm.unary_group3(3, RAX)             # NEG RAX: two's complement
+            asm.bind(positive_done)
+            asm.jmp(done)
+
+        asm.bind(kind_u64)
+        not_negative = asm.label()
+        asm.test_imm(R9, 1)
+        asm.jcc(CONDITIONS["e"], not_negative)
+        range_fault()
+        asm.bind(not_negative)
+        asm.mov_rr(RAX, R8)
+        asm.jmp(done)
+        asm.bind(kind_u32)
+        unsigned_limit_check(4294967295)
+        asm.bind(kind_bool)
+        unsigned_limit_check(1)
+        asm.bind(kind_i32)
+        signed_check(2147483647, 2147483648)
+        asm.bind(kind_i64)
+        signed_check(9223372036854775807, 9223372036854775808)
+        asm.bind(done)
+        asm.leave()
+        asm.ret()
 
     def _emit_abort_syscall(self) -> None:
         """Ring3 fault path: syscall 99, then UD2 if the kernel ever returns.

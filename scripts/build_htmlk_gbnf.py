@@ -119,6 +119,7 @@ VALUES = {
     "to": "num",
     "times": "num",
     "max": "num",
+    "arg": "num",
     "length": "num",
     "values": "numlist",
     "type": "type",

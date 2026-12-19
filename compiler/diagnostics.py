@@ -18,7 +18,7 @@ from .language import (
     CompileError,
     MAX_SOURCE_BYTES,
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
-    MAX_SWITCH_CASES,
+    MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES,
     MAX_ARRAY_DECLS, MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
     MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, MAX_STRUCT_DEPTH,
     source_size_error,
@@ -88,6 +88,31 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    if "<input> is only supported on the Linux target" in message:
+        return "HK211_TARGET", (
+            'HTMLK <input> reads one token from the Linux process stdin or argv: '
+            'check/build it with --target linux. The kernel and Ring3 targets have '
+            'no input channel and refuse the element by name.')
+    if "<input> type must be one of" in message:
+        return "HK202_TYPE", (
+            'HTML form types such as type="number" or type="text" are not HTMLK '
+            'types. Write <input name="n" type="u64"/> (or u32, i32, i64, bool); '
+            'it reads one whitespace-separated integer token, not a form field. '
+            'bool reads 0 or 1.')
+    if "<input> arg must be" in message:
+        return "HK102_ATTRS", (
+            'arg= is a literal command-line argument position starting at 1: '
+            'arg="1" reads argv[1]. Write positive decimal digits only (no 0, '
+            'sign, name or expression); omit arg= to read from stdin instead.')
+    if ("invalid attributes on <input>" in message
+            or "attribute" in message and "<input>" in message
+            or "attributes" in message and "<input>" in message):
+        return "HK102_ATTRS", (
+            'HTMLK <input> is not an HTML form input: there is no placeholder, '
+            'value, min or name=... form field. Allowed attributes are name, type '
+            'and the optional arg (argv index). type must be one of u32, u64, i32, '
+            'i64, bool. Example: <input name="n" type="u64"/> reads one token from '
+            'stdin; <input name="n" type="u64" arg="1"/> reads argv[1].')
     chain = next((fragment for fragment in CHAIN_ERRORS if fragment in message), None)
     if chain:
         return "HK108_CHAIN", (
@@ -469,6 +494,7 @@ def describe() -> dict[str, Any]:
             "estimated_steps": MAX_RUNTIME_STEPS,
             "estimated_output_bytes": MAX_OUTPUT_BYTES,
             "loop_max": MAX_LOOP_TIMES, "switch_cases": MAX_SWITCH_CASES,
+            "linux_loop_max": MAX_LINUX_LOOP_TIMES,
             "array_length": MAX_ARRAY_LENGTH,
             "array_declarations": MAX_ARRAY_DECLS,
             "functions": MAX_FUNCTIONS, "function_parameters": MAX_FUNCTION_ARGS,
@@ -500,6 +526,8 @@ def describe() -> dict[str, Any]:
             "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
             "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
+            "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
+            "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap and 20000-step static work budget are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations. The kernel and Ring3 targets keep 64 iterations and 20000 steps unchanged.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",
@@ -600,7 +628,7 @@ def brief() -> dict[str, Any]:
             "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64 or non-negative literals.",
         ],
         "entry": {
-            "linux-native": '<program><main>...</main></program>, ending with <print> then <halt/>',
+            "linux-native": '<program><main>...</main></program>, ending with <print> then <halt/>; on Linux loops are not capped at 64/20000 and <input name="n" type="u64" arg="1"/> reads argv[1]',
             "kernel": '<kernel arch="x86_64"><onboot>...</onboot></kernel>',
             "user": 'target user, a final <print> then <halt code="N"/>',
         },

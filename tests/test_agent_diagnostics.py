@@ -50,6 +50,12 @@ class NearLimitDiagnostics(unittest.TestCase):
         self.assertFalse(report["ok"])
         return report["diagnostics"][0]
 
+    def diagnose_kernel(self, source: str) -> dict:
+        """Loop and step limits stay enforced on the kernel target."""
+        report = check(source, target="kernel", file="agent.html")
+        self.assertFalse(report["ok"])
+        return report["diagnostics"][0]
+
     def test_array_values_over_the_limit_report_the_count_and_a_split(self):
         diagnostic = self.diagnose(program(
             f'    <array name="flags" values="{FLAGS_101}"/>\n'
@@ -70,8 +76,9 @@ class NearLimitDiagnostics(unittest.TestCase):
         self.assertIn("37 over the 64 limit", diagnostic["hint"])
 
     def test_for_range_over_the_limit_reports_span_and_headroom(self):
-        diagnostic = self.diagnose(program(
-            '<for name="i" from="2" to="100"><print value="i"/></for>\n    <halt/>\n'))
+        diagnostic = self.diagnose_kernel(program(
+            '<for name="i" from="2" to="100"><print value="i"/></for>\n    <halt/>\n',
+            root="kernel"))
         self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
         self.assertIn("from=2 to=100 spans 99", diagnostic["message"])
         self.assertIn("35 over the limit", diagnostic["message"])
@@ -80,11 +87,16 @@ class NearLimitDiagnostics(unittest.TestCase):
     def test_while_and_repeat_over_the_limit_report_the_count(self):
         for tag, attribute in (("while", 'test="1 == 1" max="100"'), ("repeat", 'times="100"')):
             with self.subTest(tag=tag):
-                diagnostic = self.diagnose(program(
-                    f"<{tag} {attribute}><print value=\"1\"/></{tag}>\n    <halt/>\n"))
+                diagnostic = self.diagnose_kernel(program(
+                    f"<{tag} {attribute}><print value=\"1\"/></{tag}>\n    <halt/>\n",
+                    root="kernel"))
                 self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
                 self.assertIn("(got 100)", diagnostic["message"])
                 self.assertIn("64", diagnostic["hint"])
+                # The Linux target lifts the 64-iteration cap for the same source.
+                self.assertTrue(check(program(
+                    f"<{tag} {attribute}><print value=\"1\"/></{tag}>\n    <halt/>\n"),
+                    target="linux", file="agent.html")["ok"])
 
     def test_literal_index_out_of_bounds_lists_the_valid_range(self):
         diagnostic = self.diagnose(program(
@@ -98,13 +110,15 @@ class NearLimitDiagnostics(unittest.TestCase):
         body = ('<repeat times="64"><repeat times="64">'
                 + '<set name="step" value="step + 1"/>' * 5
                 + '</repeat></repeat>\n')
-        diagnostic = self.diagnose(program(
-            '<let name="step" value="0"/>\n' + body + '    <print value="step"/>\n'
-            '    <halt/>\n'))
+        body_text = ('<let name="step" value="0"/>\n' + body
+                     + '    <print value="step"/>\n    <halt/>\n')
+        diagnostic = self.diagnose_kernel(program(body_text, root="kernel"))
         self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
         self.assertIn("estimated work exceeds", diagnostic["message"])
         self.assertIn(f"{MAX_RUNTIME_STEPS} steps", diagnostic["message"])
         self.assertIn("worst case", diagnostic["message"])
+        # Linux lifts the 20,000-step budget: the same source is accepted.
+        self.assertTrue(check(program(body_text), target="linux", file="agent.html")["ok"])
 
 
 class BooleanBoundaryDiagnostics(unittest.TestCase):

@@ -112,11 +112,18 @@ class LoopControlTests(unittest.TestCase):
 
     def test_source_statement_work_limits_remain_conservative(self):
         big = '<repeat times="64">' * 3 + '<continue/>' + '</repeat>' * 3
-        self.reject(big, "estimated work exceeds")
         bigfunc = '<repeat times="64">' * 3 + '<continue/>' + '</repeat>' * 3
-        self.reject('<print value="f(1)"/>',
-                    "function statement work budget exceeded",
-                    function(bigfunc + '<return value="x"/>'))
+        # The 20,000-step budget is a kernel/Ring3 bound; Linux lifts it.
+        with self.assertRaisesRegex(CompileError, "estimated work exceeds"):
+            compile_html(program(big), target="kernel")
+        with self.assertRaisesRegex(CompileError, "function statement work budget exceeded"):
+            compile_html(program('<print value="f(1)"/>',
+                                 function(bigfunc + '<return value="x"/>')),
+                         target="kernel")
+        compile_html(program(big), target="linux")
+        compile_html(program('<print value="f(1)"/>',
+                             function(bigfunc + '<return value="x"/>')),
+                     target="linux")
 
     def test_an_empty_bounded_loop_compiles(self):
         code = compile_html(program(

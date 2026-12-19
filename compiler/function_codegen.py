@@ -9,7 +9,7 @@ from collections import Counter
 
 if __package__:
     from .language import (
-        FunctionDef, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
+        FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
         c_declaration, element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
@@ -17,7 +17,7 @@ if __package__:
     from .numeric_types import c_type
 else:
     from language import (
-        FunctionDef, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
+        FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element,
         c_declaration, element_code, function_costs, scatter_name, struct_code,
         struct_details, struct_member, struct_store, struct_target_type, set_target,
@@ -38,9 +38,13 @@ def _result_type(kind: str) -> str:
 
 
 def compile_functions(functions: dict[str, FunctionDef],
-                      structs: dict[str, StructDef] | None = None
+                      structs: dict[str, StructDef] | None = None,
+                      *, target: str = "kernel"
                       ) -> tuple[list[str], dict[str, int]]:
     structs = structs or {}
+    # The Linux target lifts the 20,000-step work budget and the 64-iteration
+    # loop cap; kernel and Ring3 functions keep both unchanged.
+    linux = target == "linux"
     lines: list[str] = []
     calls_by_function: dict[str, dict[int, Counter[str]]] = {}
 
@@ -93,7 +97,7 @@ def compile_functions(functions: dict[str, FunctionDef],
             pad = "  " * indent
             for node in nodes:
                 body_steps += weight
-                if body_steps > MAX_RUNTIME_STEPS:
+                if not linux and body_steps > MAX_RUNTIME_STEPS:
                     fail(node, "function statement work budget exceeded")
 
                 def checked(expr: str, *, boolean: bool = False,
@@ -157,6 +161,23 @@ def compile_functions(functions: dict[str, FunctionDef],
                         ctype = c_type(typ)
                         code.extend((f"{pad}{ctype} {symbol} = {value};",
                                      f"{pad}(void){symbol};"))
+                elif node.tag == "input":
+                    name = validate_name(node)
+                    if name in scopes[-1]:
+                        fail(node, f"variable {name!r} already declared in this scope")
+                    typ = node.attrs["type"]
+                    kind = INPUT_KIND[typ]
+                    symbol = f"htmlk_local_{fn.name}_{bindings}"
+                    bindings += 1
+                    scopes[-1][name] = symbol
+                    type_scopes[-1][name] = typ
+                    if "arg" in node.attrs:
+                        call = (f"htmlk_input_number_arg(UINT64_C({node.attrs['arg']}), "
+                                f"{kind}u)")
+                    else:
+                        call = f"htmlk_input_number_stdin({kind}u)"
+                    code.extend((f"{pad}{c_type(typ)} {symbol} = ({c_type(typ)})({call});",
+                                 f"{pad}(void){symbol};"))
                 elif node.tag == "array":
                     name = validate_name(node)
                     if name in scopes[-1]:
@@ -297,7 +318,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                     type_scopes.append({})
                     if node.source_tag == "for":
                         body_steps += weight * count
-                        if body_steps > MAX_RUNTIME_STEPS:
+                        if not linux and body_steps > MAX_RUNTIME_STEPS:
                             fail(node, "function statement work budget exceeded")
                         name = node.attrs["name"]
                         symbol = f"htmlk_local_{fn.name}_{bindings}"
@@ -311,18 +332,22 @@ def compile_functions(functions: dict[str, FunctionDef],
                     type_scopes.pop()
                     code.append(f"{pad}}}")
                 elif node.tag == "while":
-                    count = int(node.attrs["max"])
+                    count = int(node.attrs["max"]) if "max" in node.attrs else None
                     condition = checked(node.attrs["test"], boolean=True)
-                    body_steps += weight * count  # guard evaluations
-                    if body_steps > MAX_RUNTIME_STEPS:
+                    steps = count if count is not None else 1
+                    body_steps += weight * steps  # guard evaluations
+                    if not linux and body_steps > MAX_RUNTIME_STEPS:
                         fail(node, "function statement work budget exceeded")
-                    loop = f"htmlk_repeat_{fn.name}_{loops}"
-                    loops += 1
-                    code.append(f"{pad}for (uint64_t {loop} = 0;"
-                                f" {loop} < UINT64_C({count}) && ({condition}); ++{loop}) {{")
+                    if count is None:
+                        code.append(f"{pad}while ({condition}) {{")
+                    else:
+                        loop = f"htmlk_repeat_{fn.name}_{loops}"
+                        loops += 1
+                        code.append(f"{pad}for (uint64_t {loop} = 0;"
+                                    f" {loop} < UINT64_C({count}) && ({condition}); ++{loop}) {{")
                     scopes.append({})
                     type_scopes.append({})
-                    emit(node.children, indent + 1, weight * count)
+                    emit(node.children, indent + 1, weight * steps)
                     scopes.pop()
                     type_scopes.pop()
                     code.append(f"{pad}}}")
@@ -344,4 +369,4 @@ def compile_functions(functions: dict[str, FunctionDef],
         lines.extend(code)
         calls_by_function[fn.name] = calls_by_node
 
-    return lines, function_costs(functions, calls_by_function)
+    return lines, function_costs(functions, calls_by_function, target=target)

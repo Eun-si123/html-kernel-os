@@ -45,6 +45,20 @@ MAX_NODES = 1024
 MAX_OUTPUT_BYTES = 16384
 MAX_RUNTIME_STEPS = 20000
 MAX_LOOP_TIMES = 64
+#: The Linux target lifts the flat 64-iteration cap and the 20,000-step work
+#: budget: a Linux program reads its own runtime input and loops over it. One
+#: loop still has to fit a signed 32-bit counter in the direct backend.
+MAX_LINUX_LOOP_TIMES = 2147483647
+#: <input> type -> the numeric kind the generated C and direct backend pass to
+#: their shared token reader. bool reads 0 or 1 as its one canonical slot value.
+INPUT_KIND = {"u32": 0, "u64": 1, "i32": 2, "i64": 3, "bool": 4}
+INPUT_LINUX_ONLY = "<input> is only supported on the Linux target"
+INPUT_TYPE_ERROR = ("<input> type must be one of u32, u64, i32, i64, bool "
+                    "(got {value!r})")
+INPUT_ARG_ERROR = ("<input> arg must be a positive decimal integer argv index "
+                   "from 1 to 2147483647 (got {value!r}); argv[0] is the "
+                   "program name and is not accepted")
+INPUT_ARG_LIMIT = 2147483647
 MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
 MAX_STRUCTS = 16
@@ -88,6 +102,9 @@ for parents in CHILDREN.values():
 # existing <if>/<else> statement tree, so every backend sees one shape.
 CHILDREN["elseif"] = set(CHILDREN["if"])
 CHILDREN["else"] = set(CHILDREN["if"])
+# <input> is a declaration statement like <let>: it binds a new local to one
+# token read from stdin (or argv[k]), so it may sit anywhere a <let> may.
+CHILDREN["input"] = set(CHILDREN["let"])
 # A <switch> is a statement where an <if> may appear, and only <case>/<default>
 # may appear inside it. It is lowered as it is read, so no backend knows it.
 CHILDREN["switch"] = set(CHILDREN["if"])
@@ -102,12 +119,14 @@ ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "function": {"name", "params", "returns"}, "return": {"value"},
            "elseif": {"test"},
            "switch": {"expr"}, "case": {"value"}, "default": set(),
+           "input": {"name", "type", "arg"},
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "struct": {"name"}, "field": {"name", "type"},
             "array": {"name"}, "store": {"name", "index", "value"},
             "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"},
             "elseif": {"test"},
+            "input": {"name", "type"},
             "switch": {"expr"}, "case": {"value"},
             "function": {"name", "params", "returns"}, "return": {"value"}}
 # Surface spelling -> canonical tag. <elif> is an accepted alias of <elseif>;
@@ -627,8 +646,9 @@ def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
 
 
 class KernelParser(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, target: str = "kernel") -> None:
         super().__init__(convert_charrefs=True)
+        self.target = target
         self.stack: list[Node] = []
         self.root_seen = False
         self.boot_seen = False
@@ -720,7 +740,12 @@ class KernelParser(HTMLParser):
             fail(node, "missing values for attributes "
                        + ", ".join(repr(name) for name in valueless) + f" on <{tag}>")
         unknown = set(pairs) - ALLOWED[table_tag]
-        missing = REQUIRED.get(table_tag, set()) - set(pairs)
+        required = REQUIRED.get(table_tag, set())
+        if table_tag == "while" and self.target == "linux":
+            # Linux loops run until their guard is false: max= is optional
+            # and, when written, stays a compile-time iteration cap.
+            required = required - {"max"}
+        missing = required - set(pairs)
         if unknown or missing:
             fail(node, f"invalid attributes on <{tag}>; unknown={sorted(unknown)}, missing={sorted(missing)}")
         if canonical == "kernel":
@@ -833,6 +858,18 @@ class KernelParser(HTMLParser):
             # the switch compares against, not a second expression.
             if case_literal(node.attrs["value"]) is None:
                 fail(node, CASE_VALUE_ERROR.format(text=node.attrs["value"]))
+        elif tag == "input":
+            validate_name(node)
+            if self.target != "linux":
+                fail(node, INPUT_LINUX_ONLY)
+            declared = pairs["type"]
+            if declared not in SCALAR_TYPES:
+                fail(node, INPUT_TYPE_ERROR.format(value=declared))
+            if "arg" in pairs:
+                arg = pairs["arg"]
+                if (not re.fullmatch(r"[1-9][0-9]{0,9}", arg)
+                        or int(arg) > INPUT_ARG_LIMIT):
+                    fail(node, INPUT_ARG_ERROR.format(value=arg))
         elif tag in {"set", "store"}:
             if tag == "store":
                 validate_name(node)
@@ -854,26 +891,34 @@ class KernelParser(HTMLParser):
             if any(not re.fullmatch(r"[0-9]{1,20}", v) for v in (start, end)):
                 fail(node, "for from/to must be unsigned decimal integer literals")
             first, last = int(start), int(end)
+            loop_limit = (MAX_LINUX_LOOP_TIMES if self.target == "linux"
+                          else MAX_LOOP_TIMES)
             if not 0 <= first <= last <= UINT64_MAX:
                 fail(node, "for requires ascending inclusive u64 bounds and at most "
-                           f"{MAX_LOOP_TIMES} iterations (got from={first} to={last})")
-            if last - first + 1 > MAX_LOOP_TIMES:
+                           f"{loop_limit} iterations (got from={first} to={last})")
+            if last - first + 1 > loop_limit:
                 fail(node, "for requires ascending inclusive u64 bounds and at most "
-                           f"{MAX_LOOP_TIMES} iterations (from={first} to={last} "
+                           f"{loop_limit} iterations (from={first} to={last} "
                            f"spans {last - first + 1}, "
-                           f"{last - first + 1 - MAX_LOOP_TIMES} over the limit)")
+                           f"{last - first + 1 - loop_limit} over the limit)")
             # Reuse every existing repeat analysis; internal fields are not
             # accepted in source repeat attributes.
             pairs["from"] = str(first)
             pairs["times"] = str(last - first + 1)
         elif tag in {"repeat", "while"}:
             limit_attr = "times" if tag == "repeat" else "max"
-            count = pairs[limit_attr]
-            if not count.isascii() or not count.isdecimal() or len(count) > 3:
-                fail(node, f"{tag} {limit_attr} must be a decimal integer between 0 and 64")
-            if int(count) > MAX_LOOP_TIMES:
-                fail(node, f"{tag} {limit_attr} must be between 0 and {MAX_LOOP_TIMES} "
-                           f"(got {count})")
+            if limit_attr in pairs:
+                count = pairs[limit_attr]
+                loop_limit = (MAX_LINUX_LOOP_TIMES if self.target == "linux"
+                              else MAX_LOOP_TIMES)
+                digits = 10 if self.target == "linux" else 3
+                if (not count.isascii() or not count.isdecimal()
+                        or len(count) > digits):
+                    fail(node, f"{tag} {limit_attr} must be a decimal integer "
+                               f"between 0 and {loop_limit}")
+                if int(count) > loop_limit:
+                    fail(node, f"{tag} {limit_attr} must be between 0 and {loop_limit} "
+                               f"(got {count})")
         self.nodes += 1
         if self.nodes > MAX_NODES or len(self.stack) + int(self.implicit_main) >= 16:
             fail(node, "source contains too many nodes or deeply nested elements")
@@ -1146,7 +1191,7 @@ class KernelParser(HTMLParser):
             if output > MAX_OUTPUT_BYTES:
                 fail(node, f"estimated output exceeds {MAX_OUTPUT_BYTES} bytes "
                            f"(worst case {output}: {output - MAX_OUTPUT_BYTES} over)")
-            if steps > MAX_RUNTIME_STEPS:
+            if self.target != "linux" and steps > MAX_RUNTIME_STEPS:
                 fail(node, f"estimated work exceeds {MAX_RUNTIME_STEPS} steps "
                            f"(worst case {steps}: {steps - MAX_RUNTIME_STEPS} over)")
         estimate_bounds(self.program, enforce=enforce)
@@ -1287,13 +1332,26 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
         elif tag in {"repeat", "while"}:
             nested_out, nested_steps = estimate_bounds(
                 node.children, call_cost=call_cost, enforce=enforce)
-            count = int(node.attrs["times" if tag == "repeat" else "max"])
-            nout = count * nested_out
-            if tag == "while":
-                # The guard, including calls, may execute count times.
-                nsteps = 1 + count * (1 + direct + nested_steps)
+            if tag == "repeat":
+                count = int(node.attrs["times"])
+            elif "max" in node.attrs:
+                count = int(node.attrs["max"])
             else:
-                nsteps += count * (nested_steps + (1 if node.source_tag == "for" else 0))
+                # A Linux <while> with no max= runs until its guard is false.
+                # Its static step count stays a one-pass lower bound (the
+                # Linux target does not enforce the step budget), and printing
+                # inside an unbounded loop has no finite static output bound.
+                count = None
+            if count is None:
+                nout = 0 if nested_out == 0 else MAX_OUTPUT_BYTES + 1 + nested_out
+                nsteps = 1 + 1 + direct + nested_steps
+            else:
+                nout = count * nested_out
+                if tag == "while":
+                    # The guard, including calls, may execute count times.
+                    nsteps = 1 + count * (1 + direct + nested_steps)
+                else:
+                    nsteps += count * (nested_steps + (1 if node.source_tag == "for" else 0))
         output += nout
         steps += nsteps
         if enforce is not None:
@@ -1302,7 +1360,8 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
 
 
 def function_costs(functions: dict[str, FunctionDef],
-                   calls_by_function: dict[str, dict[int, Counter[str]]]) -> dict[str, int]:
+                   calls_by_function: dict[str, dict[int, Counter[str]]],
+                   *, target: str = "kernel") -> dict[str, int]:
     """Validate the call graph and expand calls at their source statements.
 
     Each checker records calls independently, keyed by the source node's
@@ -1325,7 +1384,7 @@ def function_costs(functions: dict[str, FunctionDef],
                 return sum(count * children[callee][0] for callee, count in
                            calls_by_function[name].get(id(node), {}).items())
             _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
-            if steps > MAX_RUNTIME_STEPS:
+            if target != "linux" and steps > MAX_RUNTIME_STEPS:
                 fail(functions[name].source_node, "function invocation work limit exceeded")
             costs[name] = (steps, depth)
         if len(chain) + costs[name][1] > MAX_FUNCTION_DEPTH:
@@ -1441,10 +1500,12 @@ def check_nested_helper_names(structs: dict[str, StructDef]) -> None:
             used[name] = (definition.name, path)
 
 
-def parse(source: str) -> Program:
+def parse(source: str, *, target: str = "kernel") -> Program:
+    if target not in ("kernel", "linux", "user"):
+        raise CompileError(f"unknown compiler target {target!r}")
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
         raise source_size_error()
-    parser = KernelParser()
+    parser = KernelParser(target=target)
     parser.source_lines = source.split("\n")
     parser.feed(source)
     parser.close()

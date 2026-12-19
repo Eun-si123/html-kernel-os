@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 
 if __package__:
-    from .language import (CompileError, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
+    from .language import (CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
                            array_code, array_details, array_element, c_declaration,
                            element_code, expression, fail, nested_member_helpers,
                            parse, scatter_name, set_target, struct_code,
@@ -15,7 +15,7 @@ if __package__:
     from .function_codegen import compile_functions
     from .numeric_types import c_type, c_helpers
 else:
-    from language import (CompileError, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
+    from language import (CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node, SCALAR_TYPES,
                           array_code, array_details, array_element, c_declaration,
                           element_code, expression, fail, nested_member_helpers,
                           parse, scatter_name, set_target, struct_code,
@@ -28,7 +28,7 @@ else:
 def compile_html(source: str, *, target: str = "kernel") -> str:
     if target not in ("kernel", "linux", "user"):
         raise CompileError(f"unknown compiler target {target!r}")
-    parsed = parse(source)
+    parsed = parse(source, target=target)
     if target == "kernel" and parsed.root_form == "program":
         raise CompileError("<program><main> is for Linux or Ring3 user apps; "
                            "use <kernel><onboot> for native kernel code")
@@ -37,12 +37,16 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     structs = parsed.structs
     contains_numeric_print = False
     contains_arrays = False
+    contains_input = False
+    contains_arg_input = False
 
     def scan(nodes: list[Node]) -> None:
-        nonlocal contains_numeric_print, contains_arrays
+        nonlocal contains_numeric_print, contains_arrays, contains_input, contains_arg_input
         for node in nodes:
             contains_numeric_print |= node.tag == "print" and "value" in node.attrs
             contains_arrays |= node.tag == "array"
+            contains_input |= node.tag == "input"
+            contains_arg_input |= node.tag == "input" and "arg" in node.attrs
             scan(node.children)
     scan(program)
     if target == "user":
@@ -198,6 +202,105 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  return index;",
             "}",
         ]
+    if contains_input:
+        # <input> is Linux-only (the parser refuses it elsewhere). A token is
+        # read the same way by the generated C and the direct backend: optional
+        # leading whitespace, optional '-', digits, then whitespace/end; every
+        # grammar or range failure exits 67 with the same stderr marker.
+        lines += [
+            "static inline __attribute__((noreturn)) void htmlk_input_error(const char *reason) {",
+            '  (void)fputs("HTMLK_INPUT_ERROR: ", stderr);',
+            "  (void)fputs(reason, stderr);",
+            '  (void)fputs("\\n", stderr);',
+            "  exit(67);",
+            "}",
+            "static inline int htmlk_input_space(int c) {",
+            "  return c == 32 || (c >= 9 && c <= 13);",
+            "}",
+            "static inline void htmlk_input_feed(uint64_t *magnitude, unsigned *flags, int c) {",
+            "  if (c == 45 && (*flags & 3u) == 0u) {",
+            "    *flags |= 1u;",
+            "  } else if (c >= 48 && c <= 57) {",
+            "    unsigned digit = (unsigned)(c - 48);",
+            "    *flags |= 2u;",
+            "    if ((*flags & 8u) == 0u) {",
+            "      if (*magnitude > UINT64_C(1844674407370955161) ||",
+            "          (*magnitude == UINT64_C(1844674407370955161) && digit > 5u)) {",
+            "        *flags |= 8u;",
+            "      } else {",
+            "        *magnitude = *magnitude * UINT64_C(10) + digit;",
+            "      }",
+            "    }",
+            "  } else {",
+            "    *flags |= 4u;",
+            "  }",
+            "}",
+            "static inline uint64_t htmlk_input_finish(uint64_t magnitude, unsigned flags, unsigned kind) {",
+            "  if ((flags & 4u) != 0u || (flags & 2u) == 0u) htmlk_input_error(\"INVALID_TOKEN\");",
+            "  if ((flags & 8u) != 0u) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "  if (kind == 0u) {",
+            "    if ((flags & 1u) != 0u || magnitude > UINT64_C(4294967295)) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    return magnitude;",
+            "  }",
+            "  if (kind == 1u) {",
+            "    if ((flags & 1u) != 0u) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    return magnitude;",
+            "  }",
+            "  if (kind == 4u) {",
+            "    if ((flags & 1u) != 0u || magnitude > UINT64_C(1)) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    return magnitude;",
+            "  }",
+            "  if (kind == 2u) {",
+            "    if (magnitude > ((flags & 1u) != 0u ? UINT64_C(2147483648) : UINT64_C(2147483647))) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "  } else {",
+            "    if (magnitude > ((flags & 1u) != 0u ? UINT64_C(9223372036854775808) : UINT64_C(9223372036854775807))) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "  }",
+            "  return (flags & 1u) != 0u ? UINT64_C(0) - magnitude : magnitude;",
+            "}",
+            "static inline uint64_t htmlk_input_number_stdin(unsigned kind) {",
+            "  int c;",
+            "  unsigned flags = 0;",
+            "  uint64_t magnitude = 0;",
+            "  do {",
+            "    c = getchar();",
+            "    if (c == EOF) htmlk_input_error(\"EOF\");",
+            "  } while (htmlk_input_space(c));",
+            "  for (;;) {",
+            "    htmlk_input_feed(&magnitude, &flags, c);",
+            "    c = getchar();",
+            "    if (c == EOF || htmlk_input_space(c)) break;",
+            "  }",
+            "  return htmlk_input_finish(magnitude, flags, kind);",
+            "}",
+        ]
+        if contains_arg_input:
+            lines += [
+                "static int htmlk_argc;",
+                "static char **htmlk_argv;",
+                "static inline uint64_t htmlk_input_number_arg(uint64_t index, unsigned kind) {",
+                "  unsigned flags = 0;",
+                "  uint64_t magnitude = 0;",
+                "  const char *p;",
+                "  if (index >= (uint64_t)(unsigned)htmlk_argc) htmlk_input_error(\"MISSING_ARG\");",
+                "  p = htmlk_argv[index];",
+                "  while (htmlk_input_space((unsigned char)*p)) ++p;",
+                "  if (*p == 0) htmlk_input_error(\"INVALID_TOKEN\");",
+                "  for (;;) {",
+                "    htmlk_input_feed(&magnitude, &flags, (unsigned char)*p);",
+                "    ++p;",
+                "    if (*p == 0) break;",
+                "    if (htmlk_input_space((unsigned char)*p)) {",
+                "      ++p;",
+                "      while (*p != 0) {",
+                "        if (!htmlk_input_space((unsigned char)*p)) { flags |= 4u; break; }",
+                "        ++p;",
+                "      }",
+                "      break;",
+                "    }",
+                "  }",
+                "  return htmlk_input_finish(magnitude, flags, kind);",
+                "}",
+            ]
     lines.extend(c_helpers())
     for definition in structs.values():
         # Every field keeps one 8-byte slot holding its canonical value form
@@ -232,11 +335,14 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  }",
             "}",
         ]
-    definitions, costs = compile_functions(functions, structs)
+    definitions, costs = compile_functions(functions, structs, target=target)
     lines.extend(definitions)
     lines.append("void kernel_main(void) {" if target == "kernel" else
-                 "int main(void) {" if target == "linux" else
+                 ("int main(int argc, char **argv) {" if contains_arg_input else
+                  "int main(void) {") if target == "linux" else
                  "__attribute__((noreturn)) void htmlk_user_main(void) {")
+    if target == "linux" and contains_arg_input:
+        lines += ["  htmlk_argc = argc;", "  htmlk_argv = argv;"]
     if target == "kernel":
         lines.append("  serial_init();")
     elif target == "user":
@@ -283,7 +389,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         for node in nodes:
             tag = node.tag
             work_done += multiplier
-            if work_done > MAX_RUNTIME_STEPS:
+            if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                 fail(node, "runtime statement budget exceeded")
             def checked(source: str, *, boolean: bool = False,
                         expected_type: str | None = None,
@@ -298,7 +404,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                     type_out=type_out, structs=structs,
                                     struct_expected=struct_expected)
                 work_done += multiplier * evaluations * sum(costs[name] for name in called)
-                if work_done > MAX_RUNTIME_STEPS:
+                if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return result
 
@@ -311,7 +417,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                   variable_types=resolve(type_scopes), structs=structs,
                                   index_only=length)
                 work_done += multiplier * sum(costs[name] for name in called)
-                if work_done > MAX_RUNTIME_STEPS:
+                if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return text
             if tag == "print":
@@ -385,6 +491,22 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     lines.append(f"{pad}{ctype} {symbol} = {value};")
                     # An unused declaration is legal source, not a C -Werror failure.
                     lines.append(f"{pad}(void){symbol};")
+            elif tag == "input":
+                name = validate_name(node)
+                if name in scopes[-1]:
+                    fail(node, f"variable {name!r} is already declared in this scope")
+                typ = node.attrs["type"]
+                kind = INPUT_KIND[typ]
+                symbol = bind(name, typ)
+                ctype = c_type(typ)
+                if "arg" in node.attrs:
+                    call = (f"htmlk_input_number_arg(UINT64_C({node.attrs['arg']}), "
+                            f"{kind}u)")
+                else:
+                    call = f"htmlk_input_number_stdin({kind}u)"
+                lines.append(f"{pad}{ctype} {symbol} = ({ctype})({call});")
+                # An unused declaration is legal source, not a C -Werror failure.
+                lines.append(f"{pad}(void){symbol};")
             elif tag == "array":
                 name = validate_name(node)
                 if name in scopes[-1]:
@@ -520,23 +642,30 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 index = None
                 if node.source_tag == "for":
                     work_done += multiplier * count
-                    if work_done > MAX_RUNTIME_STEPS:
+                    if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                         fail(node, "runtime statement budget exceeded")
                     index = (node.attrs["name"], f"UINT64_C({node.attrs['from']}) + {temp}")
                 block(node.children, indent + 1, multiplier * count, index)
                 lines.append(f"{pad}}}")
             elif tag == "while":
-                count = int(node.attrs["max"])
-                test = checked(node.attrs["test"], boolean=True, evaluations=count)
-                # Bound guard checks as well as statements, including early exit.
-                work_done += multiplier * count
-                if work_done > MAX_RUNTIME_STEPS:
-                    fail(node, "runtime statement budget exceeded")
-                temp = f"htmlk_loop_{loop_id}"
-                loop_id += 1
-                lines.append(f"{pad}for (uint64_t {temp} = 0;"
-                             f" {temp} < UINT64_C({count}) && ({test}); ++{temp}) {{")
-                block(node.children, indent + 1, multiplier * count)
+                if "max" in node.attrs:
+                    count = int(node.attrs["max"])
+                    test = checked(node.attrs["test"], boolean=True, evaluations=count)
+                    # Bound guard checks as well as statements, including early exit.
+                    work_done += multiplier * count
+                    if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+                        fail(node, "runtime statement budget exceeded")
+                    temp = f"htmlk_loop_{loop_id}"
+                    loop_id += 1
+                    lines.append(f"{pad}for (uint64_t {temp} = 0;"
+                                 f" {temp} < UINT64_C({count}) && ({test}); ++{temp}) {{")
+                    block(node.children, indent + 1, multiplier * count)
+                else:
+                    # Linux <while> without max=: run until the guard is false.
+                    test = checked(node.attrs["test"], boolean=True)
+                    work_done += multiplier
+                    lines.append(f"{pad}while ({test}) {{")
+                    block(node.children, indent + 1, multiplier)
                 lines.append(f"{pad}}}")
             elif tag == "break":
                 lines.append(f"{pad}break;")

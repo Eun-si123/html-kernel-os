@@ -303,10 +303,13 @@ def format_source(source: str, *, target: str | None = None,
     # One resolution for the source and one for the formatted text: a module
     # fragment is checked inside the same synthetic entrypoint `check` uses.
     document = modules.prepare(source, path=path, fragment_ok=True)
-    before = parse(document.text)  # canonical syntax gate: its position
+    # The Linux target is the most permissive parse (it accepts <input> and
+    # lifts the loop/step caps), so it is the syntax gate for layout; the
+    # per-target compile_html loop below still settles which targets accept it.
+    before = parse(document.text, target="linux")
     formatted = _layout(source)
     reformat = modules.prepare(formatted, path=path, fragment_ok=True)
-    after = parse(reformat.text)
+    after = parse(reformat.text, target="linux")
     before_ast, after_ast = ast_fingerprint(before), ast_fingerprint(after)
     if before_ast != after_ast:
         raise UsageError(

@@ -66,7 +66,11 @@ def main() -> None:
         for name, source in bad.items():
             path = work / f"bad-{name}.html"
             path.write_text(source, encoding="utf-8")
-            for target in ("kernel", "linux"):
+            # The kernel keeps required max= and the 64-iteration cap. On Linux
+            # max=65 is now valid; a max-less while that prints is still
+            # refused by the unchanged static output budget (MAX_OUTPUT_BYTES).
+            targets = (("kernel",) if name == "limit" else ("kernel", "linux"))
+            for target in targets:
                 c = work / f"bad-{name}-{target}.c"
                 result = subprocess.run(
                     [sys.executable, str(ROOT / "compiler/htmlk.py"), str(path),
@@ -77,6 +81,15 @@ def main() -> None:
                     raise AssertionError(f"invalid while {name} accepted ({target}): {result}")
                 if str(path) not in result.stderr or "line " not in result.stderr:
                     raise AssertionError(f"missing source diagnostic ({name}): {result.stderr}")
+            if name == "limit":
+                c = work / f"ok-{name}-linux.c"
+                result = subprocess.run(
+                    [sys.executable, str(ROOT / "compiler/htmlk.py"), str(path),
+                     "--target", "linux", "--out", str(c)],
+                    cwd=ROOT, capture_output=True, text=True, timeout=10,
+                )
+                if result.returncode or not c.exists():
+                    raise AssertionError(f"Linux lifted while {name} rejected: {result.stderr}")
         print("BOUNDED WHILE INVALID SOURCE REJECTION PASS")
     print("M2 BOUNDED WHILE NATIVE LINUX + QEMU E2E PASS")
 

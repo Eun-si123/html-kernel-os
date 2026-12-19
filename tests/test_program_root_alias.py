@@ -57,7 +57,7 @@ class ProgramRootAliasTests(unittest.TestCase):
         schema = json.loads(result.stdout)
         self.assertEqual(schema["tags"]["main"]["parents"], ["program"])
         self.assertEqual(schema["tags"]["program"]["parents"], ["(document)"])
-        self.assertEqual(len(schema["tags"]), 25)
+        self.assertEqual(len(schema["tags"]), 26)
 
     def test_mixed_pairings_and_closing_tags_are_not_accepted(self):
         for bad in (
@@ -86,16 +86,22 @@ class ProgramRootAliasTests(unittest.TestCase):
                     compile_html(bad, target="user")
 
     def test_semantic_type_and_bounds_errors_match_legacy_source(self):
-        for changed in (
-            PROGRAM.replace('name="count" type="u64" value="3"',
-                            'name="count" type="wat" value="3"'),
-            PROGRAM.replace('value="4294967296"', 'value="18446744073709551616"'),
-            PROGRAM.replace('times="3"', 'times="65"'),
-        ):
+        cases = (
+            (PROGRAM.replace('name="count" type="u64" value="3"',
+                             'name="count" type="wat" value="3"'),
+             ("linux", "user")),
+            (PROGRAM.replace('value="4294967296"', 'value="18446744073709551616"'),
+             ("linux", "user")),
+            # times=65 is still refused on Ring3 (64-iteration cap); the Linux
+            # target lifts that cap.
+            (PROGRAM.replace('times="3"', 'times="65"'), ("user",)),
+        )
+        for changed, targets in cases:
             with self.subTest(source=changed[-120:]):
-                for target in ("linux", "user"):
+                for target in targets:
                     with self.assertRaises(CompileError):
                         compile_html(changed, target=target)
+        compile_html(PROGRAM.replace('times="3"', 'times="65"'), target="linux")
 
     def test_native_linux_process_executes_real_new_syntax(self):
         with tempfile.TemporaryDirectory() as td:

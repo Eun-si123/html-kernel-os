@@ -34,7 +34,7 @@ from compiler.htmlk import compile_html
 from compiler.ir import (
     ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
     BinaryOp, BoolOpIR, BoundsRule, BreakIR, CallIR, CompareIR, ContinueIR,
-    ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR, LetIR,
+    ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR, InputIR, LetIR,
     LiteralIR, NotIR, OverflowRule, PrintTextIR, PrintValueIR, ProgramIR,
     RepeatIR, ReturnIR, SetFieldIR, SetIR, ShiftRule, StoreIR, StructDeclIR,
     StructType, Target, Type, UnaryIR, VarIR, WhileIR, lower,
@@ -104,7 +104,9 @@ def _example_paths() -> list[Path]:
 
 def _example_source(path: Path) -> tuple[str, str, ProgramIR]:
     source = path.read_text(encoding="utf-8")
-    target = _natural_target(path, parse(source).root_form)
+    # Parse with the most permissive target so a Linux-only example still
+    # yields its root form; the natural target decides the actual lowering.
+    target = _natural_target(path, parse(source, target="linux").root_form)
     return source, target, lower(source, target=target)
 
 
@@ -224,6 +226,15 @@ class _Checker:
                 self._expect(f"let {node.attrs['name']!r}", stmt.value.type, oracle)
                 self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
                 self.scopes[-1][1][node.attrs["name"]] = oracle
+            elif tag == "input":
+                if not isinstance(stmt, InputIR):
+                    self.problems.append(f"{self.where}: input not InputIR")
+                    continue
+                declared = node.attrs["type"]
+                if stmt.binding.type.value != declared:
+                    self.problems.append(f"{self.where}: input type mismatch")
+                self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
+                self.scopes[-1][1][node.attrs["name"]] = declared
             elif tag == "array":
                 self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
                 self.scopes[-1][1][node.attrs["name"]] = array_code(
@@ -357,8 +368,8 @@ class ExampleTypedIRTests(unittest.TestCase):
     def test_canonical_c_types_match_every_checked_expression(self):
         for path in _example_paths():
             with self.subTest(example=path.name):
-                source, _, program = _example_source(path)
-                parsed = parse(source)
+                source, natural, program = _example_source(path)
+                parsed = parse(source, target=natural)
                 checker = _Checker(parsed.functions, parsed.structs)
                 checker.compare(parsed.statements, program.entry)
                 functions = {function.name: function for function in program.functions}
@@ -399,7 +410,7 @@ class ExampleTypedIRTests(unittest.TestCase):
                                       default=None)
                         if binding.kind != "index":
                             self.assertIs(binding, nearest)
-                    if isinstance(stmt, (LetIR, ArrayDeclIR)):
+                    if isinstance(stmt, (LetIR, InputIR, ArrayDeclIR)):
                         self.assertEqual(stmt.binding.scope_id, stmt.scope[-1])
                         self.assertEqual(stmt.binding.pos, stmt.pos)
 
@@ -419,8 +430,8 @@ class ExampleTypedIRTests(unittest.TestCase):
     def test_function_and_entry_scopes_stay_isolated(self):
         for path in _example_paths():
             with self.subTest(example=path.name):
-                source, _, program = _example_source(path)
-                parsed = parse(source)
+                source, natural, program = _example_source(path)
+                parsed = parse(source, target=natural)
                 if not parsed.functions:
                     continue
                 function_bindings = {id(b) for function in program.functions
