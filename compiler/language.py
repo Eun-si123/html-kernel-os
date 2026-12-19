@@ -224,11 +224,8 @@ def struct_comparison(node: Node, left_kind: str, right_kind: str,
                       symbol: str | None) -> bool | None:
     """Decide one comparison whose operands may be declared structs.
 
-    True for ``==`` / ``!=`` between two values of one declared struct type,
-    None when neither operand is a struct, and one positioned refusal
-    otherwise. Both front halves call it, so the same mistake reads the same
-    way whichever artifact is built; a value struct has no field order, so
-    ``<`` is refused by name.
+    True for == / != between one declared struct type, None when neither is a
+    struct, and one positioned refusal otherwise (a value struct has no order).
     """
     left_struct = struct_details(left_kind)
     right_struct = struct_details(right_kind)
@@ -296,6 +293,7 @@ class Node:
     source_tag: str = ""  # preserve original closing-tag spelling for aliases
     desugared: bool = False  # synthetic <else> created for a flat branch chain
     lowered: bool = False  # synthetic tree a <switch> was lowered into
+    inner: bool = False  # synthetic <else> of an <elseif> written inside its <if>
 
 
 def fail(node: Node, message: str) -> None:
@@ -337,13 +335,10 @@ class FunctionDef:
 class StructDef:
     """One top-level value type: a name plus ordered, unique members.
 
-    A member is one integer field **or** another declared value struct, so a
-    value struct nests by value (M2-UX24). ``members`` is what the source
-    declares; ``leaves`` is the flattened slot table every backend lays out —
-    one 8-byte slot per integer field, reached by its dotted path
-    (``inner.x``). ``paths`` maps every member path, intermediate or leaf, to
-    its declared type text, so one lookup answers ``p.inner`` (a struct) and
-    ``p.inner.x`` (an integer) the same way.
+    A member is an integer field or another declared struct (nests by value).
+    ``members`` is the declared list; ``leaves`` is the flattened 8-byte slot
+    table reached by dotted path (``inner.x``); ``paths`` maps every member
+    path to its declared type text.
     """
 
     name: str
@@ -434,11 +429,9 @@ def bytes_length_out_of_bounds(constant: int, length: int) -> str:
 def bytes_text_literal(node: Node) -> bytes:
     """Decode the text="..." literal of a bytes <let> into its UTF-8 bytes.
 
-    HTML character references in the attribute are already decoded by the HTML
-    parser; this one pass then handles the four supported backslash escapes
-    (\\n, \\t, \\\\, \\") and encodes every other character verbatim as UTF-8.
-    Called by the parser for validation and by both code generators, so one
-    rule decides every diagnostic.
+    HTML references are already decoded; this pass handles the four backslash
+    escapes (\\n, \\t, \\\\, \\") and encodes other characters verbatim as UTF-8.
+    One rule, shared by parser validation and both code generators.
     """
     text = node.attrs["text"]
     out = bytearray()
@@ -573,12 +566,10 @@ def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str
 def literal_constant_u64(item: ast.AST) -> int | None:
     """Evaluate a variable-free integer literal expression, or None.
 
-    Only literal constants (optional signs, + - * / % bitwise/shift operators
-    and explicit integer conversions) are answered; anything naming a variable,
-    a function or a boolean literal returns None. Unsigned arithmetic wraps
-    modulo 2**64 and signed conversions keep their own width, matching the C
-    front half's constant folding, so both front halves classify one literal
-    store the same way.
+    Only literal constants (signs, + - * / % bitwise/shift, explicit integer
+    conversions) are answered; a variable, function or bool literal returns
+    None. Unsigned math wraps modulo 2**64 and signed conversions keep their
+    width, matching the C front half's constant folding.
     """
     literals = ("literal", "negative_literal")
 
@@ -712,11 +703,9 @@ def struct_details(kind: str) -> str | None:
 def struct_member(field: str) -> str:
     """The generated C member name of one field slot.
 
-    User field names never become C identifiers directly: a field called
-    ``int`` or ``__x`` would otherwise be a keyword or a reserved identifier in
-    the generated C while the direct machine-code backend accepted it. A nested
-    field keeps its whole dotted path, joined with ``__``, so one struct stays
-    a flat record of 8-byte slots and a slot never depends on a C aggregate.
+    User field names never become C identifiers directly (``int``, ``__x``):
+    a nested field keeps its dotted path joined with ``__``, so one struct
+    stays a flat record of 8-byte slots.
     """
     return "htmlk_f_" + field.replace(".", "__")
 
@@ -743,14 +732,9 @@ def struct_target_type(node: Node, definition: "StructDef", path: str,
                        *symbol_text: str) -> str:
     """Resolve one member path to an integer field type or a struct member.
 
-    An integer field is written into its one slot. A path that ends at a member
-    whose type is another declared struct is a whole nested value: it is
-    gathered from, or scattered to, every slot under that path (M2-UX25). Both
-    answers name a type from the same flattened table, so the caller decides
-    which copy shape to emit.
-
-    ``symbol_text`` is how the target reads in the diagnostic, because a nested
-    path is reported as the user wrote it (``p.inner.x``).
+    An integer field is one slot; a path ending at another declared struct is
+    a whole nested value gathered from or scattered to all slots under it.
+    ``symbol_text`` is how the path reads in a diagnostic.
     """
     base = symbol_text[0] if symbol_text else path.split(".")[0]
     current = ""
@@ -809,16 +793,11 @@ def nested_member_source(struct_name: str, path: str, parent: str) -> str:
 def nested_member_helpers(structs: dict[str, "StructDef"]) -> list[str]:
     """The generated C helpers that carry one whole nested member as a value.
 
-    A value struct is a flat record of 8-byte slots, so ``r.tl`` is not a C
-    sub-object and C's own aggregate assignment cannot move it. Two helpers per
-    nested member do it by name instead: ``htmlk_gather_Rect_tl`` reads the
-    member's slots into ``struct htmlk_struct_Point`` and
-    ``htmlk_scatter_Rect_tl`` writes a value back into those same slots. Both
-    walk the flattened table the front end already built, so the copy never
-    guesses a layout, holds at any nesting depth and keeps value semantics.
-
-    They are ``static inline``, which also keeps a member nobody copies from
-    producing an unused-function warning under ``-Werror``.
+    A value struct is a flat record, so ``r.tl`` is not a C sub-object: per
+    nested member, ``htmlk_gather_<S>_<path>`` reads its slots into a struct
+    value and ``htmlk_scatter_<S>_<path>`` writes one back. Both walk the
+    flattened table, so they keep value semantics at any depth; ``static
+    inline`` avoids unused-function warnings under ``-Werror``.
     """
     lines: list[str] = []
     for definition in structs.values():
@@ -929,12 +908,9 @@ def array_element(symbol: str, index_c: str, length: int) -> str:
 def set_target(node: Node) -> tuple[str, str | None, str | None]:
     """Split a <set> target into a base name, an optional index and a field.
 
-    Accepted spellings are ``name``, ``name.field``, ``name[index]`` and
-    ``name[index].field``. The index keeps its source text and is type-checked
-    by the same expression checker as every other index, so an arbitrary index
-    costs no new grammar. ``parse_set_target`` is the only parser of this
-    spelling; the parser uses it to reject a malformed name before code
-    generation.
+    Accepts ``name``, ``name.field``, ``name[index]`` and
+    ``name[index].field``; the index source text is type-checked like any
+    other index. ``parse_set_target`` is the one parser of this spelling.
     """
     parsed = parse_set_target(node.attrs["name"])
     if parsed is None:  # pragma: no cover - the parser rejects this earlier
@@ -1057,8 +1033,19 @@ class KernelParser(HTMLParser):
         # A flat branch chain lowers into the existing <if>/<else> tree here,
         # so the C backend, the typed IR and every native backend agree by
         # construction: no second conditional form exists below the parser.
+        branch = bool(self.stack) and self.stack[-1].tag in {"if", "elseif"}
+        if branch and self.stack[-1].children and self.stack[-1].children[-1].inner:
+            if tag not in {"elseif", "elif", "else"}:
+                top = self.stack[-1].source_tag
+                fail(node, f"<elseif> must be the final child of <{top}>")
         if canonical == "elseif":
-            self.chain_target[id(node)] = self._chain_head(node)
+            last = self.stack[-1].children[-1] if branch and self.stack[-1].children else None
+            if branch and (last is None or last.tag not in {"if", "else"}):
+                node.inner = True
+                self.chain_target[id(node)] = self.stack[-1]
+            else:
+                node.inner = bool(last is not None and last.inner)
+                self.chain_target[id(node)] = self._chain_head(node)
         elif canonical == "else" and parent != "if":
             self.chain_target[id(node)] = self._chain_head(node)
         elif canonical == "else" and self._continues_chain(parent):
@@ -1439,15 +1426,16 @@ class KernelParser(HTMLParser):
             fail(node, "source contains too many nodes after lowering a <switch>")
         return head
 
-    def _chain_tail(self, node: Node) -> Node:
+    def _chain_tail(self, node: Node, inner: bool = False) -> Node:
         """Innermost <if> of the chain that starts at this <if> element.
 
-        Only synthetic branches are followed, so an <else> body that happens to
-        hold exactly one user-written <if> is never mistaken for a chain.
+        Only synthetic branches are followed. ``inner`` also crosses wrappers
+        of <elseif> clauses written inside their <if>.
         """
         while (node.tag == "if" and node.children and
                node.children[-1].tag == "else" and
                node.children[-1].desugared and
+               (inner or not node.children[-1].inner) and
                len(node.children[-1].children) == 1 and
                node.children[-1].children[0].tag == "if"):
             node = node.children[-1].children[0]
@@ -1463,8 +1451,11 @@ class KernelParser(HTMLParser):
         if parent != "if":
             return False
         siblings = self.stack[-1].children
-        return bool(siblings and siblings[-1].tag == "if" and
-                    self._chain_tail(siblings[-1]).source_tag in {"elseif", "elif"})
+        last = siblings[-1] if siblings else None
+        if last is not None and last.desugared and last.inner:
+            return self._chain_tail(last.children[0], True).source_tag in {"elseif", "elif"}
+        return bool(last is not None and last.tag == "if" and
+                    self._chain_tail(last).source_tag in {"elseif", "elif"})
 
     def _chain_head(self, node: Node) -> Node:
         """Check branch placement and return the <if> this element continues.
@@ -1476,27 +1467,31 @@ class KernelParser(HTMLParser):
         """
         siblings = self.stack[-1].children if self.stack else []
         previous = siblings[-1] if siblings else None
-        if previous is not None and previous.tag == "else":
-            if node.tag == "else":
-                fail(node, "the branch before this <else> already ends with "
-                           "<else>; remove the duplicate <else>")
-            fail(node, f"an <{node.source_tag}> cannot follow a final <else>; "
-                       "put every <elseif> before the <else> that closes the branch")
-        if previous is None or previous.tag != "if":
+        if previous is not None and previous.inner:
+            tail = self._chain_tail(previous.children[0], True)
+        elif previous is None or previous.tag not in {"if", "else"}:
             if node.tag == "else":
                 fail(node, "a top-level <else> must directly follow an </if>, "
                            "</elseif> or </elif> in the same block")
             fail(node, CHAIN_NEEDS_HEAD.format(tag=node.source_tag))
-        if previous.lowered:
+        elif previous.tag == "else":
+            tail = previous
+        elif previous.lowered:
             fail(node, f"an <{node.source_tag}> cannot continue a <switch>; "
                        "put at most one final <default> inside that switch")
-        tail = self._chain_tail(previous)
-        if tail.children and tail.children[-1].tag == "else":
+        else:
+            tail = self._chain_tail(previous)
+        ended = tail if tail.tag == "else" else (
+            tail.children[-1] if tail.children and tail.children[-1].tag == "else" else None)
+        if ended is not None:
+            mix = ended.inner or not ended.desugared
+            note = ("do not mix <elseif>/<else> written inside <if> with a sibling "
+                    "<elseif>/<else> after </if>" if mix else
+                    "put every <elseif> before the <else> that closes the branch")
             if node.tag == "else":
-                fail(node, "the branch before this <else> already ends with "
-                           "<else>; remove the duplicate <else>")
-            fail(node, f"an <{node.source_tag}> cannot follow a final <else>; "
-                       "put every <elseif> before the <else> that closes the branch")
+                fail(node, "the branch before this <else> already ends with <else>; "
+                           + (note if mix else "remove the duplicate <else>"))
+            fail(node, f"an <{node.source_tag}> cannot follow a final <else>; " + note)
         return tail
 
     def handle_endtag(self, tag: str) -> None:
@@ -1557,6 +1552,8 @@ class KernelParser(HTMLParser):
                 wrapper = Node("else", {}, node.line, node.col, [node],
                                source_tag="else")
                 wrapper.desugared = True
+                wrapper.inner = node.inner
+                node.inner = False
                 target.children.append(wrapper)
             else:
                 node.desugared = True
@@ -1850,17 +1847,14 @@ def function_costs(functions: dict[str, FunctionDef],
 def flatten_structs(structs: dict[str, StructDef]) -> None:
     """Give every declared struct its flattened leaf slot table (M2-UX24).
 
-    A value struct nests by value: one struct's slot table is its members'
-    tables in declaration order, where an integer member is one slot and a
-    struct member contributes that struct's leaves under its own name. This is
-    the only place nesting is expanded; both front halves and every backend
-    then read one flat table of 8-byte slots, so a nested field costs exactly
-    what a flat field costs and no backend grows a second aggregate shape.
+    A struct's slot table is its members' tables in declaration order: an
+    integer member is one 8-byte slot and a struct member contributes its
+    leaves under its own name. Both front halves and every backend read this
+    one flat table.
 
-    Refused here, before any code generation: a member of an undeclared struct
-    type, a struct that contains itself by value (no finite slot table), a leaf
-    deeper than ``MAX_STRUCT_DEPTH``, more than ``MAX_STRUCT_FIELDS`` leaves, and
-    two member paths whose generated slot names would collide.
+    Refused here: an undeclared member struct, a struct containing itself, a
+    leaf deeper than ``MAX_STRUCT_DEPTH``, more than ``MAX_STRUCT_FIELDS``
+    leaves, and member paths whose generated slot names collide.
     """
     state: dict[str, int] = {}  # 1 = being built, 2 = finished
 
@@ -1927,12 +1921,9 @@ def flatten_structs(structs: dict[str, StructDef]) -> None:
 def check_nested_helper_names(structs: dict[str, StructDef]) -> None:
     """Refuse two nested members whose generated C helper names would collide.
 
-    A whole nested member is copied by ``htmlk_gather_<Struct>_<path>`` (M2-UX25),
-    where the path joins its parts with ``__``. Struct and field names may
-    themselves contain underscores, so ``A.b__c`` and ``A_b.c`` would otherwise
-    name one helper twice and fail inside the generated C, far from the source.
-    The declaration is refused here instead, next to the struct that completed
-    the collision.
+    ``htmlk_gather_<Struct>_<path>`` joins path parts with ``__``, so names
+    containing underscores (``A.b__c`` and ``A_b.c``) could name one helper
+    twice. Refuse it here, next to the struct that completed the collision.
     """
     used: dict[str, tuple[str, str]] = {}
     for definition in structs.values():
@@ -1975,17 +1966,14 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                index_label: str = "array",
                count_only: int | None = None,
                byte_store: bool = False) -> str:
-    """Typecheck/emit arithmetic as C11 without overflowing signed C integers.
+    """Typecheck/emit arithmetic as C11 without overflowing signed integers.
 
-    Unsigned values use modulo-2**width; signed i32/i64 arithmetic uses the
-    same bit-pattern wrap with explicit signed interpretation. Conversions
-    between all four widths require i32(...), i64(...), u32(...) or u64(...).
-
-    ``struct_expected`` names one declared struct (its symbolic
-    ``struct:Name`` type): the expression must then be a whole struct value —
-    a struct variable, a declared struct array element or a call that returns
-    that struct — and the returned C text copies it by value. Without it a
-    whole struct value is refused, because a struct is never a number.
+    Unsigned values use modulo-2**width; signed i32/i64 use the same
+    bit-pattern wrap with explicit signed interpretation. Conversions need
+    i32(...), i64(...), u32(...) or u64(...). ``struct_expected`` names a
+    declared struct (``struct:Name``): the expression must be a whole value of
+    it and the returned C text copies it by value; otherwise a struct is
+    refused as a number.
     """
     if not source or len(source.encode("utf-8")) > 256:
         fail(node, "expression must contain 1..256 UTF-8 bytes")
@@ -2013,11 +2001,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
     def field_info(item: ast.Attribute) -> tuple[str, str, str, str, ast.AST | None]:
         """Resolve ``name.field``, ``name.inner.field`` or ``name[index].field``.
 
-        Returns (base, struct name, dotted member path, field type, index
-        expression or None). One dotted path is walked member by member through
-        the declared table, so ``p.inner.x`` is one read of one 8-byte slot and
-        a struct array element field is still one checked access: the index is
-        checked by the same rules and guard as a scalar array element.
+        Returns (base, struct name, dotted path, field type, index or None).
+        Each path is walked through the declared table; the index is checked
+        and guarded like any scalar array element.
         """
         parts: list[str] = []
         head: ast.AST = item
@@ -2081,13 +2067,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                         required: str) -> None:
         """Check one by-value struct argument and its value semantics.
 
-        A value struct is copied into the parameter exactly as C copies a
-        struct argument: the callee may read and write its own fields and the
-        caller's value never changes. A whole variable is the short spelling; a
-        whole *nested* member (``r.tl``) is accepted too, because it is one
-        value of that declared struct type, and it is gathered slot by slot so
-        no C sub-object is implied. A field or a number is never copied into a
-        struct parameter implicitly.
+        The parameter gets a copy, as in C: the callee may change its fields
+        and the caller's value never changes. A whole variable or whole nested
+        member (``r.tl``, gathered slot by slot) is accepted; a field or a
+        number is never copied into a struct parameter implicitly.
         """
         if isinstance(arg, ast.Attribute):
             actual = kind(arg)
