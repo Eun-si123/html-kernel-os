@@ -59,10 +59,10 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<input>` | `arg`, `name`, `type` | `name`, `type` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<kernel>` | `arch` | — | document root |
-| `<let>` | `length`, `name`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<let>` | `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
 | `<onboot>` | — | — | `kernel` |
-| `<print>` | `length`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while` |
+| `<print>` | `length`, `newline`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while` |
 | `<program>` | `arch` | — | document root |
 | `<read>` | `count`, `eof`, `into`, `mode` | `count`, `into`, `mode` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
@@ -92,18 +92,43 @@ writes `HTMLK_INPUT_ERROR: <reason>` (one of `EOF`, `MISSING_ARG`,
 the direct x86-64 backend. `bool` reads `0` or `1`.
 
 On the Linux target only, `<let name="s" type="bytes" length="N"/>` declares a
-zero-initialised fixed-length stack byte buffer: `N` is a decimal literal in
-`1..65536`, at most 16 buffers are allowed per program, and `value=` is refused.
-`s[i]` reads one unsigned byte (`0..255`, typed `u64`);
-`<store name="s" index="i" value="v"/>` writes the low 8 bits of a runtime `u64`
-value or expression (`v mod 256`), while a literal integer constant outside
-`0..255` (for example `256`, `300` or `-1`) is refused at compile time; and
-`<print value="s" length="n"/>` writes `n` raw bytes (`n` is `u32`/`u64` or a
-non-negative literal, `0..N`). An index at or above `N` or a length above `N`
-writes `HTMLK_ARRAY_BOUNDS\n` to stderr and exits 66 on both generated C and the
-direct x86-64 backend; a literal out-of-range index or length is refused at
-compile time. The kernel and Ring3 targets refuse bytes buffers and bytes prints
-with `HK211_TARGET` (`bytes is only supported on the Linux target`).
+fixed-length stack byte buffer: `N` is a decimal literal in `1..65536`, at most
+16 buffers are allowed per program, and `value=` is refused. The buffer is
+zero-initialised, or initialised from a literal with
+`<let name="s" type="bytes" length="N" text="..."/>`: `text=` is UTF-8 text
+encoded verbatim as bytes, with exactly four backslash escapes — `\n`, `\t`,
+`\\` and `\"` — and any other escape or a trailing lone `\` is a compile
+error. The capacity check counts encoded **UTF-8 bytes**, not characters (for
+example `"가"` is 3 bytes and `"합계: "` is 8 bytes): a literal that encodes to
+more than `N` bytes is refused with `HK301_BOUNDS`, and the unfilled tail bytes
+stay zero. `value=` and `text=` cannot be used together, and `text=` on a
+non-`bytes` `<let>` is refused with `HK102_ATTRS`. `s[i]` reads one unsigned
+byte (`0..255`, typed `u64`); `<store name="s" index="i" value="v"/>` writes
+the low 8 bits of a runtime `u64` value or expression (`v mod 256`), while a
+literal integer constant outside `0..255` (for example `256`, `300` or `-1`) is
+refused at compile time; and `<print value="s" length="n"/>` writes `n` raw
+bytes (`n` is `u32`/`u64` or a non-negative literal, `0..N`) followed by a
+newline unless `newline="false"` is written. An index at or above `N` or a
+length above `N` writes `HTMLK_ARRAY_BOUNDS\n` to stderr and exits 66 on both
+generated C and the direct x86-64 backend; a literal out-of-range index or
+length is refused at compile time. The kernel and Ring3 targets refuse bytes
+buffers, bytes `text=` literals and bytes prints with `HK211_TARGET` (`bytes is
+only supported on the Linux target`).
+
+Every `<print>` form appends a trailing LF by default (`newline="true"`): the
+numeric `<print value="expr"/>`, the text body `<print>hello</print>` and the
+raw bytes `<print value="s" length="n"/>`. `newline="false"` omits that LF on
+the Linux and kernel targets, for example
+`<print newline="false">words: </print><print value="words"/>` or
+`<print value="buf" length="n" newline="false"/>`. `newline=` accepts exactly
+`"true"` or `"false"`; any other value is a compile error (`HK102_ATTRS`). The
+Ring3 user target (and the browser backend) refuses `newline="false"` with
+`HK211_TARGET` because its report syscalls are line-oriented. `<print>` has no
+`text=` attribute: writing `<print text="..."/>` is refused with a hint to use
+`<print>...</print>` (or `<print newline="false">...</print>`). On Linux and
+kernel, UTF-8 text in a `<print>` body is emitted verbatim as its UTF-8 bytes;
+the Ring3/browser target keeps its printable-ASCII (`<=95` bytes) restriction
+unchanged.
 
 On the Linux target only, `<read into="buf" count="n" mode="line|word" eof="done"/>`
 reads text from stdin into a declared `bytes` buffer. `into=` is a declared
@@ -141,7 +166,9 @@ Two consequences matter for safety: a reference can never *create* structure
 (`&lt;script&gt;` prints the six characters, it does not open a `<script>`
 element), and entity decoding is not a validation or escaping layer for
 arithmetic — quoted expressions are parsed by the compiler's own expression
-parser after decoding.
+parser after decoding. A bytes `text="..."` attribute is entity-decoded by the
+same HTML parser first, and the compiler then applies the four supported
+backslash escapes (`\n`, `\t`, `\\`, `\"`) to that decoded text.
 
 ## Nesting and scope rules
 
@@ -264,6 +291,8 @@ whole. No invalid input is accepted silently — each case raises
 | Work limit | a program whose worst case passes 20,000 steps | positioned `estimated work exceeds 20000 steps (worst case N: M over)` with `HK301_BOUNDS` |
 | Literal array index | `a[9]` on `length="4"` | positioned `array index 9 out of bounds for length 4 (valid indexes are 0..3)` |
 | bytes declaration / limit | `<let type="bytes"/>` (no `length`), `length="0"`, `length="65537"`, `value="65"`, `type="byte" length="8"`, `type="bytes"` on `kernel`/`user` | positioned `bytes buffer requires length=: write <let name="s" type="bytes" length="64"/>` / `bytes length must be a decimal integer between 1 and 65536 (got '0')` / `a bytes buffer is zero-initialised and takes no value=; …` / `length= is only valid with type="bytes"; …` / `bytes is only supported on the Linux target` (`HK211_TARGET`) |
+| bytes text literal mistakes | `text="가나다"` on `length="8"`, `text="a\rb"`, `text="a\0"`, `text="abc\"`, `value="65" text="a"`, `text="a"` on a non-`bytes` `<let>` | positioned `bytes text encodes to 9 UTF-8 bytes, which exceeds length 8; …` (`HK301_BOUNDS`) / `bytes text has unsupported escape '\r'; supported escapes are \n, \t, \\ and \"` / `bytes text has unsupported escape '\0'; …` / `bytes text ends with a lone backslash; …` / `a bytes buffer cannot take both value= and text=; …` / `text= is only valid with type="bytes"; …` (each `HK102_ATTRS`) |
+| `<print>` newline / `text=` mistakes | `newline="yes"`, `<print newline="false">x</print>` on `user`, `<print text="hi"/>` | positioned `newline must be "true" or "false" (got 'yes')` (`HK102_ATTRS`) / `<print newline="false"> is not supported on the Ring3 user target; …` (`HK211_TARGET`) / `<print> has no text= attribute: write <print>text</print>, or <print newline="false">text</print> to omit the trailing newline` (`HK102_ATTRS`) |
 | bytes read/write/print mistakes | `<print value="s"/>`, `<print value="12" length="4"/>`, `<set name="s[0]" value="1"/>`, `s[5]` on `length="4"`, `<print value="s" length="5"/>` on `length="4"` | positioned `bytes buffer 's' requires an indexed byte; use s[index] or <print value="s" length="n"/>` / `<print length=...> needs the name of a declared bytes buffer in value= (got '12'); …` / `bytes buffer 's' holds raw bytes, not a scalar or struct: …` / `bytes index 5 out of bounds for length 4 (valid indexes are 0..3)` / `bytes length 5 out of bounds for length 4 (valid lengths are 0..4)` |
 | bytes literal store out of range | `<store name="s" index="0" value="300"/>`, `value="256"`, `value="-1"` on a bytes buffer | positioned `bytes store literal value must be in 0..255 (got 300); …` (`HK301_BOUNDS`); a runtime `u64` value keeps the low 8 bits instead |
 | `<read>` declaration or target mistakes | `<read into="buf" count="n" mode="line"/>` without the buffer/count declarations, `count=` naming a `u32`, `mode="token"`, `<read .../>` on `kernel`/`user` | positioned `<read> into= names 'buf', which is not declared here; declare <let name="buf" type="bytes" length="64"/> before it` / `<read> count= must name a declared u64 variable; 'n' is u32, not u64` / `<read> mode must be "line" or "word" (got 'token')` / `<read> is only supported on the Linux target` (`HK211_TARGET`) |

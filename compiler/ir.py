@@ -55,8 +55,9 @@ if __package__:
         Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
         array_code, bytes_code, bytes_index_out_of_bounds,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_used_as_number, check_read_targets, comparison_symbol,
-        described_kind, estimate_bounds, fail, literal_constant_u64, parse, set_target,
+        bytes_text_literal, bytes_used_as_number, check_read_targets, comparison_symbol,
+        described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
+        print_text_payload, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -71,8 +72,9 @@ else:
         Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
         array_code, bytes_code, bytes_index_out_of_bounds,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_used_as_number, check_read_targets, comparison_symbol,
-        described_kind, estimate_bounds, fail, literal_constant_u64, parse, set_target,
+        bytes_text_literal, bytes_used_as_number, check_read_targets, comparison_symbol,
+        described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
+        print_text_payload, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -477,12 +479,14 @@ class StmtIR:
 class PrintTextIR(StmtIR):
     text: str
     payload: bytes
+    newline: bool = True
 
 
 @dataclass(frozen=True)
 class PrintValueIR(StmtIR):
     value: ExprIR
     signed_output: bool
+    newline: bool = True
 
 
 @dataclass(frozen=True)
@@ -491,13 +495,15 @@ class PrintBytesIR(StmtIR):
 
     ``length`` is a u32/u64 value (or literal) equal to how many leading bytes
     to write; a count above the buffer's capacity faults with the same exit 66
-    ``HTMLK_ARRAY_BOUNDS`` contract as an out-of-range array index.
+    ``HTMLK_ARRAY_BOUNDS`` contract as an out-of-range array index. Like every
+    other <print>, the default appends a trailing LF; newline="false" omits it.
     """
 
     buffer: Binding
     length: ExprIR
     bounds: BoundsRule
     fault: FaultRule
+    newline: bool = True
 
 
 @dataclass(frozen=True)
@@ -549,7 +555,10 @@ class SetIR(StmtIR):
 
 @dataclass(frozen=True)
 class ArrayDeclIR(StmtIR):
+    """An array or bytes declaration; ``initial`` holds literal bytes (bytes only)."""
+
     binding: Binding
+    initial: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -1184,6 +1193,7 @@ class _Lowerer:
         pos = _pos(node)
         scope = self._scope_path()
         if tag == "print":
+            newline = print_newline(node)
             if "length" in node.attrs:
                 if self.target is not Target.LINUX:  # pragma: no cover - parser gate
                     fail(node, BYTES_LINUX_ONLY)
@@ -1200,14 +1210,15 @@ class _Lowerer:
                 bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
                           else BoundsRule.RUNTIME_CHECKED)
                 return PrintBytesIR(pos, scope, weight, buffer, length, bounds,
-                                    FaultRule.ARRAY_BOUNDS)
+                                    FaultRule.ARRAY_BOUNDS, newline)
             if "value" in node.attrs:
                 value = self._lower_expr(node.attrs["value"], node)
                 return PrintValueIR(pos, scope, weight, value,
-                                    value.type in (Type.I32, Type.I64))
+                                    value.type in (Type.I32, Type.I64), newline)
             text = "".join(node.text)
             return PrintTextIR(pos, scope, weight, text,
-                               (text + "\n").encode("utf-8"))
+                               (text + ("\n" if newline else "")).encode("utf-8"),
+                               newline)
         if tag == "let":
             name = validate_name(node)
             declared = node.attrs.get("type")
@@ -1216,7 +1227,8 @@ class _Lowerer:
                     fail(node, BYTES_LINUX_ONLY)
                 binding = self._declare(node, name,
                                         BytesType(int(node.attrs["length"])), "bytes")
-                return ArrayDeclIR(pos, scope, weight, binding)
+                initial = (bytes_text_literal(node) if "text" in node.attrs else b"")
+                return ArrayDeclIR(pos, scope, weight, binding, initial)
             if declared is not None and declared not in SCALAR_TYPES:
                 struct_type = self.structs.get(declared)
                 if struct_type is None:
@@ -2157,7 +2169,7 @@ def _check_target(program: Program, target: str) -> Target:
         def ensure_bounded_reports(nodes: list[Node]) -> None:
             for node in nodes:
                 if node.tag == "print" and "value" not in node.attrs:
-                    payload = ("".join(node.text) + "\n").encode("utf-8")
+                    payload = print_text_payload(node)
                     if len(payload) > 96 or any(b < 32 or b > 126 for b in payload[:-1]):
                         fail(node, "user text output allows only printable ASCII "
                                    "<=95 bytes")
