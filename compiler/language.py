@@ -79,6 +79,10 @@ MAX_ARRAY_DECLS = 16
 MAX_BYTES_LENGTH = 65536
 MAX_BYTES_DECLS = 16
 BYTES_TYPE = "bytes"
+#: Symbolic type of a by-reference bytes parameter (Linux only): capacity is
+#: the caller's runtime value, carried in the C view struct / N2 frame pair.
+BYTES_REF = "bytes:*"
+DYNAMIC_LENGTH = -1
 BYTES_LINUX_ONLY = "bytes is only supported on the Linux target"
 BYTES_INDEX_TYPE_ERROR = ("bytes index must be u32/u64 or a non-negative "
                           "integer literal")
@@ -115,9 +119,6 @@ LET_COUNT_REQUIRES_TEXT = ('bytes count= needs a text="..." literal to count: wr
                            '<let name="s" type="bytes" length="16" text="hello" count="n"/>')
 MAX_STRUCTS = 16
 MAX_STRUCT_FIELDS = 8
-# A value struct nests by value: a declared <struct> may be a <field> type, and
-# the flattened leaf table (the slots every backend lays out) is what the field
-# and depth limits bound.
 MAX_STRUCT_DEPTH = 4
 # One <switch> lowers to one <if> per <case>, so the case count also bounds the
 # depth of the statement tree the parser builds (and every backend walks).
@@ -128,7 +129,7 @@ MAX_FUNCTION_DEPTH = 8
 NAME = re.compile(r"[a-zA-Z_][a-zA-Z_0-9]*\Z")
 CHILDREN = {"kernel": {None}, "onboot": {"kernel"},
             "program": {None}, "main": {"program"},
-            "print": {"onboot", "if", "repeat", "while", "else"},
+            "print": {"onboot", "function", "if", "repeat", "while", "else"},
             "let": {"onboot", "function", "if", "repeat", "while", "else"},
             "struct": {"kernel", "program"},
             "field": {"struct"},
@@ -390,9 +391,17 @@ def bytes_code(length: int) -> str:
     return f"bytes:{length}"
 
 
+def is_bytes_kind(kind: str) -> bool:
+    return kind.startswith("bytes:")
+
+
+def bytes_is_ref(kind: str) -> bool:
+    return kind == BYTES_REF
+
+
 def bytes_length(kind: str) -> int | None:
-    """The capacity of a bytes buffer type, or None for any other type."""
-    if not kind.startswith("bytes:"):
+    """The capacity of a fixed bytes buffer type, or None otherwise."""
+    if not kind.startswith("bytes:") or kind == BYTES_REF:
         return None
     return int(kind[len("bytes:"):])
 
@@ -476,7 +485,7 @@ def print_text_payload(node: Node) -> bytes:
 
 def value_kind_text(kind: str) -> str:
     """What one declared binding's internal type reads as in a diagnostic."""
-    if bytes_length(kind) is not None:
+    if is_bytes_kind(kind):
         return "a bytes buffer"
     if array_details(kind) is not None:
         return "an array"
@@ -546,9 +555,9 @@ def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str
     into = node.attrs["into"]
     if into not in types:
         fail(node, read_into_undeclared(into))
-    capacity = bytes_length(types[into])
-    if capacity is None:
+    if not is_bytes_kind(types[into]):
         fail(node, read_into_not_bytes(into, types[into]))
+    capacity = bytes_length(types[into])
     count = node.attrs["count"]
     if count not in types:
         fail(node, read_count_undeclared(count))
@@ -893,6 +902,8 @@ def c_declaration(kind: str, name: str) -> str:
     ``struct htmlk_struct_Name`` type, so the generated C copies exactly the
     slots a value struct owns, by value, at every call.
     """
+    if kind == BYTES_REF:
+        return f"struct htmlk_bytes {name}"
     struct_name = struct_details(kind)
     if struct_name is not None:
         return f"struct htmlk_struct_{struct_name} {name}"
@@ -1030,9 +1041,6 @@ class KernelParser(HTMLParser):
         elif (tag == "onboot" and source_parent == "program") or (
                 table_tag not in CHILDREN or parent not in CHILDREN[table_tag]):
             fail(node, f"<{tag}> is not allowed under <{source_parent}>")
-        # A flat branch chain lowers into the existing <if>/<else> tree here,
-        # so the C backend, the typed IR and every native backend agree by
-        # construction: no second conditional form exists below the parser.
         branch = bool(self.stack) and self.stack[-1].tag in {"if", "elseif"}
         if branch and self.stack[-1].children and self.stack[-1].children[-1].inner:
             if tag not in {"elseif", "elif", "else"}:
@@ -1049,11 +1057,12 @@ class KernelParser(HTMLParser):
         elif canonical == "else" and parent != "if":
             self.chain_target[id(node)] = self._chain_head(node)
         elif canonical == "else" and self._continues_chain(parent):
-            # <if> body: <else> is either this <if>'s alternative or the end of
-            # a chain that started as a sibling; a chain wins when one exists,
-            # because that is the nearest preceding <if> (as in C and Python).
             self.chain_target[id(node)] = self._chain_head(node)
         inside_function = any(item.tag == "function" for item in self.stack)
+        if tag == "print" and inside_function and "length" not in pairs:
+            fail(node, "<print> text and numeric output is not allowed inside a "
+                       "<function>; only bytes <print value=\"buf\" length=\"n\"/> "
+                       "is supported there")
         if self.halted and (direct or any(item.tag == "onboot" for item in self.stack)):
             fail(node, "no statements are allowed after <halt/>")
         if tag == "return" and not inside_function:
@@ -1204,9 +1213,6 @@ class KernelParser(HTMLParser):
                 if not 1 <= len(values) <= MAX_ARRAY_LENGTH or any(
                     not re.fullmatch(r"-?[0-9]{1,20}", v) for v in values
                 ):
-                    # The count is part of the message: an agent that wrote 101
-                    # values needs the headroom (101 - 64) to plan a split, not
-                    # only the rule it broke.
                     fail(node, "array values require 1..64 decimal integer "
                                f"literals (this list has {len(values)})")
                 pairs["type"] = pairs.get("type", "i64" if any(v.startswith("-") for v in values) else "u64")
@@ -1660,10 +1666,10 @@ class KernelParser(HTMLParser):
                     fail(fn, entered)
                 declared = bits[1]
                 if declared == BYTES_TYPE:
-                    fail(fn, "bytes is not a function parameter type: declare "
-                             '<let name="s" type="bytes" length="64"/> inside '
-                             "the function that uses it")
-                if declared in SCALAR_TYPES:
+                    if self.target != "linux":
+                        fail(fn, BYTES_LINUX_ONLY)
+                    param_type = BYTES_REF
+                elif declared in SCALAR_TYPES:
                     param_type = declared
                 elif declared in structs:
                     # A value struct parameter is passed by value: the callee
@@ -1782,12 +1788,6 @@ def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple
             elif "max" in node.attrs:
                 count = int(node.attrs["max"])
             else:
-                # A Linux <while> with no max= runs until its guard is false.
-                # Its static step count stays a one-pass lower bound (the
-                # Linux target does not enforce the step budget), and printing
-                # inside an unbounded loop has no finite static output bound.
-                # The sentinel keeps the kernel/Ring3 output refusal while the
-                # Linux target, which checks neither budget, accepts it.
                 count = None
             if count is None:
                 nout = 0 if nested_out == 0 else MAX_OUTPUT_BYTES + 1 + nested_out
@@ -2102,6 +2102,19 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             fail(node, f"function {name!r} parameter {param!r} requires struct "
                        f"{required}; pass a {required} variable")
 
+    def bytes_argument(arg: ast.AST, name: str, param: str) -> tuple[str, str]:
+        """Check one by-reference bytes argument; return its name and type."""
+        if not isinstance(arg, ast.Name):
+            fail(node, f"function {name!r} parameter {param!r} requires a bytes "
+                       f"buffer variable; pass a bytes buffer name")
+        if arg.id not in variables:
+            fail(node, f"undefined variable {arg.id!r}")
+        actual = types.get(arg.id, "u64")
+        if not is_bytes_kind(actual):
+            fail(node, f"function {name!r} parameter {param!r} requires a bytes "
+                       f"buffer; {arg.id!r} is {value_kind_text(actual)}, not bytes")
+        return arg.id, actual
+
     def require_pair(a: str, b: str, operation: str) -> str:
         for operand in (a, b):
             struct_name = struct_details(operand)
@@ -2140,15 +2153,15 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             name = item.value.id
             declared = types.get(name, "")
             detail = array_details(declared)
-            capacity = bytes_length(declared)
-            if name not in variables or (detail is None and capacity is None):
+            is_bytes = is_bytes_kind(declared)
+            if name not in variables or (detail is None and not is_bytes):
                 fail(node, f"undefined array {name!r}; declare <array> first")
             index_type = kind(item.slice)
             if index_type not in unsigned | {"literal"}:
-                if capacity is not None:
+                if is_bytes:
                     fail(node, BYTES_INDEX_TYPE_ERROR)
                 fail(node, "array index must be u32/u64 or a non-negative integer literal")
-            if capacity is not None:
+            if is_bytes:
                 # One byte read is an unsigned 0..255 value, typed u64.
                 return "u64"
             element, length = detail
@@ -2167,7 +2180,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             item_type = types.get(item.id, "u64")
             if array_details(item_type) is not None:
                 fail(node, f"array {item.id!r} requires an indexed element; use {item.id}[index]")
-            if bytes_length(item_type) is not None:
+            if is_bytes_kind(item_type):
                 fail(node, bytes_used_as_number(item.id))
             # A struct name is a whole struct value here; a context that needs
             # a number refuses it with one message (see the root check).
@@ -2197,6 +2210,13 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 fail(node, f"function {name!r} expects {len(func.params)} arguments; got {len(item.args)}")
             for arg, param in zip(item.args, func.params):
                 required = func.param_types.get(param, "u64")
+                if required == BYTES_REF:
+                    bytes_argument(arg, name, param)
+                    continue
+                if isinstance(arg, ast.Name) and is_bytes_kind(types.get(arg.id, "")):
+                    fail(node, f"function {name!r} parameter {param!r} requires "
+                               f"{required}; pass a {required} value, not bytes "
+                               f"buffer {arg.id!r}")
                 required_struct = struct_details(required)
                 if required_struct is not None:
                     struct_argument(arg, name, param, required_struct)
@@ -2391,7 +2411,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         preferred_index = "u64" if index_type == "literal" else None
         emitted = emit(item, preferred_index)
         constant = constant_integer(item, preferred_index)
-        if constant is not None and not 0 <= constant < length:
+        if constant is not None and length >= 0 and not 0 <= constant < length:
             if label == "bytes":
                 fail(node, bytes_index_out_of_bounds(constant, length))
             fail(node, f"array index {constant} out of bounds for length {length} "
@@ -2406,7 +2426,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         preferred_count = "u64" if count_type == "literal" else None
         emitted = emit(item, preferred_count)
         constant = constant_integer(item, preferred_count)
-        if constant is not None and not 0 <= constant <= capacity:
+        if constant is not None and capacity >= 0 and not 0 <= constant <= capacity:
             fail(node, bytes_length_out_of_bounds(constant, capacity))
         return emitted
 
@@ -2437,8 +2457,12 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if isinstance(item, ast.Subscript):
             name = item.value.id  # kind() already restricted this to a declared array.
             symbol = variables[name] if isinstance(variables, dict) else "htmlk_" + name
-            capacity = bytes_length(types[name])
-            if capacity is not None:
+            if is_bytes_kind(types[name]):
+                if bytes_is_ref(types[name]):
+                    index_c = checked_index(item.slice, DYNAMIC_LENGTH, "bytes")
+                    return (f"((uint64_t)({symbol}.data[htmlk_checked_index((uint64_t)("
+                            f"{index_c}), {symbol}.len)]))")
+                capacity = bytes_length(types[name])
                 index_c = checked_index(item.slice, capacity, "bytes")
                 return (f"((uint64_t)({symbol}[htmlk_checked_index((uint64_t)("
                         f"{index_c}), UINT64_C({capacity}))]))")
@@ -2486,6 +2510,15 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             arguments: list[str] = []
             for arg, param in zip(item.args, func.params):
                 required = func.param_types.get(param, "u64")
+                if required == BYTES_REF:
+                    arg_name, arg_kind = bytes_argument(arg, name, param)
+                    symbol = variables[arg_name]
+                    if bytes_is_ref(arg_kind):
+                        arguments.append(symbol)
+                    else:
+                        arguments.append(f"htmlk_bytes_make({symbol}, "
+                                         f"UINT64_C({bytes_length(arg_kind)}))")
+                    continue
                 required_struct = struct_details(required)
                 if required_struct is not None:
                     struct_argument(arg, name, param, required_struct)

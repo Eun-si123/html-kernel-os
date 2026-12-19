@@ -49,13 +49,15 @@ from typing import Iterator
 if __package__:
     from .language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
-        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_STORE_LITERAL_ERROR, BYTES_TYPE,
-        CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
-        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
-        Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
-        array_code, bytes_code, bytes_index_out_of_bounds,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
+        BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
+        function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
+        NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
+        SCALAR_TYPES, UINT64_MAX,
+        array_code, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
+        is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
         print_text_payload, set_target,
@@ -67,13 +69,15 @@ if __package__:
 else:
     from language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
-        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_STORE_LITERAL_ERROR, BYTES_TYPE,
-        CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef, function_costs,
-        MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node, NUMBER_NOT_BOOL,
-        Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, SCALAR_TYPES, UINT64_MAX,
-        array_code, bytes_code, bytes_index_out_of_bounds,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
+        BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
+        function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
+        NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
+        SCALAR_TYPES, UINT64_MAX,
+        array_code, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
+        is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
         print_text_payload, set_target,
@@ -125,15 +129,15 @@ class ArrayType:
 
 @dataclass(frozen=True)
 class BytesType:
-    """Fixed-length stack byte buffer (Linux only): one byte per element.
+    """Fixed-length stack byte buffer, or a by-reference parameter view.
 
-    A ``bytes`` value is never a scalar number: ``s[i]`` reads one unsigned
-    byte (0..255, typed u64) and a store keeps the low 8 bits. The buffer lives
-    in the frame as ``ceil(length / 8)`` 8-byte words, zero-initialised at its
-    declaration, and every access carries the same bounds guard as an array.
+    ``length`` is the declared capacity of a local buffer, or None for a Linux
+    function's ``bytes`` parameter: its pointer and caller capacity travel
+    together in the callee frame (``ceil(length / 8)`` words, or 2 words for a
+    parameter) and every access carries the same bounds guard as an array.
     """
 
-    length: int
+    length: int | None
 
 
 @dataclass(frozen=True)
@@ -875,7 +879,9 @@ class _Lowerer:
         return None
 
     def _param_type(self, kind: str) -> TypeRef:
-        """One declared parameter type: a scalar, or a by-value struct."""
+        """One declared parameter type: scalar, struct, or bytes reference."""
+        if kind == BYTES_REF:
+            return BytesType(None)
         struct_name = struct_details(kind)
         if struct_name is not None:
             return self.structs[struct_name]
@@ -885,7 +891,7 @@ class _Lowerer:
     def _symbolic_type(type_ref: TypeRef) -> str:
         """The generated-C side's symbolic type string for one IR type."""
         if isinstance(type_ref, BytesType):
-            return bytes_code(type_ref.length)
+            return BYTES_REF if type_ref.length is None else bytes_code(type_ref.length)
         if isinstance(type_ref, ArrayType):
             element = type_ref.element
             element_kind = (element.value if isinstance(element, Type)
@@ -931,6 +937,21 @@ class _Lowerer:
                 or binding.type.name != required):
             fail(node, f"function {name!r} parameter {param!r} requires struct "
                        f"{required}; pass a {required} variable")
+
+    def _bytes_argument(self, argument: ast.AST, node: Node, name: str,
+                        param: str) -> ExprIR:
+        """Check one by-reference bytes argument and return its binding view."""
+        if not isinstance(argument, ast.Name):
+            fail(node, f"function {name!r} parameter {param!r} requires a bytes "
+                       f"buffer variable; pass a bytes buffer name")
+        binding = self._lookup(argument.id)
+        if binding is None:
+            fail(node, f"undefined variable {argument.id!r}")
+        if not isinstance(binding.type, BytesType):
+            actual = value_kind_text(self._symbolic_type(binding.type))
+            fail(node, f"function {name!r} parameter {param!r} requires a bytes "
+                       f"buffer; {argument.id!r} is {actual}, not bytes")
+        return VarIR(binding.type, _pos(node), binding)
 
     def _struct_argument_value(self, argument: ast.AST, node: Node, name: str,
                                param: str, required: str) -> ExprIR:
@@ -1094,11 +1115,20 @@ class _Lowerer:
         built: list[ExprIR] = []
         for argument, param in zip(item.args, definition.params):
             required = definition.param_types.get(param, "u64")
+            if required == BYTES_REF:
+                built.append(self._bytes_argument(argument, node, name, param))
+                continue
             struct_name = struct_details(required)
             if struct_name is not None:
                 built.append(self._struct_argument_value(argument, node, name,
                                                          param, struct_name))
                 continue
+            if isinstance(argument, ast.Name):
+                existing = self._lookup(argument.id)
+                if existing is not None and isinstance(existing.type, BytesType):
+                    fail(node, f"function {name!r} parameter {param!r} requires "
+                               f"{required}; pass a {required} value, not bytes "
+                               f"buffer {argument.id!r}")
             built.append(self._build(argument, node, preferred=Type(required)))
         args = tuple(built)
         return_name = struct_details(definition.return_type)
@@ -1213,10 +1243,14 @@ class _Lowerer:
                 if length.type not in (Type.U32, Type.U64):
                     fail(node, BYTES_LENGTH_TYPE_ERROR)
                 constant = self._constant(length)
-                if constant is not None and not 0 <= constant <= buffer.type.length:
-                    fail(node, bytes_length_out_of_bounds(constant, buffer.type.length))
-                bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
-                          else BoundsRule.RUNTIME_CHECKED)
+                capacity = buffer.type.length
+                if capacity is None:
+                    bounds = BoundsRule.RUNTIME_CHECKED
+                else:
+                    if constant is not None and not 0 <= constant <= capacity:
+                        fail(node, bytes_length_out_of_bounds(constant, capacity))
+                    bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
+                              else BoundsRule.RUNTIME_CHECKED)
                 return PrintBytesIR(pos, scope, weight, buffer, length, bounds,
                                     FaultRule.ARRAY_BOUNDS, newline)
             if "value" in node.attrs:
@@ -1584,7 +1618,7 @@ class _Lowerer:
         return (binding, path, fields[path],
                 struct_type.field_index(path), index, struct_type)
 
-    def _checked_index_ir(self, index: ExprIR, node: Node, length: int,
+    def _checked_index_ir(self, index: ExprIR, node: Node, length: int | None,
                            *, label: str = "array") -> ExprIR:
         """Apply the one documented index rule and static bounds check."""
         if index.type not in (Type.U32, Type.U64):
@@ -1592,7 +1626,7 @@ class _Lowerer:
                 fail(node, BYTES_INDEX_TYPE_ERROR)
             fail(node, "array index must be u32/u64 or a non-negative integer literal")
         constant = self._constant(index)
-        if constant is not None and not 0 <= constant < length:
+        if constant is not None and length is not None and not 0 <= constant < length:
             if label == "bytes":
                 fail(node, bytes_index_out_of_bounds(constant, length))
             fail(node, f"array index {constant} out of bounds for length {length} "
@@ -1608,7 +1642,9 @@ class _Lowerer:
         """Build one array index written as text (`<set name="p[i].x">`)."""
         return self._checked_index_ir(self._lower_expr(source, node), node, length)
 
-    def _bounds_rule(self, index: ExprIR, length: int) -> BoundsRule:
+    def _bounds_rule(self, index: ExprIR, length: int | None) -> BoundsRule:
+        if length is None:
+            return BoundsRule.RUNTIME_CHECKED
         return (BoundsRule.STATIC_IN_RANGE if self._constant(index) is not None
                 else BoundsRule.RUNTIME_CHECKED)
 
@@ -1797,6 +1833,15 @@ class _Lowerer:
                            f"arguments; got {len(item.args)}")
             for argument, param in zip(item.args, definition.params):
                 required = definition.param_types.get(param, "u64")
+                if required == BYTES_REF:
+                    self._bytes_argument(argument, node, name, param)
+                    continue
+                if isinstance(argument, ast.Name):
+                    existing = self._lookup(argument.id)
+                    if existing is not None and isinstance(existing.type, BytesType):
+                        fail(node, f"function {name!r} parameter {param!r} requires "
+                                   f"{required}; pass a {required} value, not bytes "
+                                   f"buffer {argument.id!r}")
                 struct_name = struct_details(required)
                 if struct_name is not None:
                     self._check_struct_argument(argument, node, name, param,
@@ -2179,6 +2224,8 @@ def _check_target(program: Program, target: str) -> Target:
         refuse_linux_only(statements)
         for definition in program.functions.values():
             refuse_linux_only(definition.body)
+            if BYTES_REF in definition.param_types.values():
+                fail(definition.source_node, BYTES_LINUX_ONLY)
     if target != "user" and statements and "code" in statements[-1].attrs:
         fail(statements[-1], "halt code is only valid for native Ring3 user programs")
     if target == "user":

@@ -62,7 +62,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<let>` | `count`, `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
 | `<onboot>` | — | — | `kernel` |
-| `<print>` | `length`, `newline`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while` |
+| `<print>` | `length`, `newline`, `value` | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<program>` | `arch` | — | document root |
 | `<read>` | `count`, `eof`, `into`, `mode` | `count`, `into`, `mode` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |

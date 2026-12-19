@@ -41,8 +41,8 @@ from compiler.ir import (
 )
 from compiler.language import (CompileError, SCALAR_TYPES, array_code,
                                array_details, bytes_code, bytes_length, element_code,
-                               expression, parse, set_target, struct_code, struct_details,
-                               MAX_BYTES_LENGTH)
+                               expression, is_bytes_kind, parse, set_target, struct_code,
+                               struct_details, MAX_BYTES_LENGTH)
 from scripts.htmlk_bundle import bundle
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -301,8 +301,7 @@ class _Checker:
                     self.problems.append(f"{self.where}: store not StoreIR")
                     continue
                 _, types = self._env()
-                capacity = bytes_length(types[node.attrs["name"]])
-                if capacity is not None:
+                if is_bytes_kind(types[node.attrs["name"]]):
                     self._expect("store index", stmt.index.type,
                                  self._type_of(node.attrs["index"], node))
                     self._expect("store value", stmt.value.type,
@@ -402,6 +401,10 @@ class ExampleTypedIRTests(unittest.TestCase):
                 self.assertEqual(program.budget.max_runtime_steps, 20000)
                 expressions = list(program.expressions())
                 for expr in expressions:
+                    if isinstance(expr.type, BytesType):
+                        # A bytes reference argument names its buffer binding.
+                        self.assertIsInstance(expr, VarIR)
+                        continue
                     if isinstance(expr.type, StructType):
                         # A value struct is a typed value, not an integer: one
                         # block of slots named by a variable, a struct array
@@ -423,7 +426,10 @@ class ExampleTypedIRTests(unittest.TestCase):
                 for binding in bindings:
                     self.assertIn(binding.kind, {"param", "local", "array", "index", "bytes"})
                     if isinstance(binding.type, BytesType):
-                        self.assertTrue(1 <= binding.type.length <= MAX_BYTES_LENGTH)
+                        if binding.kind == "param":
+                            self.assertIsNone(binding.type.length)
+                        else:
+                            self.assertTrue(1 <= binding.type.length <= MAX_BYTES_LENGTH)
                     if isinstance(binding.type, ArrayType):
                         element = binding.type.element
                         if isinstance(element, StructType):

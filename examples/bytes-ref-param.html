@@ -1,0 +1,37 @@
+<!-- Linux-only: bytes buffers passed by reference; capacity travels with each buffer. -->
+<program>
+  <function name="fill_lower" params="buf:bytes,n:u64" returns="u64">
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; n">
+      <store name="buf" index="i" value="97 + i"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <return value="i"/>
+  </function>
+  <function name="to_upper" params="buf:bytes,n:u64" returns="u64">
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; n">
+      <if test="buf[i] &gt;= 97">
+        <store name="buf" index="i" value="buf[i] - 32"/>
+      </if>
+      <set name="i" value="i + 1"/>
+    </while>
+    <return value="n"/>
+  </function>
+  <function name="show" params="buf:bytes,n:u64" returns="u64">
+    <print value="buf" length="n"/>
+    <return value="n"/>
+  </function>
+  <main>
+    <let name="small" type="bytes" length="8"/>
+    <let name="big" type="bytes" length="32"/>
+    <let name="filled_small" type="u64" value="fill_lower(small, 5)"/>
+    <let name="filled_big" type="u64" value="fill_lower(big, 20)"/>
+    <let name="upper_small" type="u64" value="to_upper(small, filled_small)"/>
+    <let name="upper_big" type="u64" value="to_upper(big, filled_big)"/>
+    <let name="ignored_a" type="u64" value="show(small, upper_small)"/>
+    <let name="ignored_b" type="u64" value="show(big, upper_big)"/>
+    <print value="filled_small + filled_big"/>
+    <halt/>
+  </main>
+</program>
