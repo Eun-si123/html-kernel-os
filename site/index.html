@@ -12,7 +12,7 @@
 <link rel="icon" href="./assets/cpu.svg" type="image/svg+xml">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/newsreader.woff2">
 <script src="./navigation.js" defer></script>
-<link rel="stylesheet" href="./styles.css?v=20261216-workbench2">
+<link rel="stylesheet" href="./styles.css?v=20261219-intro1">
 <script src="./app.js" defer></script>
 </head>
 <body id="top">
@@ -48,12 +48,13 @@
     &lt;print value="answer"/&gt;
     &lt;halt/&gt;
   &lt;/main&gt;
-&lt;/program&gt;</code></pre>
+&lt;/program&gt;</code><span class="sample-out">→ 42</span></pre>
       </div>
       <div class="intro-copy">
-        <p class="eyebrow" lang="en">HTML Kernel Language</p>
+        <p class="eyebrow"><span lang="en">HTMLK · HTML Kernel Language</span></p>
         <h1 id="intro-title" lang="en">More<br>than<br>markup.</h1>
-        <p class="thesis">HTMLK는 HTML과 닮은 태그 문법으로 x86‑64 프로그램을 작성하는 실험적 시스템 언어입니다.</p>
+        <p class="thesis">HTMLK는 HTML과 닮은 태그로 쓴 프로그램을 실제 컴파일러가 x86‑64 기계어로 바꾸는 실험적 시스템 언어입니다. 커널 로직까지 이 언어로 쓴 OS를 직접 부팅하는 것이 목표입니다.</p>
+        <p class="scope">지금은 QEMU와 브라우저에서 부팅을 검증한 데모 커널입니다. 일상용 OS가 아니며 실제 PC에서는 아직 시험하지 않았습니다.</p>
         <div class="actions">
           <a class="pill" href="./live/#author">코드 작성하기 <img src="./assets/arrow-right.svg" alt="" width="18" height="18"></a>
           <a class="text-link" href="./play.html">Boot Lab에서 부팅</a>
@@ -69,13 +70,13 @@
       <a href="#pipeline">
         <span>01</span><img src="./assets/arrow-up-right.svg" alt="" width="18" height="18">
         <h2 lang="en">Native backend</h2>
-        <p>타입 검사를 거친 중간 표현을 x86‑64 기계어로 변환합니다.</p>
+        <p>타입 검사를 거친 중간 표현을 C를 거치지 않고 x86‑64 기계어로 바로 변환합니다.</p>
         <img class="art" src="./assets/ribbon.webp" alt="" width="900" height="450">
       </a>
       <a href="./live/#browser-compiler">
         <span>02</span><img src="./assets/arrow-up-right.svg" alt="" width="18" height="18">
         <h2 lang="en">Browser compiler</h2>
-        <p>HTMLK를 C와 HKEX로 컴파일하고 가상 PC에서 실행할 수 있습니다.</p>
+        <p>설치 없이 브라우저에서 같은 소스를 C와 HKEX로 컴파일하고, 브라우저 속 가상 PC(v86)에서 실행해 볼 수 있습니다.</p>
         <img class="art" src="./assets/chip.webp" alt="" width="900" height="450">
       </a>
       <a href="./play.html#catalog">
@@ -90,7 +91,7 @@
           <pre><code>Hello from HTML Kernel!
 Native code, not a browser.</code></pre>
         </div>
-        <p>kernel.html 부팅 기록 · exit 33 <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/test_boot.py">검증 코드 ↗</a></p>
+        <p>kernel.html을 QEMU에서 부팅한 실제 출력 · exit 33 <a href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/test_boot.py">검증 코드 ↗</a></p>
       </figure>
     </section>
 

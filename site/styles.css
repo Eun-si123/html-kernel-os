@@ -220,6 +220,15 @@ main { padding-bottom: var(--section-gap); }
   letter-spacing: -.026em;
   color: #dedee3;
 }
+.scope {
+  max-width: max(312px,26vw);
+  margin-top: .7em;
+  font-size: clamp(12px,.9vw,19px);
+  line-height: 1.55;
+  word-break: keep-all;
+  color: #a9a9b2;
+}
+.sample-out { display: block; margin-top: .55em; color: #57e4a9; }
 .intro .actions, .page-head .actions { margin-top: max(17px,1.45vw); gap: 2vw; }
 .actions .text-link { font-weight: 500; font-size: clamp(13px,1vw,19px); border-color: #ffffff85; }
 .targets {
@@ -794,7 +803,7 @@ button:disabled, select:disabled { opacity: .55; cursor: not-allowed; }
   .intro { display: flex; flex-direction: column; align-items: stretch; padding: 87px 0 0; }
   .intro-copy { width: auto; padding-inline: var(--page-gutter); }
   .intro h1 { font-size: clamp(77px,17.5vw,104px); line-height: .8; }
-  .thesis { max-width: 25em; }
+  .thesis, .scope { max-width: 25em; }
   .scene { position: relative; order: 2; width: 100%; overflow: hidden; aspect-ratio: 1.75; margin-top: 12px; }
   .scene picture img { max-width: none; width: 152%; left: -52%; }
   .sample { left: 22.5%; padding-left: 2vw; font-size: 1.94vw; line-height: 1.38; }
