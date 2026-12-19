@@ -88,7 +88,7 @@ class WhileTests(unittest.TestCase):
 
     def test_static_work_and_output_budget(self):
         # Even a run-time condition that may be false cannot bypass worst-case
-        # budgets on the kernel target; Linux lifts only the step budget.
+        # budgets on the kernel target; Linux lifts the step and output budgets.
         self.reject('<while test="1 == 0" max="64">'
                     '<repeat times="64"><repeat times="64">'
                     '<set name="x" value="1"/>'
@@ -101,7 +101,10 @@ class WhileTests(unittest.TestCase):
                             '</repeat></repeat></while><print value="x"/>'), target="linux")
         self.reject('<while test="1 == 0" max="64">'
                     '<repeat times="64"><print>lots of output</print></repeat>'
-                    '</while>', "estimated output exceeds")
+                    '</while>', "estimated output exceeds", targets=("kernel",))
+        compile_html(kernel('<while test="1 == 0" max="64">'
+                            '<repeat times="64"><print>lots of output</print></repeat>'
+                            '</while>'), target="linux")
 
     def test_function_test_calls_are_counted_every_possible_iteration(self):
         functions = (

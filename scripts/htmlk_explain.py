@@ -1064,16 +1064,19 @@ CATALOG: tuple[Entry, ...] = (
             "output bytes, estimated work, source bytes, node count and the "
             "literal loop/array/function limits. The bound is checked on the "
             "worst branch and adds up sequential work, so the message names the "
-            "budget that ran out."),
-        causes=("nested <repeat> bodies whose prints multiply past the output budget",
+            "budget that ran out. On the Linux target only, the 16384-byte "
+            "static output cap, the 20000-step work budget and the 64-iteration "
+            "loop cap are lifted; the kernel and Ring3 targets keep them."),
+        causes=("nested <repeat> bodies whose prints multiply past the output budget "
+                "(kernel and Ring3 targets)",
                 ("a source larger than the byte limit, or more than 1024 nodes")),
         fix=("Reduce the multiplied work: a smaller times value, fewer prints "
              "inside the loop, or precompute a value instead of printing each "
              "step. `htmlk describe --json` lists every limit."),
         failing=Example(
             kind="source",
-            description="64 x 64 prints exceed the 16384-byte output budget.",
-            target="linux",
+            description="64 x 64 prints exceed the 16384-byte output budget kept by the Ring3 target.",
+            target="user",
             source='<program>\n  <main>\n    <repeat times="64">\n'
                    '      <repeat times="64">\n        <print value="1"/>\n'
                    '      </repeat>\n    </repeat>\n    <halt/>\n  </main>\n</program>\n',

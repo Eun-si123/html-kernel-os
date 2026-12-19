@@ -167,7 +167,11 @@ parser, not part of the JSON limit table: under `<kernel><onboot>` this allows
 13 nested loop/branch levels around a statement. `ast_nodes` counts parsed
 elements, including the implicit entrypoint and each element produced by an
 `<array values="...">` initializer. Values exactly at a limit are accepted; one
-byte, element or step beyond it is rejected.
+byte, element or step beyond it is rejected. `estimated_output_bytes` (16384)
+is enforced on the `kernel` and Ring3 (`user`) targets; the Linux target lifts
+the static output cap together with the 64-iteration loop cap and
+`estimated_steps`, so a Linux program may print inside loops or an unbounded
+`<while>`.
 
 ## Rejection boundary
 
@@ -226,7 +230,7 @@ whole. No invalid input is accepted silently — each case raises
 | Array literal / length problems | `values="1, 2.5"`, `values` with 101 entries, `length="65"` | positioned `array values require 1..64 decimal integer literals (this list has 101)` / `array length must be a decimal integer between 1 and 64 (got '65')`; code `HK301_BOUNDS` with the headroom and a split or two-word-bitset alternative |
 | Bad literal range | `from="3" to="1"`, `from="2" to="100"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)` / `while max must be between 0 and 64 (got 65)` / `repeat times must be between 0 and 64 (got 65)`; `HK301_BOUNDS` names the remaining headroom |
 | Bad `halt code` | `code="256"`, or `code` on `kernel`/`linux` | positioned `halt code must be a decimal integer between 0 and 255` / `halt code is only valid for native Ring3 user programs` |
-| Output limit | 16,385 estimated bytes | positioned `estimated output exceeds 16384 bytes (worst case 16385: 1 over)` |
+| Output limit | 16,385 estimated bytes on `kernel`/`user` (Linux lifts the cap) | positioned `estimated output exceeds 16384 bytes (worst case 16385: 1 over)` |
 | Work limit | a program whose worst case passes 20,000 steps | positioned `estimated work exceeds 20000 steps (worst case N: M over)` with `HK301_BOUNDS` |
 | Literal array index | `a[9]` on `length="4"` | positioned `array index 9 out of bounds for length 4 (valid indexes are 0..3)` |
 | Text limit | `<print>` with 4097 bytes | positioned `<print> must contain 1..4096 UTF-8 bytes` |

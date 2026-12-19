@@ -1,0 +1,23 @@
+<!-- Linux-only: reads N from argv[1] and prints every prime below N, one per line. -->
+<program>
+  <main>
+    <input name="n" type="u64" arg="1"/>
+    <let name="p" type="u64" value="2"/>
+    <while test="p &lt; n">
+      <let name="prime" type="u64" value="1"/>
+      <let name="d" type="u64" value="2"/>
+      <while test="d * d &lt;= p">
+        <if test="p % d == 0">
+          <set name="prime" value="0"/>
+          <break/>
+        </if>
+        <set name="d" value="d + 1"/>
+      </while>
+      <if test="prime == 1">
+        <print value="p"/>
+      </if>
+      <set name="p" value="p + 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>

@@ -57,8 +57,13 @@ class BranchBoundsTests(unittest.TestCase):
         s=program(body(255))
         self.assertEqual(estimate_bounds(parse(s).statements)[0],16384)
         self.assertEqual(native(s),(b"a"*255+b"\n")*64)
+        # Kernel keeps the 16384-byte static output cap.
         with self.assertRaisesRegex(CompileError,"estimated output exceeds"):
-            compile_html(program(body(256)),target="linux")
+            compile_html(kernel_form(program(body(256))),target="kernel")
+        # Linux lifts the static output cap: the same over-limit source
+        # compiles and runs, printing the 256-byte branch's 16448 bytes.
+        self.assertEqual(native(program(body(256)).replace('test="1 == 1"','test="1 == 2"')),
+                         (b"b"*256+b"\n")*64)
 
     def test_exclusive_direct_work_and_sequential_work(self):
         branch='<repeat times="64"><repeat times="64">'+'<set name="n" value="n+1"/>'*3+'</repeat></repeat>'
