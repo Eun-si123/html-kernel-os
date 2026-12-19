@@ -43,7 +43,7 @@ from compiler.htmlk import compile_html
 from compiler.ir import ArrayDeclIR, LetIR, lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
-    BACKEND_ID, CALLEE_SAVED_HOMES, DIVIDE_BY_ZERO_MESSAGE, ELF_BASE, LOCAL_REGISTERS,
+    BACKEND_ID, BSS_SIZE, CALLEE_SAVED_HOMES, DIVIDE_BY_ZERO_MESSAGE, ELF_BASE, LOCAL_REGISTERS,
     NativeBackendError, NativeImage, R12, R13, R14, R15, RDI, RBX, _FORM_AND,
     _FORM_LEFT, _FORM_LEA, _FORM_NEG, _FORM_SDIV, _FORM_SHL, _FORM_SHR,
     _FORM_SMOD, _FORM_ZERO, _CodeGen, _array_element_homes, _call_free_body,
@@ -116,13 +116,13 @@ class NativeImageFormatTests(unittest.TestCase):
         self.assertEqual(ident[:4], b"\x7fELF")
         self.assertEqual((ident[4], ident[5], ident[6]), (2, 1, 1))   # 64-bit, little-endian, v1
         self.assertEqual((e_type, e_machine, e_version), (ET_EXEC, EM_X86_64, 1))
-        self.assertEqual((e_phoff, e_phentsize, e_phnum), (64, 56, 2))
+        self.assertEqual((e_phoff, e_phentsize, e_phnum), (64, 56, 3))
         self.assertEqual(e_ehsize, 64)
         self.assertEqual((e_shoff, e_shnum), (0, 0))   # no section headers at all
         self.assertEqual(e_entry, self.image.entry)
         self.assertEqual(e_entry, ELF_BASE + self.image.text_offset)
 
-    def test_one_rx_load_segment_covers_the_whole_file(self) -> None:
+    def test_rx_load_and_rw_bss_segments(self) -> None:
         _, _, _, _, _, e_phoff, _, _, _, e_phentsize, e_phnum, *_ = self.header
         headers = [
             struct.unpack("<IIQQQQQQ", self.elf[e_phoff + i * e_phentsize:
@@ -131,11 +131,16 @@ class NativeImageFormatTests(unittest.TestCase):
         ]
         load = [h for h in headers if h[0] == PT_LOAD]
         note = [h for h in headers if h[0] == PT_NOTE]
-        self.assertEqual(len(load), 1)
+        self.assertEqual(len(load), 2)
         self.assertEqual(len(note), 1)
         (_, flags, offset, vaddr, _, filesz, memsz, align) = load[0]
         self.assertEqual((flags, offset, vaddr), (5, 0, ELF_BASE))   # R+X at the load address
         self.assertEqual((filesz, memsz, align), (len(self.elf), len(self.elf), 0x1000))
+        (_, bflags, boffset, bvaddr, _, bfilesz, bmemsz, balign) = load[1]
+        self.assertEqual(bflags, 6)                                  # R+W .bss
+        self.assertEqual((bfilesz, bmemsz, balign), (0, BSS_SIZE, 0x1000))
+        self.assertEqual(bvaddr, ELF_BASE + (len(self.elf) + 0xFFF) // 0x1000 * 0x1000)
+        self.assertEqual(boffset % 0x1000, bvaddr % 0x1000)
 
     def test_attestation_note_binds_backend_and_exact_source(self) -> None:
         (_, _, _, _, _, e_phoff, _, _, _, e_phentsize, _, *_) = self.header
