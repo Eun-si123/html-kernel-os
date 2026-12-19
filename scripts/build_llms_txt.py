@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from compiler.diagnostics import describe  # noqa: E402
+from compiler.native_x86 import IO_BUFFER_BYTES  # noqa: E402
 
 BASE = "https://eun-si123.github.io/html-kernel-os/"
 DOCS = "https://github.com/Eun-si123/html-kernel-os/blob/main/docs/"
@@ -76,6 +77,7 @@ def render() -> str:
     read_caps = caps["read"]
     input_caps = caps["input"]
     print_caps = caps["print"]
+    chain_caps = caps["branch_chains"]
     unbounded = caps["linux_unbounded"]
     read_order = ("into", "count", "mode", "eof")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
@@ -127,6 +129,14 @@ def render() -> str:
          "Every <print> ends with a newline by "
          f"default (newline=\"{print_caps['newline_default']}\"); newline=\"false\" "
          f"omits it on {', '.join(print_caps['newline_false_targets'])}."),
+        (f"- Branch chains: `<{chain_caps['tag']}>` (alias "
+         + ", ".join(f"`<{alias}>`" for alias in chain_caps["aliases"])
+         + f") takes the inner form ({chain_caps['inner']}) or the sibling form "
+         f"({chain_caps['sibling']}); at most one final `<else>`. Mixing the two "
+         f"forms is rejected with {chain_caps['mixing_code']}."),
+        (f"- Native Linux ELF (N2 direct x86-64): stdin and stdout are buffered in "
+         f"two {IO_BUFFER_BYTES // 1024} KiB .bss buffers; the file size does not "
+         "grow."),
         "",
         f"### Tags ({len(schema['tags'])})",
         "",

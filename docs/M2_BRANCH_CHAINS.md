@@ -2,13 +2,39 @@
 
 **Development evidence, not external usability results.** This page describes one
 addition to the M2-UX11 ergonomics work in
-[M2_LANGUAGE_ERGONOMICS.md](M2_LANGUAGE_ERGONOMICS.md): a flat multi-way branch.
-It keeps the existing safety contract exactly as it is — static types, fixed
-widths, short-circuit `and`/`or`/`not`, deterministic diagnostics, 64-iteration
-and 16 KiB output bounds — and it adds no second parser, interpreter or
-conditional form below the front end.
+[M2_LANGUAGE_ERGONOMICS.md](M2_LANGUAGE_ERGONOMICS.md): a flat multi-way branch
+written as `<elseif>`/`<elif>` clauses inside `<if>` (preferred) or as siblings
+after `</if>`. It keeps the existing safety contract exactly as it is — static
+types, fixed widths, short-circuit `and`/`or`/`not`, deterministic diagnostics,
+64-iteration and 16 KiB output bounds — and it adds no second parser,
+interpreter or conditional form below the front end.
 
 ## What is new
+
+The preferred form writes every clause inside one `<if>...</if>`, matching the
+place `<else>` already has:
+
+```html
+<program>
+  <let name="score" value="85"/>
+  <if test="score &gt;= 90">
+    <print value="4"/>
+  <elseif test="score &gt;= 80">
+    <print value="3"/>
+  </elseif>
+  <elif test="score &gt;= 70">
+    <print value="2"/>
+  </elif>
+  <else>
+    <print value="1"/>
+  </else>
+  </if>
+  <halt/>
+</program>
+```
+
+The existing sibling form is unchanged and still accepted; it writes the same
+clauses after `</if>` at the same level:
 
 ```html
 <program>
@@ -51,21 +77,44 @@ Before this change the same decision had to be written as growing
 </if>
 ```
 
-- `<elseif test="…">` (alias `<elif>`) is a **statement-level sibling** of the
-  `<if>` it continues. It is a new tag with one attribute, `test`, which is
-  required and is checked as a boolean expression exactly like `<if test>`.
-- A statement-level `<else>` **closes** the branch directly before it. It has
-  no attributes, like the existing `<else>`, and it also makes the two-branch
-  case legal as a flat pair (`<if>…</if><else>…</else>`).
-- The existing nested form is unchanged: `<else>` as the final child of `<if>`
-  still means that `<if>`'s alternative, and `<else>` inside an `<elseif>` is
-  that branch's alternative. Sources written before this change parse, compile
-  and generate identical C; the only new behaviour applies to sources that use
-  the new tags.
+- `<elseif test="…">` (alias `<elif>`) is a branch clause with one attribute,
+  `test`, which is required and is checked as a boolean expression exactly
+  like `<if test>`. It takes two forms: the **inner form** (preferred) is a
+  final child of its `<if>` or `<elseif>` before `</if>`, at the same level as
+  `<else>`; the **sibling form** directly follows `</if>`, `</elseif>` or
+  `</elif>` at the same level.
+- A `<else>` **closes** the branch directly before it. It has no attributes,
+  like the existing `<else>`, and it works as the final child inside `<if>` or
+  as a statement-level sibling (`<if>…</if><else>…</else>`), which also makes
+  the two-branch case legal as a flat pair.
+- Existing sources are unchanged: `<else>` as the final child of `<if>` still
+  means that `<if>`'s alternative, and `<else>` inside an `<elseif>` is that
+  branch's alternative. Inside an `<if>` body, `<else>` keeps that meaning
+  unless an inner `<elseif>` (or `<elif>`) opened a chain there; then it closes
+  that chain, the nearest-preceding-`<if>` reading C and Python readers expect.
+- Neither form costs extra nesting: both lower to the same `<if>`/`<else>`
+  statement tree, so the C backend and every native backend see the same
+  program.
 
 ## Placement rules (deterministic, positioned)
 
-A chain element belongs to the nearest preceding branch in the same block:
+A chain element belongs to the nearest preceding branch in its block. Both
+forms are checked before lowering:
+
+**Inner form (inside `<if>` or `<elseif>`):**
+
+- `<elseif>` (alias `<elif>`) and `<else>` are final clauses of the branch. A
+  statement after an inner `<elseif>` or `<else>` is rejected (`<elseif> must
+  be the final child of <if>` or `<else> must be the final child of <if>`).
+- `<elseif>` cannot come after the branch's final `<else>`, and a second
+  `<else>` in the same branch is rejected (`already ends with <else>` with
+  `HK108_CHAIN`, or `<if>` may contain at most one `<else>`).
+- **Do not mix the forms in one chain.** Once an inner `<elseif>` or `<else>`
+  was written inside an `<if>`, a sibling `<elseif>` or `<else>` directly
+  after that `</if>` is rejected with `do not mix <elseif>/<else> written
+  inside <if> with a sibling <elseif>/<else> after </if>`.
+
+**Sibling form (after `</if>` at the same level):**
 
 - `<elseif>` must directly follow an `</if>`, `</elseif>` or `</elif>` at the
   same level. Anything else — a `<print>` before it, no branch before it, a
@@ -76,22 +125,21 @@ A chain element belongs to the nearest preceding branch in the same block:
   chain, and it also lets a plain two-way branch be written flat:
   `<if>…</if><else>…</else>` means exactly `<if>…<else>…</else></if>`. A second
   `<else>` for the same branch is rejected.
-- Inside an `<if>` body, `<else>` keeps its original meaning *unless* an
-  `<elseif>` chain was opened there; then it closes that chain, which is the
-  nearest-preceding-`<if>` reading C and Python readers expect.
-- Each of these refusals is one positioned diagnostic code, `HK108_CHAIN`,
-  with a fix hint (`htmlk explain HK108_CHAIN`).
+
+Each of these refusals is one positioned diagnostic code, `HK108_CHAIN`, with
+a fix hint naming both forms (`htmlk explain HK108_CHAIN`).
 
 ## Lowering: one tree, every backend
 
 The parser rewrites a chain into the statement tree the language already had:
-`<if>A</if><elseif>B</elseif><else>C</else>` becomes `if(A){…} else { if(B){…}
-else {C} }`, with synthetic `<else>` nodes marked as chain nodes. Everything
-below the front end sees ordinary `<if>`/`<else>` statements, so:
+sibling `<if>A</if><elseif>B</elseif><else>C</else>` and inner `<if>A<elseif>B
+</elseif><else>C</else></if>` both become `if(A){…} else { if(B){…} else {C} }`,
+with synthetic `<else>` nodes marked as chain nodes. Everything below the front
+end sees ordinary `<if>`/`<else>` statements, so:
 
 - generated C (`compiler/htmlk.py` + `compiler/function_codegen.py`) is
   **byte-identical** to the hand-nested spelling for the kernel, Linux and
-  Ring3 targets;
+  Ring3 targets, and identical between the inner and sibling forms;
 - the typed IR (`compiler/ir.py`) lowers the chain to the same nested `IfIR`
   and the browser/HKEX and other IR consumers need no change;
 - the direct machine-code backend (`compiler/native_x86.py`) emits the same
@@ -112,7 +160,7 @@ below the front end sees ordinary `<if>`/`<else>` statements, so:
 ## Evidence and reproduction
 
 ```sh
-python3 -m unittest tests.test_elseif -v
+python3 -m unittest tests.test_elseif tests.test_elseif_inside_if -v
 python3 scripts/htmlk.py run examples/elseif-kernel.html
 python3 scripts/htmlk.py run --native examples/elseif-kernel.html
 python3 scripts/htmlk.py fmt --check examples/elseif-kernel.html
@@ -137,6 +185,24 @@ python3 scripts/test_else.py        # needs gcc, xorriso and qemu-system-x86
 - `htmlk fmt` keeps both spellings, is idempotent, and the shipped example is
   already canonical;
 - `htmlk_check --json` returns `HK108_CHAIN` with the exact line and column.
+
+`tests/test_elseif_inside_if.py` proves the inner form against the same
+lowering:
+
+- the inner form lowers to the same typed IR and byte-identical generated C as
+  the sibling form and the hand-nested `<else><if>` for `kernel`, `linux` and
+  `user`, with and without a final `<else>`;
+- multiple clauses, a nested `<if>` inside an inner `<elseif>`, the `<elif>`
+  alias and every scope (entrypoint, `repeat`, `for`, `while`, function)
+  behave like the sibling chain;
+- the typed IR, the generated C on a host CPU and the direct N2 x86-64 ELF all
+  print the same branch bytes;
+- a statement after an inner `<elseif>`/`<else>`, an `<elseif>` after the
+  branch's final `<else>`, a duplicate inner `<else>`, and mixing inner clauses
+  with a sibling `<elseif>`/`<else>` after `</if>` are refused, the mixing
+  refusals with `HK108_CHAIN`;
+- `htmlk fmt` keeps an inner `<elseif>`/`<elif>` inside its `<if>`, is
+  idempotent and preserves the alias spelling.
 
 The kernel-target example is also part of the native kernel object corpus in
 `tests/test_native_kernel.py` and the typed-IR/recorded-output corpus in
