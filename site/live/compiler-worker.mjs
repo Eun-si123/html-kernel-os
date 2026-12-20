@@ -25,7 +25,7 @@ const SCHEMA_VERSION = 2;
  * so a bundle without modules.py cannot even be imported, and the manifest's
  * exact file count is checked below. tests/test_target_parity.py fails if the
  * two lists ever differ again. */
-const FILES = ['__init__.py','numeric_types.py','language.py',
+const FILES = ['__init__.py','numeric_types.py','value_types.py','language.py',
                'function_codegen.py','htmlk.py','modules.py','diagnostics.py'];
 /* Exported front end + IR serialiser: the same canonical bytes the offline
  * proof uses, so the browser cannot diverge from `scripts/build_browser_hkex.py`. */

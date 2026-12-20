@@ -94,7 +94,7 @@ assert.deepEqual(mismatchesFor({...invalid, hkex: actual.hkex}, invalid), ['unex
             self.assertEqual(old['schema_version'],2)
             self.assertEqual(old['pyodide_version'],'0.29.5')
             self.assertEqual(old['target'],'user')
-            self.assertEqual(len(old['files']),7)
+            self.assertEqual(len(old['files']),len(COMPILER_FILES))
             # `compiler/__init__.py` is a legitimately empty package marker: the
             # Worker and this manifest must accept a 0-byte module.
             self.assertEqual(old['files']['__init__.py']['bytes'],0)
@@ -506,7 +506,7 @@ class BrowserMachineListingTests(unittest.TestCase):
 # M2-UX7-D — canonical htmlk fmt + htmlk explain inside the /live/ workbench
 # --------------------------------------------------------------------------
 
-# Exactly what Pages CI publishes: seven canonical compiler modules plus these
+# Exactly what Pages CI publishes: eight canonical compiler modules plus these
 # supplemental files, each under the repository path the Worker reconstructs.
 PUBLISHED_SUPPLEMENTAL = {
     'compiler/ir.py': ('ir.py', 'compiler/ir.py'),
@@ -716,7 +716,7 @@ class BrowserFormatterExplainTests(unittest.TestCase):
             manifest = published['manifest']
             self.assertEqual(set(SUPPLEMENTAL_FILES), set(PUBLISHED_SUPPLEMENTAL))
             self.assertEqual(set(manifest['files']), set(COMPILER_FILES))
-            self.assertEqual(len(manifest['files']), 7)
+            self.assertEqual(len(manifest['files']), len(COMPILER_FILES))
             self.assertEqual(set(manifest['supplemental']), set(PUBLISHED_SUPPLEMENTAL))
             for repository_path, (name, source_name) in PUBLISHED_SUPPLEMENTAL.items():
                 with self.subTest(path=repository_path):
