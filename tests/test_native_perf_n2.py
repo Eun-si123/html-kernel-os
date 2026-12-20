@@ -1,0 +1,501 @@
+"""N2 performance pass: R14 recursion depth, branchless conditional increment,
+multiply-high constant division, and call-free array-view register caching.
+
+Every transformation is Linux-only and must keep the exact language semantics:
+unsigned wrap, signed comparisons, fault order, overflow exit 68 with flushed
+stdout, and byte-identical Ring3/kernel output. The tests below check the
+encoding, the arithmetic over boundary values, and the observable behaviour.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import platform
+import random
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from compiler import native_x86  # noqa: E402
+from compiler.ir import lower  # noqa: E402
+from compiler.native_x86 import (  # noqa: E402
+    BSS_CALL_DEPTH, U64_DIV10_MAGIC, U64_DIV10_SHIFT, _CodeGen,
+    _make_frame, _unsigned_magic_divisor, compile_kernel_source,
+    compile_source, compile_user_source,
+)
+
+HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
+OVERFLOW = b"HTMLK_STACK_OVERFLOW\n"
+DIVIDE_MARKER = b"HTMLK_DIVIDE_BY_ZERO\n"
+BOUNDS_MARKER = b"HTMLK_ARRAY_BOUNDS\n"
+UINT64_MAX = (1 << 64) - 1
+UINT32_MAX = (1 << 32) - 1
+
+
+def native_program(body: str, functions: str = "") -> str:
+    return f"<program>{functions}<main>{body}</main></program>"
+
+
+def run_native(source: str, work: Path, argv: tuple[str, ...] = (),
+               stdin: bytes = b"") -> subprocess.CompletedProcess:
+    binary = work / "native"
+    compile_source(source).write(binary)
+    return subprocess.run([str(binary), *argv], input=stdin, capture_output=True,
+                          timeout=30, check=False)
+
+
+def generated(source: str, **kwargs):
+    ir = lower(source, target="linux")
+    gen = _CodeGen(ir, **kwargs)
+    gen.run()
+    return gen
+
+
+def function_region(gen, name: str):
+    """Emitted bytes and branch kinds for one generated function."""
+    code = bytes(gen.asm.code)
+    labels = gen.asm._labels
+    start = labels[gen._function_labels[name]]
+    helper_positions = [labels[item] for item in gen._helper_labels.values()]
+    after = [pos for pos in helper_positions if pos > start]
+    end = min(after) if after else len(code)
+    region = bytearray(code[start:end])
+    branches = [(offset - start, kind) for offset, kind in gen.asm.branches
+                if start <= offset < end]
+    return bytes(region), branches
+
+
+class MagicDivisionMathTests(unittest.TestCase):
+    def test_eligible_and_fallback_divisors(self) -> None:
+        for d in (3, 5, 6, 9, 10, 11, 12, 15, 20, 26, 65535, 100000003):
+            self.assertIsNotNone(_unsigned_magic_divisor(d), d)
+        for d in (1, 2, 4, 8, 16, 7, 14, 21, 23, 25, 100, 127, 1000, 2 ** 31 - 1):
+            self.assertIsNone(_unsigned_magic_divisor(d), d)
+
+    def test_formula_matches_floor_for_boundaries_and_samples(self) -> None:
+        rng = random.Random(20261220)
+        divisors = [d for d in range(2, 400) if _unsigned_magic_divisor(d)] + [
+            65535, 100000003, 2 ** 31 - 1]
+        common = {0, 1, 2, 3, 9, 10, 11, 99, 100, 101, 2 ** 31 - 1, 2 ** 31,
+                  2 ** 32 - 1, 2 ** 32, 2 ** 32 + 1, 2 ** 63 - 1, 2 ** 63,
+                  2 ** 64 - 2, 2 ** 64 - 1}
+        for d in divisors:
+            magic = _unsigned_magic_divisor(d)
+            if magic is None:
+                continue
+            M, s = magic
+            self.assertLess(M, 1 << 64)
+            points = set(common)
+            points.update({d - 1, d, d + 1, 2 * d - 1, 2 * d,
+                           (1 << 64) // d * d - 1, (1 << 64) // d * d,
+                           (1 << 64) // d * d + 1})
+            points.update(rng.randrange(0, 1 << 64) for _ in range(64))
+            for x in points:
+                if not 0 <= x < 1 << 64:
+                    continue
+                self.assertEqual((x * M) >> (64 + s), x // d, (d, M, s, x))
+
+    def test_decimal_printer_reciprocal_matches_floor(self) -> None:
+        for x in (0, 1, 9, 10, 11, 99, 100, 101, 10 ** 18,
+                  2 ** 63 - 1, 2 ** 63, UINT64_MAX - 1, UINT64_MAX):
+            self.assertEqual((x * U64_DIV10_MAGIC) >> (64 + U64_DIV10_SHIFT), x // 10)
+
+
+class MagicDivisionEncodingTests(unittest.TestCase):
+    def test_unsigned_constant_division_uses_multiply_high_without_div(self) -> None:
+        for width, value in (("u64", "123456789"), ("u32", "123456")):
+            for op in ("/", "%"):
+                with self.subTest(width=width, op=op):
+                    source = native_program(
+                        f'<let name="x" type="{width}" value="{value}"/>'
+                        f'<print value="x {op} 26"/>')
+                    image = compile_source(source)
+                    self.assertIn(bytes.fromhex("48 f7 e1"), image.text)   # MUL RCX
+                    self.assertNotIn(bytes.fromhex("48 f7 f1"), image.text)  # no DIV RCX
+                    self.assertNotIn(DIVIDE_MARKER, image.data)
+
+    def test_fallback_divisors_and_signed_division_keep_div_or_idiv(self) -> None:
+        u64_fallback = compile_source(native_program(
+            '<let name="x" type="u64" value="123456789"/>'
+            '<print value="x % 7"/>'))
+        self.assertIn(bytes.fromhex("48 f7 f1"), u64_fallback.text)     # DIV RCX
+        wide_fallback = compile_source(native_program(
+            '<let name="x" type="u64" value="123456789"/>'
+            '<print value="x / 2147483649"/>'))
+        self.assertIn(bytes.fromhex("48 f7 f1"), wide_fallback.text)
+        signed = compile_source(native_program(
+            '<let name="x" type="i64" value="-123456789"/>'
+            '<print value="x / 26"/>'))
+        self.assertIn(bytes.fromhex("48 f7 f9"), signed.text)           # IDIV RCX
+
+    def test_print_helper_uses_the_decimal_reciprocal(self) -> None:
+        image = compile_source(native_program('<let name="x" type="u64" value="5"/>'
+                                              '<print value="x"/>'))
+        self.assertIn(bytes.fromhex("48 b9 cd cc cc cc cc cc cc cc"), image.text)
+        self.assertNotIn(bytes.fromhex("48 f7 f1"), image.text)         # no DIV RCX
+
+
+@unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+class MagicDivisionExecutionTests(unittest.TestCase):
+    @staticmethod
+    def truncating(a: int, b: int) -> int:
+        q = abs(a) // abs(b)
+        return -q if (a < 0) != (b < 0) else q
+
+    def test_u64_u32_boundaries_match_exact_arithmetic(self) -> None:
+        values = [0, 1, 2, 3, 4, 5, 6, 9, 10, 11, 25, 26, 27, 51, 52, 53,
+                  99, 100, 101, 127, 128, 255, 256,
+                  2147483647, 2147483648, 2147483649,
+                  4294967295, 4294967296, 4294967297,
+                  9223372036854775807, 9223372036854775808,
+                  18446744073709551614, UINT64_MAX]
+        divisors = (3, 5, 10, 26, 100000003, 7)
+        body = ['<let name="x" type="u64" value="0"/>']
+        expected: list[str] = []
+        for x in values:
+            body.append(f'<set name="x" value="{x}"/>')
+            for d in divisors:
+                if d == 100000003 and x not in (0, 1, 2 ** 63, UINT64_MAX):
+                    continue
+                body.append(f'<print value="x / {d}"/>')
+                body.append(f'<print value="x % {d}"/>')
+                expected.append(str(x // d))
+                expected.append(str(x % d))
+        source = native_program("".join(body) + "<halt/>")
+        with tempfile.TemporaryDirectory(prefix="htmlk-magic-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(observed.stderr, b"")
+        self.assertEqual(observed.stdout.decode().splitlines(), expected)
+
+        u32_values = [0, 1, 25, 26, 27, 51, 52, 99, 100, 101,
+                      2147483647, 2147483648, 4294967294, UINT32_MAX]
+        body = ['<let name="w" type="u32" value="0"/>']
+        expected = []
+        for w in u32_values:
+            body.append(f'<set name="w" value="{w}"/>')
+            for d in (3, 26):
+                body.append(f'<print value="w / {d}"/>')
+                body.append(f'<print value="w % {d}"/>')
+                expected.extend((str(w // d), str(w % d)))
+        source = native_program("".join(body) + "<halt/>")
+        with tempfile.TemporaryDirectory(prefix="htmlk-magic-u32-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(observed.stdout.decode().splitlines(), expected)
+
+    def test_signed_and_zero_divisor_paths_are_unchanged(self) -> None:
+        values = [0, 1, -1, 7, -7, 25, -25, 26, -26, 27, -27,
+                  2 ** 31 - 1, -(2 ** 31), 2 ** 63 - 1, -(2 ** 63)]
+        body = ['<let name="x" type="i64" value="0"/>']
+        expected: list[str] = []
+        for x in values:
+            body.append(f'<set name="x" value="{x}"/>')
+            for d in (3, 26):
+                body.append(f'<print value="x / {d}"/>')
+                body.append(f'<print value="x % {d}"/>')
+                expected.extend((str(self.truncating(x, d)), str(x - self.truncating(x, d) * d)))
+        source = native_program("".join(body) + "<halt/>")
+        with tempfile.TemporaryDirectory(prefix="htmlk-magic-signed-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(observed.stdout.decode().splitlines(), expected)
+
+        zero = native_program('<let name="x" type="u64" value="5"/>'
+                              '<let name="z" type="u64" value="0"/>'
+                              '<print value="x % z"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-magic-zero-") as directory:
+            fault = run_native(zero, Path(directory))
+        self.assertEqual((fault.returncode, fault.stdout, fault.stderr),
+                         (65, b"", DIVIDE_MARKER))
+
+
+class ConditionalIncrementTests(unittest.TestCase):
+    LOOP = ('<program><function name="mix" params="x:u64" returns="u64">'
+            '<let name="v" value="x"/><repeat times="64">'
+            '<if test="(v &amp; 1) == 0"><set name="v" value="v + {delta}"/></if>'
+            '</repeat><return value="v"/></function>'
+            '<main><print value="mix(20261212)"/><halt/></main></program>')
+
+    def test_single_increment_if_has_setcc_and_no_data_branch(self) -> None:
+        for delta in (1, 2, 4, 8):
+            with self.subTest(delta=delta):
+                gen = generated(self.LOOP.format(delta=delta))
+                region, branches = function_region(gen, "mix")
+                # Repeat count-down has one conditional back edge and no JMP.
+                self.assertEqual([kind for _, kind in branches], ["jcc"])
+                self.assertIn(bytes.fromhex("0f 94"), region)          # SETE
+                # AND spare, 1 with any byte-register encoding (REX optional).
+                self.assertTrue(any(region[i] == 0x83
+                                    and (region[i + 1] & 0xF8) == 0xE0
+                                    and region[i + 2] == 1
+                                    for i in range(len(region) - 2)))
+
+    def test_non_qualifying_shapes_keep_their_branch(self) -> None:
+        shapes = [
+            self.LOOP.format(delta=3),
+            self.LOOP.format(delta=16),
+            ('<program><function name="mix" params="x:u64" returns="u64">'
+             '<let name="v" type="u32" value="u32(x)"/><repeat times="64">'
+             '<if test="(v &amp; 1) == 0"><set name="v" value="v + 1"/></if>'
+             '</repeat><return value="u64(v)"/></function>'
+             '<main><print value="mix(20261212)"/><halt/></main></program>'),
+            ('<program><function name="mix" params="x:u64" returns="u64">'
+             '<let name="v" value="x"/><repeat times="64">'
+             '<if test="(v &amp; 1) == 0"><set name="v" value="v + 1"/>'
+             '<set name="v" value="v + 1"/></if>'
+             '</repeat><return value="v"/></function>'
+             '<main><print value="mix(20261212)"/><halt/></main></program>'),
+            ('<program><function name="mix" params="x:u64" returns="u64">'
+             '<let name="v" value="x"/><let name="w" value="1"/><repeat times="64">'
+             '<if test="(v &amp; 1) == 0"><set name="v" value="w + 1"/></if>'
+             '</repeat><return value="v + w"/></function>'
+             '<main><print value="mix(20261212)"/><halt/></main></program>'),
+        ]
+        for source in shapes:
+            _, branches = function_region(generated(source), "mix")
+            self.assertGreaterEqual(sum(1 for _, kind in branches if kind == "jcc"), 2)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_mixed_homes_slots_signed_unsigned_and_wrap(self) -> None:
+        source = native_program(
+            '<let name="s0" type="u64" value="0"/>'
+            '<let name="s1" type="u64" value="0"/>'
+            '<let name="s2" type="u64" value="0"/>'
+            '<let name="s3" type="u64" value="0"/>'
+            '<let name="s4" type="u64" value="0"/>'
+            '<let name="a" type="i64" value="-5"/>'
+            '<let name="b" type="i64" value="-3"/>'
+            '<let name="u" type="u64" value="18446744073709551615"/>'
+            '<for name="i" from="0" to="20">'
+            '<if test="(i &amp; 1) == 0"><set name="s0" value="s0 + 1"/></if>'
+            '<if test="i &gt; 10"><set name="s1" value="s1 + 2"/></if>'
+            '<if test="i &lt; 5"><set name="s2" value="s2 + 4"/></if>'
+            '<if test="i &gt;= 15"><set name="s3" value="s3 + 8"/></if>'
+            '<if test="i != 7"><set name="s4" value="s4 + 1"/></if>'
+            '</for>'
+            '<if test="a &lt; b"><set name="a" value="a + 8"/></if>'
+            '<if test="a &lt; b"><set name="a" value="a + 8"/></if>'
+            '<if test="u &gt; 1"><set name="u" value="u + 1"/></if>'
+            '<if test="u &gt; 1"><set name="u" value="u + 1"/></if>'
+            '<print value="s0"/><print value="s1"/><print value="s2"/>'
+            '<print value="s3"/><print value="s4"/><print value="a"/>'
+            '<print value="u"/><halt/>')
+        # <for from="0" to="20"> includes both endpoints (0..20).
+        ticks = range(0, 21)
+        expected = [str(sum(1 for i in ticks if i % 2 == 0)),
+                    str(2 * sum(1 for i in ticks if i > 10)),
+                    str(4 * sum(1 for i in ticks if i < 5)),
+                    str(8 * sum(1 for i in ticks if i >= 15)),
+                    str(sum(1 for i in ticks if i != 7)),
+                    "3", "0"]
+        with tempfile.TemporaryDirectory(prefix="htmlk-cond-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual(observed.returncode, 0, observed.stderr)
+        self.assertEqual(observed.stdout.decode().splitlines(), expected)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_compare_operand_order_and_faults(self) -> None:
+        functions = (
+            '<function name="left" params="t:u64[]" returns="u64">'
+            '<store name="t" index="1" value="1"/>'
+            '<store name="t" index="0" value="10"/>'
+            '<return value="1"/></function>'
+            '<function name="right" params="t:u64[]" returns="u64">'
+            '<store name="t" index="0" value="20"/>'
+            '<return value="2"/></function>')
+        source = native_program(
+            '<array name="t" type="u64" length="2"/>'
+            '<let name="x" type="u64" value="5"/>'
+            '<if test="left(t) &lt; right(t)"><set name="x" value="x + 4"/></if>'
+            '<print value="x"/>'
+            '<for name="j" from="0" to="1"><print value="t[j]"/></for>'
+            '<halt/>', functions)
+        with tempfile.TemporaryDirectory(prefix="htmlk-cond-order-") as directory:
+            observed = run_native(source, Path(directory))
+        # left writes t[1]=1,t[0]=10; right then writes t[0]=20. A reversed
+        # evaluation order would leave t[0]=10 instead of 20.
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"9\n20\n1\n", b""))
+
+        bounds = native_program(
+            '<array name="a" values="1,2,3"/>'
+            '<let name="x" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="9"/>'
+            '<if test="a[i] &lt; a[0]"><set name="x" value="x + 1"/></if>'
+            '<print value="x"/>')
+        divide = native_program(
+            '<let name="x" type="u64" value="5"/>'
+            '<let name="z" type="u64" value="0"/>'
+            '<if test="(x / z) &lt; 1"><set name="x" value="x + 1"/></if>'
+            '<print value="x"/>')
+        for source, code, marker in ((bounds, 66, BOUNDS_MARKER),
+                                     (divide, 65, DIVIDE_MARKER)):
+            with self.subTest(code=code), \
+                    tempfile.TemporaryDirectory(prefix="htmlk-cond-fault-") as directory:
+                fault = run_native(source, Path(directory))
+                self.assertEqual((fault.returncode, fault.stdout, fault.stderr),
+                                 (code, b"", marker))
+
+        # The right operand still faults after a side-effect-free left operand.
+        right_fault = native_program(
+            '<array name="a" values="1,2,3"/>'
+            '<let name="x" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="9"/>'
+            '<if test="a[0] &lt; a[i]"><set name="x" value="x + 1"/></if>'
+            '<print value="x"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-cond-right-") as directory:
+            fault = run_native(right_fault, Path(directory))
+        self.assertEqual((fault.returncode, fault.stdout, fault.stderr),
+                         (66, b"", BOUNDS_MARKER))
+
+
+class ViewCacheTests(unittest.TestCase):
+    SOURCE = (
+        '<program><function name="bump" params="a:u64[],n:u64" returns="u64">'
+        '<let name="s" type="u64" value="0"/>'
+        '<for name="i" from="0" to="3">'
+        '<store name="a" index="i" value="a[i] + i"/>'
+        '<set name="s" value="s + a[i]"/>'
+        '</for><return value="s"/></function>'
+        '<main><array name="v" values="1,2,3,4"/>'
+        '<print value="bump(v,4)"/>'
+        '<for name="j" from="0" to="3"><print value="v[j]"/></for>'
+        '<halt/></main></program>')
+
+    def test_call_free_array_ref_frame_caches_view_in_two_registers(self) -> None:
+        ir = lower(self.SOURCE, target="linux")
+        fn = ir.functions[0]
+        frame = _make_frame(fn.body, fn.params, register_locals=True, call_free=True,
+                            compact_layout=True)
+        self.assertIsNotNone(frame.views)
+        pair = frame.views[fn.params[0].id]
+        self.assertEqual(len(pair), 2)
+        self.assertTrue(set(pair) <= set(frame.homes()))
+        for reg in pair:
+            self.assertNotIn(reg, (frame.registers or {}).values())
+        not_call_free = _make_frame(fn.body, fn.params, register_locals=True,
+                                    call_free=False, compact_layout=True)
+        self.assertIsNone(not_call_free.views)
+        # A bytes reference parameter keeps its frame pair, not a view cache.
+        bytes_fn = lower(
+            '<program><function name="f" params="b:bytes" returns="u64">'
+            '<return value="b[0]"/></function>'
+            '<main><print value="1"/><halt/></main></program>', target="linux").functions[0]
+        bytes_frame = _make_frame(bytes_fn.body, bytes_fn.params,
+                                  register_locals=True, call_free=True,
+                                  compact_layout=True)
+        self.assertIsNone(bytes_frame.views)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_view_reads_writes_and_bounds_fault(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="htmlk-view-") as directory:
+            observed = run_native(self.SOURCE, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"16\n1\n3\n5\n7\n", b""))
+        fault_source = self.SOURCE.replace('from="0" to="3"', 'from="0" to="4"')
+        with tempfile.TemporaryDirectory(prefix="htmlk-view-fault-") as directory:
+            fault = run_native(fault_source, Path(directory))
+        self.assertEqual((fault.returncode, fault.stdout, fault.stderr),
+                         (66, b"", BOUNDS_MARKER))
+
+
+class RecursionRegisterTests(unittest.TestCase):
+    FIB = (
+        '<program><function name="fib" params="n:u64" returns="u64">'
+        '<if test="n &lt; 2"><return value="n"/></if>'
+        '<return value="fib(n - 1) + fib(n - 2)"/></function>'
+        '<main><print value="fib(15)"/><halt/></main></program>')
+    WALK = (
+        '<program><function name="walk" params="n:u64,a:u64,b:u64,c:u64" '
+        'returns="u64" max_depth="30">'
+        '<let name="x" value="a + b"/><let name="y" value="b + c"/>'
+        '<if test="n == 0"><return value="x + y"/></if>'
+        '<return value="walk(n - 1, a + 1, b + 2, c + 3) + x + y"/>'
+        '</function><main>{body}</main></program>')
+
+    @staticmethod
+    def walk(n: int, a: int, b: int, c: int) -> int:
+        x, y = a + b, b + c
+        if n == 0:
+            return x + y
+        return RecursionRegisterTests.walk(n - 1, a + 1, b + 2, c + 3) + x + y
+
+    def test_recursive_program_reserves_r14_and_drops_bss_depth_access(self) -> None:
+        gen = generated(self.FIB)
+        self.assertIs(gen._depth_register, native_x86.R14)
+        code = bytes(gen.asm.code)
+        self.assertIn(bytes.fromhex("49 ff c6"), code)   # INC R14
+        self.assertIn(bytes.fromhex("49 ff ce"), code)   # DEC R14
+        self.assertFalse(any(fix.kind == "ripbss" and fix.data == BSS_CALL_DEPTH
+                             for fix in gen.asm._fixups))
+        plain = generated(native_program('<print value="1"/>'))
+        self.assertIsNone(plain._depth_register)
+        self.assertNotIn(bytes.fromhex("49 ff c6"), bytes(plain.asm.code))
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_walk_with_many_homes_and_arg_register_reservation(self) -> None:
+        # <input arg> reserves R15 and recursion reserves R14; the recursive
+        # function still has six live scalars competing for homes.
+        source = self.WALK.format(
+            body='<input name="n" type="u64" arg="1"/>'
+                 '<print value="walk(n,1,2,3)"/><halt/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-r14-walk-") as directory:
+            ok = run_native(source, Path(directory), argv=("8",))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(ok.stdout.decode().strip(), str(self.walk(8, 1, 2, 3)))
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_custom_max_depth_exact_boundary_and_overflow_flush(self) -> None:
+        ok_source = self.WALK.format(
+            body='<print value="walk(29,1,2,3)"/><halt/>')
+        overflow_source = self.WALK.format(
+            body='<print>before</print><print value="walk(30,1,2,3)"/><halt/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-r14-depth-") as directory:
+            work = Path(directory)
+            ok = run_native(ok_source, work)
+            self.assertEqual((ok.returncode, ok.stderr), (0, b""))
+            self.assertEqual(ok.stdout.decode().strip(), str(self.walk(29, 1, 2, 3)))
+            overflow = run_native(overflow_source, work)
+        self.assertEqual((overflow.returncode, overflow.stdout, overflow.stderr),
+                         (68, b"before\n", OVERFLOW))
+
+
+class TargetGateTests(unittest.TestCase):
+    def test_new_lowerings_never_run_for_ring3_or_kernel(self) -> None:
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
+
+        target_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" value="a"/>'
+            '<if test="a &lt; b"><set name="x" value="x + 1"/></if>'
+            '<return value="x % 26 + x / 26"/></function>'
+            '<onboot><print value="mix(3, 9)"/><halt/></onboot></kernel>')
+        linux_source = (
+            '<program><function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" value="a"/>'
+            '<if test="a &lt; b"><set name="x" value="x + 1"/></if>'
+            '<return value="x % 26 + x / 26"/></function>'
+            '<main><print value="mix(3, 9)"/><halt/></main></program>')
+        expected_user = compile_user_source(target_source).image
+        expected_kernel = compile_kernel_source(target_source).obj
+
+        with mock.patch.object(_CodeGen, "_cond_increment_scratch", refuse), \
+                mock.patch.object(_CodeGen, "_emit_magic_division", refuse), \
+                mock.patch.object(native_x86, "_magic_constant_division", refuse):
+            self.assertEqual(compile_user_source(target_source).image, expected_user)
+            self.assertEqual(compile_kernel_source(target_source).obj, expected_kernel)
+            # Linux does reach the guarded methods when the source qualifies.
+            with self.assertRaises(AssertionError):
+                compile_source(linux_source)
+
+
+if __name__ == "__main__":
+    unittest.main()

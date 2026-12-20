@@ -1071,6 +1071,13 @@ _FORM_AND = "and"          # mask with the argument (unsigned % 2**k)
 _FORM_SDIV = "sdiv"        # signed /2**k: bias then SAR
 _FORM_SMOD = "smod"        # signed %2**k: bias, mask, subtract the bias
 _FORM_LEA = "lea"          # LEA with the argument as its scale
+_FORM_UMAGIC_Q = "umagic_q"  # unsigned /d via multiply-high reciprocal (M, s, d)
+_FORM_UMAGIC_R = "umagic_r"  # unsigned %d via multiply-high reciprocal (M, s, d)
+
+# floor(x / 10) == (umulhi(x, 0xCCCCCCCCCCCCCCCD) >> 3) for every u64 x; the
+# decimal printer uses this instead of DIV.
+U64_DIV10_MAGIC = 0xCCCCCCCCCCCCCCCD
+U64_DIV10_SHIFT = 3
 
 
 def _constant_value(expr: ExprIR) -> int | None:
@@ -1204,6 +1211,53 @@ def _reduced_binary(expr: BinaryIR) -> tuple[str, int] | None:
     return None
 
 
+def _unsigned_magic_divisor(d: int) -> tuple[int, int] | None:
+    """``(M, s)`` with floor(x * M / 2**(64+s)) == floor(x / d) for all u64 x.
+
+    Round-up reciprocal without an add correction, for a non-power-of-two
+    ``d >= 2``. Proof sketch: M = ceil(2**(64+s) / d), e = M*d - 2**(64+s).
+    Writing x = q*d + r gives x*M/2**(64+s) = q + r/d + x*e/(d*2**(64+s)).
+    With s = ceil(log2 d) - 1 (so 2**(s+1) >= d), M fits in 64 bits; and
+    e < 2**s makes the last term smaller than (d - 1)/d for every x < 2**64,
+    so the floor is exactly q.  Returns None when this form does not apply;
+    callers then keep the existing DIV path.
+    """
+    if d < 2 or d & (d - 1) == 0:
+        return None
+    s = (d - 1).bit_length() - 1
+    if not 0 <= s < 64:
+        return None
+    M = ((1 << (64 + s)) + d - 1) // d
+    if M >= 1 << 64:
+        return None
+    e = M * d - (1 << (64 + s))
+    if e >= (1 << s):
+        return None
+    return M, s
+
+
+def _magic_constant_division(expr: BinaryIR) -> tuple[str, int, int, int] | None:
+    """The multiply-high form of an unsigned constant ``/`` or ``%``, or None."""
+    if not isinstance(expr.right, LiteralIR):
+        return None
+    if expr.left.type is not expr.type:  # pragma: no cover - IR invariant
+        return None
+    if expr.op not in (BinaryOp.DIV, BinaryOp.MOD):
+        return None
+    type_ = expr.type
+    if not isinstance(type_, Type) or type_.signed or type_.width not in (32, 64):
+        return None
+    d = expr.right.value
+    if not 2 <= d < 2 ** 31:
+        return None
+    magic = _unsigned_magic_divisor(d)
+    if magic is None:
+        return None
+    M, s = magic
+    kind = _FORM_UMAGIC_Q if expr.op is BinaryOp.DIV else _FORM_UMAGIC_R
+    return kind, M, s, d
+
+
 # --------------------------------------------------------------------------
 # Frames
 # --------------------------------------------------------------------------
@@ -1276,6 +1330,9 @@ class _Frame:
     # The caller's hidden block address for a struct-returning function, saved
     # from R11 at entry (M2-UX28).
     return_slot: int | None = None
+    # Array reference parameters (ptr_reg, len_reg) cached in caller-saved
+    # registers for a call-free function (Linux only), keyed by binding id.
+    views: dict[int, tuple[int, int]] | None = None
 
     def scratch_slot(self, call_id: int) -> int:
         """Displacement of one struct-returning call's result block."""
@@ -1319,6 +1376,8 @@ class _Frame:
             used.update(reg for reg in homes if reg is not None)
         used.update((self.counters or {}).values())
         used.update((self.constants or {}).values())
+        for pair in (self.views or {}).values():
+            used.update(pair)
         return frozenset(used)
 
     def stored_registers(self) -> tuple[int, ...]:
@@ -2101,6 +2160,29 @@ def _make_frame(statements: tuple, params: tuple = (),
         scalar_pool = tuple(reg for reg in LOCAL_REGISTERS if reg not in avoid)
         array_pool = tuple(reg for reg in ARRAY_REGISTERS if reg not in avoid)
         whole_pool = tuple(reg for reg in CALLEE_SAVED_HOMES if reg not in avoid)
+    # A call-free function may keep a numeric array reference parameter's
+    # (ptr, len) pair in spare caller-saved registers for the whole body, so
+    # an access no longer reloads both words from its frame slots. The caller
+    # ABI's 16-byte view block is unchanged; the prologue loads the pair from
+    # it. Scalar-element arrays only: struct-array element paths address a
+    # frame block that is not cached here.
+    views = None
+    if register_locals and call_free:
+        array_ref_params = [p for p in params
+                            if isinstance(p.type, ArrayType)
+                            and p.type.length is None
+                            and isinstance(p.type.element, Type)]
+        free = [reg for reg in whole_pool if reg not in avoid]
+        if array_ref_params and len(free) >= 2 * len(array_ref_params):
+            views = {}
+            reserved_view: set[int] = set()
+            for param in array_ref_params:
+                pair = (free.pop(0), free.pop(0))
+                views[param.id] = pair
+                reserved_view.update(pair)
+            scalar_pool = tuple(reg for reg in scalar_pool if reg not in reserved_view)
+            array_pool = tuple(reg for reg in array_pool if reg not in reserved_view)
+            whole_pool = tuple(reg for reg in whole_pool if reg not in reserved_view)
     registers = (_register_locals(statements, params, scalar_pool)
                  if register_locals else None)
     coalesced = (_coalesced_parameter(statements, params, registers)
@@ -2235,7 +2317,7 @@ def _make_frame(statements: tuple, params: tuple = (),
         top += 8
         return_slot = -top
     return _Frame(slots, temps, top, registers, elements, counters, constants,
-                  coalesced, scratch, return_slot)
+                  coalesced, scratch, return_slot, views)
 
 
 # --------------------------------------------------------------------------
@@ -3142,6 +3224,11 @@ def _bool_bit_registers(expr: ExprIR) -> int | None:
 # ``_select_scratch`` drops every register the frame already keeps a value in.
 SELECT_BYTE_SCRATCH = (R9, R10, R11, RSI, RDI, RBX, R12, R13, R14, R15)
 
+# Caller-saved scratch registers for a branchless conditional increment. Only
+# the caller-saved set is considered, so a function that does not already save
+# a callee-saved register never clobbers its caller's home.
+COND_INCREMENT_SCRATCH = (R9, R10, R11, RSI, RDI)
+
 
 def _uses_arg_input(program: ProgramIR) -> bool:
     """True when the program reads argv[k], which needs the entry stack saved."""
@@ -3213,7 +3300,17 @@ class _CodeGen:
         # that stack pointer for the whole process (callee-saved, and no home
         # pool, helper or scratch allocator uses it while it is reserved).
         self._arg_input = _uses_arg_input(program)
-        self._reserved = frozenset({R15}) if self._arg_input else frozenset()
+        # Recursion depth (Linux only, when a recursive function exists) lives
+        # in R14 for the whole process instead of the .bss word: every recursive
+        # entry/exit would otherwise round-trip through memory. R14 is reserved
+        # out of every home/scratch pool while it is in use.
+        self._depth_register = None
+        reserved = {R15} if self._arg_input else set()
+        if self._optimize_operands and any(
+                fn.recursive and fn.max_depth > 0 for fn in self.program.functions):
+            self._depth_register = R14
+            reserved.add(R14)
+        self._reserved = frozenset(reserved)
         if kernel:
             # Ring 0 speaks port I/O, not syscalls: the same seven UART writes
             # and the same two output ports the generated C kernel uses.
@@ -3319,6 +3416,8 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         if frame.size:
             asm.add_ri32(RSP, -frame.size)
+        if self._depth_register is not None:
+            asm.alu_rr(_ALU["xor"], self._depth_register, self._depth_register)
         self._emit_constant_homes(frame)
         self._loops = []
         self._return_label = None
@@ -3471,15 +3570,25 @@ class _CodeGen:
             if frame.size:
                 asm.add_ri32(RSP, -frame.size)
         if function.recursive and function.max_depth > 0:
-            asm.mov_load_rip_bss(RAX, BSS_CALL_DEPTH)
-            asm.add_ri32(RAX, 1)
-            asm.mov_store_rip_bss(RAX, BSS_CALL_DEPTH)
-            asm.mov_ri(R10, function.max_depth)
-            asm.alu_rr(_ALU["cmp"], RAX, R10)
-            within = asm.label()
-            asm.jcc(CONDITIONS["be"], within)
-            asm.call(self._helper("fault_stack_overflow"))
-            asm.bind(within)
+            if self._depth_register is not None:
+                # Shared depth lives in the reserved callee-saved register,
+                # initialised to 0 in _start; no .bss load/store per call.
+                asm.inc_rr(self._depth_register)
+                asm.cmp_ri32(self._depth_register, function.max_depth)
+                within = asm.label()
+                asm.jcc(CONDITIONS["be"], within)
+                asm.call(self._helper("fault_stack_overflow"))
+                asm.bind(within)
+            else:
+                asm.mov_load_rip_bss(RAX, BSS_CALL_DEPTH)
+                asm.add_ri32(RAX, 1)
+                asm.mov_store_rip_bss(RAX, BSS_CALL_DEPTH)
+                asm.mov_ri(R10, function.max_depth)
+                asm.alu_rr(_ALU["cmp"], RAX, R10)
+                within = asm.label()
+                asm.jcc(CONDITIONS["be"], within)
+                asm.call(self._helper("fault_stack_overflow"))
+                asm.bind(within)
         self._emit_constant_homes(frame)
         if frame.return_slot is not None:
             # The caller's block address for this struct return arrives in R11;
@@ -3507,11 +3616,18 @@ class _CodeGen:
                     isinstance(param.type, ArrayType) and param.type.length is None):
                 # The argument register addresses a {data pointer, capacity}
                 # view block built by the caller; copy both words into the
-                # parameter's frame pair. Only RAX is scratch.
-                asm.mov_load_base(RAX, ARGUMENT_REGISTERS[index], 0)
-                asm.mov_store(frame.slot(param.id), RAX)
-                asm.mov_load_base(RAX, ARGUMENT_REGISTERS[index], 8)
-                asm.mov_store(frame.slot(param.id) + 8, RAX)
+                # parameter's frame pair, or straight into its cached registers
+                # when this call-free function keeps the view there. Only RAX
+                # is scratch on the frame-slot path.
+                if frame.views is not None and param.id in frame.views:
+                    ptr_reg, len_reg = frame.views[param.id]
+                    asm.mov_load_base(ptr_reg, ARGUMENT_REGISTERS[index], 0)
+                    asm.mov_load_base(len_reg, ARGUMENT_REGISTERS[index], 8)
+                else:
+                    asm.mov_load_base(RAX, ARGUMENT_REGISTERS[index], 0)
+                    asm.mov_store(frame.slot(param.id), RAX)
+                    asm.mov_load_base(RAX, ARGUMENT_REGISTERS[index], 8)
+                    asm.mov_store(frame.slot(param.id) + 8, RAX)
             elif reg is None:
                 asm.mov_store(frame.slot(param.id), ARGUMENT_REGISTERS[index])
             else:
@@ -3537,9 +3653,12 @@ class _CodeGen:
             asm.mov_ri(RAX, 0, bits=32)
         asm.bind(self._return_label)
         if function.recursive and function.max_depth > 0:
-            asm.mov_load_rip_bss(R10, BSS_CALL_DEPTH)
-            asm.dec_rr(R10)
-            asm.mov_store_rip_bss(R10, BSS_CALL_DEPTH)
+            if self._depth_register is not None:
+                asm.dec_rr(self._depth_register)
+            else:
+                asm.mov_load_rip_bss(R10, BSS_CALL_DEPTH)
+                asm.dec_rr(R10)
+                asm.mov_store_rip_bss(R10, BSS_CALL_DEPTH)
         if framed:
             asm.leave()
         for reg in reversed(saved):
@@ -3679,6 +3798,8 @@ class _CodeGen:
                 return
             self._emit_store(node, frame)
         elif isinstance(node, IfIR):
+            if self._emit_cond_increment(node, frame):
+                return
             if self._emit_select(node, frame):
                 return
             alternate = asm.label()
@@ -4019,19 +4140,26 @@ class _CodeGen:
         asm = self.asm
         array_type = expr.array.type
         ref = isinstance(array_type, ArrayType) and array_type.length is None
+        view = frame.views.get(expr.array.id) if frame.views else None
         self._emit_expr(expr.index, frame)
         if expr.bounds is BoundsRule.RUNTIME_CHECKED:
             if id(expr) not in self._unguarded:
                 if ref:
-                    asm.mov_load(RCX, frame.slot(expr.array.id) + 8)
-                    self._guard_register(RAX, RCX)
+                    if view is not None:
+                        self._guard_register(RAX, view[1])
+                    else:
+                        asm.mov_load(RCX, frame.slot(expr.array.id) + 8)
+                        self._guard_register(RAX, RCX)
                 else:
                     self._guard_index(array_type.length)
         elif expr.bounds is not BoundsRule.STATIC_IN_RANGE:
             raise NativeBackendError("native backend: unknown array bounds rule")
         if ref:
-            asm.mov_load(RDX, frame.slot(expr.array.id))
-            asm.mov_load_indexed_base(RAX, RDX, RAX)
+            if view is not None:
+                asm.mov_load_indexed_base(RAX, view[0], RAX)
+            else:
+                asm.mov_load(RDX, frame.slot(expr.array.id))
+                asm.mov_load_indexed_base(RAX, RDX, RAX)
         else:
             asm.lea_rip_bss(RCX, self._static_arrays[expr.array.id])
             asm.mov_load_indexed_base(RAX, RCX, RAX)
@@ -4041,12 +4169,16 @@ class _CodeGen:
         asm = self.asm
         array_type = node.array.type
         ref = isinstance(array_type, ArrayType) and array_type.length is None
+        view = frame.views.get(node.array.id) if frame.views else None
         self._emit_expr(node.index, frame)
         if node.bounds is BoundsRule.RUNTIME_CHECKED:
             if id(node) not in self._unguarded:
                 if ref:
-                    asm.mov_load(RCX, frame.slot(node.array.id) + 8)
-                    self._guard_register(RAX, RCX)
+                    if view is not None:
+                        self._guard_register(RAX, view[1])
+                    else:
+                        asm.mov_load(RCX, frame.slot(node.array.id) + 8)
+                        self._guard_register(RAX, RCX)
                 else:
                     self._guard_index(array_type.length)
         elif node.bounds is not BoundsRule.STATIC_IN_RANGE:
@@ -4054,7 +4186,11 @@ class _CodeGen:
 
         def load_base(reg: int) -> None:
             if ref:
-                asm.mov_load(reg, frame.slot(node.array.id))
+                if view is not None:
+                    if reg != view[0]:
+                        asm.mov_rr(reg, view[0])
+                else:
+                    asm.mov_load(reg, frame.slot(node.array.id))
             else:
                 asm.lea_rip_bss(reg, self._static_arrays[node.array.id])
 
@@ -4072,6 +4208,67 @@ class _CodeGen:
         asm.pop(RCX)
         load_base(RDX)
         asm.mov_store_indexed_base(RDX, RCX, RAX)
+
+    def _cond_increment_scratch(self, frame: _Frame) -> int | None:
+        """A caller-saved register not holding a frame value, or None."""
+        used = frame.homes() | self._reserved
+        for reg in COND_INCREMENT_SCRATCH:
+            if reg not in used:
+                return reg
+        return None
+
+    def _emit_cond_increment(self, node: IfIR, frame: _Frame) -> bool:
+        """Lower ``<if test="CMP"><set name="x" value="x + k"/></if>`` branchless.
+
+        A data-dependent ``<if>`` whose whole body is one increment of a
+        64-bit scalar is a jump the branch predictor cannot learn.  The
+        comparison operands are still lowered exactly once in source order
+        (so faults and evaluation order are unchanged); its flags become a
+        0/1 byte with SETcc, and a flag-free LEA adds ``k`` when it is set.
+
+        Only ``else``-less bodies, literal ``k`` in 1, 2, 4, 8, and 64-bit
+        integer bindings qualify.  Any other shape, or a frame with no free
+        caller-saved scratch register, falls back to the ordinary branch.
+        """
+        if not self._optimize_operands:
+            return False
+        if node.alternative or len(node.body) != 1:
+            return False
+        stmt = node.body[0]
+        if not isinstance(stmt, SetIR) or id(stmt) in self._dead_stores:
+            return False
+        binding = stmt.binding
+        if binding.type not in (Type.U64, Type.I64):
+            return False
+        value = stmt.value
+        if not (isinstance(value, BinaryIR) and value.op is BinaryOp.ADD
+                and isinstance(value.left, VarIR)
+                and value.left.binding.id == binding.id
+                and isinstance(value.right, LiteralIR)):
+            return False
+        delta = value.right.value
+        if delta not in (1, 2, 4, 8):
+            return False
+        if not isinstance(node.test, CompareIR):
+            return False
+        spare = self._cond_increment_scratch(frame)
+        if spare is None:
+            return False
+        asm = self.asm
+        condition = self._emit_compare_operands(node.test, frame)
+        asm.setcc_byte(SETCC[condition], spare)
+        asm.alu_imm(4, spare, 1)                    # AND spare, 1 -> 0/1 in 64 bits
+        homed = (frame.registers is not None and binding.id in frame.registers
+                 and frame.registers[binding.id] in frame.homes())
+        if homed:
+            dst = frame.registers[binding.id]
+            asm.lea_scaled_disp(dst, dst, spare, delta, 0)
+        else:
+            asm.mov_load(RAX, frame.slot(binding.id))
+            asm.lea_scaled_disp(RAX, RAX, spare, delta, 0)
+            asm.mov_store(frame.slot(binding.id), RAX)
+        self._forward = None
+        return True
 
     def _select_plan(self, node: IfIR, frame: _Frame) -> tuple[SetIR, SetIR] | None:
         """The two assignments a branchless select can lower, or None (N2.11).
@@ -5024,7 +5221,7 @@ class _CodeGen:
         """
         reduction = _reduced_binary(expr)
         if reduction is None:
-            return False
+            return self._emit_magic_division(expr)
         asm = self.asm
         kind, argument = reduction
         type_ = expr.type
@@ -5059,6 +5256,37 @@ class _CodeGen:
         else:  # pragma: no cover - internal invariant
             raise AssertionError(f"unknown constant-strength form {kind!r}")
         self._normalize(type_)
+        return True
+
+    def _emit_magic_division(self, expr: BinaryIR) -> bool:
+        """Emit an unsigned constant / or % as MUL-high plus a shift.
+
+        The reciprocal and its shift come from ``_unsigned_magic_divisor``,
+        which only accepts divisors with a proven-exact, add-free form; any
+        other divisor returns False and keeps the existing DIV path. The
+        dividend is already canonical in RAX.
+        """
+        magic = _magic_constant_division(expr)
+        if magic is None:
+            return False
+        kind, M, s, d = magic
+        asm = self.asm
+        if kind == _FORM_UMAGIC_Q:
+            asm.mov_ri(RCX, M)
+            asm.unary_group3(4, RCX)              # MUL RCX -> RDX:RAX
+            if s:
+                asm.shift_imm(RDX, left=False, count=s)
+            asm.mov_rr(RAX, RDX)                  # quotient
+        else:
+            asm.push(RAX)                         # keep x for the remainder
+            asm.mov_ri(RCX, M)
+            asm.unary_group3(4, RCX)              # MUL RCX -> RDX:RAX
+            if s:
+                asm.shift_imm(RDX, left=False, count=s)
+            asm.imul_imm(RDX, RDX, d)             # q * d (d < 2**31 fits imm32)
+            asm.pop(RAX)
+            asm.alu_rr(_ALU["sub"], RAX, RDX)     # x - q*d == x % d
+        self._normalize(expr.type)
         return True
 
     def _emit_divmod(self, expr: BinaryIR, frame: _Frame) -> None:
@@ -5290,10 +5518,15 @@ class _CodeGen:
                         raise NativeBackendError("native backend: inconsistent array argument")
                     binding = argument.binding
                     if binding.type.length is None:
-                        asm.mov_load(RAX, frame.slot(binding.id))
-                        asm.mov_store_base(RSP, disp, RAX)
-                        asm.mov_load(RAX, frame.slot(binding.id) + 8)
-                        asm.mov_store_base(RSP, disp + 8, RAX)
+                        if frame.views is not None and binding.id in frame.views:
+                            ptr_reg, len_reg = frame.views[binding.id]
+                            asm.mov_store_base(RSP, disp, ptr_reg)
+                            asm.mov_store_base(RSP, disp + 8, len_reg)
+                        else:
+                            asm.mov_load(RAX, frame.slot(binding.id))
+                            asm.mov_store_base(RSP, disp, RAX)
+                            asm.mov_load(RAX, frame.slot(binding.id) + 8)
+                            asm.mov_store_base(RSP, disp + 8, RAX)
                     else:
                         if binding.id in self._static_arrays:
                             asm.lea_rip_bss(RAX, self._static_arrays[binding.id])
@@ -5534,13 +5767,28 @@ class _CodeGen:
         asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
-        asm.mov_ri(RCX, 10)
+        if self._optimize_constants:
+            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+        else:
+            asm.mov_ri(RCX, 10)
         asm.bind(digits)
-        asm.mov_ri(RDX, 0, bits=32)
-        asm.unary_group3(6, RCX)     # div rcx -> rax quotient, rdx digit
-        asm.code += b"\x80\xC2\x30"  # ADD DL, '0'
-        asm.code += b"\x48\xFF\xCE"  # DEC RSI
-        asm.mov_byte_reg(RSI, RDX)   # MOV [RSI], DL
+        if self._optimize_constants:
+            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
+            asm.mov_rr(RAX, RDX)              # quotient for the next digit
+            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
+            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
+            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, R9)
+        else:
+            asm.mov_ri(RDX, 0, bits=32)
+            asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit
+            asm.code += b"\x80\xC2\x30"       # ADD DL, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
         asm.mov_rr(RDI, RSI)         # start of digits
@@ -5561,13 +5809,28 @@ class _CodeGen:
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(R8, RSI)          # last byte position (newline)
         asm.mov_rr(RAX, RDI)
-        asm.mov_ri(RCX, 10)
+        if self._optimize_constants:
+            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+        else:
+            asm.mov_ri(RCX, 10)
         asm.bind(digits)
-        asm.mov_ri(RDX, 0, bits=32)
-        asm.unary_group3(6, RCX)     # div rcx -> rax quotient, rdx digit
-        asm.code += b"\x80\xC2\x30"  # ADD DL, '0'
-        asm.code += b"\x48\xFF\xCE"  # DEC RSI
-        asm.mov_byte_reg(RSI, RDX)   # MOV [RSI], DL
+        if self._optimize_constants:
+            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
+            asm.mov_rr(RAX, RDX)              # quotient for the next digit
+            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
+            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
+            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, R9)
+        else:
+            asm.mov_ri(RDX, 0, bits=32)
+            asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit
+            asm.code += b"\x80\xC2\x30"       # ADD DL, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
         asm.mov_rr(RDI, RSI)         # start of digits (newline is at R8)
