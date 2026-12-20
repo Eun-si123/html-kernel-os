@@ -274,6 +274,52 @@ class SemanticsTests(unittest.TestCase, PairMixin):
                         stdin=b"abcd")
 
 
+class EvaluationOrderTests(unittest.TestCase, PairMixin):
+    """Mutating bytes arguments evaluate left to right identically in C and N2."""
+
+    FUNCTIONS = """
+      <function name="idxb" params="b:bytes" returns="u64">
+        <store name="b" index="1" value="65"/><return value="1"/>
+      </function>
+      <function name="valb" params="b:bytes" returns="u64">
+        <return value="b[1]"/>
+      </function>
+      <function name="pair" params="x:u64, y:u64" returns="u64">
+        <return value="x * 10 + y"/>
+      </function>
+    """
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_bytes_arguments_stores_and_comparisons_evaluate_left_to_right(self):
+        buffer = '<let name="b" type="bytes" length="4"/>'
+        cases = {
+            "arguments": (buffer + '<print value="pair(valb(b), idxb(b))"/>'
+                                  '<print value="b[1]"/><halt/>', b"1\n65\n"),
+            "binary-operands": (buffer + '<print value="valb(b) + idxb(b)"/>'
+                                        '<print value="b[1]"/><halt/>', b"1\n65\n"),
+            "store-index-before-value": (buffer + '<store name="b" index="idxb(b)" value="valb(b)"/>'
+                                                 '<print value="b[1]"/><halt/>', b"65\n"),
+            "load-index-before-value": (buffer + '<print value="b[idxb(b)]"/>'
+                                                '<print value="b[1]"/><halt/>', b"65\n65\n"),
+            "comparison-operands": (buffer + '<if test="valb(b) == idxb(b)"><print>1</print>'
+                                             '<else><print>0</print></else></if>'
+                                             '<print value="b[1]"/><halt/>', b"0\n65\n"),
+            "short-circuit": (buffer + '<if test="valb(b) == 1 and idxb(b) == 1"><print>1</print>'
+                                      '<else><print>0</print></else></if>'
+                                      '<print value="b[1]"/><halt/>', b"0\n0\n"),
+        }
+        for name, (body, expected) in cases.items():
+            with self.subTest(case=name):
+                self.check_both(program(self.FUNCTIONS, body), stdout=expected)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_leading_zero_bytes_length_is_accepted(self):
+        source = program("", '<let name="b" type="bytes" length="000004"/>'
+                             '<store name="b" index="1" value="65"/>'
+                             '<print value="b[1]"/><halt/>')
+        self.check_both(source, stdout=b"65\n")
+
+
 class BoundsTests(unittest.TestCase, PairMixin):
     """Capacity travels with the parameter: the caller's length guards every access."""
 

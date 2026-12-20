@@ -100,28 +100,42 @@ C and the direct backend at N=50000 by `tests/test_large_arrays_ref.py`).
 On the Linux target only, `<function>` may call itself directly or mutually:
 any function that lies on a call-graph cycle is **bounded recursion**. Kernel,
 Ring3 and browser keep rejecting cycles with `recursive function calls` and
-refuse `max_depth=` with `HK211_TARGET`. Linux budgets every recursive
-function against a shared **4 MiB stack budget (`4,194,304` bytes)** using one
-conservative `frame_size` estimate that generated C and the direct N2 backend
-both enforce exactly: 64 bytes of call overhead, plus 8 bytes per scalar/bool/
-input parameter or local, 16 per `bytes`/array reference parameter, 8 bytes per
+refuse `max_depth=` with `HK211_TARGET`. Linux budgets recursion against a
+shared **4 MiB stack budget (`4,194,304` bytes)** using one conservative
+`frame_size` estimate that generated C and the direct N2 backend both enforce
+exactly: 64 bytes of call overhead, plus 8 bytes per scalar/bool/input
+parameter or local, 16 per `bytes`/array reference parameter, 8 bytes per
 struct field slot for a struct parameter/local, `8 * ceil(length / 8)` for a
-local `bytes` buffer, `8 * slots * length` for a local array, and 8 bytes per
-`<repeat>`/`<for>`/bounded-`<while>` loop counter, rounded up to a multiple of
-16. With no explicit attribute the limit is
-`max_depth = min(16384, 4194304 // frame_size)` (so an ordinary recursive sum
+local `bytes` buffer, `8 * slots * length` for a local array, 8 bytes per
+bounded loop, 16 bytes per `<for>` (index binding plus counter), 8 bytes for a
+struct-returning function's destination slot, and one `8 * slots` scratch block
+per struct-returning call site (twice that for a nested struct call bound to a
+hidden local), rounded up to a multiple of 16. Recursive functions that can be
+active on one call stack together (mutually reachable or calling one another
+through helpers) form one recursion group and use its largest `frame_size` as
+the group weight. With no explicit attribute the limit is
+`max_depth = min(16384, 4194304 // weight)` (so an ordinary recursive sum
 supports depth 16384, well above 5000). An explicit `max_depth="N"` must be a
-positive decimal integer literal and must satisfy `N * frame_size <= 4194304`;
-an over-budget request is a compile error naming the 4 MiB budget, the frame
-size, the requested `max_depth` and the maximum allowed depth. At runtime both
-backends keep one shared call-depth counter (a `static uint64_t` in generated
-C and a `.bss` qword in N2): each recursive function increments it on entry,
-compares it with its own `max_depth` (N allows N nested active calls), and
-decrements it on return. On overflow both first flush buffered stdout, write
-`HTMLK_STACK_OVERFLOW\n` to stderr and exit with code **68**, byte-identical
-(`examples/recursion-fib.html`, `tests/test_recursion.py`). Because every
-recursive function in a cycle runs the same counter, mutual recursion is
-bounded too.
+positive decimal integer literal (leading zeros are accepted) and must satisfy
+`N * weight <= 4194304`; an over-budget request is a compile error naming the
+4 MiB budget, the frame size, the requested `max_depth` and the maximum allowed
+depth. At runtime both backends keep one shared call-depth counter (a `static
+uint64_t` in generated C and a `.bss` qword in N2): each recursive function
+increments it on entry, compares it with its own `max_depth` (N allows N nested
+active calls), and decrements it on return. On overflow both first flush
+buffered stdout, write `HTMLK_STACK_OVERFLOW\n` to stderr and exit with code
+**68**, byte-identical (`examples/recursion-fib.html`, `tests/test_recursion.py`).
+Because every recursive function in a group runs the same counter, nested
+chains such as `a -> b -> c` share one budget and never crash the host stack.
+
+Function arguments, operands, array indexes and store index/value pairs are
+evaluated left to right in both backends. When an expression calls a function
+with a `bytes` or numeric-array reference parameter (which can mutate the
+caller's buffer), generated C materialises the ordered operands into
+statement-expression temporaries so the observable order matches N2. Before
+`<input>` or `<read>` waits on stdin, generated C flushes stdout just like N2;
+when a stdout write fails (for example to `/dev/full`) both backends exit with
+status 1.
 
 `<for>` is an inclusive ascending literal range that reuses the `<repeat>`
 analysis. `<main>`/`<program>` are aliases of `<onboot>`/`<kernel>`; both

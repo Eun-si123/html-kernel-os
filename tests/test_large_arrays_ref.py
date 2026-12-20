@@ -371,6 +371,88 @@ class ArrayRefBoundsTests(unittest.TestCase, PairMixin):
                 self.check_both(source, code=66, stdout=b"", stderr=BOUNDS_MARKER)
 
 
+class EvaluationOrderTests(unittest.TestCase, PairMixin):
+    """C and N2 both evaluate operands, arguments and store indexes left to right."""
+
+    FUNCTIONS = """
+      <function name="idx" params="a:u64[]" returns="u64">
+        <store name="a" index="1" value="1"/><return value="1"/>
+      </function>
+      <function name="val" params="a:u64[]" returns="u64">
+        <return value="a[1]"/>
+      </function>
+      <function name="pair" params="x:u64, y:u64" returns="u64">
+        <return value="x * 10 + y"/>
+      </function>
+    """
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_arguments_operators_indexes_and_stores_evaluate_left_to_right(self):
+        array = '<array name="a" type="u64" length="4"/>'
+        cases = {
+            "arguments": (array + '<print value="pair(val(a), idx(a))"/>'
+                                 '<print value="a[1]"/><halt/>', b"1\n1\n"),
+            "binary-operands": (array + '<print value="val(a) + idx(a) * 0 + val(a)"/>'
+                                       '<print value="a[1]"/><halt/>', b"1\n1\n"),
+            "store-index-before-value": (array + '<store name="a" index="idx(a)" value="val(a)"/>'
+                                                '<print value="a[1]"/><halt/>', b"1\n"),
+            "load-index-before-value": (array + '<print value="a[idx(a)]"/>'
+                                               '<print value="a[1]"/><halt/>', b"1\n1\n"),
+            "comparison-operands": (array + '<if test="val(a) == idx(a)"><print>1</print>'
+                                            '<else><print>0</print></else></if>'
+                                            '<print value="a[1]"/><halt/>', b"0\n1\n"),
+            "short-circuit": (array + '<if test="val(a) == 1 and idx(a) == 1"><print>1</print>'
+                                     '<else><print>0</print></else></if>'
+                                     '<print value="a[1]"/><halt/>', b"0\n0\n"),
+        }
+        for name, (body, expected) in cases.items():
+            with self.subTest(case=name):
+                self.check_both(program(self.FUNCTIONS, body), stdout=expected)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_evaluation_order_is_the_same_for_each_element_type(self):
+        for typ in ("u32", "i64", "i32"):
+            with self.subTest(type=typ):
+                functions = (
+                    f'<function name="idx" params="a:{typ}[]" returns="u64">'
+                    f'<store name="a" index="1" value="{typ}(7)"/><return value="1"/></function>'
+                    f'<function name="val" params="a:{typ}[]" returns="{typ}">'
+                    f'<return value="a[1]"/></function>')
+                body = (f'<array name="a" type="{typ}" length="4"/>'
+                        '<store name="a" index="idx(a)" value="val(a)"/>'
+                        '<print value="a[1]"/><halt/>')
+                self.check_both(program(functions, body), stdout=b"7\n")
+
+
+class TopLevelImplicitProgramTests(unittest.TestCase, PairMixin):
+    """Short <program> form and leading-zero decimal lengths are accepted."""
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_short_alias_implicit_entrypoint_allows_a_large_top_level_array(self):
+        source = ('<program><array name="a" type="u64" length="100"/>'
+                  '<store name="a" index="99" value="5"/>'
+                  '<print value="a[99]"/></program>')
+        self.check_both(source, stdout=b"5\n")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_leading_zero_array_lengths_are_accepted(self):
+        cases = {
+            "main-local": (
+                '<program><main><array name="a" type="u64" length="0000004"/>'
+                '<store name="a" index="3" value="9"/><print value="a[3]"/></main></program>',
+                b"9\n"),
+            "implicit-large": (
+                '<program><array name="a" type="u64" length="000100"/>'
+                '<store name="a" index="99" value="8"/><print value="a[99]"/></program>',
+                b"8\n"),
+        }
+        for name, (source, expected) in cases.items():
+            with self.subTest(case=name):
+                self.assertTrue(diagnostics.check(source, target="linux",
+                                                  file="a.html")["ok"])
+                self.check_both(source, stdout=expected)
+
+
 class CompileTimeTests(unittest.TestCase):
     """Limits, target gates and argument checks for Linux arrays/references."""
 

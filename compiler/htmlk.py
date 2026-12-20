@@ -290,6 +290,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  int c;",
             "  unsigned flags = 0;",
             "  uint64_t magnitude = 0;",
+            "  (void)fflush(stdout);",
             "  do {",
             "    c = getchar();",
             "    if (c == EOF) htmlk_input_error(\"EOF\");",
@@ -343,6 +344,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 "  uint64_t n = 0;",
                 "  int pushed = -1;",
                 "  int c;",
+                "  (void)fflush(stdout);",
                 "  for (;;) {",
                 "    if (pushed >= 0) {",
                 "      c = pushed; pushed = -1;",
@@ -375,6 +377,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 "static inline uint64_t htmlk_read_word(uint8_t *buf, uint64_t cap, uint64_t *done) {",
                 "  uint64_t n = 0;",
                 "  int c;",
+                "  (void)fflush(stdout);",
                 "  do {",
                 "    c = getchar();",
                 "    if (c == EOF) {",
@@ -523,45 +526,60 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             work_done += multiplier
             if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                 fail(node, "runtime statement budget exceeded")
+            def mutating(names: list[str]) -> bool:
+                return any(kind == BYTES_REF or array_is_ref(kind)
+                           for name in names for kind in functions[name].param_types.values())
+
             def checked(source: str, *, boolean: bool = False,
                         expected_type: str | None = None,
                         type_out: list[str] | None = None,
                         struct_expected: str | None = None,
                         evaluations: int = 1,
-                        byte_store: bool = False) -> str:
+                        byte_store: bool = False,
+                        called_out: list[str] | None = None) -> str:
                 nonlocal work_done
                 called: list[str] = []
                 result = expression(source, node, resolve(scopes),
                                     boolean=boolean, functions=functions, calls=called,
                                     variable_types=resolve(type_scopes), expected_type=expected_type,
                                     type_out=type_out, structs=structs,
-                                    struct_expected=struct_expected, byte_store=byte_store)
+                                    struct_expected=struct_expected, byte_store=byte_store,
+                                    sequence=target == "linux")
+                if called_out is not None:
+                    called_out.extend(called)
                 work_done += multiplier * evaluations * sum(costs[name] for name in called)
                 if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return result
 
-            def checked_index(source: str, length: int, label: str = "array") -> str:
+            def checked_index(source: str, length: int, label: str = "array",
+                              called_out: list[str] | None = None) -> str:
                 """Type-check one array or bytes index with the same rule as a load."""
                 nonlocal work_done
                 called: list[str] = []
                 text = expression(source, node, resolve(scopes), functions=functions,
                                   calls=called,
                                   variable_types=resolve(type_scopes), structs=structs,
-                                  index_only=length, index_label=label)
+                                  index_only=length, index_label=label,
+                                  sequence=target == "linux")
+                if called_out is not None:
+                    called_out.extend(called)
                 work_done += multiplier * sum(costs[name] for name in called)
                 if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return text
 
-            def checked_count(source: str, capacity: int) -> str:
+            def checked_count(source: str, capacity: int,
+                              called_out: list[str] | None = None) -> str:
                 """Type-check one raw-bytes print length against the buffer size."""
                 nonlocal work_done
                 called: list[str] = []
                 text = expression(source, node, resolve(scopes), functions=functions,
                                   calls=called,
                                   variable_types=resolve(type_scopes), structs=structs,
-                                  count_only=capacity)
+                                  count_only=capacity, sequence=target == "linux")
+                if called_out is not None:
+                    called_out.extend(called)
                 work_done += multiplier * sum(costs[name] for name in called)
                 if target != "linux" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
@@ -743,25 +761,49 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if capacity is not None:
                     # One byte write: the index is bounds-checked with the same
                     # guard as a read and the value keeps the low 8 bits.
-                    index_c = checked_index(node.attrs["index"], capacity, "bytes")
+                    ci: list[str] = []
+                    cv: list[str] = []
+                    index_c = checked_index(node.attrs["index"], capacity, "bytes",
+                                            called_out=ci)
                     value = checked(node.attrs["value"], expected_type="u64",
-                                    byte_store=True)
+                                    byte_store=True, called_out=cv)
                     symbol = resolve(scopes)[name]
-                    lines.append(f"{pad}{symbol}[htmlk_checked_index((uint64_t)("
-                                 f"{index_c}), UINT64_C({capacity}))] = "
-                                 f"(unsigned char)({value});")
+                    if target == "linux" and (mutating(ci) or mutating(cv)):
+                        lines.extend([
+                            f"{pad}{{",
+                            f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                            f"{pad}  uint64_t htmlk_seq_1 = {value};",
+                            f"{pad}  {symbol}[htmlk_checked_index((uint64_t)("
+                            f"htmlk_seq_0), UINT64_C({capacity}))] = "
+                            f"(unsigned char)(htmlk_seq_1);",
+                            f"{pad}}}"])
+                    else:
+                        lines.append(f"{pad}{symbol}[htmlk_checked_index((uint64_t)("
+                                     f"{index_c}), UINT64_C({capacity}))] = "
+                                     f"(unsigned char)({value});")
                     continue
                 detail = array_details(raw_type)
                 if detail is None:
                     fail(node, f"undefined array {name!r}; declare <array> first")
-                element, _ = detail
+                element, length = detail
                 if struct_details(element) is not None:
                     fail(node, f"array {name!r} holds struct "
                                f"{struct_details(element)} elements; write one "
                                f"field with <set name=\"{name}[index].field\">")
-                location = checked(f"{name}[{node.attrs['index']}]", expected_type=element)
-                value = checked(node.attrs["value"], expected_type=element)
-                lines.append(f"{pad}{location} = {value};")
+                ci = []
+                cv = []
+                index_c = checked_index(node.attrs["index"], length, "array", called_out=ci)
+                value = checked(node.attrs["value"], expected_type=element, called_out=cv)
+                symbol = resolve(scopes)[name]
+                if target == "linux" and (mutating(ci) or mutating(cv)):
+                    lines.extend([
+                        f"{pad}{{",
+                        f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                        f"{pad}  {c_type(element)} htmlk_seq_1 = {value};",
+                        f"{pad}  {array_element(symbol, 'htmlk_seq_0', length)} = htmlk_seq_1;",
+                        f"{pad}}}"])
+                else:
+                    lines.append(f"{pad}{array_element(symbol, index_c, length)} = {value};")
             elif tag == "set":
                 base, index, field = set_target(node)
                 symbols = resolve(scopes)
@@ -780,13 +822,24 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     if struct_name is None:
                         fail(node, f"array {base!r} holds {element} elements and "
                                    f"no struct fields; store a value with <store>")
-                    index_c = checked_index(index, length)
+                    ci: list[str] = []
+                    cv: list[str] = []
+                    index_c = checked_index(index, length, called_out=ci)
                     location = array_element(symbols[base], index_c, length)
                     if field is None:
                         # One whole struct array element: a copy of a value of the
                         # same declared struct type, guarded by the same index rule.
-                        value = checked(node.attrs["value"], struct_expected=element)
-                        lines.append(f"{pad}{location} = {value};")
+                        value = checked(node.attrs["value"], struct_expected=element,
+                                        called_out=cv)
+                        if target == "linux" and (mutating(ci) or mutating(cv)):
+                            lines.extend([
+                                f"{pad}{{",
+                                f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                                f"{pad}  struct htmlk_struct_{struct_name} htmlk_seq_1 = {value};",
+                                f"{pad}  {array_element(symbols[base], 'htmlk_seq_0', length)} = htmlk_seq_1;",
+                                f"{pad}}}"])
+                        else:
+                            lines.append(f"{pad}{location} = {value};")
                         continue
                     field_type = struct_target_type(node, structs[struct_name],
                                                     field, f"{base}[index]")
@@ -794,11 +847,34 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         # A whole nested member: one value written into every
                         # slot under its path, with the index evaluated once.
                         value = checked(node.attrs["value"],
-                                        struct_expected=struct_code(field_type))
-                        lines.append(f"{pad}{scatter_name(struct_name, field)}"
-                                     f"(&({location}), {value});")
+                                        struct_expected=struct_code(field_type),
+                                        called_out=cv)
+                        if target == "linux" and (mutating(ci) or mutating(cv)):
+                            lines.extend([
+                                f"{pad}{{",
+                                f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                                f"{pad}  struct htmlk_struct_{field_type} htmlk_seq_1 = {value};",
+                                f"{pad}  {scatter_name(struct_name, field)}"
+                                f"(&({array_element(symbols[base], 'htmlk_seq_0', length)}), htmlk_seq_1);",
+                                f"{pad}}}"])
+                        else:
+                            lines.append(f"{pad}{scatter_name(struct_name, field)}"
+                                         f"(&({location}), {value});")
                         continue
-                    value = checked(node.attrs["value"], expected_type=field_type)
+                    value = checked(node.attrs["value"], expected_type=field_type,
+                                    called_out=cv)
+                    if target == "linux" and (mutating(ci) or mutating(cv)):
+                        lines.extend([
+                            f"{pad}{{",
+                            f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                            f"{pad}  {c_type(field_type)} htmlk_seq_1 = {value};",
+                            f"{pad}  {array_element(symbols[base], 'htmlk_seq_0', length)}."
+                            f"{struct_member(field)} = {struct_store(field_type, 'htmlk_seq_1')};",
+                            f"{pad}}}"])
+                    else:
+                        lines.append(f"{pad}{location}.{struct_member(field)} = "
+                                     f"{struct_store(field_type, value)};")
+                    continue
                     lines.append(f"{pad}{location}.{struct_member(field)} = "
                                  f"{struct_store(field_type, value)};")
                 elif field is None:

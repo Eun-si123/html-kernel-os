@@ -11,12 +11,12 @@ import re
 if __package__:
     from .numeric_types import (
         BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
-        width, c_type, literal_macro,
+        width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
     )
 else:
     from numeric_types import (
         BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
-        width, c_type, literal_macro,
+        width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
     )
 
 UINT64_MAX = (1 << 64) - 1
@@ -1119,8 +1119,8 @@ class KernelParser(HTMLParser):
                                "value=; write bytes with <store name=\"s\" "
                                'index="i" value="65"/> or initialise it with text="..."')
                 size = pairs["length"]
-                if (not size.isascii() or not size.isdecimal()
-                        or len(size) > 5 or not 1 <= int(size) <= MAX_BYTES_LENGTH):
+                digits = (size.lstrip("0") if size.isascii() and size.isdecimal() else "")
+                if (not digits or len(digits) > 5 or not 1 <= int(digits) <= MAX_BYTES_LENGTH):
                     fail(node, "bytes length must be a decimal integer between 1 "
                                f"and {MAX_BYTES_LENGTH} (got {size!r})")
                 if "text" in pairs:
@@ -1195,12 +1195,15 @@ class KernelParser(HTMLParser):
                                "struct value")
             size = pairs["length"]
             numeric = pairs["type"] in INT_TYPES
-            top = bool(self.stack) and self.stack[-1].tag in {"onboot", "program"}
+            top = bool(self.stack) and self.stack[-1].tag in {"onboot", "kernel"}
             big = self.target == "linux" and numeric and top
             limit = MAX_LINUX_ARRAY_LENGTH if big else MAX_ARRAY_LENGTH
-            if not size.isascii() or not size.isdecimal() or len(size) > len(str(limit)) or not 1 <= int(size) <= limit:
-                if (self.target == "linux" and numeric and not top and size.isdecimal()
-                        and int(size) > MAX_ARRAY_LENGTH):
+            digits = size.lstrip("0") if size.isascii() and size.isdecimal() else ""
+            if (not digits or len(digits) > len(str(limit))
+                    or not 1 <= int(digits) <= limit):
+                if (self.target == "linux" and numeric and not top and digits
+                        and (len(digits) > len(str(MAX_ARRAY_LENGTH))
+                             or int(digits) > MAX_ARRAY_LENGTH)):
                     fail(node, "array length inside a function or nested block must be "
                                f"between 1 and {MAX_ARRAY_LENGTH} (got {size!r}); only a "
                                f"top-level Linux <array> may hold up to {MAX_LINUX_ARRAY_LENGTH} "
@@ -1690,127 +1693,6 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
         check_struct_uses(node.children, structs)
 
 
-def estimate_bounds(nodes: list[Node], *, call_cost=None, enforce=None) -> tuple[int, int]:
-    """Conservative path bound for output bytes and source-level work."""
-    output = steps = 0
-    for node in nodes:
-        tag = node.tag
-        direct = call_cost(node) if call_cost is not None else 0
-        nout, nsteps = 0, 1 + direct
-        if tag == "print":
-            # Every <print> form appends a trailing LF unless newline="false".
-            tail = 1 if print_newline(node) else 0
-            if "length" in node.attrs:
-                size = node.attrs["length"]
-                nout = (int(size) if size.isascii() and size.isdecimal()
-                        else MAX_OUTPUT_BYTES + 1) + tail
-            elif "value" in node.attrs:
-                nout = 21 if tail else 20
-            else:
-                nout = len("".join(node.text).encode("utf-8")) + tail
-        elif tag == "if":
-            alternate = (node.children[-1] if node.children and
-                         node.children[-1].tag == "else" else None)
-            positive = node.children[:-1] if alternate else node.children
-            aout, asteps = estimate_bounds(positive, call_cost=call_cost, enforce=enforce)
-            bout, bsteps = (estimate_bounds(alternate.children, call_cost=call_cost, enforce=enforce)
-                            if alternate else (0, 0))
-            nout = max(aout, bout)
-            nsteps += max(asteps, bsteps)
-        elif tag in {"repeat", "while"}:
-            nested_out, nested_steps = estimate_bounds(
-                node.children, call_cost=call_cost, enforce=enforce)
-            if tag == "repeat":
-                count = int(node.attrs["times"])
-            elif "max" in node.attrs:
-                count = int(node.attrs["max"])
-            else:
-                count = None
-            if count is None:
-                nout = 0 if nested_out == 0 else MAX_OUTPUT_BYTES + 1 + nested_out
-                nsteps = 1 + 1 + direct + nested_steps
-            else:
-                nout = count * nested_out
-                if tag == "while":
-                    # The guard, including calls, may execute count times.
-                    nsteps = 1 + count * (1 + direct + nested_steps)
-                else:
-                    nsteps += count * (nested_steps + (1 if node.source_tag == "for" else 0))
-        output += nout
-        steps += nsteps
-        if enforce is not None:
-            enforce(node, output, steps)
-    return output, steps
-
-
-def _frame_size(fn: FunctionDef, structs: dict[str, StructDef]) -> int:
-    """Conservative per-call stack estimate shared by the C and N2 backends."""
-    total = 64
-    for kind in fn.param_types.values():
-        name = struct_details(kind)
-        total += (16 if kind == BYTES_REF or array_is_ref(kind) else
-                  8 * len(structs[name].fields) if name else 8)
-
-    def walk(nodes):
-        nonlocal total
-        for node in nodes:
-            declared = node.attrs.get("type")
-            if node.tag in ("let", "input"):
-                if node.tag == "let" and declared == BYTES_TYPE:
-                    total += (int(node.attrs["length"]) + 7) // 8 * 8
-                else:
-                    total += 8 * len(structs[declared].fields) if declared in structs else 8
-            elif node.tag == "array":
-                slots = len(structs[declared].fields) if declared in structs else 1
-                total += 8 * slots * max(1, int(node.attrs.get("length", "1")))
-            elif node.tag == "repeat" or (node.tag == "while" and "max" in node.attrs):
-                total += 8
-            walk(node.children)
-
-    walk(fn.body)
-    return (total + 15) // 16 * 16
-
-
-def apply_linux_recursion(funcs: dict[str, FunctionDef],
-                          structs: dict[str, StructDef]) -> None:
-    names = set(funcs)
-    graph: dict[str, set[str]] = {}
-    for name, fn in funcs.items():
-        callees: set[str] = set()
-        def scan(nodes):
-            for node in nodes:
-                for key in ("value", "test", "index", "expr", "length", "name"):
-                    callees.update(n for n in re.findall(
-                        r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", node.attrs.get(key, ""))
-                        if n in names)
-                scan(node.children)
-        scan(fn.body)
-        graph[name] = callees
-    for name, fn in funcs.items():
-        seen: set[str] = set()
-        stack = list(graph[name])
-        while stack and not fn.recursive:
-            cur = stack.pop()
-            if cur == name:
-                fn.recursive = True
-            elif cur not in seen:
-                seen.add(cur)
-                stack.extend(graph[cur])
-        fn.frame_size = _frame_size(fn, structs)
-        max_allowed = MAX_STACK_BUDGET // fn.frame_size
-        raw = fn.source_node.attrs.get("max_depth")
-        if raw is None:
-            fn.max_depth = min(MAX_DEFAULT_DEPTH, max_allowed)
-            continue
-        requested = int(raw) if len(raw) <= 18 else MAX_STACK_BUDGET
-        if requested > max_allowed:
-            fail(fn.source_node,
-                 f"max_depth={raw} exceeds the 4 MiB stack budget ({MAX_STACK_BUDGET} "
-                 f"bytes): frame size is {fn.frame_size} bytes, so the maximum max_depth "
-                 f"is {max_allowed}")
-        fn.max_depth = requested
-
-
 def function_costs(functions: dict[str, FunctionDef],
                    calls_by_function: dict[str, dict[int, Counter[str]]],
                    *, target: str = "kernel") -> dict[str, int]:
@@ -1958,7 +1840,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                index_only: int | None = None,
                index_label: str = "array",
                count_only: int | None = None,
-               byte_store: bool = False) -> str:
+               byte_store: bool = False,
+               sequence: bool = False) -> str:
     """Typecheck/emit one expression as C11 with explicit wrap and conversions."""
     if not source or len(source.encode("utf-8")) > 256:
         fail(node, "expression must contain 1..256 UTF-8 bytes")
@@ -2420,6 +2303,39 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             fail(node, bytes_length_out_of_bounds(constant, capacity))
         return emitted
 
+    def side_effect(item: ast.AST) -> bool:
+        if not (isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+                and item.func.id in funcs):
+            return False
+        return any(kind == BYTES_REF or array_is_ref(kind)
+                   for kind in funcs[item.func.id].param_types.values())
+
+    ordered = sequence and any(side_effect(item) for item in ast.walk(tree.body))
+    seq_counter = [0]
+
+    def c_kind(kind_name: str) -> str:
+        sname = struct_details(kind_name)
+        if sname is not None:
+            return f"struct htmlk_struct_{sname}"
+        return c_type("u64" if kind_name == "boolean" else kind_name)
+
+    def simple(item: ast.AST) -> bool:
+        return (isinstance(item, (ast.Name, ast.Constant)) or
+                (isinstance(item, ast.UnaryOp)
+                 and isinstance(item.op, (ast.USub, ast.UAdd))
+                 and isinstance(item.operand, ast.Constant)))
+
+    def seq_block(decls: list[str], text: str) -> str:
+        if not decls:
+            return text
+        return "({ " + " ".join(decls) + " " + text + "; })"
+
+    def seq_temp(decls: list[str], kind_name: str, text: str) -> str:
+        name = f"htmlk_seq_{seq_counter[0]}"
+        seq_counter[0] += 1
+        decls.append(f"{c_kind(kind_name)} {name} = {text};")
+        return name
+
     def emit(item: ast.AST, preferred: str | None = None) -> str:
         inferred = kind(item)
         if inferred not in literals | CONDITIONS and preferred not in (None, inferred):
@@ -2427,17 +2343,23 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if isinstance(item, ast.Attribute):
             base, struct_name, _path, field_type, index_item = field_info(item)
             symbol = variables[base] if isinstance(variables, dict) else "htmlk_" + base
+            decls: list[str] = []
             if index_item is None:
                 parent = symbol
             else:
                 _, length = array_details(types[base])
-                parent = array_element(symbol, checked_index(index_item, length), length)
+                index_c = checked_index(index_item, length)
+                if ordered and not simple(index_item):
+                    index_c = seq_temp(decls, "u64", index_c)
+                parent = array_element(symbol, index_c, length)
             if field_type not in SCALAR_TYPES:
                 # A whole nested member is one value gathered from every slot
                 # under its path; the parent lvalue (and so its one checked
                 # index) is written once.
-                return nested_member_source(struct_name, _path, parent)
-            return struct_load(field_type, f"{parent}.{struct_member(_path)}")
+                result = nested_member_source(struct_name, _path, parent)
+            else:
+                result = struct_load(field_type, f"{parent}.{struct_member(_path)}")
+            return seq_block(decls, result)
         if isinstance(item, ast.Constant) and type(item.value) is int:
             resolved = preferred or "u64"
             limit = (1 << (width(resolved) - (1 if resolved in signed else 0))) - 1
@@ -2447,21 +2369,33 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if isinstance(item, ast.Subscript):
             name = item.value.id  # kind() already restricted this to a declared array.
             symbol = variables[name] if isinstance(variables, dict) else "htmlk_" + name
+            decls = []
             if is_bytes_kind(types[name]):
                 if bytes_is_ref(types[name]):
                     index_c = checked_index(item.slice, DYNAMIC_LENGTH, "bytes")
-                    return (f"((uint64_t)({symbol}.data[htmlk_checked_index((uint64_t)("
-                            f"{index_c}), {symbol}.len)]))")
-                capacity = bytes_length(types[name])
-                index_c = checked_index(item.slice, capacity, "bytes")
-                return (f"((uint64_t)({symbol}[htmlk_checked_index((uint64_t)("
-                        f"{index_c}), UINT64_C({capacity}))]))")
-            _, length = array_details(types[name])
-            if length == DYNAMIC_LENGTH:
-                index_c = checked_index(item.slice, DYNAMIC_LENGTH)
-                return (f"{symbol}.data[htmlk_checked_index((uint64_t)({index_c}), "
-                        f"{symbol}.len)]")
-            return array_element(symbol, checked_index(item.slice, length), length)
+                    if ordered and not simple(item.slice):
+                        index_c = seq_temp(decls, "u64", index_c)
+                    result = (f"((uint64_t)({symbol}.data[htmlk_checked_index((uint64_t)("
+                              f"{index_c}), {symbol}.len)]))")
+                else:
+                    capacity = bytes_length(types[name])
+                    index_c = checked_index(item.slice, capacity, "bytes")
+                    if ordered and not simple(item.slice):
+                        index_c = seq_temp(decls, "u64", index_c)
+                    result = (f"((uint64_t)({symbol}[htmlk_checked_index((uint64_t)("
+                              f"{index_c}), UINT64_C({capacity}))]))")
+            else:
+                _, length = array_details(types[name])
+                index_c = checked_index(item.slice, length if length != DYNAMIC_LENGTH
+                                        else DYNAMIC_LENGTH)
+                if ordered and not simple(item.slice):
+                    index_c = seq_temp(decls, "u64", index_c)
+                if length == DYNAMIC_LENGTH:
+                    result = (f"{symbol}.data[htmlk_checked_index((uint64_t)({index_c}), "
+                              f"{symbol}.len)]")
+                else:
+                    result = array_element(symbol, index_c, length)
+            return seq_block(decls, result)
         if isinstance(item, ast.Name):
             if item.id in BOOL_LITERALS:
                 return f"UINT64_C({BOOL_LITERALS[item.id]})"
@@ -2502,6 +2436,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 return f"(({c_type(name)})({argument}))"
             func = funcs[name]
             arguments: list[str] = []
+            decls = []
             for arg, param in zip(item.args, func.params):
                 required = func.param_types.get(param, "u64")
                 if required == BYTES_REF:
@@ -2526,59 +2461,90 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 required_struct = struct_details(required)
                 if required_struct is not None:
                     struct_argument(arg, name, param, required_struct)
-                    arguments.append(emit(arg))
-                    continue
-                arguments.append(emit(arg, required))
+                    text = emit(arg)
+                else:
+                    text = emit(arg, required)
+                if ordered and not simple(arg):
+                    text = seq_temp(decls, required, text)
+                arguments.append(text)
             if calls is not None:
                 calls.append(name)
-            return f"htmlk_fn_{name}(" + ", ".join(arguments) + ")"
+            result = f"htmlk_fn_{name}(" + ", ".join(arguments) + ")"
+            return seq_block(decls, result)
         if isinstance(item, ast.BinOp):
             resolved = inferred if inferred not in literals else (
                 preferred or ("i64" if inferred == "negative_literal" else "u64")
             )
+            decls = []
             left = emit(item.left, resolved)
             right = emit(item.right, resolved)
+            if ordered and not simple(item.left):
+                left = seq_temp(decls, resolved, left)
+            if ordered and not simple(item.right):
+                right = seq_temp(decls, resolved, right)
             operator = type(item.op)
             if operator in (ast.Add, ast.Sub, ast.Mult):
                 op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}[operator]
                 if resolved in signed:
                     helper = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul"}[operator]
-                    return f"htmlk_{helper}_{resolved}({left}, {right})"
-                return f"(({c_type(resolved)})({left} {op} {right}))"
-            if operator in (ast.Div, ast.Mod):
+                    result = f"htmlk_{helper}_{resolved}({left}, {right})"
+                else:
+                    result = f"(({c_type(resolved)})({left} {op} {right}))"
+            elif operator in (ast.Div, ast.Mod):
                 helper = "div" if operator == ast.Div else "mod"
-                return f"htmlk_{helper}_{resolved}({left}, {right})"
-            if resolved not in unsigned:
-                fail(node, "bitwise operations require u32/u64; use an explicit conversion")
-            op = {ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^"}.get(operator)
-            if op is not None:
-                return f"(({c_type(resolved)})({left} {op} {right}))"
-            helper = "shl" if operator == ast.LShift else "shr"
-            return f"htmlk_{helper}_{resolved}({left}, {right})"
+                result = f"htmlk_{helper}_{resolved}({left}, {right})"
+            else:
+                if resolved not in unsigned:
+                    fail(node, "bitwise operations require u32/u64; use an explicit conversion")
+                op = {ast.BitAnd: "&", ast.BitOr: "|", ast.BitXor: "^"}.get(operator)
+                if op is not None:
+                    result = f"(({c_type(resolved)})({left} {op} {right}))"
+                else:
+                    helper = "shl" if operator == ast.LShift else "shr"
+                    result = f"htmlk_{helper}_{resolved}({left}, {right})"
+            return seq_block(decls, result)
         if isinstance(item, ast.Compare):
             left_kind, right_kind = kind(item.left), kind(item.comparators[0])
             symbol = comparison_symbol(item.ops[0])
+            decls = []
             if struct_comparison(node, left_kind, right_kind, symbol):
                 # One call, two by-value arguments: each operand is built once,
                 # so `make(...)` or `r.tl` copies its slots exactly once.
                 struct_name = struct_details(left_kind)
-                call = (f"{struct_eq_name(struct_name)}"
-                        f"({emit(item.left)}, {emit(item.comparators[0])})")
-                return call if symbol == "==" else f"(!{call})"
-            if left_kind in CONDITIONS and right_kind in CONDITIONS:
+                left = emit(item.left)
+                right = emit(item.comparators[0])
+                if ordered and not simple(item.left):
+                    left = seq_temp(decls, left_kind, left)
+                if ordered and not simple(item.comparators[0]):
+                    right = seq_temp(decls, right_kind, right)
+                call = f"{struct_eq_name(struct_name)}({left}, {right})"
+                result = call if symbol == "==" else f"(!{call})"
+            elif left_kind in CONDITIONS and right_kind in CONDITIONS:
                 # Both operands are canonical 1/0 slots, so the integer compare
                 # the C front half always emits is exactly equality of flags.
                 operator = "==" if symbol == "==" else "!="
-                return f"({emit(item.left)} {operator} {emit(item.comparators[0])})"
-            inferred_operand = require_pair(left_kind, right_kind, "comparison")
-            operand_type = inferred_operand if inferred_operand not in literals else (
-                "i64" if inferred_operand == "negative_literal" else "u64"
-            )
-            left = emit(item.left, operand_type)
-            right = emit(item.comparators[0], operand_type)
-            ops = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
-                   ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
-            return f"({left} {ops[type(item.ops[0])]} {right})"
+                left = emit(item.left)
+                right = emit(item.comparators[0])
+                if ordered and not simple(item.left):
+                    left = seq_temp(decls, left_kind, left)
+                if ordered and not simple(item.comparators[0]):
+                    right = seq_temp(decls, right_kind, right)
+                result = f"({left} {operator} {right})"
+            else:
+                inferred_operand = require_pair(left_kind, right_kind, "comparison")
+                operand_type = inferred_operand if inferred_operand not in literals else (
+                    "i64" if inferred_operand == "negative_literal" else "u64"
+                )
+                left = emit(item.left, operand_type)
+                right = emit(item.comparators[0], operand_type)
+                if ordered and not simple(item.left):
+                    left = seq_temp(decls, operand_type, left)
+                if ordered and not simple(item.comparators[0]):
+                    right = seq_temp(decls, operand_type, right)
+                ops = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
+                       ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+                result = f"({left} {ops[type(item.ops[0])]} {right})"
+            return seq_block(decls, result)
         if isinstance(item, ast.BoolOp):
             op = " && " if isinstance(item.op, ast.And) else " || "
             return "(" + op.join(emit(value) for value in item.values) + ")"

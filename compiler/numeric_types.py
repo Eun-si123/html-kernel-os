@@ -3,7 +3,12 @@
 The runtime is x86-64 C11. No signed overflow is performed in generated C:
 arithmetic happens through unsigned bit patterns, then maps back into a
 signed range with a fully defined conversion (including INT_MIN).
+
+This module also holds the full-program bounds and Linux recursion budget
+analyses re-exported by ``language.py``; keeping them here keeps that canonical
+module under the 128 KiB browser cap.
 """
+import re
 INTEGER_TYPES = ("u32", "u64", "i32", "i64")
 INTEGER_TYPE_SET = frozenset(INTEGER_TYPES)
 #: The condition type. It is not an integer (no arithmetic, no width), but its
@@ -93,3 +98,214 @@ def c_helpers() -> list[str]:
             "}",
         ])
     return result
+
+
+def _language_module():
+    """The canonical front-end module, imported only when an analysis runs."""
+    if __package__:
+        from . import language
+    else:
+        import language
+    return language
+
+
+def estimate_bounds(nodes, *, call_cost=None, enforce=None):
+    """Conservative path bound for output bytes and source-level work."""
+    lang = _language_module()
+    max_output = lang.MAX_OUTPUT_BYTES
+    newline = lang.print_newline
+    output = steps = 0
+    for node in nodes:
+        tag = node.tag
+        direct = call_cost(node) if call_cost is not None else 0
+        nout, nsteps = 0, 1 + direct
+        if tag == "print":
+            # Every <print> form appends a trailing LF unless newline="false".
+            tail = 1 if newline(node) else 0
+            if "length" in node.attrs:
+                size = node.attrs["length"]
+                nout = (int(size) if size.isascii() and size.isdecimal()
+                        and len(size) <= 18 else max_output + 1) + tail
+            elif "value" in node.attrs:
+                nout = 21 if tail else 20
+            else:
+                nout = len("".join(node.text).encode("utf-8")) + tail
+        elif tag == "if":
+            alternate = (node.children[-1] if node.children and
+                         node.children[-1].tag == "else" else None)
+            positive = node.children[:-1] if alternate else node.children
+            aout, asteps = estimate_bounds(positive, call_cost=call_cost, enforce=enforce)
+            bout, bsteps = (estimate_bounds(alternate.children, call_cost=call_cost, enforce=enforce)
+                            if alternate else (0, 0))
+            nout = max(aout, bout)
+            nsteps += max(asteps, bsteps)
+        elif tag in {"repeat", "while"}:
+            nested_out, nested_steps = estimate_bounds(
+                node.children, call_cost=call_cost, enforce=enforce)
+            if tag == "repeat":
+                count = int(node.attrs["times"])
+            elif "max" in node.attrs:
+                count = int(node.attrs["max"])
+            else:
+                count = None
+            if count is None:
+                nout = 0 if nested_out == 0 else max_output + 1 + nested_out
+                nsteps = 1 + 1 + direct + nested_steps
+            else:
+                nout = count * nested_out
+                if tag == "while":
+                    # The guard, including calls, may execute count times.
+                    nsteps = 1 + count * (1 + direct + nested_steps)
+                else:
+                    nsteps += count * (nested_steps + (1 if node.source_tag == "for" else 0))
+        output += nout
+        steps += nsteps
+        if enforce is not None:
+            enforce(node, output, steps)
+    return output, steps
+
+
+def _frame_size(fn, structs, funcs):
+    """Conservative per-call stack estimate shared by the C and N2 backends."""
+    lang = _language_module()
+    struct_details = lang.struct_details
+    total = 64
+    for kind in fn.param_types.values():
+        name = struct_details(kind)
+        total += (16 if kind == lang.BYTES_REF or lang.array_is_ref(kind) else
+                  8 * len(structs[name].fields) if name else 8)
+    # N2 reserves one scratch block per struct-returning call site and one
+    # destination slot for a struct-returning function's own result; the IR
+    # also binds a nested struct call to a hidden local.
+    struct_returns = {}
+    for name, other in funcs.items():
+        sname = struct_details(other.return_type)
+        if sname is not None:
+            struct_returns[name] = 8 * len(structs[sname].fields)
+    if struct_details(fn.return_type) is not None:
+        total += 8
+
+    def note_expr(text):
+        nonlocal total
+        called = re.findall(r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", text)
+        if not called:
+            return
+        stripped = text.strip()
+        bare = None
+        match = re.match(r"([A-Za-z_][A-Za-z_0-9]*)\s*\(", stripped)
+        if match is not None and stripped.endswith(")"):
+            depth = 0
+            for index in range(match.end() - 1, len(stripped)):
+                if stripped[index] == "(":
+                    depth += 1
+                elif stripped[index] == ")":
+                    depth -= 1
+                    if depth == 0:
+                        if index == len(stripped) - 1:
+                            bare = match.group(1)
+                        break
+        for name in called:
+            if name in struct_returns:
+                total += struct_returns[name] * (1 if name == bare else 2)
+
+    def walk(nodes):
+        nonlocal total
+        for node in nodes:
+            declared = node.attrs.get("type")
+            if node.tag in ("let", "input"):
+                if node.tag == "let" and declared == lang.BYTES_TYPE:
+                    total += (int(node.attrs["length"]) + 7) // 8 * 8
+                else:
+                    total += 8 * len(structs[declared].fields) if declared in structs else 8
+            elif node.tag == "array":
+                slots = len(structs[declared].fields) if declared in structs else 1
+                total += 8 * slots * max(1, int(node.attrs.get("length", "1")))
+            elif node.tag == "repeat" or (node.tag == "while" and "max" in node.attrs):
+                # A <for> also keeps its visible index binding in N2's frame.
+                total += 16 if node.source_tag == "for" else 8
+            for key in ("value", "test", "index", "expr", "length"):
+                text = node.attrs.get(key, "")
+                if text:
+                    note_expr(text)
+            walk(node.children)
+
+    walk(fn.body)
+    return (total + 15) // 16 * 16
+
+
+def apply_linux_recursion(funcs, structs):
+    """Linux-only bounded recursion: shared 4 MiB stack budget per group."""
+    lang = _language_module()
+    names = set(funcs)
+    graph = {}
+    for name, fn in funcs.items():
+        callees = set()
+
+        def scan(nodes):
+            for node in nodes:
+                for key in ("value", "test", "index", "expr", "length", "name"):
+                    callees.update(n for n in re.findall(
+                        r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", node.attrs.get(key, ""))
+                        if n in names)
+                scan(node.children)
+        scan(fn.body)
+        graph[name] = callees
+    for name, fn in funcs.items():
+        seen = set()
+        stack = list(graph[name])
+        while stack and not fn.recursive:
+            cur = stack.pop()
+            if cur == name:
+                fn.recursive = True
+            elif cur not in seen:
+                seen.add(cur)
+                stack.extend(graph[cur])
+        fn.frame_size = _frame_size(fn, structs, funcs)
+    reach = {}
+    for name in funcs:
+        seen = {name}
+        stack = list(graph[name])
+        while stack:
+            cur = stack.pop()
+            if cur not in seen:
+                seen.add(cur)
+                stack.extend(graph[cur])
+        reach[name] = seen
+    weights = {}
+    remaining = {name for name, fn in funcs.items() if fn.recursive}
+    while remaining:
+        seed = remaining.pop()
+        group = {seed}
+        frontier = [seed]
+        while frontier:
+            cur = frontier.pop()
+            for other in list(remaining):
+                if other in reach[cur] or cur in reach[other]:
+                    remaining.remove(other)
+                    group.add(other)
+                    frontier.append(other)
+        active = set(group)
+        for other in funcs:
+            if (other not in active and
+                    any(other in reach[member] for member in group) and
+                    any(member in reach[other] for member in group)):
+                active.add(other)
+        weight = max(funcs[member].frame_size for member in active)
+        for member in group:
+            weights[member] = weight
+    for name, fn in funcs.items():
+        weight = weights.get(name, fn.frame_size)
+        max_allowed = lang.MAX_STACK_BUDGET // weight
+        raw = fn.source_node.attrs.get("max_depth")
+        if raw is None:
+            fn.max_depth = min(lang.MAX_DEFAULT_DEPTH, max_allowed)
+            continue
+        digits = raw.lstrip("0")
+        requested = (int(digits) if len(digits) <= len(str(lang.MAX_STACK_BUDGET))
+                     else lang.MAX_STACK_BUDGET + 1)
+        if requested > max_allowed:
+            lang.fail(fn.source_node,
+                      f"max_depth={raw} exceeds the 4 MiB stack budget ({lang.MAX_STACK_BUDGET} "
+                      f"bytes): frame size is {weight} bytes, so the maximum max_depth "
+                      f"is {max_allowed}")
+        fn.max_depth = requested
