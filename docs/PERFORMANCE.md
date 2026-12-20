@@ -1128,3 +1128,132 @@ or pre-#309 baseline was re-run in this audit): the attribution above comes
 from the recorded phase decomposition, and all new optimization ideas remain
 unmerged. Reproduce with the same GCC/flags and inputs once the harness is
 committed; treat cross-host differences as noise.
+
+## Linux program measurements at `a7954ca` (2026-12-21 fresh benchmark: PR #313–#316)
+
+This section is a fresh same-host whole-program measurement at `origin/main`
+`a7954caae18a9aa228e4e4bc6bfc4a43174217d1` (the PR #316 merge, containing
+#311–#316). It adds first entries for `examples/quicksort-input.html` and
+`examples/bytes-ref-param.html` (merged in #314 and #308), re-measures the
+Linux examples from the 2026-12-20 audit after #313's N2 changes, and repeats
+the three local scratch workloads. It measures whole programs, so build,
+launch and output serialisation are included; it is not the fixed-kernel
+comparison above.
+
+- **Host and tools:** AMD EPYC 9R45 96-Core Processor (4 vCPU guest), Linux
+  `6.12.118-guest-1.2` x86-64, a shared guest (one-minute load average `0.80`
+  at pass 1 start and `1.07` at pass 3 end), Python 3.12.16. GCC is
+  `gcc (GCC) 11.2.1 20211120` (x86_64-linux-musl-native) invoked as
+  `gcc -std=c11 -O2 -static -Wall -Wextra`, producing static ELFs of
+  15,352–21,352 bytes with no warnings on any of the twelve compiled C files.
+  The N2 program is the direct Linux ELF from `compiler/native_x86.py`
+  (873–2,576 bytes). Both sides of every pair are static ELFs with no
+  `PT_INTERP` segment.
+- **Method:** pinned to CPU 2 with `taskset -c 2`; each trial used
+  `os.posix_spawn` and `os.wait4` for wall time and child CPU (user+sys);
+  wall time is measured from `posix_spawn` return to the `wait4` reap.
+  stdout/stderr were `/dev/null` and input files were in the page cache.
+  Three warmups per arm per workload, then alternating A/B order (even trials
+  N2→GCC, odd trials GCC→N2). Three independent passes were run; each pass
+  ran **31 trials** for `bytes-buffer`, `bytes-ref-param`,
+  `read-line-words-upper`, `read-lines-count`, `recursion-fib`, `fizzbuzz`
+  and `bytes-upper-loop`, **21** for `primes-input` 100k, `primes-list`
+  100k, `sort-input` 50k and `quicksort-input` 20k, **15** for
+  `quicksort-input` 50k and `wordcount`, and **11** for `primes-input` 1M.
+  The table below pools the three passes (93 / 63 / 45 / 33 samples per
+  program pair) and gives the median (min–max) in ms; the ratio is
+  `N2 / GCC` of the pooled medians (above 1.00 means N2 is slower).
+- **Output equality:** before timing, every case was run once on both
+  backends and full stdout, stderr and exit status were compared
+  byte-for-byte: all 14 timed cases matched with exit 0 (for example
+  `recursion-fib` 16 B `832040\n12502500\n`; `primes-input` 100k `9592`,
+  1M `78498`; `wordcount` 17 B `4352580\n18716093\n`, sha256 `ea05fa9a…`;
+  `fizzbuzz` 6,274,073 B, sha256 `95195a65…`; `sort-input` 50k and
+  `quicksort-input` 50k both 444,435 B with the same sorted output sha256
+  `1d3cee5b…`; `quicksort-input` 20k 177,766 B, sha256 `99161b60…`;
+  `primes-list` 100k 56,126 B, sha256 `448c035b…`; `bytes-buffer` 30 B,
+  `bytes-ref-param` 30 B, `read-line-words-upper` 114 B,
+  `read-lines-count` 6 B `4\n197\n`, `bytes-upper-loop` 6 B `65\n80\n`).
+  Sorted 20,000 input to `quicksort-input` exits 68 with
+  `HTMLK_STACK_OVERFLOW\n` identically in C and N2, as #314 documents, so it
+  is not a timing case.
+- **Inputs:** `sort50k.in` and `quicksort50k.in` hold the same values,
+  `(i * 1103515245 + 12345) % 100000003` for `i = 0..49999` prefixed by the
+  count `50000` (444,441 B, sha256 `a0cc3151…`); `quicksort20k.in` is the
+  same generator with `N = 20000` (177,772 B, sha256 `aa92ce4c…`).
+  `line255.txt` is one 255-byte line (sha256 `7c9bbdec…`), `text200.txt` is
+  200 bytes in 4 lines (sha256 `d793a80f…`), and `text22m.txt` is 23,068,672
+  bytes (sha256 `4a26a79b…`). `wordcount.html` (sha256 `f5d376a3…`),
+  `fizzbuzz.html` (`902d18b4…`) and `bytes-upper-loop.html` (`5a625519…`)
+  are the same local scratch fixtures used by the 2026-12-20 audit, not
+  repository examples.
+
+| Program | Input / condition | N2 median (min–max) ms | GCC median (min–max) ms | N2/GCC | 2026-12-20 `160eb17` ratio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `examples/bytes-buffer.html` | 25-byte buffer, 30 B output | 0.037 (0.017–0.129) | 0.043 (0.022–0.150) | **0.877** | 0.805 |
+| `examples/bytes-ref-param.html` | 5+20-byte buffers via reference params | 0.034 (0.017–0.159) | 0.045 (0.008–0.202) | **0.756** | — |
+| `examples/read-line-words-upper.html` | one 255-byte line | 0.026 (0.003–0.326) | 0.029 (0.021–0.622) | **0.902** | 0.896 |
+| `examples/read-lines-count.html` | 200-byte text, 4 lines | 0.020 (0.004–0.138) | 0.025 (0.004–0.480) | **0.819** | 1.030 |
+| `examples/recursion-fib.html` | `fib(30)` + `sum_to(5000)` | 3.144 (3.053–3.709) | 2.822 (2.700–3.831) | **1.114** | 1.889 |
+| `examples/primes-input.html` | N=100,000 | 4.706 (4.614–5.213) | 4.453 (4.390–6.645) | 1.057 | 1.040 |
+| `examples/primes-input.html` | N=1,000,000 | 110.779 (104.081–118.692) | 108.823 (107.340–115.014) | **1.018** | 1.031 |
+| `examples/primes-list.html` | N=100,000, 9,592 lines | 4.760 (4.605–5.278) | 4.580 (4.411–4.943) | 1.039 | 1.051 |
+| `examples/sort-input.html` | N=50,000 LCG (`sort50k.in`) | 4.098 (4.010–4.717) | 4.413 (4.300–4.847) | **0.929** | 1.710 |
+| `examples/quicksort-input.html` | N=20,000 random LCG | 1.920 (1.833–2.163) | 1.646 (1.585–1.921) | 1.166 | — |
+| `examples/quicksort-input.html` | N=50,000 random LCG | 5.279 (5.000–7.350) | 4.242 (3.991–5.494) | 1.245 | — |
+| `wordcount.html` (scratch) | 22 MiB text, 23,068,672 B, 4,352,580 words | 43.135 (37.851–45.362) | 47.506 (46.265–52.115) | **0.908** | 0.840 |
+| `fizzbuzz.html` (scratch) | 1,000,000 lines, 6,274,073 B | 6.449 (6.283–6.854) | 11.245 (10.767–12.128) | **0.573** | 0.643 |
+| `bytes-upper-loop.html` (scratch) | 64 KiB buffer × 64 rounds, `i % 26` fill + `-32` | 5.921 (5.746–8.610) | 3.660 (3.563–5.281) | **1.618** | 2.605 |
+
+Run-to-run stability: the per-pass median ratios (passes 1/2/3) agreed
+within 0.05 on every row above 1 ms — `recursion-fib` 1.113/1.116/1.117,
+`fizzbuzz` 0.571/0.568/0.573, `bytes-upper-loop` 1.621/1.628/1.622,
+`primes-input` 100k 1.055/1.055/1.061, `primes-list` 1.032/1.047/1.042,
+`sort-input` 0.926/0.967/0.931, `quicksort-input` 20k 1.166/1.188/1.176,
+`quicksort-input` 50k 1.255/1.278/1.234, `wordcount` 0.929/0.883/0.929,
+`primes-input` 1M 1.017/1.024/1.023. The four sub-0.1 ms examples are
+launch-dominated and their per-pass ratios were not stable (`bytes-buffer`
+0.743/0.840/0.829, `bytes-ref-param` 0.904/0.770/0.664,
+`read-line-words-upper` 0.844/0.790/0.762, `read-lines-count`
+1.155/0.829/0.791); read those rows as startup/loading observations, not
+compute results.
+
+### What the numbers say (and do not say)
+
+- **The large post-#313 moves are clear only directionally.** The
+  2026-12-20 column was recorded on a different guest (EPYC 9R14) in another
+  session and no pre-#313 arm was re-run here, so it is not a paired
+  before/after attribution: `recursion-fib` 1.889× → 1.114×,
+  `sort-input` 1.710× → 0.929× (now faster than GCC), `bytes-upper-loop`
+  2.605× → 1.618× and `fizzbuzz` 0.643× → 0.573× are consistent with #313's
+  R14 recursion depth, branchless single increment, magic-constant division
+  and array-ref view cache, but this session measures `a7954ca` only.
+- **The two new examples:** `quicksort-input` (void recursion, signed i64
+  indexes, up to six parameters) is 1.166× GCC at N=20,000 and 1.245× at
+  N=50,000, slower than GCC on both sizes unlike the heapsort `sort-input`
+  row; its residual is not decomposed here. `bytes-ref-param` runs in
+  0.03–0.04 ms whole-process (30 B of output) and is a startup observation
+  only.
+- **Parity rows:** `primes-input` is 1.018× at 1M and 1.057× at 100k, and
+  `primes-list` 1.039×, consistent with the 2026-12-20 finding that both
+  backends spend nearly all time on the same 64-bit `DIV` for `p % d`.
+  `recursion-fib` is 1.114×, much closer than the 2026-12-20 audit.
+  `sort-input` 50k is 0.929× GCC, and the I/O-buffered scratch programs are
+  faster than GCC: `fizzbuzz` 1M 0.573× and `wordcount` 22 MiB 0.908×.
+- **`bytes-upper-loop` remains the largest gap at 1.618×** (5.921 vs
+  3.660 ms) even after the magic-constant division change; it is the
+  bytes-load/store loop of the scratch fixture, not a repository example.
+
+Limitations: one shared 4-vCPU guest with no frequency, scheduler or code
+placement control; whole-process wall time includes child startup and
+syscalls even with stdout/stderr on `/dev/null`; three passes in one session
+at load average 0.80–1.07; cross-session `160eb17` ratios are on a different
+host; scratch fixtures are not committed; the harness stayed in the audit
+workspace and is not committed. Not claimed: a language ranking,
+steady-state CPU throughput, kernel performance, QEMU timing or physical
+hardware results. To reproduce at `a7954ca`, compile each source with
+`compiler.htmlk.compile_html(source, target="linux")` and
+`gcc -std=c11 -O2 -static -Wall -Wextra`, emit the N2 ELF with
+`compiler.native_x86.compile_source(source).write(path)`, generate the LCG
+inputs with the formula above, and time alternating N2/GCC order under
+`taskset -c 2` with the `posix_spawn`/`wait4` loop described in Method.
