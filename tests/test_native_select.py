@@ -207,8 +207,11 @@ class EncodingTests(unittest.TestCase):
         self.assertNotIn(bytes([0x48, 0x83, 0xC0, 0x01]), code)       # ADD RAX, 1
 
     def test_an_if_without_an_else_keeps_its_branch(self):
+        # A single conditional <set x = x + k> (k in 1, 2, 4, 8) now lowers
+        # branchlessly (test_cond_increment); a different single-statement body
+        # still keeps its ordinary branch.
         source = loop_function('<let name="v" value="x"/><repeat times="64">'
-                               '<if test="(v &amp; 1) == 0"><set name="v" value="v + 1"/></if>'
+                               '<if test="(v &amp; 1) == 0"><set name="v" value="v + 3"/></if>'
                                '</repeat>')
         self.assertEqual(select_count(source), 0)
         self.assertGreaterEqual(jump_counts(emitted(source))[0], 2)
