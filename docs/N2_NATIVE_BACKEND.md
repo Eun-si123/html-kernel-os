@@ -69,8 +69,8 @@ carries rather than re-derived at emission time:
 | `RepeatIR` (`<repeat>`, `<for>`) | hidden 8-byte counter slot, `CMP counter, count; JAE end`, index binding = `first + counter` |
 | `WhileIR` | hidden counter slot ≤ `max`, test re-evaluated each iteration, `continue` → increment |
 | `BreakIR`, `ContinueIR` | `JMP` to the loop's end / advance label |
-| `ReturnIR` | value in `RAX`, `JMP` to the function epilogue (`LEAVE; RET`) |
-| `CallIR` | arguments evaluated left-to-right into stack temps, then `RDI, RSI, RDX, RCX`; `CALL rel32` |
+| `ReturnIR` | value in `RAX`, `JMP` to the function epilogue (`LEAVE; RET`); a `returns="void"` function has no return value |
+| `CallIR`, `CallStmtIR` | arguments evaluated left-to-right into stack temps, then `RDI, RSI, RDX, RCX`, plus `R8, R9` for the fifth and sixth Linux parameters; `CALL rel32`. `CallStmtIR` is a `<call value="fn(...)"/>` statement whose result is discarded (PR #314) |
 | `PrintTextIR` | `write(1, rodata, len)` through a retrying write helper |
 | `PrintValueIR` | `print_u64` / `print_i64` helpers (decimal digits + newline) |
 | `HaltIR` | `JMP` to the process exit (a halt *code* is Ring3-only and refused) |
@@ -83,8 +83,9 @@ kernel packager, [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md)) and `build_hkex`
 
 ### ABI and stack discipline
 
-* System V AMD64 integer argument registers for ≤4 parameters (the language's
-  limit), `RAX` for the return value. No vector, aggregate or stack arguments
+* System V AMD64 integer argument registers for up to 4 parameters on
+  kernel/Ring3 and up to 6 (`RDI, RSI, RDX, RCX, R8, R9`) on Linux, `RAX` for
+  the return value. No vector, aggregate or stack arguments
   can occur, so those parts of the ABI are intentionally absent.
 * One frame per entry/function: `PUSH RBP; MOV RBP, RSP; ADD RSP, -size`, where
   `size` covers every declared binding, every bounded loop counter and 8-byte
@@ -243,7 +244,9 @@ reason about interference and therefore never lets two bindings share a home.
 * **Home:** the first four qualifying candidates in source order become `R12`,
   `R13`, `R14`, `R15`. Every other binding keeps its 8-byte stack slot, and the
   frame is otherwise laid out exactly as before; a register-resident binding's
-  own slot is not allocated at all.
+  own slot is not allocated at all. When a Linux program has a recursive
+  function, `R14` is reserved as the shared recursion-depth counter and is
+  skipped by this home allocation (PR #313).
 
 ### 9.2 Call safety and fail-closed behaviour
 

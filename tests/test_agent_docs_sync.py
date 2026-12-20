@@ -190,6 +190,26 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
                 self.assertIn(str(recursion["overflow_exit_code"]), text)
                 self.assertIn("4194304", text)
 
+    def test_void_call_and_index_capabilities_are_derived_from_the_compiler(self):
+        functions = describe()["capabilities"]["functions"]
+        indexes = describe()["capabilities"]["indexes"]
+        self.assertEqual(functions["parameters"], diagnostics.MAX_FUNCTION_ARGS)
+        self.assertEqual(functions["linux_parameters"],
+                         diagnostics.MAX_LINUX_FUNCTION_ARGS)
+        self.assertEqual(functions["void_return"], diagnostics.VOID_TYPE)
+        self.assertEqual(functions["call_statement"], '<call value="fn(a, b)"/>')
+        self.assertEqual(indexes["types"], ["u32", "u64", "i32", "i64"])
+        self.assertIn("66", indexes["runtime_signed"])
+        self.assertIn("HTMLK_ARRAY_BOUNDS", indexes["runtime_signed"])
+        summary = SITE_LLMS.read_text(encoding="utf-8")
+        self.assertIn(functions["call_statement"], summary)
+        self.assertIn(f"{functions['linux_parameters']} on Linux", summary)
+        self.assertIn(f"{functions['parameters']} on kernel/Ring3", summary)
+        self.assertIn(indexes["runtime_signed"], summary)
+        schema = json.dumps(describe(), ensure_ascii=False, sort_keys=True)
+        self.assertIn(json.dumps(functions["call_statement"])[1:-1], schema)
+        self.assertIn(indexes["runtime_signed"], schema)
+
     def test_llms_txt_still_satisfies_the_discovery_contract(self):
         summary = SITE_LLMS.read_text(encoding="utf-8")
         self.assertTrue(summary.startswith("# HTMLK "))

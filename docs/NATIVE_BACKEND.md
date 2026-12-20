@@ -72,10 +72,15 @@ aspirations.
   declarations; an array above 64 elements lives in the zero-file-size RW `.bss`
   `PT_LOAD` after the 64 KiB I/O buffers (static in generated C), so the stack
   and ELF file size do not grow. Literal out-of-range index rejected at compile
-  time, dynamic index guarded at runtime. An element is a scalar, or — M2-UX21 —
-  a declared struct value whose fields are read/written one at a time
-  (`pts[i].x`).
-* Pure functions: ≤32 functions, ≤4 parameters, acyclic call depth ≤8, no
+  time, dynamic index guarded at runtime. Array, struct-array and `bytes`
+  indexes may be `u32`/`u64`/`i32`/`i64` or an integer literal; a signed runtime
+  index that is negative or `>= length` faults with exit 66 and
+  `HTMLK_ARRAY_BOUNDS` exactly like an unsigned one (PR #314). An element is a
+  scalar, or — M2-UX21 — a declared struct value whose fields are read/written
+  one at a time (`pts[i].x`).
+* Pure functions: ≤32 functions, ≤4 parameters on kernel/Ring3 and up to 6 on
+  Linux (System V integer argument registers `rdi, rsi, rdx, rcx, r8, r9`),
+  acyclic call depth ≤8, no
   recursion except Linux bounded recursion (`max_depth`, shared 4 MiB stack
   budget, overflow exits 68 with `HTMLK_STACK_OVERFLOW`), no
   global state, no I/O inside a function. A parameter is a scalar, or — M2-UX21
@@ -85,6 +90,13 @@ aspirations.
   capacity}` view pair; mutations affect the caller, forwarding passes the same
   view, and every indexed read/`<store>` checks the runtime caller capacity
   (exit 66 `HTMLK_ARRAY_BOUNDS`). Kernel and Ring3 refuse both parameters.
+  A function may declare `returns="void"` (no final `<return>`, and a `<return>`
+  inside it is refused) and is then called as a statement with
+  `<call value="fn(a, b)"/>`; `<call>` may also discard a scalar return value,
+  while a struct-returning call must stay bound with `<let>` (`HK202_TYPE`).
+  The typed IR carries this as a call statement with `Type.VOID`, and generated
+  C, the direct backends and the browser `site/live/x86.mjs` all implement it
+  (PR #314).
 * Bounded control flow: `repeat times`, `while max`, `for from/to`, each ≤64
   iterations; `break`/`continue`; `if`/single final `else`; and — M2-UX21 — a
   `<switch expr>` with up to 64 `<case value>` branches and one final
@@ -132,6 +144,14 @@ second memory shape:
 The browser backend (`site/live/x86.mjs`) implements the same four rules on the
 same exported IR with the same registers, so `site/live/` and the direct images
 agree byte for byte on values (`tests/test_struct_value_backends.py`).
+
+Two evaluation rules are shared by generated C and the direct backends (PR
+#312): call arguments, binary operands, array/bytes indexes and `<store>`/`<set>`
+index-before-value order evaluate left to right (generated C uses sequenced
+temporaries when an expression calls a function with a `bytes` or numeric-array
+reference parameter that can mutate a caller buffer, preserving short-circuit
+`&&`/`||`), and generated C flushes stdout before `<input>`/`<read>` so a prompt
+printed with `newline="false"` is visible before the read blocks.
 
 For Ring3, `htmlk check --native --target user` reports `HK212_NATIVE_SCOPE`
 when code and text exceed 4064 bytes or the aligned frame sum plus a 768-byte
