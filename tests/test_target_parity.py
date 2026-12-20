@@ -109,6 +109,10 @@ MATRIX = {
     # and browser targets have no Linux output channel and refuse them by name.
     'bytes': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
               'browser': 'none'},
+    # Bounded recursion (max_depth, 4 MiB shared stack budget, exit 68) is a
+    # Linux-only feature; other targets refuse cycles and max_depth by name.
+    'recursion': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
+                  'browser': 'none'},
     'diagnostics': dict.fromkeys(TARGETS, 'full'),
 }
 
@@ -134,6 +138,9 @@ DECLARATIONS = {
                 '<set name="p.y" value="i64(1)"/>'
                 '<if test="p.x &lt; i64(0)"><return value="i64(0) - p.x + p.y"/></if>'
                 '<return value="p.x + p.y"/></function>'),
+    'recursion': ('<function name="fact" params="n:u64" returns="u64">'
+                  '<if test="n &lt; 2"><return value="1"/></if>'
+                  '<return value="n * fact(n - 1)"/></function>'),
 }
 
 BODIES = {
@@ -203,6 +210,7 @@ BODIES = {
               '<store name="buf" index="0" value="65"/>'
               '<print value="buf[0]"/>'
               '<print value="buf" length="1"/>'),
+    'recursion': '<print value="fact(5)"/>',
 }
 
 

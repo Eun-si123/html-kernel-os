@@ -59,14 +59,21 @@ def main() -> None:
             original.replace('<return value="x * 2"/>',
                              '<return value="double(x)"/>'), encoding="utf-8"
         )
-        for target in ("kernel", "linux"):
-            result = subprocess.run(
-                [sys.executable, str(ROOT / "compiler/htmlk.py"), str(invalid),
-                 "--target", target, "--out", str(directory / "invalid.c")],
-                capture_output=True, text=True, timeout=5,
-            )
-            if result.returncode == 0 or "recursive function calls" not in result.stderr:
-                raise AssertionError(f"unsafe recursion not rejected ({target}): {result}")
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "compiler/htmlk.py"), str(invalid),
+             "--target", "kernel", "--out", str(directory / "invalid.c")],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0 or "recursive function calls" not in result.stderr:
+            raise AssertionError(f"unsafe recursion not rejected (kernel): {result}")
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "compiler/htmlk.py"), str(invalid),
+             "--target", "linux", "--out", str(directory / "invalid.c")],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode != 0 or "htmlk_call_depth" not in (
+                directory / "invalid.c").read_text(encoding="utf-8"):
+            raise AssertionError(f"Linux bounded recursion was not emitted: {result}")
         print("FUNCTIONS UNSAFE-RECURSION REJECTION PASS")
     print("M2 FUNCTIONS QEMU + LINUX E2E PASS")
 

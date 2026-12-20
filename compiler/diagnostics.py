@@ -21,6 +21,7 @@ from .language import (
     MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES, MAX_BYTES_LENGTH, MAX_BYTES_DECLS,
     MAX_ARRAY_DECLS, MAX_LINUX_ARRAY_LENGTH, MAX_LINUX_ARRAY_DECLS,
     MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
+    MAX_STACK_BUDGET, MAX_DEFAULT_DEPTH,
     MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, MAX_STRUCT_DEPTH,
     BYTES_TYPE, BYTES_TEXT_ESCAPES, INPUT_KIND, READ_MODES,
     source_size_error,
@@ -92,6 +93,21 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    if ("recursive function calls" in message
+            or "max_depth is only supported on the Linux target" in message):
+        return "HK211_TARGET", (
+            'Recursive function calls and max_depth="N" are supported on the Linux '
+            'target only; kernel, Ring3 and browser functions stay acyclic. Build '
+            'with --target linux.')
+    if "max_depth" in message and "stack budget" in message:
+        return "HK301_BOUNDS", (
+            'Linux recursion uses a 4 MiB (4194304-byte) stack budget: max_depth '
+            'times frame size must fit inside it. Lower max_depth or shrink the '
+            'function frame (fewer or smaller local buffers/arrays).')
+    if "max_depth must be a positive decimal integer literal" in message:
+        return "HK102_ATTRS", (
+            'Write max_depth as a positive decimal integer literal on a Linux '
+            '<function>, for example max_depth="1000".')
     if "<print> has no text= attribute" in message:
         return "HK102_ATTRS", (
             'Put literal text in the element body: <print>...</print> prints the text '
@@ -839,6 +855,8 @@ def describe() -> dict[str, Any]:
             "bytes_declarations": MAX_BYTES_DECLS,
             "functions": MAX_FUNCTIONS, "function_parameters": MAX_FUNCTION_ARGS,
             "function_depth": MAX_FUNCTION_DEPTH,
+            "stack_budget": MAX_STACK_BUDGET,
+            "default_recursion_depth": MAX_DEFAULT_DEPTH,
             "structs": MAX_STRUCTS, "struct_slots": MAX_STRUCT_FIELDS,
             "struct_nesting": MAX_STRUCT_DEPTH,
             "module_files": modules.MAX_MODULES,

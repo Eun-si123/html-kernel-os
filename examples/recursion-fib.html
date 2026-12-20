@@ -1,0 +1,20 @@
+<!-- Linux bounded recursion: fib(30) = 832040 and sum_to(5000) = 12502500. -->
+<program>
+  <function name="fib" params="n:u64" returns="u64">
+    <if test="n &lt; 2">
+      <return value="n"/>
+    </if>
+    <return value="fib(n - 1) + fib(n - 2)"/>
+  </function>
+  <function name="sum_to" params="n:u64" returns="u64">
+    <if test="n == 0">
+      <return value="0"/>
+    </if>
+    <return value="n + sum_to(n - 1)"/>
+  </function>
+  <main>
+    <print value="fib(30)"/>
+    <print value="sum_to(5000)"/>
+    <halt/>
+  </main>
+</program>

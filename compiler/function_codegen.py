@@ -73,7 +73,9 @@ def compile_functions(functions: dict[str, FunctionDef],
             for arg in fn.params
         ) or "void"
         result_type = _result_type(fn.return_type)
-        code = [f"{result_type} htmlk_fn_{fn.name}({params}) {{"]
+        recursive = linux and fn.recursive and fn.max_depth > 0
+        symbol = f"htmlk_fn_{fn.name}_impl" if recursive else f"htmlk_fn_{fn.name}"
+        code = [f"{'static ' if recursive else ''}{result_type} {symbol}({params}) {{"]
         # Unused parameters are legal, even when GCC uses -Wextra -Werror.
         for param in fn.params:
             code.append(f"  (void)htmlk_v_{param};")
@@ -463,6 +465,16 @@ def compile_functions(functions: dict[str, FunctionDef],
                     fail(node, f"unsupported statement <{node.tag}> inside function")
         emit(fn.body, 1, 1)
         code.append("}")
+        if recursive:
+            arguments = ", ".join(f"htmlk_v_{arg}" for arg in fn.params)
+            code += [
+                f"{result_type} htmlk_fn_{fn.name}({params}) {{",
+                f"  if (++htmlk_call_depth > UINT64_C({fn.max_depth})) htmlk_stack_overflow();",
+                f"  {result_type} htmlk_result = {symbol}({arguments});",
+                "  --htmlk_call_depth;",
+                "  return htmlk_result;",
+                "}",
+            ]
         lines.extend(code)
         calls_by_function[fn.name] = calls_by_node
 
