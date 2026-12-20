@@ -15,7 +15,7 @@ code and available location and hint. The download stays disabled.
 
 ## Concrete source and trust model
 
-- `scripts/build_public_browser_compiler.py --out-dir build/browser-compiler` copies the seven compiler modules (including `modules.py`) and the supplemental IR, formatting and diagnostic modules listed in the [builder](../scripts/build_public_browser_compiler.py). The build publishes a deterministic manifest with SHA-256 and length of every module; the browser Worker verifies every byte **before importing Python**. There is no server-side per-visitor code generation.
+- `scripts/build_public_browser_compiler.py --out-dir build/browser-compiler` copies the eight compiler modules (including `modules.py` and `value_types.py`) and the supplemental IR, formatting and diagnostic modules listed in the [builder](../scripts/build_public_browser_compiler.py). The build publishes a deterministic manifest with SHA-256 and length of every module; the browser Worker verifies every byte **before importing Python**. There is no server-side per-visitor code generation.
 - The dynamic Python glue code is a fixed string. HTML source is passed as a **Python global data value** via `py.globals.set`, not interpolated into Python or JavaScript to be executed as source. The real compiler still parses the restricted typed HTMLK language, and the original existing native validation is authoritative.
 - HTMLK input: **1–4096 UTF-8 bytes** (matches ROMFS source-page limit), output: at most 128KiB of C text; per-Python source module at most 128 KiB. Fetched compiler and manifest assets are **stream-read with an enforced cap**, so oversized same-origin responses are discarded rather than first buffering an unbounded payload. The browser terminates the Worker after each result/error or a 90-second timeout. Editing/canceling invalidates a stale result and disables any previous C download. A reset also emits the correct change notification.
 - The runtime is a **pinned versioned third-party CDN dependency** (`https://cdn.jsdelivr.net/pyodide/v0.29.5/full/`), loaded *only after opt-in*. The compiler Python sources themselves are served on the project origin. This is **not an offline/certified private sandbox**: the CDN must be available and trustworthy. An externally loaded runtime with Worker capabilities could access its in-memory input or use the network if compromised; **do not compile secrets with this experimental feature**. Full self-hosting, subresource pinning/audit, browser memory profiling and cancellation behavior on low-RAM phones are still open.
@@ -23,7 +23,7 @@ code and available location and hint. The download stays disabled.
 
 ## Independent actual Chromium differential evidence
 
-Actual standalone Chromium execution, **not a fake Worker test**, loaded Pyodide WebAssembly and the seven exact Python files; Python 3.13.2 in browser and Python 3.14.4 on the Ubuntu PC produced **byte-exact identical x86-64-target C** from the HTML editor's real exported template:
+Actual standalone Chromium execution, **not a fake Worker test**, loaded Pyodide WebAssembly and the eight exact Python files; Python 3.13.2 in browser and Python 3.14.4 on the Ubuntu PC produced **byte-exact identical x86-64-target C** from the HTML editor's real exported template:
 
 | HTML source | Browser Python→C SHA-256 | Native CPython→C SHA-256 | Outcome |
 | --- | --- | --- | --- |

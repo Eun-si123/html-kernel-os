@@ -46,7 +46,8 @@
         "compiler/htmlk.py",
         "compiler/language.py",
         "compiler/function_codegen.py",
-        "compiler/numeric_types.py"
+        "compiler/numeric_types.py",
+        "compiler/value_types.py"
       ],
       "regressions": [
         "tests/test_compiler.py",
