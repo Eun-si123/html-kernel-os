@@ -58,26 +58,29 @@ at-array-type ::= ws "type" ws "=" ws "\"" type "\""
 at-array-values ::= ws "values" ws "=" ws "\"" numlist "\""
 el-break ::= "<" "break" at-break ws "/>"
 at-break ::= ws
+el-call ::= "<" "call" at-call ws "/>"
+at-call ::= at-call-value
+at-call-value ::= ws "value" ws "=" ws "\"" exp "\""
 el-case ::= "<" "case" at-case ( "/>" | ">" body-case "</" "case" ">" )
 at-case ::= at-case-value
 at-case-value ::= ws "value" ws "=" ws "\"" num "\""
-body-case ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-case ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-continue ::= "<" "continue" at-continue ws "/>"
 at-continue ::= ws
 el-default ::= "<" "default" at-default ( "/>" | ">" body-default "</" "default" ">" )
 at-default ::= ws
-body-default ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-default ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-elif ::= "<" "elif" at-elif ( "/>" | ">" body-elif "</" "elif" ">" )
 at-elif ::= at-elif-test
 at-elif-test ::= ws "test" ws "=" ws "\"" cond "\""
-body-elif ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-elif ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-else ::= "<" "else" at-else ( "/>" | ">" body-else "</" "else" ">" )
 at-else ::= ws
-body-else ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-else ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-elseif ::= "<" "elseif" at-elseif ( "/>" | ">" body-elseif "</" "elseif" ">" )
 at-elseif ::= at-elseif-test
 at-elseif-test ::= ws "test" ws "=" ws "\"" cond "\""
-body-elseif ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-elseif ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-field ::= "<" "field" at-field ws "/>"
 at-field ::= ( at-field-name | at-field-type )*
 at-field-name ::= ws "name" ws "=" ws "\"" path "\""
@@ -87,21 +90,21 @@ at-for ::= ( at-for-from | at-for-name | at-for-to )*
 at-for-from ::= ws "from" ws "=" ws "\"" num "\""
 at-for-name ::= ws "name" ws "=" ws "\"" path "\""
 at-for-to ::= ws "to" ws "=" ws "\"" num "\""
-body-for ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-for ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-function ::= "<" "function" at-function ( "/>" | ">" body-function "</" "function" ">" )
 at-function ::= ( at-function-max_depth | at-function-name | at-function-params | at-function-returns )*
 at-function-max_depth ::= ws "max_depth" ws "=" ws "\"" num "\""
 at-function-name ::= ws "name" ws "=" ws "\"" path "\""
 at-function-params ::= ws "params" ws "=" ws "\"" params "\""
 at-function-returns ::= ws "returns" ws "=" ws "\"" type "\""
-body-function ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-function ::= ws ( ( el-array | el-call | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-halt ::= "<" "halt" at-halt ws "/>"
 at-halt ::= ( at-halt-code )*
 at-halt-code ::= ws "code" ws "=" ws "\"" exp "\""
 el-if ::= "<" "if" at-if ( "/>" | ">" body-if "</" "if" ">" )
 at-if ::= at-if-test
 at-if-test ::= ws "test" ws "=" ws "\"" cond "\""
-body-if ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-if ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-import ::= "<" "import" at-import ws "/>"
 at-import ::= at-import-path
 at-import-path ::= ws "path" ws "=" ws "\"" modulepath "\""
@@ -124,10 +127,10 @@ at-let-type ::= ws "type" ws "=" ws "\"" type "\""
 at-let-value ::= ws "value" ws "=" ws "\"" exp "\""
 el-main ::= "<" "main" at-main ( "/>" | ">" body-main "</" "main" ">" )
 at-main ::= ws
-body-main ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-halt | el-if | el-input | el-let | el-print | el-read | el-repeat | el-set | el-store | el-switch | el-while ) ws )*
+body-main ::= ws ( ( el-array | el-call | el-elif | el-else | el-elseif | el-for | el-halt | el-if | el-input | el-let | el-print | el-read | el-repeat | el-set | el-store | el-switch | el-while ) ws )*
 el-onboot ::= "<" "onboot" at-onboot ( "/>" | ">" body-onboot "</" "onboot" ">" )
 at-onboot ::= ws
-body-onboot ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-halt | el-if | el-input | el-let | el-print | el-read | el-repeat | el-set | el-store | el-switch | el-while ) ws )*
+body-onboot ::= ws ( ( el-array | el-call | el-elif | el-else | el-elseif | el-for | el-halt | el-if | el-input | el-let | el-print | el-read | el-repeat | el-set | el-store | el-switch | el-while ) ws )*
 el-print ::= "<" "print" ( at-print-newline | at-print-length )* at-print-value ( at-print-newline | at-print-length )* ws "/>" | "<" "print" ( at-print-newline ws )* ">" text "</" "print" ">"
 at-print-value ::= ws "value" ws "=" ws "\"" exp "\""
 at-print-length ::= ws "length" ws "=" ws "\"" exp "\""
@@ -135,7 +138,7 @@ at-print-newline ::= ws "newline" ws "=" ws "\"" newlineval "\""
 el-program ::= "<" "program" at-program ( "/>" | ">" body-program "</" "program" ">" )
 at-program ::= ( at-program-arch )*
 at-program-arch ::= ws "arch" ws "=" ws "\"" ident "\""
-body-program ::= ws ( ( el-array | el-elif | el-else | el-elseif | el-for | el-function | el-halt | el-if | el-import | el-input | el-let | el-main | el-print | el-read | el-repeat | el-set | el-store | el-struct | el-switch | el-while ) ws )*
+body-program ::= ws ( ( el-array | el-call | el-elif | el-else | el-elseif | el-for | el-function | el-halt | el-if | el-import | el-input | el-let | el-main | el-print | el-read | el-repeat | el-set | el-store | el-struct | el-switch | el-while ) ws )*
 el-read ::= "<" "read" at-read ws "/>"
 at-read ::= ( at-read-count | at-read-eof | at-read-into | at-read-mode )*
 at-read-count ::= ws "count" ws "=" ws "\"" ident "\""
@@ -145,7 +148,7 @@ at-read-mode ::= ws "mode" ws "=" ws "\"" ident "\""
 el-repeat ::= "<" "repeat" at-repeat ( "/>" | ">" body-repeat "</" "repeat" ">" )
 at-repeat ::= at-repeat-times
 at-repeat-times ::= ws "times" ws "=" ws "\"" num "\""
-body-repeat ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-repeat ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-return ::= "<" "return" at-return ws "/>"
 at-return ::= at-return-value
 at-return-value ::= ws "value" ws "=" ws "\"" exp "\""
@@ -170,4 +173,4 @@ el-while ::= "<" "while" at-while ( "/>" | ">" body-while "</" "while" ">" )
 at-while ::= ( at-while-max | at-while-test )*
 at-while-max ::= ws "max" ws "=" ws "\"" num "\""
 at-while-test ::= ws "test" ws "=" ws "\"" cond "\""
-body-while ::= ws ( ( el-array | el-break | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
+body-while ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*

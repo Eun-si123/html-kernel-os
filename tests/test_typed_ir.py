@@ -33,7 +33,7 @@ from pathlib import Path
 from compiler.htmlk import compile_html
 from compiler.ir import (
     ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
-    BinaryOp, BoolOpIR, BoundsRule, BreakIR, BytesType, CallIR, CompareIR, ContinueIR,
+    BinaryOp, BoolOpIR, BoundsRule, BreakIR, BytesType, CallIR, CallStmtIR, CompareIR, ContinueIR,
     ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR, InputIR, LetIR,
     LiteralIR, NotIR, OverflowRule, PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR,
     ReadIR, RepeatIR, ReturnIR, SetFieldIR, SetIR, ShiftRule, StoreIR, StructDeclIR,
@@ -132,7 +132,7 @@ def _statement_references(stmt) -> list:
     if isinstance(stmt, ArraySetFieldIR):
         return ([stmt.array] + _expr_bindings(stmt.index)
                 + _expr_bindings(stmt.value))
-    if isinstance(stmt, (LetIR, SetIR, ReturnIR, PrintValueIR)):
+    if isinstance(stmt, (LetIR, SetIR, ReturnIR, PrintValueIR, CallStmtIR)):
         expr = stmt.value
     elif isinstance(stmt, PrintBytesIR):
         return [stmt.buffer] + _expr_bindings(stmt.length)
@@ -172,7 +172,7 @@ class _Checker:
         return variables, types
 
     def _type_of(self, source: str, node, *, boolean: bool = False,
-                 expected: str | None = None) -> str:
+                 expected: str | None = None, statement_call: bool = False) -> str:
         variables, types = self._env()
         found: list[str] = []
         # M2-UX28: a struct position is checked by the C path's own
@@ -187,7 +187,7 @@ class _Checker:
                    functions=self.functions, variable_types=types,
                    expected_type=None if struct_expected else expected,
                    type_out=found, structs=self.structs,
-                   struct_expected=struct_expected)
+                   struct_expected=struct_expected, statement_call=statement_call)
         return found[0]
 
     def _expect(self, what: str, ir_type, oracle_type: str) -> None:
@@ -376,6 +376,13 @@ class _Checker:
                 self.scopes.append(({}, {}))
                 self.compare(node.children, stmt.body)
                 self.scopes.pop()
+            elif tag == "call":
+                if not isinstance(stmt, CallStmtIR):
+                    self.problems.append(f"{self.where}: call not CallStmtIR")
+                    continue
+                self._expect("call", stmt.value.type,
+                             self._type_of(node.attrs["value"], node,
+                                           statement_call=True))
             elif tag == "return":
                 if not isinstance(stmt, ReturnIR):
                     self.problems.append(f"{self.where}: return not ReturnIR")
@@ -412,7 +419,9 @@ class ExampleTypedIRTests(unittest.TestCase):
                         self.assertIsInstance(expr, (ArrayFieldIR, ArrayLoadIR,
                                                      CallIR, FieldIR, VarIR))
                         continue
-                    self.assertIn(expr.type, ALL_TYPES)
+                    self.assertIn(expr.type, ALL_TYPES | {Type.VOID})
+                    if expr.type is Type.VOID:
+                        self.assertIsInstance(expr, CallIR)
                     if not isinstance(expr, (LiteralIR, VarIR, ArrayLoadIR,
                                              ArrayFieldIR, CallIR, ConvertIR)):
                         self.assertIn(expr.type, (Type.BOOL, Type.U32, Type.U64,
@@ -830,6 +839,8 @@ class _Interpreter:
             self.output.append(f"{self._eval(statement.value)}\n")
         elif isinstance(statement, LetIR):
             self.values[statement.binding.id] = self._eval(statement.value)
+        elif isinstance(statement, CallStmtIR):
+            self._eval(statement.value)
         elif isinstance(statement, ArrayDeclIR):
             length = statement.binding.type.length
             element = statement.binding.type.element
@@ -848,13 +859,13 @@ class _Interpreter:
         elif isinstance(statement, ArraySetFieldIR):
             index = self._eval(statement.index)
             target = self.arrays[statement.array.id]
-            if index >= len(target):
+            if index < 0 or index >= len(target):
                 raise _Fault("HTMLK_ARRAY_BOUNDS")
             target[index][statement.field_index] = self._eval(statement.value)
         elif isinstance(statement, StoreIR):
             index = self._eval(statement.index)
             target = self.arrays[statement.array.id]
-            if index >= len(target):
+            if index < 0 or index >= len(target):
                 raise _Fault("HTMLK_ARRAY_BOUNDS")
             target[index] = self._eval(statement.value)
         elif isinstance(statement, SetIR):
@@ -904,7 +915,7 @@ class _Interpreter:
         if isinstance(expr, ArrayFieldIR):
             index = self._eval(expr.index)
             target = self.arrays[expr.array.id]
-            if index >= len(target):
+            if index < 0 or index >= len(target):
                 raise _Fault("HTMLK_ARRAY_BOUNDS")
             return target[index][expr.field_index]
         if isinstance(expr, FieldIR):
@@ -912,7 +923,7 @@ class _Interpreter:
         if isinstance(expr, ArrayLoadIR):
             index = self._eval(expr.index)
             target = self.arrays[expr.array.id]
-            if index >= len(target):
+            if index < 0 or index >= len(target):
                 raise _Fault("HTMLK_ARRAY_BOUNDS")
             return target[index]
         if isinstance(expr, CallIR):
@@ -927,6 +938,8 @@ class _Interpreter:
                 self._block(function.body)
             except _Return as returned:
                 return returned.value
+            if function.return_type is Type.VOID:
+                return 0
             raise AssertionError(f"function {expr.name} returned without <return>")
         if isinstance(expr, ConvertIR):
             return _wrap(expr.type, self._eval(expr.argument))  # type: ignore[arg-type]

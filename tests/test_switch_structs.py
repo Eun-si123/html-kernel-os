@@ -644,11 +644,11 @@ class StructArrayTests(unittest.TestCase):
                     '<set name="a[0].x" value="1"/><print value="a[0]"/>'),
              r"array 'a' holds u64 elements and no struct fields; store a value "
              r"with <store>"),
-            ("a signed index",
+            ("a bool index",
              kernel('<array name="pts" type="Point" length="2"/>'
-                    '<let name="j" type="i64" value="-1"/>'
+                    '<let name="j" type="bool" value="1 == 1"/>'
                     '<print value="pts[j].x"/>'),
-             r"array index must be u32/u64 or a non-negative integer literal"),
+             r"array index must be u32/u64/i32/i64 or an integer literal"),
             ("an unknown field",
              kernel('<array name="pts" type="Point" length="2"/>'
                     '<print value="pts[0].z"/>'),

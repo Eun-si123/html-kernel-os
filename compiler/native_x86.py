@@ -75,7 +75,7 @@ if __package__:
     from .ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
         BinaryIR, BinaryOp, BoolOpIR, BytesType,
-        BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
+        BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
         PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
@@ -87,7 +87,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
         BinaryIR, BinaryOp, BoolOpIR, BytesType,
-        BoundsRule, BreakIR, CallIR, CompareIR, CompareOp, ContinueIR,
+        BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
         PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
@@ -221,10 +221,11 @@ CALLEE_SAVED_HOMES = (RBX, R12, R13, R14, R15)
 # zeroes a slot block with REP STOSQ.
 CALLER_SAVED_HOMES = (R8, R9, R10, R11, RSI, RDI)
 
-# Private HTMLK calls use the first four System V integer argument registers.
-# A struct uses one register pointing to the caller's slots. The callee copies
+# Private HTMLK calls use the System V integer argument registers (up to six,
+# Linux only; kernel and Ring3 keep the front-end's four-parameter limit). A
+# struct uses one register pointing to the caller's slots. The callee copies
 # them before its first statement. This is not the C aggregate calling ABI.
-ARGUMENT_REGISTERS = (RDI, RSI, RDX, RCX)
+ARGUMENT_REGISTERS = (RDI, RSI, RDX, RCX, R8, R9)
 
 DIVIDE_BY_ZERO_MESSAGE = b"HTMLK_DIVIDE_BY_ZERO\n"
 ARRAY_BOUNDS_MESSAGE = b"HTMLK_ARRAY_BOUNDS\n"
@@ -1448,7 +1449,7 @@ def _variable_reads(statements: tuple) -> dict[int, int]:
 
     def note_statements(nodes) -> None:
         for node in nodes:
-            if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
+            if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
                 note_expr(node.value)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length)
@@ -1538,7 +1539,7 @@ def _register_locals(statements: tuple, params: tuple = (),
                     ends[key] = len(statements)
                 continue
             weight = max(1, node.weight)
-            if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
+            if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
                 note_expr(node.value, weight, position)
                 if isinstance(node, SetIR) and node.binding.id in starts:
                     key = node.binding.id
@@ -1657,7 +1658,7 @@ def _array_element_homes(
                 note_expr(node.value, weight)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length, weight)
-            elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
+            elif isinstance(node, (LetIR, SetIR, SetFieldIR, CallStmtIR)):
                 note_expr(node.value, weight)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 if isinstance(node, StoreIR):
@@ -1810,7 +1811,7 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
                 note_expr(node.value, weight)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length, weight)
-            elif isinstance(node, (LetIR, SetIR, SetFieldIR)):
+            elif isinstance(node, (LetIR, SetIR, SetFieldIR, CallStmtIR)):
                 note_expr(node.value, weight)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index, weight)
@@ -1857,7 +1858,7 @@ def _call_free_body(statements: tuple) -> bool:
             if not isinstance(node, StmtIR):
                 return True
             if isinstance(node, (PrintValueIR, PrintTextIR, PrintBytesIR, HaltIR, InputIR,
-                                 ReadIR)):
+                                 ReadIR, CallStmtIR)):
                 return True
             if isinstance(node, (LetIR, SetIR, SetFieldIR, ReturnIR)):
                 if expr_calls(node.value):
@@ -2001,7 +2002,7 @@ def _struct_call_sites(statements: tuple) -> dict[int, int]:
             note(child)
 
     for node in _walk_stmts(statements):
-        if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR)):
+        if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
             note(node.value)
         elif isinstance(node, PrintBytesIR):
             note(node.length)
@@ -2049,7 +2050,7 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
 
     def note_statements(nodes) -> None:
         for node in nodes:
-            if isinstance(node, (PrintValueIR, ReturnIR)):
+            if isinstance(node, (PrintValueIR, ReturnIR, CallStmtIR)):
                 note_expr(node.value)
             elif isinstance(node, PrintBytesIR):
                 note(node.buffer.id)
@@ -2350,6 +2351,8 @@ def _small_inline_expression(function) -> ExprIR | None:
     permitted expression lowering. The normal function remains emitted.
     """
     if len(function.body) != 1 or not isinstance(function.body[0], ReturnIR):
+        return None
+    if len(function.params) > 4:
         return None
     if any(not isinstance(p.type, Type) for p in function.params):
         return None
@@ -3141,7 +3144,7 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
                 if test is not node.test or body != node.body:
                     node = _replace_ir(node, test=test, body=body)
                 out.append(node)
-            elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR)):
+            elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR, CallStmtIR)):
                 value = rewrite_expr(node.value, current)
                 out.append(node if value is node.value else _replace_ir(node, value=value))
             elif isinstance(node, ReadIR):
@@ -3712,6 +3715,8 @@ class _CodeGen:
                 asm.call(self._helper(name if node.newline else name + "_raw"))
         elif isinstance(node, PrintBytesIR):
             self._emit_print_bytes(node, frame)
+        elif isinstance(node, CallStmtIR):
+            self._emit_expr(node.value, frame)
         elif isinstance(node, LetIR):
             if isinstance(node.binding.type, StructType):
                 self._emit_struct_copy(node.value, frame.slot(node.binding.id),
@@ -4557,7 +4562,7 @@ class _CodeGen:
     # -- expressions -----------------------------------------------------
     def _normalize(self, type_: Type | StructType) -> None:
         """Force the canonical 64-bit form of a 32-bit result into RAX."""
-        if isinstance(type_, StructType) or type_ is Type.BOOL:
+        if isinstance(type_, StructType) or type_ in (Type.BOOL, Type.VOID):
             return
         if type_.width == 32:
             if type_.signed:

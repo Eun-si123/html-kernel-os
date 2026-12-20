@@ -298,10 +298,10 @@ class BoundsTests(unittest.TestCase):
              '<store name="b" index="9" value="1"/><print>ok</print>',
              'bytes index 9 out of bounds for length 4 (valid indexes are 0..3)'),
             ('<let name="b" type="bytes" length="4"/><print value="b[-1]"/>',
-             'bytes index must be u32/u64 or a non-negative integer literal'),
+             'bytes index -1 out of bounds for length 4 (valid indexes are 0..3)'),
             ('<let name="b" type="bytes" length="4"/>'
-             '<let name="i" type="i64" value="1"/><print value="b[i]"/>',
-             'bytes index must be u32/u64 or a non-negative integer literal'),
+             '<let name="f" type="bool" value="1 == 1"/><print value="b[f]"/>',
+             'bytes index must be u32/u64/i32/i64 or an integer literal'),
             ('<let name="b" type="bytes" length="4"/><print value="b" length="5"/>',
              'bytes length 5 out of bounds for length 4 (valid lengths are 0..4)'),
             ('<let name="b" type="bytes" length="4"/><print value="b" length="-1"/>',

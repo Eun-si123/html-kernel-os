@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
 
 from compiler.ir import (  # noqa: E402
     ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
-    BoolOpIR, BreakIR, CallIR, CompareIR, ContinueIR, ConvertIR, FieldIR, HaltIR,
+    BoolOpIR, BreakIR, CallIR, CallStmtIR, CompareIR, ContinueIR, ConvertIR, FieldIR, HaltIR,
     IfIR, LetIR, LiteralIR, NotIR, PrintTextIR, PrintValueIR, ProgramIR, RepeatIR,
     ReturnIR, SetFieldIR, SetIR, StoreIR, StructDeclIR, StructType, Type, UnaryIR,
     VarIR, WhileIR, lower,
@@ -196,6 +196,8 @@ def _stmt(stmt) -> dict:
         return {**base, 'kind': 'break'}
     if isinstance(stmt, ContinueIR):
         return {**base, 'kind': 'continue'}
+    if isinstance(stmt, CallStmtIR):
+        return {**base, 'kind': 'call', 'value': _expr(stmt.value)}
     if isinstance(stmt, ReturnIR):
         return {**base, 'kind': 'return', 'value': _expr(stmt.value)}
     if isinstance(stmt, HaltIR):

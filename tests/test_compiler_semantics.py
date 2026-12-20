@@ -130,6 +130,11 @@ SURFACE: list[tuple[str, str, str]] = [
              '<let name="n" type="u64" value="0"/>'
              '<read into="buf" count="n" mode="word"/>'
              '<print value="n"/><halt/>'), "linux"),
+    ("call statement and void function",
+     '<program><function name="bump" params="a:u64[],n:u64" returns="void">'
+     '<store name="a" index="0" value="n"/></function>'
+     '<main><array name="a" type="u64" length="2"/><call value="bump(a, 7)"/>'
+     '<print value="a[0]"/><halt/></main></program>', "linux"),
     ("bounded recursion with max_depth (Linux only)",
      '<program><function name="down" params="n:u64" returns="u64" max_depth="100">'
      '<if test="n == 0"><return value="0"/></if>'
@@ -309,10 +314,9 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
     ("literal array index out of bounds",
      kernel('<array name="a" type="u64" length="2"/><print value="a[5]"/>'),
      "kernel", r"array index 5 out of bounds for length 2", True),
-    ("signed array index",
-     kernel('<array name="a" type="u64" length="2"/>'
-            '<let name="i" value="-1"/><print value="a[i]"/>'),
-     "kernel", r"array index must be u32/u64 or a non-negative integer literal", True),
+    ("negative literal array index",
+     kernel('<array name="a" type="u64" length="2"/><print value="a[-1]"/>'),
+     "kernel", r"array index -1 out of bounds for length 2", True),
     ("non-boolean if test", kernel('<if test="42"><print>x</print></if>'),
      "kernel", r"expected boolean expression, got number", True),
     ("number expected, comparison given",

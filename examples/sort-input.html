@@ -29,7 +29,7 @@
     <let name="start" type="u64" value="n / 2"/>
     <while test="start &gt; 0">
       <set name="start" value="start - 1"/>
-      <let name="ignore_build" type="u64" value="sift(a, start, n)"/>
+      <call value="sift(a, start, n)"/>
     </while>
     <let name="end" type="u64" value="n"/>
     <while test="end &gt; 1">
@@ -37,7 +37,7 @@
       <let name="swap" type="u64" value="a[0]"/>
       <store name="a" index="0" value="a[end]"/>
       <store name="a" index="end" value="swap"/>
-      <let name="ignore_heap" type="u64" value="sift(a, 0, end)"/>
+      <call value="sift(a, 0, end)"/>
     </while>
     <return value="n"/>
   </function>

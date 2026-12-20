@@ -536,6 +536,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         struct_expected: str | None = None,
                         evaluations: int = 1,
                         byte_store: bool = False,
+                        statement_call: bool = False,
                         called_out: list[str] | None = None) -> str:
                 nonlocal work_done
                 called: list[str] = []
@@ -544,7 +545,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                     variable_types=resolve(type_scopes), expected_type=expected_type,
                                     type_out=type_out, structs=structs,
                                     struct_expected=struct_expected, byte_store=byte_store,
-                                    sequence=target == "linux")
+                                    sequence=target == "linux", statement_call=statement_call)
                 if called_out is not None:
                     called_out.extend(called)
                 work_done += multiplier * evaluations * sum(costs[name] for name in called)
@@ -641,6 +642,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                             f"{pad}  for (uint64_t i = 0; i < sizeof(message); ++i) outb(message[i]);",
                             f"{pad}}}",
                         ])
+            elif tag == "call":
+                called: list[str] = []
+                value = checked(node.attrs["value"], statement_call=True, called_out=called)
+                lines.append(f"{pad}{value};")
             elif tag == "let":
                 name = validate_name(node)
                 if name in scopes[-1]:

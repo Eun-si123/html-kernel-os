@@ -369,6 +369,7 @@ function statementSummary(stmt) {
     case 'break': return 'break';
     case 'continue': return 'continue';
     case 'return': return 'return';
+    case 'call': return 'call';
     case 'halt': return 'exit ' + (stmt.code === null ? 0 : stmt.code);
     default: return String(stmt.kind);
   }
@@ -482,7 +483,9 @@ function validateExpr(expr, depth = 0) {
             'bad struct value type');
   } else if (booleanResult) require(expr.type === 'bool', 'HKX_TYPE', 'boolean operator must produce a bool');
   /* A stored bool is a value of the bool type, read from its 0/1 slot. */
-  else if (expr.type !== BOOL_TYPE) checkIntType(expr.type);
+  else if (expr.type === 'void') {
+    require(expr.kind === 'call', 'HKX_TYPE', 'void is only a call result');
+  } else if (expr.type !== BOOL_TYPE) checkIntType(expr.type);
   switch (expr.kind) {
     case 'literal': {
       require(typeof expr.value === 'string' && /^-?[0-9]{1,20}$/.test(expr.value),
@@ -613,6 +616,10 @@ function validateStmt(stmt, depth = 0) {
     case 'continue':
       return;
     case 'return': validateExpr(stmt.value); return;
+    case 'call':
+      require(stmt.value && stmt.value.kind === 'call', 'HKX_IR', 'call statement needs a call');
+      validateExpr(stmt.value);
+      return;
     case 'halt':
       require(stmt.code === null || (Number.isInteger(stmt.code) && stmt.code >= 0 &&
               stmt.code <= 255), 'HKX_IR', 'halt status must be 0..255');
@@ -653,7 +660,7 @@ function validateIr(ir) {
     const returnStruct = structTypeName(fn.return_type);
     if (returnStruct !== null) {
       require(structs.has(returnStruct), 'HKX_IR', 'return type is not a declared struct');
-    } else if (fn.return_type !== BOOL_TYPE) checkIntType(fn.return_type);
+    } else if (fn.return_type !== BOOL_TYPE && fn.return_type !== 'void') checkIntType(fn.return_type);
     require(Array.isArray(fn.body), 'HKX_IR', 'missing function body');
     fn.body.forEach(node => validateStmt(node));
   }
@@ -1095,7 +1102,7 @@ class Backend {
     for (let index = expr.args.length - 1; index >= 0; index--) popR(enc, registers[index]);
     if (structReturn !== null) leaDisp(enc, R11, structReturn);
     call(enc, this.functionLabels.get(expr.name));
-    if (structTypeName(expr.type) === null) this.normalize(expr.type);
+    if (structTypeName(expr.type) === null && expr.type !== 'void') this.normalize(expr.type);
   }
 
   emitBinary(expr) {
@@ -1357,6 +1364,9 @@ class Backend {
         this.emitExpr(stmt.value);
         if (!this.epilogue) fail('HKX_IR', 'return outside a function');
         jmp(enc, this.epilogue);
+        return;
+      case 'call':
+        this.emitExpr(stmt.value);
         return;
       case 'halt':
         movRI(enc, RDI, stmt.code === null ? 0 : stmt.code);

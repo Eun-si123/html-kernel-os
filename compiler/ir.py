@@ -49,6 +49,8 @@ from typing import Iterator
 if __package__:
     from .language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
+        ARRAY_INDEX_TYPE_ERROR, VOID_TYPE, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR,
         BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
@@ -69,6 +71,8 @@ if __package__:
 else:
     from language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
+        ARRAY_INDEX_TYPE_ERROR, VOID_TYPE, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR,
         BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
@@ -99,11 +103,12 @@ class Type(Enum):
     I32 = "i32"
     I64 = "i64"
     BOOL = "bool"
+    VOID = "void"
 
     @property
     def width(self) -> int:
-        if self is Type.BOOL:
-            raise ValueError("boolean has no integer width")
+        if self in (Type.BOOL, Type.VOID):
+            raise ValueError("boolean or void has no integer width")
         return 32 if self.name.endswith("32") else 64
 
     @property
@@ -112,7 +117,7 @@ class Type(Enum):
 
     @property
     def integer(self) -> bool:
-        return self is not Type.BOOL
+        return self not in (Type.BOOL, Type.VOID)
 
 
 @dataclass(frozen=True)
@@ -648,6 +653,13 @@ class ReturnIR(StmtIR):
 
 
 @dataclass(frozen=True)
+class CallStmtIR(StmtIR):
+    """<call value="f(...)"/>: run one call and discard any scalar result."""
+
+    value: ExprIR
+
+
+@dataclass(frozen=True)
 class HaltIR(StmtIR):
     code: int | None
 
@@ -698,7 +710,7 @@ class ProgramIR:
                 yield from walk_expr(node.value)
             elif isinstance(node, PrintBytesIR):
                 yield from walk_expr(node.length)
-            elif isinstance(node, (LetIR, SetIR, ReturnIR)):
+            elif isinstance(node, (LetIR, SetIR, ReturnIR, CallStmtIR)):
                 yield from walk_expr(node.value)
             elif isinstance(node, SetFieldIR):
                 yield from walk_expr(node.value)
@@ -1493,6 +1505,9 @@ class _Lowerer:
             return BreakIR(pos, scope, weight)
         if tag == "continue":
             return ContinueIR(pos, scope, weight)
+        if tag == "call":
+            value = self._lower_expr(node.attrs["value"], node, statement_call=True)
+            return CallStmtIR(pos, scope, weight, value)
         if tag == "return":
             # The parser already rejects <return> outside a <function>.
             if isinstance(self._return_type, StructType):
@@ -1518,7 +1533,7 @@ class _Lowerer:
     # -- expressions ----------------------------------------------------
     def _lower_expr(self, source: str, node: Node, *, boolean: bool = False,
                     expected: str | Type | None = None,
-                    byte_store: bool = False) -> ExprIR:
+                    byte_store: bool = False, statement_call: bool = False) -> ExprIR:
         if not source or len(source.encode("utf-8")) > 256:
             fail(node, "expression must contain 1..256 UTF-8 bytes")
         try:
@@ -1527,6 +1542,10 @@ class _Lowerer:
             fail(node, f"invalid expression {source!r}: {exc.msg}")
         if sum(1 for _ in ast.walk(tree)) > 64:
             fail(node, "expression too complex (over 64 AST nodes)")
+        if statement_call and not (isinstance(tree.body, ast.Call)
+                                   and isinstance(tree.body.func, ast.Name)
+                                   and not tree.body.keywords):
+            fail(node, CALL_STATEMENT_ERROR)
         if byte_store:
             # A literal stored into a bytes buffer must be 0..255; only a
             # runtime value keeps the low-8-bit truncation (v mod 256).
@@ -1539,7 +1558,7 @@ class _Lowerer:
                 and (not expected_type.integer
                      or expected_type.value not in INTEGER_TYPE_SET)):
             fail(node, f"unsupported expression type {expected!r}")
-        root_kind = self._kind(tree.body, node)
+        root_kind = self._kind(tree.body, node, allow_void=statement_call)
         if boolean:
             if root_kind not in CONDITIONS:
                 fail(node, "expected boolean expression, got number")
@@ -1554,7 +1573,8 @@ class _Lowerer:
               and Type(root_kind) is not expected_type):
             fail(node, f"expected {expected_type.value} expression but got "
                        f"{root_kind}; use explicit {expected_type.value}(...) conversion")
-        expr = self._build(tree.body, node, preferred=expected_type)
+        expr = self._build(tree.body, node, preferred=expected_type,
+                           allow_void=statement_call)
         # Count only completed expressions. Type inference may inspect a
         # subscript repeatedly. A store's index and value share one node.
         for nested in _walk_expr(expr):
@@ -1651,10 +1671,8 @@ class _Lowerer:
     def _checked_index_ir(self, index: ExprIR, node: Node, length: int | None,
                            *, label: str = "array") -> ExprIR:
         """Apply the one documented index rule and static bounds check."""
-        if index.type not in (Type.U32, Type.U64):
-            if label == "bytes":
-                fail(node, BYTES_INDEX_TYPE_ERROR)
-            fail(node, "array index must be u32/u64 or a non-negative integer literal")
+        if index.type not in (Type.U32, Type.U64, Type.I32, Type.I64):
+            fail(node, BYTES_INDEX_TYPE_ERROR if label == "bytes" else ARRAY_INDEX_TYPE_ERROR)
         constant = self._constant(index)
         if constant is not None and length is not None and not 0 <= constant < length:
             if label == "bytes":
@@ -1792,7 +1810,7 @@ class _Lowerer:
         return BoolOpIR(Type.BOOL, pos,
                         BoolOpKind.AND if equal else BoolOpKind.OR, slots, True)
 
-    def _kind(self, item: ast.AST, node: Node) -> str:
+    def _kind(self, item: ast.AST, node: Node, *, allow_void: bool = False) -> str:
         """Type-or-literal classification, mirroring the canonical checker."""
         if isinstance(item, ast.Attribute):
             type_ref = self._field_info(item, node, allow_member=True)[2]
@@ -1806,12 +1824,12 @@ class _Lowerer:
                 fail(node, f"undefined array {item.value.id!r}; declare <array> first")
             index_kind = self._kind(item.slice, node)
             if isinstance(binding.type, BytesType):
-                if index_kind not in ("u32", "u64", "literal"):
+                if index_kind not in ("u32", "u64", "i32", "i64", "literal", "negative_literal"):
                     fail(node, BYTES_INDEX_TYPE_ERROR)
                 # One byte read is an unsigned 0..255 value, typed u64.
                 return "u64"
-            if index_kind not in ("u32", "u64", "literal"):
-                fail(node, "array index must be u32/u64 or a non-negative integer literal")
+            if index_kind not in ("u32", "u64", "i32", "i64", "literal", "negative_literal"):
+                fail(node, ARRAY_INDEX_TYPE_ERROR)
             element = binding.type.element
             # A whole element of a struct array is one struct value, the same
             # shape a struct variable has; only a struct context accepts it.
@@ -1843,6 +1861,8 @@ class _Lowerer:
                            "and positional integer arguments")
             name = item.func.id
             if name in INTEGER_TYPE_SET:
+                if allow_void:
+                    fail(node, CALL_STATEMENT_ERROR)
                 if len(item.args) != 1:
                     fail(node, f"{name}(...) conversion expects exactly 1 argument")
                 if self._kind(item.args[0], node) in CONDITIONS:
@@ -1858,6 +1878,10 @@ class _Lowerer:
             definition = self.functions.get(name)
             if definition is None:
                 fail(node, f"undefined function {name!r}")
+            if definition.return_type == VOID_TYPE and not allow_void:
+                fail(node, VOID_VALUE_ERROR.format(name=name))
+            if allow_void and struct_details(definition.return_type) is not None:
+                fail(node, STRUCT_CALL_STATEMENT_ERROR)
             if len(item.args) != len(definition.params):
                 fail(node, f"function {name!r} expects {len(definition.params)} "
                            f"arguments; got {len(item.args)}")
@@ -1978,9 +2002,9 @@ class _Lowerer:
         return False
 
     def _build(self, item: ast.AST, node: Node,
-               preferred: Type | None = None) -> ExprIR:
+               preferred: Type | None = None, allow_void: bool = False) -> ExprIR:
         pos = _pos(node)
-        inferred = self._kind(item, node)
+        inferred = self._kind(item, node, allow_void=allow_void)
         if struct_details(inferred) is not None:
             # A whole struct value has no scalar form; the positions that accept
             # one build it through ``_struct_value`` and this path is never one.
