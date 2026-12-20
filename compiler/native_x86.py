@@ -182,7 +182,8 @@ BSS_STDIN_PTR = 2 * IO_BUFFER_BYTES
 BSS_STDIN_END = BSS_STDIN_PTR + 8
 BSS_STDOUT_COUNT = BSS_STDIN_END + 8
 BSS_CALL_DEPTH = BSS_STDOUT_COUNT + 8
-BSS_SIZE = BSS_CALL_DEPTH + 8
+BSS_STDOUT_ERROR = BSS_CALL_DEPTH + 8
+BSS_SIZE = BSS_STDOUT_ERROR + 8
 LINUX_EINTR = 4          # x86-64 errno for an interrupted read
 
 # x86-64 register numbers (their encoding, not their ABI names).
@@ -3346,7 +3347,8 @@ class _CodeGen:
         # of main does.
         asm.call(self._helper("flush_stdout"))
         asm.mov_ri(RAX, 231, bits=32)      # exit_group
-        asm.mov_ri(RDI, 0, bits=32)
+        # Report a failed stdout write as exit status 1, like C's main return.
+        asm.mov_load_rip_bss(RDI, BSS_STDOUT_ERROR)
         asm.syscall()
         asm.ud2()
 
@@ -5381,7 +5383,7 @@ class _CodeGen:
     def _emit_write_fd(self) -> None:
         """write_fd(rdi=bytes, rsi=length, rdx=fd): retry short writes."""
         asm = self.asm
-        loop, done = asm.label(), asm.label()
+        loop, done, failed = asm.label(), asm.label(), asm.label()
         asm.push(RBP)
         asm.mov_rr(RBP, RSP)
         asm.mov_rr(R8, RDI)          # remaining message pointer
@@ -5396,10 +5398,17 @@ class _CodeGen:
         asm.mov_ri(RAX, 1, bits=32)  # write
         asm.syscall()
         asm.alu_rr(_ALU["test"], RAX, RAX)
-        asm.jcc(CONDITIONS["le"], done)   # error: stop, never spin
+        asm.jcc(CONDITIONS["le"], failed)   # error: stop, never spin
         asm.alu_rr(_ALU["add"], R8, RAX)
         asm.alu_rr(_ALU["sub"], R9, RAX)
         asm.jmp(loop)
+        asm.bind(failed)
+        # A failed stdout write is remembered, exactly like C's ferror(stdout);
+        # stderr write errors do not change the process exit status.
+        asm.cmp_ri32(R10, 1)
+        asm.jcc(CONDITIONS["ne"], done)
+        asm.mov_ri(RAX, 1, bits=32)
+        asm.mov_store_rip_bss(RAX, BSS_STDOUT_ERROR)
         asm.bind(done)
         asm.leave()
         asm.ret()

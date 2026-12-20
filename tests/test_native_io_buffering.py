@@ -371,35 +371,79 @@ class InteractiveOrderingTests(unittest.TestCase):
                  '<read into="buf" count="n" mode="line" eof="done"/>'
                  '<print value="buf" length="n" newline="false"/>'),
          b"eun\n", b"name? ", b"eun"),
+        ("read-word",
+         program('<print newline="false">word? </print>'
+                 '<let name="buf" type="bytes" length="32"/>'
+                 '<let name="n" type="u64" value="0"/>'
+                 '<let name="done" type="bool" value="false"/>'
+                 '<read into="buf" count="n" mode="word" eof="done"/>'
+                 '<print value="buf" length="n" newline="false"/>'),
+         b"eun rest\n", b"word? ", b"eun"),
     )
 
     def test_prompt_is_visible_before_stdin_is_written(self) -> None:
         with tempfile.TemporaryDirectory(prefix="htmlk-iobuf-") as directory:
+            work = Path(directory)
             for name, source, stdin, prompt, rest in self.SOURCES:
+                binaries = [("native", build_native(source, work, f"{name}-native"))]
+                if GCC:
+                    binaries.append(("c", build_c(source, work, f"{name}-c")))
+                for backend, binary in binaries:
+                    with self.subTest(case=name, backend=backend):
+                        process = subprocess.Popen(
+                            [str(binary)], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        try:
+                            ready, _, _ = select.select([process.stdout], [], [], 5.0)
+                            self.assertTrue(ready, "prompt was not flushed before read(0)")
+                            observed = os.read(process.stdout.fileno(), len(prompt))
+                            self.assertEqual(observed, prompt)
+                            process.stdin.write(stdin)
+                            process.stdin.flush()
+                            process.stdin.close()
+                            tail = process.stdout.read()
+                            stderr = process.stderr.read()
+                            returncode = process.wait(timeout=30)
+                        finally:
+                            if process.poll() is None:
+                                process.kill()
+                                process.wait(timeout=10)
+                            for stream in (process.stdin, process.stdout, process.stderr):
+                                if not stream.closed:
+                                    stream.close()
+                        self.assertEqual((returncode, tail, stderr), (0, rest, b""))
+
+
+@unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+class StdoutWriteErrorTests(unittest.TestCase):
+    """A failed stdout write reports exit status 1 in N2 as in generated C."""
+
+    def test_dev_full_write_failure_matches_the_c_exit_status(self) -> None:
+        if not os.path.exists("/dev/full"):
+            self.skipTest("/dev/full is not available on this host")
+        cases = {
+            "small": program('<print value="42"/>'),
+            "large": program('<for name="i" from="1" to="20000">'
+                             '<print value="i"/></for>'),
+        }
+        with tempfile.TemporaryDirectory(prefix="htmlk-iobuf-full-") as directory:
+            work = Path(directory)
+            for name, source in cases.items():
                 with self.subTest(case=name):
-                    binary = build_native(source, Path(directory), name)
-                    process = subprocess.Popen(
-                        [str(binary)], stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                    try:
-                        ready, _, _ = select.select([process.stdout], [], [], 5.0)
-                        self.assertTrue(ready, "prompt was not flushed before read(0)")
-                        observed = os.read(process.stdout.fileno(), len(prompt))
-                        self.assertEqual(observed, prompt)
-                        process.stdin.write(stdin)
-                        process.stdin.flush()
-                        process.stdin.close()
-                        tail = process.stdout.read()
-                        stderr = process.stderr.read()
-                        returncode = process.wait(timeout=30)
-                    finally:
-                        if process.poll() is None:
-                            process.kill()
-                            process.wait(timeout=10)
-                        for stream in (process.stdin, process.stdout, process.stderr):
-                            if not stream.closed:
-                                stream.close()
-                    self.assertEqual((returncode, tail, stderr), (0, rest, b""))
+                    native_binary = build_native(source, work, f"{name}-native")
+                    with open("/dev/full", "wb") as sink:
+                        native = subprocess.run(
+                            [str(native_binary)], stdout=sink, stderr=subprocess.PIPE,
+                            timeout=30, check=False)
+                    self.assertEqual((native.returncode, native.stderr), (1, b""))
+                    if GCC:
+                        oracle_binary = build_c(source, work, f"{name}-c")
+                        with open("/dev/full", "wb") as sink:
+                            oracle = subprocess.run(
+                                [str(oracle_binary)], stdout=sink, stderr=subprocess.PIPE,
+                                timeout=30, check=False)
+                        self.assertEqual((oracle.returncode, oracle.stderr),
+                                         (native.returncode, native.stderr))
 
 
 if __name__ == "__main__":

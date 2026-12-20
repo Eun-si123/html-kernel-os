@@ -244,6 +244,119 @@ class ReferenceParameterRecursionTests(unittest.TestCase, PairMixin):
                         stdout=f"{mix(5)}\n{mix(12)}\n".encode())
 
 
+class SharedBudgetAndFrameEstimateTests(unittest.TestCase, PairMixin):
+    """One recursion budget per call stack, with complete frame accounting."""
+
+    CHAIN = (
+        '<program>'
+        '<function name="c" params="n:u64" returns="u64">'
+        ' <let name="x" type="bytes" length="160"/><let name="r" type="u64" value="0"/>'
+        ' <if test="n == 0"><set name="r" value="0"/></if>'
+        ' <if test="n != 0"><set name="r" value="c(n - 1)"/></if>'
+        ' <store name="x" index="n % 160" value="r"/>'
+        ' <return value="x[(n + 1) % 160] + 1"/></function>'
+        '<function name="b" params="n:u64" returns="u64">'
+        ' <let name="x" type="bytes" length="1952"/><let name="r" type="u64" value="0"/>'
+        ' <if test="n == 0"><set name="r" value="c(16000)"/></if>'
+        ' <if test="n != 0"><set name="r" value="b(n - 1)"/></if>'
+        ' <store name="x" index="n % 1952" value="r"/>'
+        ' <return value="x[(n + 1) % 1952] + 1"/></function>'
+        '<function name="a" params="n:u64" returns="u64">'
+        ' <let name="x" type="bytes" length="65000"/><let name="r" type="u64" value="0"/>'
+        ' <if test="n == 0"><set name="r" value="b(1800)"/></if>'
+        ' <if test="n != 0"><set name="r" value="a(n - 1)"/></if>'
+        ' <store name="x" index="n % 65000" value="r"/>'
+        ' <return value="x[(n + 1) % 65000] + 1"/></function>'
+        '<main><print value="a(60)"/></main></program>')
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_nested_recursion_chain_shares_one_stack_budget_and_exits_68(self):
+        """a(x64) -> b(x2k) -> c(x240) must overflow cleanly, never SIGSEGV."""
+        parsed = parse(self.CHAIN, target="linux")
+        self.assertEqual({name: fn.recursive for name, fn in parsed.functions.items()},
+                         {"a": True, "b": True, "c": True})
+        weight = max(fn.frame_size for fn in parsed.functions.values())
+        for fn in parsed.functions.values():
+            self.assertEqual(fn.max_depth, MAX_STACK_BUDGET // weight)
+        self.check_both(self.CHAIN, code=68, stderr=OVERFLOW)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_independent_and_linked_recursion_budgets(self):
+        big = ("<function name=\"big\" params=\"n:u64\" returns=\"u64\">"
+               "<let name=\"buf\" type=\"bytes\" length=\"1024\"/>"
+               "<if test=\"n == 0\"><return value=\"0\"/></if>"
+               "<return value=\"big(n - 1) + (buf[0] - buf[0])\"/></function>")
+        small = ("<function name=\"small\" params=\"n:u64\" returns=\"u64\">"
+                 "<if test=\"n == 0\"><return value=\"0\"/></if>"
+                 "<return value=\"small(n - 1)\"/></function>")
+        independent = parse(program(big + small, '<print value="small(1)"/>'),
+                            target="linux")
+        b, s = independent.functions["big"], independent.functions["small"]
+        self.assertEqual(b.max_depth, MAX_STACK_BUDGET // b.frame_size)
+        self.assertEqual(s.max_depth, min(MAX_DEFAULT_DEPTH, MAX_STACK_BUDGET // s.frame_size))
+        self.assertGreater(s.max_depth, b.max_depth)
+        outer = ("<function name=\"outer\" params=\"n:u64\" returns=\"u64\">"
+                 "<if test=\"n == 0\"><return value=\"big(0)\"/></if>"
+                 "<return value=\"outer(n - 1)\"/></function>")
+        linked = parse(program(outer + big, '<print value="outer(1)"/>'), target="linux")
+        weight = max(fn.frame_size for fn in linked.functions.values())
+        self.assertEqual(linked.functions["outer"].max_depth, MAX_STACK_BUDGET // weight)
+        self.assertEqual(linked.functions["big"].max_depth, MAX_STACK_BUDGET // weight)
+
+    @unittest.skipUnless(GCC and HOST, "needs host gcc and x86-64 Linux execution")
+    def test_struct_return_scratch_and_for_index_slots_are_in_frame_size(self):
+        struct = ("<struct name=\"S\"><field name=\"a\" type=\"u64\"/>"
+                  "<field name=\"b\" type=\"u64\"/></struct>")
+        maker = ("<function name=\"mk\" params=\"x:u64\" returns=\"S\">"
+                 "<let name=\"r\" type=\"S\"/><set name=\"r.a\" value=\"x\"/>"
+                 "<set name=\"r.b\" value=\"1\"/><return value=\"r\"/></function>")
+        sets = ''.join('<set name="s" value="mk(n)"/>' for _ in range(250))
+        fn = ("<function name=\"f\" params=\"n:u64\" returns=\"u64\">"
+              "<let name=\"s\" type=\"S\"/>" + sets +
+              "<if test=\"n == 0\"><return value=\"s.a\"/></if>"
+              "<return value=\"f(n - 1) + s.a\"/></function>")
+        def source(depth: int) -> str:
+            return f"<program>{struct}{maker}{fn}<main><print value=\"f({depth})\"/></main></program>"
+        parsed = parse(source(100), target="linux")
+        frame = parsed.functions["f"].frame_size
+        self.assertGreaterEqual(frame, 64 + 8 + 16 + 250 * 16)
+        self.assertEqual(parsed.functions["f"].max_depth, MAX_STACK_BUDGET // frame)
+        self.assertLess(parsed.functions["f"].max_depth, 5000)
+        self.check_both(source(100), stdout=b"5050\n")
+        self.check_both(source(5000), code=68, stderr=OVERFLOW)
+
+        def loop_source(loop: str) -> str:
+            body = loop * 4
+            return program(
+                "<function name=\"f\" params=\"n:u64\" returns=\"u64\">"
+                "<let name=\"t\" type=\"u64\" value=\"0\"/>" + body +
+                "<if test=\"n == 0\"><return value=\"t\"/></if>"
+                "<return value=\"f(n - 1) + t\"/></function>",
+                '<print value="f(2)"/><halt/>')
+        with_for = loop_source('<for name="i" from="0" to="1">'
+                               '<set name="t" value="t + 1"/></for>')
+        with_repeat = loop_source('<repeat times="2">'
+                                  '<set name="t" value="t + 1"/></repeat>')
+        for_frame = parse(with_for, target="linux").functions["f"].frame_size
+        repeat_frame = parse(with_repeat, target="linux").functions["f"].frame_size
+        self.assertEqual(for_frame - repeat_frame, 32)
+        self.check_both(with_for, stdout=b"24\n")
+
+    @unittest.skipUnless(GCC and HOST, "needs host gcc and x86-64 Linux execution")
+    def test_leading_zero_max_depth_is_accepted(self):
+        template = ("<program><function name=\"f\" params=\"n:u64\" returns=\"u64\" "
+                    "max_depth=\"{raw}\"><if test=\"n == 0\"><return value=\"0\"/></if>"
+                    "<return value=\"f(n - 1)\"/></function>"
+                    "<main><print value=\"f(1)\"/></main></program>")
+        for raw, expected in (("000000000000000005", 5),
+                              ("0" * 5000 + "3", 3)):
+            with self.subTest(digits=len(raw)):
+                source = template.format(raw=raw)
+                self.assertEqual(parse(source, target="linux").functions["f"].max_depth,
+                                 expected)
+                self.check_both(source, stdout=b"0\n")
+
+
 class BoundaryAndDiagnosticTests(unittest.TestCase):
     def compile_error(self, source: str, target: str = "linux") -> CompileError:
         with self.assertRaises(CompileError) as raised:
