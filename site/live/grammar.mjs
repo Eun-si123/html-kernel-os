@@ -2,7 +2,7 @@
  * Metadata only; no browser parser, compiler or eval of user-supplied source.
  */
 export const SCHEMA_URL = '../htmlk-language.json';
-export const MAX_SCHEMA_BYTES = 16384;
+export const MAX_SCHEMA_BYTES = 32768;
 const NAME = /^[a-z][a-z0-9_-]{0,40}$/;
 
 export function verifyGrammar(schema) {
@@ -40,7 +40,7 @@ export async function loadGrammar(fetchFn = fetch) {
   if (!response.ok) throw Error(`문법 목록 요청 실패 (HTTP ${response.status})`);
   const source = await response.text();
   if (new TextEncoder().encode(source).byteLength > MAX_SCHEMA_BYTES)
-    throw Error('문법 목록 크기 제한(16 KiB) 초과');
+    throw Error('문법 목록 크기 제한(32 KiB) 초과');
   const grammar = JSON.parse(source);
   if (!verifyGrammar(grammar)) throw Error('지원하지 않는 문법 형식');
   return grammar;

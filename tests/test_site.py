@@ -135,7 +135,9 @@ class SiteTests(unittest.TestCase):
                         and any(isinstance(t, ast.Name) and t.id == "PROGRAMS"
                                 for t in node.targets))
         self.assertIn(f"커널 예제 {len(programs)}개", self.html)
-        self.assertIn("직접·간접 재귀는 컴파일 단계에서 거부합니다", self.html)
+        self.assertIn("Linux에서는 직접·간접 재귀를 max_depth와 4 MiB 스택 예산 안에서 허용합니다", self.html)
+        self.assertIn("HTMLK_STACK_OVERFLOW, 종료 코드 68", self.html)
+        self.assertNotIn("직접·간접 재귀는 컴파일 단계에서 거부합니다", self.html)
 
     def test_browser_laboratory_has_static_assets_and_truthful_status(self):
         html = (SITE / "play.html").read_text(encoding="utf-8")
