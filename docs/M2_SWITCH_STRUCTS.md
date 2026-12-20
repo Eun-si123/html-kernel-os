@@ -68,7 +68,7 @@ no second parser, no interpreter and no conditional form below the front end.
   its literals are integers.
 - `pts[i].x` reads one field of one element and `<set name="pts[i].x"
   value="…"/>` writes it. Both go through the *same* index rule and the same
-  runtime bound guard as a scalar array (`u32`/`u64`/non-negative literal index,
+  runtime bound guard as a scalar array (`u32`/`u64`/`i32`/`i64`/literal index,
   `htmlk_checked_index`), so a struct element can never be less checked than a
   scalar one. A whole element (`pts[0]`) is not a value of this subset: read or
   write one field.

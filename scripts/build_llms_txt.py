@@ -81,6 +81,8 @@ def render() -> str:
     unbounded = caps["linux_unbounded"]
     array_caps = caps["arrays"]
     recursion = caps["recursion"]
+    function_caps = caps["functions"]
+    index_caps = caps["indexes"]
     read_order = ("into", "count", "mode", "eof")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"]
@@ -142,6 +144,14 @@ def render() -> str:
          f"{recursion['overflow_exit_code']} identically in generated C and direct "
          f"x86-64. {', '.join(recursion['bounded_targets'])} keep refusing recursive "
          f"cycles and max_depth= with {recursion['bounded_code']}."),
+        (f"- Functions: `returns=\"{function_caps['void_return']}\"` declares a function "
+         f"with no value; call statements are {function_caps['call_statement']} "
+         f"({function_caps['call_statement_returns']}). Parameter limits: "
+         f"{function_caps['parameters']} on kernel/Ring3, "
+         f"{function_caps['linux_parameters']} on Linux."),
+        (f"- Indexes: array, struct-array and bytes indexes accept "
+         f"{'/'.join(index_caps['types'])}; {index_caps['literal']}; "
+         f"{index_caps['runtime_signed']}."),
         (f"- `<print>`: attributes {_attributes(print_caps['attributes'])}; prints "
          + (" or ".join([", ".join(print_caps['forms'][:-1]),
                          print_caps['forms'][-1]]))

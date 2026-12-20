@@ -1132,3 +1132,48 @@ with the recursion guidance included), added the Linux recursion/`max_depth`/
 exit 68 guidance to `describe --brief` and `site/llms.txt`, corrected the Home
 page's old "recursion refused" line (now Linux-only bounded recursion; kernel,
 Ring3 and browser refuse), and re-ran the generated docs/grammar checks.
+
+## PR #311–#314 — grammar cap 32 KiB, C/N2 differential fixes, N2 optimizations, `void` functions and signed indexes (merged 2026-12-20)
+
+Four PRs merged after `160eb17` (#310). Every PR head passed all its run
+checks: `Validate prototype` (`test` job runs `50634870673` for #311,
+`50636027172` for #312, `50639154172` for #313, `50645063575` for #314),
+CodeQL, Gitleaks, `Agent standards integrity` and dependency review. Every
+merge commit's own `push` validation passed all five main workflows
+(`Validate prototype`, CodeQL, Gitleaks, `Agent standards integrity`, `Publish
+HTML Kernel OS browser boot lab`), **except** `10443a0` (#311), whose
+`Validate prototype` push run `50636752262` was `cancelled` by the next merge
+under the workflow's `cancel-in-progress` group (its CodeQL `50636752276`,
+Gitleaks `50636752271`, `Agent standards integrity` `50636752199` and Pages
+`50636752306` passed). The next merge `a4fa043` (#312) contains #311 and
+passed all five workflows, and main head `2466ce0` (#314) passed all five:
+`Validate prototype` `50646649325`, CodeQL `50646649276`, Gitleaks
+`50646649242`, `Agent standards integrity` `50646649247` and Pages
+`50646649301`. A cancelled run is neither a failure nor a pass.
+
+| PR | Squash merge | Landed |
+| --- | --- | --- |
+| #311 | `10443a0` | Docs sync described in the section above: public grammar JSON cap 16 KiB → 32 KiB, `describe --brief` Linux recursion guidance, regenerated `site/llms.txt`, Home page recursion wording corrected to Linux bounded recursion, this `STATUS.md` #296–#310 table and `docs/PERFORMANCE.md` 2026-12-20 measurements. |
+| #312 | `a4fa043` | C/N2 differential fixes: recursion stack budget shared per recursion group (functions that can be active on one stack share the group's largest `frame_size`; the three-function chain now exits 68 with `HTMLK_STACK_OVERFLOW` instead of SIGSEGV), complete `frame_size` accounting (struct-return call scratch block, 8-byte return slot, `<for>` index plus counter 16 bytes), defined left-to-right evaluation order in generated C when an expression calls a function with a `bytes`/numeric-array reference parameter (sequenced temporaries; short-circuit preserved), `fflush(stdout)` before `<input>`/`<read>`, leading-zero decimal literals for `max_depth`, array `length` and bytes `length`, the short implicit `<program>` entry gets the Linux large-array allowance, and N2 exits 1 on a failed stdout write like generated C. Frame/budget analysis moved to `compiler/numeric_types.py` and is re-exported by `language.py` (`language.py` 129,460 B, `numeric_types.py` 13,031 B, under the 131,072 B cap). Tests: `tests/test_recursion.py`, `tests/test_large_arrays_ref.py`, `tests/test_bytes_ref_params.py`, `tests/test_native_io_buffering.py`; docs `docs/M2_SYNTAX_BOUNDARY.md`, `docs/TARGET_PARITY.md`, `docs/M2_LANGUAGE_CONTRACT.md`. |
+| #313 | `e51597d` | N2 Linux optimization only (no C or front-end change; every Ring3 HKEX and kernel object byte-identical): recursion depth in reserved `R14` (`INC R14; CMP; JBE` / `DEC R14`), branchless single conditional increment (`<if>` with literal `k` in 1/2/4/8), multiply-high constant unsigned `/` and `%` for non-power-of-two divisors plus reciprocal-of-10 `print_u64`, call-free scalar array-ref view cache; `tests/test_native_perf_n2.py` (18 tests). PR-body measurements on the author host (AMD EPYC 9R45, 31 interleaved trials, GCC `-O2 -static` oracle): `sort-input` 50k 0.613× baseline, `bytes-upper-loop` 0.652×, `fizzbuzz` 1M 0.647×; these figures were not added to `docs/PERFORMANCE.md`. |
+| #314 | `2466ce0` | Linux developer-experience features: `returns="void"` functions (no final `<return>`, and a `<return>` inside is refused) and the one call-statement spelling `<call value="fn(a, b)"/>` (`CallStmtIR`, `Type.VOID`; a scalar return may also be discarded, a struct-returning call is refused with a `<let>` hint; implemented in generated C, direct x86-64 and `site/live/x86.mjs`); `i32`/`i64` array, struct-array and `bytes` indexes (a literal out-of-range index remains a compile-time error; a negative or `>= length` signed runtime value exits 66 with `HTMLK_ARRAY_BOUNDS` identically in C and N2); Linux functions accept up to 6 parameters (`rdi, rsi, rdx, rcx, r8, r9`; kernel and Ring3 keep 4; rejection messages `exceed limit of 6` / `of 4`); `examples/quicksort-input.html` (sorted 20,000 input reaches the bounded default recursion depth and exits 68 identically in C and N2; random input sorts identically); `examples/sort-input.html` and `examples/bytes-ref-param.html` use `<call>` with unchanged output; `compiler/diagnostics.py` capabilities (`functions`, `indexes`), the generated GBNF and `docs/M2_SYNTAX_BOUNDARY.md` updated; `compiler/language.py` 130,853 B (cap 131,072); `tests/test_dx_features.py` (22 C/N2 differential tests). |
+
+PR #314 head validation: `python3 -m unittest discover -s tests` 1613 tests
+(1603 passed, 9 skipped, 1 environment-only error,
+`test_independent_gnu_linker_exact_bytes`, because this container's musl
+binutils emits `.note.gnu.property`); `python3 scripts/test_native_linux.py`
+**ALL NATIVE PROOFS PASS** (all examples including `quicksort-input.html`,
+C vs N2 differential); `python3 scripts/test_native_fuzz.py` PASS (857
+compared cases); `node scripts/test_live_grammar.mjs`,
+`test_browser_compiler.mjs`, `test_browser_hkex.mjs`, `test_live_editor.mjs`
+and `test_live_boot_journal.mjs` pass; `scripts/build_htmlk_gbnf.py --check`,
+`scripts/build_llms_txt.py --check`, `scripts/agent_feature_map.py validate`,
+`scripts/check_docs.py` and `scripts/roadmap.py --check` pass. The PR container
+lacked `make`/QEMU, so the kernel/Ring3 QEMU scripts were not run locally
+there (their unit-level artifact/golden checks in
+`tests/test_native_backend.py` passed); the merged tree's `Validate prototype`
+CI run passed the QEMU/ISO suite. Limitations recorded by #314: a
+`returns="void"` function has no bare early return (use a nested `<if>`), a
+struct-returning call cannot be discarded with `<call>` (bind it with `<let>`),
+and `examples/quicksort-input.html` intentionally exits 68 on sorted 20,000
+input under the default recursion depth.
