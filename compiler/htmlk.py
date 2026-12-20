@@ -13,7 +13,9 @@ if __package__:
                            bytes_print_value_error, bytes_set_error, bytes_text_literal,
                            c_declaration, check_bytes_count_target, check_read_targets,
                            element_code, expression, fail,
-                           nested_member_helpers, parse, print_newline, print_text_payload,
+                           HALT_CODE_TARGET_ERROR,
+                           nested_member_helpers, parse, print_newline, print_stream,
+                           print_text_payload,
                            scatter_name, set_target, struct_code, struct_details,
                            struct_equality_helpers, struct_member, struct_store,
                            struct_target_type, validate_name)
@@ -27,7 +29,9 @@ else:
                           bytes_print_value_error, bytes_set_error, bytes_text_literal,
                           c_declaration, check_bytes_count_target, check_read_targets,
                           element_code, expression, fail,
-                          nested_member_helpers, parse, print_newline, print_text_payload,
+                          HALT_CODE_TARGET_ERROR,
+                          nested_member_helpers, parse, print_newline, print_stream,
+                          print_text_payload,
                           scatter_name, set_target, struct_code, struct_details,
                           struct_equality_helpers, struct_member, struct_store,
                           struct_target_type, validate_name)
@@ -50,14 +54,19 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     contains_input = False
     contains_arg_input = False
     contains_read = False
+    contains_stderr_numeric = False
 
     def scan(nodes: list[Node]) -> None:
         nonlocal contains_numeric_print, contains_arrays, contains_input, contains_arg_input
-        nonlocal contains_read
+        nonlocal contains_read, contains_stderr_numeric
         for node in nodes:
             contains_numeric_print |= (node.tag == "print"
                                        and "value" in node.attrs
                                        and "length" not in node.attrs)
+            contains_stderr_numeric |= (node.tag == "print"
+                                        and print_stream(node) == "stderr"
+                                        and "value" in node.attrs
+                                        and "length" not in node.attrs)
             contains_arrays |= (node.tag == "array"
                                 or (node.tag == "let"
                                     and node.attrs.get("type") == BYTES_TYPE)
@@ -105,8 +114,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             raise CompileError("user target requires a final unconditional top-level <print> before <halt/>")
         if not 1 <= report_budget(program) <= 8:
             raise CompileError("user target requires 1..8 bounded report events")
-    if target != "user" and program and "code" in program[-1].attrs:
-        fail(program[-1], "halt code is only valid for native Ring3 user programs")
+    if target == "kernel" and program and "code" in program[-1].attrs:
+        fail(program[-1], HALT_CODE_TARGET_ERROR)
     for fn in functions.values():
         scan(fn.body)
     uses_bytes_ref = any(BYTES_REF in fn.param_types.values()
@@ -439,6 +448,36 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  outb(10);",
             "}",
         ]
+    if contains_stderr_numeric and target == "linux":
+        # stream="stderr" numeric output: the caller flushes stdout first so
+        # interleaved stdout/stderr bytes match the direct backend's fd writes.
+        lines += [
+            "static inline void htmlk_eprint_u64_raw(uint64_t value) {",
+            "  unsigned char buffer[20];",
+            "  unsigned count = 0;",
+            "  do {",
+            "    buffer[count++] = (unsigned char)('0' + (value % UINT64_C(10)));",
+            "    value /= UINT64_C(10);",
+            "  } while (value != 0);",
+            "  while (count) (void)fputc((int)buffer[--count], stderr);",
+            "}",
+            "static inline void htmlk_eprint_u64(uint64_t value) {",
+            "  htmlk_eprint_u64_raw(value);",
+            "  (void)fputc(10, stderr);",
+            "}",
+            "static inline void htmlk_eprint_i64_raw(int64_t value) {",
+            "  if (value < 0) {",
+            "    (void)fputc('-', stderr);",
+            "    htmlk_eprint_u64_raw(UINT64_C(0) - (uint64_t)value);",
+            "  } else {",
+            "    htmlk_eprint_u64_raw((uint64_t)value);",
+            "  }",
+            "}",
+            "static inline void htmlk_eprint_i64(int64_t value) {",
+            "  htmlk_eprint_i64_raw(value);",
+            "  (void)fputc(10, stderr);",
+            "}",
+        ]
     if uses_bytes_ref:
         lines += [
             "struct htmlk_bytes { uint8_t *data; uint64_t len; };",
@@ -587,6 +626,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 return text
             if tag == "print":
                 newline = print_newline(node)
+                stderr = print_stream(node) == "stderr"
                 if "length" in node.attrs:
                     # Linux-only raw byte output from a declared bytes buffer:
                     # <print value="s" length="n"/> writes n bytes (0..capacity)
@@ -598,15 +638,27 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         fail(node, bytes_print_value_error(node.attrs.get("value", "")))
                     count = checked_count(node.attrs["length"], capacity)
                     symbol = resolve(scopes)[base]
-                    tail = f"\n{pad}  outb(10);" if newline else ""
-                    lines.extend([
-                        f"{pad}{{",
-                        f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
-                        f"UINT64_C({capacity}));",
-                        f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
-                        f"++htmlk_byte) outb({symbol}[htmlk_byte]);" + tail,
-                        f"{pad}}}",
-                    ])
+                    if stderr:
+                        tail = f"\n{pad}  (void)fputc(10, stderr);" if newline else ""
+                        lines.extend([
+                            f"{pad}{{",
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                            f"UINT64_C({capacity}));",
+                            f"{pad}  (void)fflush(stdout);",
+                            f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
+                            f"++htmlk_byte) (void)fputc((int){symbol}[htmlk_byte], stderr);" + tail,
+                            f"{pad}}}",
+                        ])
+                    else:
+                        tail = f"\n{pad}  outb(10);" if newline else ""
+                        lines.extend([
+                            f"{pad}{{",
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                            f"UINT64_C({capacity}));",
+                            f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
+                            f"++htmlk_byte) outb({symbol}[htmlk_byte]);" + tail,
+                            f"{pad}}}",
+                        ])
                     continue
                 if "value" in node.attrs:
                     detected: list[str] = []
@@ -619,6 +671,15 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                             lines.append(f"{pad}htmlk_user_call(UINT64_C(4), (uint64_t)(int64_t)({value}));")
                         else:
                             lines.append(f"{pad}htmlk_user_call(UINT64_C(2), (uint64_t)({value}));")
+                    elif stderr:
+                        suffix = "" if newline else "_raw"
+                        helper = ("htmlk_eprint_i64" if detected[0] in {"i32", "i64"}
+                                  else "htmlk_eprint_u64")
+                        lines.append(f"{pad}(void)fflush(stdout);")
+                        if helper == "htmlk_eprint_i64":
+                            lines.append(f"{pad}{helper}{suffix}((int64_t)({value}));")
+                        else:
+                            lines.append(f"{pad}{helper}{suffix}({value});")
                     else:
                         suffix = "" if newline else "_raw"
                         helper = "htmlk_print_i64" if detected[0] in {"i32", "i64"} else "htmlk_print_u64"
@@ -633,6 +694,14 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                             f"{pad}{{",
                             f"{pad}  static const unsigned char message[] = {{{data}}};",
                             f"{pad}  htmlk_user_call_text(message, sizeof(message));",
+                            f"{pad}}}",
+                        ])
+                    elif stderr:
+                        lines.extend([
+                            f"{pad}{{",
+                            f"{pad}  static const unsigned char message[] = {{{data}}};",
+                            f"{pad}  (void)fflush(stdout);",
+                            f"{pad}  (void)fwrite(message, 1, sizeof(message), stderr);",
                             f"{pad}}}",
                         ])
                     else:
@@ -990,7 +1059,12 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         '  for (;;) __asm__ volatile ("hlt");',
         ]
     elif target == "linux":
-        lines += ["  return fflush(stdout) == EOF || ferror(stdout) ? 1 : 0;"]
+        code = (program[-1].attrs.get("code")
+                if program and program[-1].tag == "halt" else None)
+        if code is not None:
+            lines += [f"  return fflush(stdout) == EOF || ferror(stdout) ? 1 : {int(code)};"]
+        else:
+            lines += ["  return fflush(stdout) == EOF || ferror(stdout) ? 1 : 0;"]
     else:
         exit_code = int(program[-1].attrs.get("code", "0"))
         lines += [

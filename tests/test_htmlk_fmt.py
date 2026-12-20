@@ -273,7 +273,11 @@ class LayoutTests(unittest.TestCase):
         self.assertNotIn("kernel", accepted_targets(source))
         with self.assertRaises(CompileError):
             fmt.format_source(source, target="kernel")
-        self.assertEqual(fmt.format_source(source, target="user").targets, ("user",))
+        self.assertEqual(fmt.format_source(source, target="user").targets,
+                         ("linux", "user"))
+        with self.assertRaises(CompileError):
+            fmt.format_source('<program><main><print stream="stderr">x</print>'
+                              '<halt/></main></program>', target="user")
 
     def test_write_atomic_replaces_regular_files_only(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -494,16 +498,16 @@ class CliTests(unittest.TestCase):
 
     def test_target_flag_requires_a_compiling_target(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = self.write(temp, "app.html",
-                              '<program><main><print value="1"/>'
-                              '<halt code="3"/></main></program>')
+            source = '<program><main><print value="1"/><halt/></main></program>'
+            path = self.write(temp, "app.html", source)
             result = cli("fmt", "--target", "kernel", path)
             self.assertEqual(result.returncode, 1)
             self.assertIn("<program><main> is for Linux or Ring3 user apps", result.stderr)
-            self.assertEqual(path.read_text(encoding="utf-8").count("halt code"), 1)
+            self.assertEqual(path.read_text(encoding="utf-8"), source)
             ok = cli("fmt", "--json", "--target", "user", path)
             self.assertEqual(ok.returncode, 0, ok.stderr)
-            self.assertEqual(json.loads(ok.stdout)["files"][0]["targets"], ["user"])
+            self.assertEqual(json.loads(ok.stdout)["files"][0]["targets"],
+                             ["linux", "user"])
 
     def test_standalone_script_matches_the_htmlk_subcommand(self):
         result = subprocess.run([sys.executable, str(STANDALONE), "--check",

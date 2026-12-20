@@ -148,6 +148,32 @@ class BrowserX86BackendTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn('text payload out of range', err)
 
+    def test_void_early_bare_return_lowers_in_browser_backend(self):
+        source = ('<program>'
+                  '<function name="maybe" params="n:u64" returns="void">'
+                  '<if test="n == 0"><return/></if>'
+                  '<let name="x" type="u64" value="n + 1"/><return/></function>'
+                  '<main><call value="maybe(u64(3))"/><call value="maybe(u64(0))"/>'
+                  '<print value="1"/><halt/></main></program>')
+        document = export_source(source)
+        returned = [node['body'][0] for fn in document['functions']
+                    for node in fn['body'] if node['kind'] == 'if']
+        self.assertEqual(len(returned), 1)
+        self.assertEqual(returned[0]['kind'], 'return')
+        self.assertIsNone(returned[0]['value'])
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            html = folder / 'void-early.html'
+            html.write_text(source, encoding='utf-8')
+            image = build(html, folder / 'void-early.hke')
+        self.assertEqual(image[:4], b'HKEX')
+        # A bare return in a value-returning function is refused by the IR guard.
+        broken = json.loads(json.dumps(document))
+        broken['functions'][0]['return_type'] = 'u64'
+        code, _out, err = run_backend(broken)
+        self.assertNotEqual(code, 0)
+        self.assertIn('return value does not match the function return type', err)
+
     def test_module_contains_no_language_parser_and_no_guest_claim(self):
         text = X86_MODULE.read_text()
         for token in ('<print', '<kernel', 'htmlk-check', 'M5_C_USER_VALUE='):

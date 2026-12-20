@@ -69,11 +69,11 @@ carries rather than re-derived at emission time:
 | `RepeatIR` (`<repeat>`, `<for>`) | hidden 8-byte counter slot, `CMP counter, count; JAE end`, index binding = `first + counter` |
 | `WhileIR` | hidden counter slot ≤ `max`, test re-evaluated each iteration, `continue` → increment |
 | `BreakIR`, `ContinueIR` | `JMP` to the loop's end / advance label |
-| `ReturnIR` | value in `RAX`, `JMP` to the function epilogue (`LEAVE; RET`); a `returns="void"` function has no return value |
+| `ReturnIR` | value in `RAX`, `JMP` to the function epilogue (`LEAVE; RET`); a bare `<return/>` in a `returns="void"` function (`value` absent) jumps to the epilogue without touching `RAX` |
 | `CallIR`, `CallStmtIR` | arguments evaluated left-to-right into stack temps, then `RDI, RSI, RDX, RCX`, plus `R8, R9` for the fifth and sixth Linux parameters; `CALL rel32`. `CallStmtIR` is a `<call value="fn(...)"/>` statement whose result is discarded (PR #314) |
-| `PrintTextIR` | `write(1, rodata, len)` through a retrying write helper |
-| `PrintValueIR` | `print_u64` / `print_i64` helpers (decimal digits + newline) |
-| `HaltIR` | `JMP` to the process exit (a halt *code* is Ring3-only and refused) |
+| `PrintTextIR` | buffered `out_bytes` on stdout; `stream="stderr"` flushes stdout then `write(2, rodata, len)` |
+| `PrintValueIR` | `print_u64` / `print_i64` helpers (decimal digits + newline); `stream="stderr"` flushes stdout then `eprint_u64` / `eprint_i64` (`write_fd` fd 2) |
+| `HaltIR` | `JMP` to the process exit; on Linux the final `<halt code="N"/>` flushes buffered stdout and exits with N (1 on a stdout write failure), while the kernel target refuses a halt code |
 
 Unsupported or unknown nodes raise `NativeBackendError`; they are never encoded
 by guess. On this Linux packager the `kernel` and `user` targets are refused
@@ -129,7 +129,7 @@ division-fault code.
 | Fault paths | zero divisor → stderr `HTMLK_DIVIDE_BY_ZERO`, exit 65; dynamic out-of-range index/store → `HTMLK_ARRAY_BOUNDS`, exit 66; literal faults rejected by the front end | local execution |
 | Encoder correctness | `objdump -D -b binary -m i386:x86-64` decodes every byte of `.text` with no `(bad)` and full coverage; hand-checked instruction byte tables | independent disassembler |
 | Reproducibility | byte-identical rebuild, identical bytes from another working directory, changed source → changed bytes and changed output | local execution |
-| Fail closed | the `kernel` target, a `user` program handed to this Linux packager, Ring3 halt codes and unknown IR nodes are refused with a diagnostic (the Ring3 target itself is N3) | unit tests |
+| Fail closed | the `kernel` target, a `user` program handed to this Linux packager, kernel halt codes, `stream="stderr"` on non-Linux targets and unknown IR nodes are refused with a diagnostic (the Ring3 target itself is N3) | unit tests |
 | CI | PR [#163](https://github.com/Eun-si123/html-kernel-os/pull/163): `Validate prototype` (including the `objdump` round-trip and the `gcc` differential test), CodeQL, Gitleaks and Agent standards integrity checks | CI |
 
 **Not obtained by N2, and not claimed by this page:** kernel object, Limine

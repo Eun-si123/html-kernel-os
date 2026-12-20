@@ -135,6 +135,11 @@ def print_newline(node: Node) -> bool:
     return node.attrs.get("newline", "true") != "false"
 
 
+def print_stream(node: Node) -> str:
+    """"stdout" (the default) or "stderr" (Linux only; validated at parse)."""
+    return node.attrs.get("stream", "stdout")
+
+
 def print_text_payload(node: Node) -> bytes:
     """The bytes a text <print> body emits: UTF-8 text plus its newline."""
     return ("".join(node.text) + ("\n" if print_newline(node) else "")).encode("utf-8")

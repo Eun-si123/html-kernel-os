@@ -63,11 +63,11 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<let>` | `count`, `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
 | `<onboot>` | — | — | `kernel` |
-| `<print>` | `length`, `newline`, `value` | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<print>` | `length`, `newline`, `stream`, `value` | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<program>` | `arch` | — | document root |
 | `<read>` | `count`, `eof`, `into`, `mode` | `count`, `into`, `mode` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
-| `<return>` | `value` | `value` | `else`, `for`, `function`, `if`, `repeat`, `while` |
+| `<return>` | `value` | — | `else`, `for`, `function`, `if`, `repeat`, `while` |
 | `<set>` | `name`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<store>` | `index`, `name`, `value` | `index`, `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<struct>` | `name` | `name` | `kernel`, `program` |
@@ -103,7 +103,10 @@ Linux functions accept up to 6 parameters (System V argument registers `rdi`,
 `rsi`, `rdx`, `rcx`, `r8`, `r9`); kernel and Ring3 keep the 4-parameter limit.
 `returns="void"` declares a function with no return value and calls are written
 as `<call value="fn(a, b)"/>` (a scalar return value may also be discarded
-this way; a struct-returning call needs `<let>`).
+this way; a struct-returning call needs `<let>`). Inside a void function a bare
+`<return/>` (no `value=`) returns early, while `<return value="..."/>` is
+refused; in a value-returning function the bare `<return/>` is refused and
+`<return value="..."/>` stays required.
 any function that lies on a call-graph cycle is **bounded recursion**. Kernel,
 Ring3 and browser keep rejecting cycles with `recursive function calls` and
 refuse `max_depth=` with `HK211_TARGET`. Linux budgets recursion against a
@@ -201,6 +204,15 @@ Ring3 user target (and the browser backend) refuses `newline="false"` with
 kernel, UTF-8 text in a `<print>` body is emitted verbatim as its UTF-8 bytes;
 the Ring3/browser target keeps its printable-ASCII (`<=95` bytes) restriction
 unchanged.
+
+On the Linux target only, `<print>` also accepts `stream="stdout|stderr"`
+(default `"stdout"`). `stream="stderr"` flushes buffered stdout first and then
+writes that print's text, number or raw bytes to stderr; kernel and Ring3 refuse
+`stream="stderr"` with `HK211_TARGET`, while `stream="stdout"` is accepted
+everywhere as the default. On the Linux and Ring3 user targets, a final
+top-level `<halt code="N"/>` (decimal literal 0..255) sets the exit status:
+Linux flushes stdout first and exits with N (or 1 when that stdout write fails);
+kernel refuses `code=` with `HK211_TARGET`.
 
 On the Linux target only, `<read into="buf" count="n" mode="line|word" eof="done"/>`
 reads text from stdin into a declared `bytes` buffer. `into=` is a declared
@@ -362,7 +374,8 @@ whole. No invalid input is accepted silently — each case raises
 | Array literal / length problems | `values="1, 2.5"`, `values` with 101 entries, `length="65"` on kernel/user or inside a Linux function/nested block, `length="65537"` on Linux | positioned `array values require 1..64 decimal integer literals (this list has 101)` / `array length must be a decimal integer between 1 and 64 (got '65')` / `array length must be a decimal integer between 1 and 65536 (got '65537')` / `array length inside a function or nested block must be between 1 and 64 (got '65'); only a top-level Linux <array> may hold up to 65536 elements (static .bss)`; code `HK301_BOUNDS` with the headroom and a split or two-word-bitset alternative |
 | Array reference parameter mistakes | `params="a:u64[]"` on kernel/user, calling `f(x)` with a scalar or a different element type, passing a bare array to a scalar parameter | positioned `array reference parameters are only supported on the Linux target` (`HK211_TARGET`) / `function 'f' parameter 'a' requires a u64 array; 'x' is u64, not a u64 array` / `... holds u32 elements, not u64` / `array 'xs' requires an indexed element; use xs[index]` (`HK202_TYPE`) |
 | Bad literal range | `from="3" to="1"`, `from="2" to="100"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)` / `while max must be between 0 and 64 (got 65)` / `repeat times must be between 0 and 64 (got 65)`; `HK301_BOUNDS` names the remaining headroom |
-| Bad `halt code` | `code="256"`, or `code` on `kernel`/`linux` | positioned `halt code must be a decimal integer between 0 and 255` / `halt code is only valid for native Ring3 user programs` |
+| Bad `halt code` | `code="256"`, or `code` on `kernel` | positioned `halt code must be a decimal integer between 0 and 255` / `halt code is only valid on the Linux and native Ring3 user targets` |
+| Bad `<print stream=>` | `stream="err"`, or `stream="stderr"` on `kernel`/`user` | positioned `stream must be "stdout" or "stderr" (got 'err')` (`HK102_ATTRS`) / `stream="stderr" is only supported on the Linux target` (`HK211_TARGET`) |
 | Output limit | 16,385 estimated bytes on `kernel`/`user` (Linux lifts the cap) | positioned `estimated output exceeds 16384 bytes (worst case 16385: 1 over)` |
 | Work limit | a program whose worst case passes 20,000 steps | positioned `estimated work exceeds 20000 steps (worst case N: M over)` with `HK301_BOUNDS` |
 | Literal array index | `a[9]` on `length="4"` | positioned `array index 9 out of bounds for length 4 (valid indexes are 0..3)` |

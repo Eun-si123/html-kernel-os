@@ -38,8 +38,9 @@ cond ::= ( "not" ws )? cterm ( ws ( "and" | "or" ) ws ( "not" ws )? cterm )*
 numlist ::= num ( ws "," ws num )*
 # Console text inside <print>...</print>: no child elements, no < character.
 text ::= ( [^<>] )*
-# <print newline="true|false"> values.
+# <print newline="true|false"> and stream="stdout|stderr" values.
 newlineval ::= "true" | "false"
+streamval ::= "stdout" | "stderr"
 # A bytes text="..." literal: any character except a double quote or backslash,
 # or one of the four supported backslash escapes (\n, \t, \\, \").
 attrtext ::= ( [^"\\] | "\\" ( "n" | "t" | "\\" | "\"" ) )*
@@ -131,10 +132,11 @@ body-main ::= ws ( ( el-array | el-call | el-elif | el-else | el-elseif | el-for
 el-onboot ::= "<" "onboot" at-onboot ( "/>" | ">" body-onboot "</" "onboot" ">" )
 at-onboot ::= ws
 body-onboot ::= ws ( ( el-array | el-call | el-elif | el-else | el-elseif | el-for | el-halt | el-if | el-input | el-let | el-print | el-read | el-repeat | el-set | el-store | el-switch | el-while ) ws )*
-el-print ::= "<" "print" ( at-print-newline | at-print-length )* at-print-value ( at-print-newline | at-print-length )* ws "/>" | "<" "print" ( at-print-newline ws )* ">" text "</" "print" ">"
+el-print ::= "<" "print" ( at-print-newline | at-print-length | at-print-stream )* at-print-value ( at-print-newline | at-print-length | at-print-stream )* ws "/>" | "<" "print" ( ( at-print-newline | at-print-stream ) ws )* ">" text "</" "print" ">"
 at-print-value ::= ws "value" ws "=" ws "\"" exp "\""
 at-print-length ::= ws "length" ws "=" ws "\"" exp "\""
 at-print-newline ::= ws "newline" ws "=" ws "\"" newlineval "\""
+at-print-stream ::= ws "stream" ws "=" ws "\"" streamval "\""
 el-program ::= "<" "program" at-program ( "/>" | ">" body-program "</" "program" ">" )
 at-program ::= ( at-program-arch )*
 at-program-arch ::= ws "arch" ws "=" ws "\"" ident "\""
@@ -150,7 +152,7 @@ at-repeat ::= at-repeat-times
 at-repeat-times ::= ws "times" ws "=" ws "\"" num "\""
 body-repeat ::= ws ( ( el-array | el-break | el-call | el-continue | el-elif | el-else | el-elseif | el-for | el-if | el-input | el-let | el-print | el-read | el-repeat | el-return | el-set | el-store | el-switch | el-while ) ws )*
 el-return ::= "<" "return" at-return ws "/>"
-at-return ::= at-return-value
+at-return ::= ( at-return-value )*
 at-return-value ::= ws "value" ws "=" ws "\"" exp "\""
 el-set ::= "<" "set" at-set ws "/>"
 at-set ::= ( at-set-name | at-set-value )*

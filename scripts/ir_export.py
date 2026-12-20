@@ -199,7 +199,8 @@ def _stmt(stmt) -> dict:
     if isinstance(stmt, CallStmtIR):
         return {**base, 'kind': 'call', 'value': _expr(stmt.value)}
     if isinstance(stmt, ReturnIR):
-        return {**base, 'kind': 'return', 'value': _expr(stmt.value)}
+        return {**base, 'kind': 'return',
+                'value': None if stmt.value is None else _expr(stmt.value)}
     if isinstance(stmt, HaltIR):
         return {**base, 'kind': 'halt', 'code': stmt.code}
     raise ExportError(f'unsupported IR statement node: {type(stmt).__name__}')

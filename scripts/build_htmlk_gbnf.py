@@ -82,8 +82,9 @@ cond ::= ( "not" ws )? cterm ( ws ( "and" | "or" ) ws ( "not" ws )? cterm )*
 numlist ::= num ( ws "," ws num )*
 # Console text inside <print>...</print>: no child elements, no < character.
 text ::= ( [^<>] )*
-# <print newline="true|false"> values.
+# <print newline="true|false"> and stream="stdout|stderr" values.
 newlineval ::= "true" | "false"
+streamval ::= "stdout" | "stderr"
 # A bytes text="..." literal: any character except a double quote or backslash,
 # or one of the four supported backslash escapes (\n, \t, \\, \").
 attrtext ::= ( [^"\\] | "\\" ( "n" | "t" | "\\" | "\"" ) )*
@@ -108,12 +109,14 @@ SPECIAL = {
         # Attributes are order-free on every tag; <print> needs value= (plus
         # optional length= and newline= in any order) when self-closing, and only
         # newline= before a text body, so the refused value+text mix stays out.
-        'el-print ::= "<" "print" ( at-print-newline | at-print-length )* at-print-value '
-        '( at-print-newline | at-print-length )* ws "/>" | "<" "print" ( at-print-newline ws )* '
+        'el-print ::= "<" "print" ( at-print-newline | at-print-length | at-print-stream )* '
+        'at-print-value ( at-print-newline | at-print-length | at-print-stream )* ws "/>" '
+        '| "<" "print" ( ( at-print-newline | at-print-stream ) ws )* '
         '">" text "</" "print" ">"',
         'at-print-value ::= ws "value" ws "=" ws ' + QUOTE + ' exp ' + QUOTE,
         'at-print-length ::= ws "length" ws "=" ws ' + QUOTE + ' exp ' + QUOTE,
         'at-print-newline ::= ws "newline" ws "=" ws ' + QUOTE + ' newlineval ' + QUOTE,
+        'at-print-stream ::= ws "stream" ws "=" ws ' + QUOTE + ' streamval ' + QUOTE,
     ],
 }
 
@@ -147,6 +150,7 @@ VALUES = {
     "mode": "ident",
     "eof": "ident",
     "newline": "newlineval",
+    "stream": "streamval",
     "text": "attrtext",
     "path": "modulepath",
 }

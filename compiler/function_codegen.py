@@ -14,7 +14,7 @@ if __package__:
         expression, fail, validate_name, array_code, array_details, array_element, array_is_ref,
         bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, c_declaration, check_bytes_count_target, check_read_targets, element_code,
-        function_costs, is_bytes_kind, print_newline, scatter_name,
+        function_costs, is_bytes_kind, print_newline, print_stream, scatter_name,
         struct_code, struct_details, struct_member, struct_store, struct_target_type,
         set_target,
     )
@@ -26,7 +26,7 @@ else:
         expression, fail, validate_name, array_code, array_details, array_element, array_is_ref,
         bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, c_declaration, check_bytes_count_target, check_read_targets, element_code,
-        function_costs, is_bytes_kind, print_newline, scatter_name,
+        function_costs, is_bytes_kind, print_newline, print_stream, scatter_name,
         struct_code, struct_details, struct_member, struct_store, struct_target_type,
         set_target,
     )
@@ -178,15 +178,27 @@ def compile_functions(functions: dict[str, FunctionDef],
                     symbol = resolve()[base]
                     data = f"{symbol}.data" if ref else symbol
                     limit = f"{symbol}.len" if ref else f"UINT64_C({capacity})"
-                    tail = f"\n{pad}  outb(10);" if newline else ""
-                    code.extend([
-                        f"{pad}{{",
-                        f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
-                        f"{limit});",
-                        f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
-                        f"++htmlk_byte) outb({data}[htmlk_byte]);" + tail,
-                        f"{pad}}}",
-                    ])
+                    if print_stream(node) == "stderr":
+                        tail = f"\n{pad}  (void)fputc(10, stderr);" if newline else ""
+                        code.extend([
+                            f"{pad}{{",
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                            f"{limit});",
+                            f"{pad}  (void)fflush(stdout);",
+                            f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
+                            f"++htmlk_byte) (void)fputc((int){data}[htmlk_byte], stderr);" + tail,
+                            f"{pad}}}",
+                        ])
+                    else:
+                        tail = f"\n{pad}  outb(10);" if newline else ""
+                        code.extend([
+                            f"{pad}{{",
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                            f"{limit});",
+                            f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
+                            f"++htmlk_byte) outb({data}[htmlk_byte]);" + tail,
+                            f"{pad}}}",
+                        ])
                 elif node.tag == "let":
                     name = validate_name(node)
                     if name in scopes[-1]:
@@ -535,12 +547,16 @@ def compile_functions(functions: dict[str, FunctionDef],
                     value = checked(node.attrs["value"], statement_call=True)
                     code.append(f"{pad}{value};")
                 elif node.tag == "return":
-                    if struct_details(fn.return_type) is None:
-                        value = checked(node.attrs["value"], expected_type=fn.return_type)
+                    if fn.return_type == "void":
+                        # Bare <return/>: return early with no value (void only).
+                        code.append(f"{pad}return;")
                     else:
-                        value = checked(node.attrs["value"],
-                                        struct_expected=fn.return_type)
-                    code.append(f"{pad}return {value};")
+                        if struct_details(fn.return_type) is None:
+                            value = checked(node.attrs["value"], expected_type=fn.return_type)
+                        else:
+                            value = checked(node.attrs["value"],
+                                            struct_expected=fn.return_type)
+                        code.append(f"{pad}return {value};")
                 elif node.tag == "break":
                     code.append(f"{pad}break;")
                 elif node.tag == "continue":

@@ -27,7 +27,17 @@ VOID_VALUE_ERROR = ("function {name!r} returns void and has no value; call it wi
                     '<call value="{name}(...)"/>')
 STRUCT_CALL_STATEMENT_ERROR = ('a struct-returning function produces a value; bind it '
                                'with <let name="p" type="StructName" value="make(...)"/>')
-VOID_RETURN_ERROR = 'a returns="void" function has no value to return; remove <return>'
+VOID_RETURN_ERROR = ('a returns="void" function has no value to return; write a bare '
+                     '<return/> to return early, or omit it at the end')
+RETURN_VALUE_REQUIRED_ERROR = ('a function that returns a value must return one: write '
+                               '<return value="..."/>; only a returns="void" function '
+                               'takes a bare <return/>')
+#: Optional stream="stdout|stderr" on <print> (stderr is Linux only).
+PRINT_STREAM_ERROR = 'stream must be "stdout" or "stderr" (got {value!r})'
+PRINT_STREAM_LINUX_ONLY = 'stream="stderr" is only supported on the Linux target'
+#: <halt code="0..255"/> is accepted on Linux and the Ring3 user target.
+HALT_CODE_TARGET_ERROR = ('halt code is only valid on the Linux and native Ring3 user '
+                          'targets')
 
 
 def width(name: str) -> int:

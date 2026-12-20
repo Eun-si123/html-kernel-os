@@ -83,6 +83,7 @@ def render() -> str:
     recursion = caps["recursion"]
     function_caps = caps["functions"]
     index_caps = caps["indexes"]
+    halt_caps = caps["halt_code"]
     read_order = ("into", "count", "mode", "eof")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"]
@@ -146,9 +147,16 @@ def render() -> str:
          f"cycles and max_depth= with {recursion['bounded_code']}."),
         (f"- Functions: `returns=\"{function_caps['void_return']}\"` declares a function "
          f"with no value; call statements are {function_caps['call_statement']} "
-         f"({function_caps['call_statement_returns']}). Parameter limits: "
+         f"({function_caps['call_statement_returns']}). A returns=\"void\" function may "
+         f"write a bare {function_caps['void_return_statement']} (no value=) to return "
+         "early. Parameter limits: "
          f"{function_caps['parameters']} on kernel/Ring3, "
          f"{function_caps['linux_parameters']} on Linux."),
+        (f"- `<halt code=\"N\"/>` ({', '.join(halt_caps['targets'])} only): "
+         f"{halt_caps['literal']} in {halt_caps['range']}; on Linux it flushes "
+         f"buffered stdout first and exits with N (or "
+         f"{halt_caps['linux_exit_on_stdout_error']} when that stdout write fails). "
+         "Kernel refuses code= with HK211_TARGET."),
         (f"- Indexes: array, struct-array and bytes indexes accept "
          f"{'/'.join(index_caps['types'])}; {index_caps['literal']}; "
          f"{index_caps['runtime_signed']}."),
@@ -158,7 +166,9 @@ def render() -> str:
          + " (<print>hello</print>, <print value=\"s\" length=\"n\"/>). "
          "Every <print> ends with a newline by "
          f"default (newline=\"{print_caps['newline_default']}\"); newline=\"false\" "
-         f"omits it on {', '.join(print_caps['newline_false_targets'])}."),
+         f"omits it on {', '.join(print_caps['newline_false_targets'])}. On Linux only, "
+         f"stream=\"stderr\" (default \"{print_caps['stream_default']}\") flushes stdout "
+         "then writes to stderr; Kernel and Ring3 refuse stream=\"stderr\" with HK211_TARGET."),
         (f"- Branch chains: `<{chain_caps['tag']}>` (alias "
          + ", ".join(f"`<{alias}>`" for alias in chain_caps["aliases"])
          + f") takes the inner form ({chain_caps['inner']}) or the sibling form "

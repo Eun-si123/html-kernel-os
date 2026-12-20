@@ -12,7 +12,8 @@ if __package__:
     from .numeric_types import (
         BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES, VOID_TYPE,
         MAX_LINUX_FUNCTION_ARGS, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
-        STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR, RETURN_VALUE_REQUIRED_ERROR,
+        PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, HALT_CODE_TARGET_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
     )
     from .value_types import (
@@ -23,7 +24,8 @@ if __package__:
         element_code, gather_name, is_bytes_kind, leaf_not_struct_error,
         literal_constant_u64, nested_member_helpers, nested_member_leaves,
         nested_member_source, nested_member_suffix, parse_set_target, print_newline,
-        print_text_payload, read_attr_name_error, read_count_not_u64, read_count_undeclared,
+        print_stream, print_text_payload, read_attr_name_error, read_count_not_u64,
+        read_count_undeclared,
         read_eof_not_bool, read_eof_undeclared, read_into_not_bytes, read_into_undeclared,
         scatter_name, set_target, struct_code, struct_cycle_error, struct_details,
         struct_eq_name, struct_equality_helpers, struct_load, struct_member,
@@ -33,7 +35,8 @@ else:
     from numeric_types import (
         BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES, VOID_TYPE,
         MAX_LINUX_FUNCTION_ARGS, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
-        STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR, RETURN_VALUE_REQUIRED_ERROR,
+        PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, HALT_CODE_TARGET_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
     )
     from value_types import (
@@ -44,7 +47,8 @@ else:
         element_code, gather_name, is_bytes_kind, leaf_not_struct_error,
         literal_constant_u64, nested_member_helpers, nested_member_leaves,
         nested_member_source, nested_member_suffix, parse_set_target, print_newline,
-        print_text_payload, read_attr_name_error, read_count_not_u64, read_count_undeclared,
+        print_stream, print_text_payload, read_attr_name_error, read_count_not_u64,
+        read_count_undeclared,
         read_eof_not_bool, read_eof_undeclared, read_into_not_bytes, read_into_undeclared,
         scatter_name, set_target, struct_code, struct_cycle_error, struct_details,
         struct_eq_name, struct_equality_helpers, struct_load, struct_member,
@@ -201,7 +205,8 @@ CHILDREN["switch"] = set(CHILDREN["if"])
 CHILDREN["case"] = {"switch"}
 CHILDREN["default"] = {"switch"}
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
-           "program": {"arch"}, "main": set(), "print": {"value", "length", "newline"},
+           "program": {"arch"}, "main": set(),
+           "print": {"value", "length", "newline", "stream"},
            "let": {"name", "type", "value", "length", "text", "count"}, "set": {"name", "value"},
            "struct": {"name"}, "field": {"name", "type"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
@@ -220,7 +225,7 @@ REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "input": {"name", "type"},
             "read": {"into", "count", "mode"}, "call": {"value"},
             "switch": {"expr"}, "case": {"value"},
-            "function": {"name", "params", "returns"}, "return": {"value"}}
+            "function": {"name", "params", "returns"}}
 # Surface spelling -> canonical tag. <elif> is an accepted alias of <elseif>;
 # the original spelling is kept in Node.source_tag for diagnostics and fmt.
 TAG_ALIASES = {"program": "kernel", "main": "onboot", "for": "repeat",
@@ -499,11 +504,16 @@ class KernelParser(HTMLParser):
                        "is supported there")
         if self.halted and (direct or any(item.tag == "onboot" for item in self.stack)):
             fail(node, "no statements are allowed after <halt/>")
-        if tag == "return" and not inside_function:
-            fail(node, "<return> is only allowed inside a <function>")
-        if tag == "return" and any(i.tag == "function" and i.attrs.get("returns") == VOID_TYPE
-                                   for i in self.stack):
-            fail(node, VOID_RETURN_ERROR)
+        if tag == "return":
+            if not inside_function:
+                fail(node, "<return> is only allowed inside a <function>")
+            returns = next(i.attrs.get("returns") for i in reversed(self.stack)
+                           if i.tag == "function")
+            if returns == VOID_TYPE:
+                if "value" in pairs:
+                    fail(node, VOID_RETURN_ERROR)
+            elif "value" not in pairs:
+                fail(node, RETURN_VALUE_REQUIRED_ERROR)
         if tag in {"break", "continue"} and not any(item.tag in {"repeat", "while"} for item in self.stack):
             fail(node, f"<{tag}> requires an enclosing <repeat> or <while>")
         if len(pairs) != len(attrs):
@@ -710,6 +720,12 @@ class KernelParser(HTMLParser):
                 fail(node, f"at most {decl_limit} bounded arrays are supported "
                            f"(this program declares {self.array_declarations})")
         elif tag == "print":
+            if "stream" in pairs:
+                stream = pairs["stream"]
+                if stream not in ("stdout", "stderr"):
+                    fail(node, PRINT_STREAM_ERROR.format(value=stream))
+                if stream == "stderr" and self.target != "linux":
+                    fail(node, PRINT_STREAM_LINUX_ONLY)
             if "newline" in pairs:
                 if pairs["newline"] not in ("true", "false"):
                     fail(node, PRINT_NEWLINE_ERROR.format(value=pairs["newline"]))
@@ -761,12 +777,14 @@ class KernelParser(HTMLParser):
                 if parse_set_target(node.attrs["name"]) is None:
                     fail(node, SET_NAME_ERROR.format(name=node.attrs["name"]))
         elif tag == "halt" and "code" in pairs:
-            # M5-F4: bounded numeric user exit status. The backend rejects
-            # the attribute on kernel/Linux targets, never silently ignores.
+            # M5-F4: bounded numeric Ring3 user exit status, shared by Linux.
+            # The kernel target rejects the attribute, never silently ignores.
             value = pairs["code"]
             if not (value.isascii() and value.isdecimal() and
                     len(value) <= 3 and 0 <= int(value) <= 255):
                 fail(node, "halt code must be a decimal integer between 0 and 255")
+            if self.target == "kernel":
+                fail(node, HALT_CODE_TARGET_ERROR)
         elif tag == "for":
             validate_name(node)
             start, end = pairs["from"], pairs["to"]

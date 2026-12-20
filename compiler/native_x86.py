@@ -244,6 +244,8 @@ INPUT_KIND_CODES = {"u32": 0, "u64": 1, "i32": 2, "i64": 3, "bool": 4}
 HELPER_ORDER = ("out_byte", "write_fd", "flush_stdout", "out_bytes", "stdin_getc",
                 "print_u64_raw", "print_u64",
                 "print_i64_raw", "print_i64",
+                "eprint_u64_raw", "eprint_u64",
+                "eprint_i64_raw", "eprint_i64",
                 "fault_divide_by_zero", "fault_array_bounds", "fault_stack_overflow",
                 "abort_syscall", "fault_input_eof", "fault_input_missing_arg",
                 "fault_input_invalid_token", "fault_input_out_of_range",
@@ -1450,7 +1452,8 @@ def _variable_reads(statements: tuple) -> dict[int, int]:
     def note_statements(nodes) -> None:
         for node in nodes:
             if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
-                note_expr(node.value)
+                if node.value is not None:
+                    note_expr(node.value)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -1540,7 +1543,8 @@ def _register_locals(statements: tuple, params: tuple = (),
                 continue
             weight = max(1, node.weight)
             if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
-                note_expr(node.value, weight, position)
+                if node.value is not None:
+                    note_expr(node.value, weight, position)
                 if isinstance(node, SetIR) and node.binding.id in starts:
                     key = node.binding.id
                     ends[key] = max(ends[key], position)
@@ -1640,6 +1644,11 @@ def _array_element_homes(
     def note_expr(expr: ExprIR, weight: int) -> None:
         if isinstance(expr, ArrayLoadIR):
             note_access(expr.array, expr.index, expr.bounds, weight)
+        elif isinstance(expr, VarIR) and isinstance(expr.binding.type, ArrayType):
+            # A bare array name is only a by-reference call argument: the callee
+            # reads and writes elements through the pointer, so the array must
+            # keep its frame block instead of register homes.
+            computed.add(expr.binding.id)
         for child in expr.children():
             note_expr(child, weight)
 
@@ -1674,7 +1683,8 @@ def _array_element_homes(
                     note_expr(node.test, weight)
                 note_statements(node.body)
             elif isinstance(node, ReturnIR):
-                note_expr(node.value, weight)
+                if node.value is not None:
+                    note_expr(node.value, weight)
 
     note_statements(statements)
     by_id = {binding.id: binding for binding in declared}
@@ -1825,7 +1835,8 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
                     note_expr(node.test, weight)
                 note_statements(node.body)
             elif isinstance(node, ReturnIR):
-                note_expr(node.value, weight)
+                if node.value is not None:
+                    note_expr(node.value, weight)
 
     note_statements(statements)
     ranked = sorted((value for value, count in counts.items() if count >= 2),
@@ -1861,7 +1872,7 @@ def _call_free_body(statements: tuple) -> bool:
                                  ReadIR, CallStmtIR)):
                 return True
             if isinstance(node, (LetIR, SetIR, SetFieldIR, ReturnIR)):
-                if expr_calls(node.value):
+                if node.value is not None and expr_calls(node.value):
                     return True
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 if expr_calls(node.index) or expr_calls(node.value):
@@ -2003,7 +2014,8 @@ def _struct_call_sites(statements: tuple) -> dict[int, int]:
 
     for node in _walk_stmts(statements):
         if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
-            note(node.value)
+            if node.value is not None:
+                note(node.value)
         elif isinstance(node, PrintBytesIR):
             note(node.length)
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -2051,7 +2063,8 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
     def note_statements(nodes) -> None:
         for node in nodes:
             if isinstance(node, (PrintValueIR, ReturnIR, CallStmtIR)):
-                note_expr(node.value)
+                if node.value is not None:
+                    note_expr(node.value)
             elif isinstance(node, PrintBytesIR):
                 note(node.buffer.id)
                 note_expr(node.length)
@@ -2205,7 +2218,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                             or any(reads(c) for c in expr.children()))
                 for n in nodes:
                     if isinstance(n, (LetIR, SetIR, SetFieldIR, PrintValueIR, ReturnIR)):
-                        if reads(n.value) or (isinstance(n, SetIR) and n.binding.id == binding_id):
+                        if ((n.value is not None and reads(n.value))
+                                or (isinstance(n, SetIR) and n.binding.id == binding_id)):
                             return True
                     elif isinstance(n, PrintBytesIR):
                         if reads(n.length):
@@ -2357,6 +2371,8 @@ def _small_inline_expression(function) -> ExprIR | None:
     if any(not isinstance(p.type, Type) for p in function.params):
         return None
     value = function.body[0].value
+    if value is None:
+        return None
     params = {p.id for p in function.params}
     remaining = 12
 
@@ -2437,7 +2453,8 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
         for n in nodes:
             if isinstance(n, (LetIR, SetIR, PrintValueIR, ReturnIR, SetFieldIR,
                               StoreIR, ArraySetFieldIR)):
-                n = _replace_ir(n, value=arithmetic(n.value, facts))
+                if n.value is not None:
+                    n = _replace_ir(n, value=arithmetic(n.value, facts))
             elif isinstance(n, IfIR):
                 n = _replace_ir(n, body=rewrite_loop(n.body, facts),
                                 alternative=rewrite_loop(n.alternative, facts))
@@ -2629,7 +2646,8 @@ def _reuse_scalar_expressions(statements: tuple) -> tuple:
                     and node.binding.type == node.value.type):
                 available[item[0]] = (node.binding, item[1])
         elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR, StoreIR, ArraySetFieldIR)):
-            node = _replace_ir(node, value=rewrite(node.value))
+            if node.value is not None:
+                node = _replace_ir(node, value=rewrite(node.value))
             if isinstance(node, ReturnIR):
                 available.clear()
         elif isinstance(node, IfIR):
@@ -2734,7 +2752,8 @@ def _prune_constant_branches(statements: tuple) -> tuple:
     def collect(nodes):
         for node in nodes:
             if isinstance(node, (LetIR, SetIR, ReturnIR, PrintValueIR, SetFieldIR)):
-                used.update(reads(node.value))
+                if node.value is not None:
+                    used.update(reads(node.value))
                 if isinstance(node, SetIR):
                     used.add(node.binding.id)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -2826,7 +2845,7 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
                 live.update(reads(node.index))
                 live.update(reads(node.value))
             elif isinstance(node, ReturnIR):
-                live = reads(node.value)
+                live = reads(node.value) if node.value is not None else set()
             elif isinstance(node, HaltIR):
                 live = set()
             elif isinstance(node, ArrayDeclIR):
@@ -3145,8 +3164,11 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
                     node = _replace_ir(node, test=test, body=body)
                 out.append(node)
             elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR, CallStmtIR)):
-                value = rewrite_expr(node.value, current)
-                out.append(node if value is node.value else _replace_ir(node, value=value))
+                if node.value is None:
+                    out.append(node)
+                else:
+                    value = rewrite_expr(node.value, current)
+                    out.append(node if value is node.value else _replace_ir(node, value=value))
             elif isinstance(node, ReadIR):
                 # <read> overwrites count and eof with runtime values, so no
                 # earlier interval fact about them survives it.
@@ -3333,6 +3355,10 @@ class _CodeGen:
                 "print_u64": self._emit_print_u64,
                 "print_i64_raw": self._emit_print_i64_raw,
                 "print_i64": self._emit_print_i64,
+                "eprint_u64_raw": self._emit_eprint_u64_raw,
+                "eprint_u64": self._emit_eprint_u64,
+                "eprint_i64_raw": self._emit_eprint_i64_raw,
+                "eprint_i64": self._emit_eprint_i64,
                 "fault_divide_by_zero": self._emit_fault_divide_by_zero,
                 "fault_array_bounds": self._emit_fault_array_bounds,
                 "abort_syscall": self._emit_abort_syscall,
@@ -3446,15 +3472,28 @@ class _CodeGen:
             return
         # Normal exit / <halt>: every buffered stdout byte must reach fd 1
         # before exit_group, exactly as the C path's fflush(stdout) at the end
-        # of main does.
+        # of main does. <halt code="N"/> exits with N instead of 0, while a
+        # failed stdout write stays exit status 1 exactly like the C return.
         asm.call(self._helper("flush_stdout"))
         asm.mov_ri(RAX, 231, bits=32)      # exit_group
-        # Report a failed stdout write as exit status 1, like C's main return.
-        asm.mov_load_rip_bss(RDI, BSS_STDOUT_ERROR)
+        halt_code = self._entry_halt_code()
+        if halt_code == 1:
+            asm.mov_ri(RDI, 1, bits=32)
+        else:
+            asm.mov_load_rip_bss(RDI, BSS_STDOUT_ERROR)
+        if halt_code > 1:
+            use_code, done = asm.label(), asm.label()
+            asm.alu_rr(_ALU["test"], RDI, RDI)
+            asm.jcc(CONDITIONS["e"], use_code)
+            asm.mov_ri(RDI, 1, bits=32)
+            asm.jmp(done)
+            asm.bind(use_code)
+            asm.mov_ri(RDI, halt_code, bits=32)
+            asm.bind(done)
         asm.syscall()
         asm.ud2()
 
-    def _ring3_exit_code(self) -> int:
+    def _entry_halt_code(self) -> int:
         """The checked program's final ``<halt code>`` (0 when absent)."""
         code = 0
         for statement in self.program.entry:
@@ -3462,8 +3501,12 @@ class _CodeGen:
                 code = statement.code or 0
         if not 0 <= code <= 255:
             raise NativeBackendError(
-                f"native backend: Ring3 exit code {code} is outside 0..255")
+                f"native backend: halt exit code {code} is outside 0..255")
         return code
+
+    def _ring3_exit_code(self) -> int:
+        """The Ring3 program's checked ``<halt code>`` (0 when absent)."""
+        return self._entry_halt_code()
 
     def _emit_ring3_prologue(self) -> None:
         """Real stack store/read-back, then syscall 0 with RDI=0x1234.
@@ -3645,11 +3688,13 @@ class _CodeGen:
         # retires the unreachable defensive zero after it (N2.11).
         tail = (bool(body) and isinstance(body[-1], ReturnIR)
                 and self._optimize_operands
-                and not isinstance(body[-1].value.type, StructType))
+                and (body[-1].value is None
+                     or not isinstance(body[-1].value.type, StructType)))
         for statement in (body[:-1] if tail else body):
             self._emit_stmt(statement, frame)
         if tail:
-            self._emit_expr(body[-1].value, frame)
+            if body[-1].value is not None:
+                self._emit_expr(body[-1].value, frame)
         else:
             # The canonical parser requires a final top-level <return>, so this
             # defensive zero is unreachable for checked sources.
@@ -3692,9 +3737,20 @@ class _CodeGen:
         asm = self.asm
         if isinstance(node, PrintTextIR):
             if self.ring3:
+                if node.stderr:  # pragma: no cover - parser refuses stderr here
+                    raise NativeBackendError(
+                        "native backend: stderr output is Linux only")
                 self._emit_ring3_text(node.payload)
             elif self.kernel:
+                if node.stderr:  # pragma: no cover - parser refuses stderr here
+                    raise NativeBackendError(
+                        "native backend: stderr output is Linux only")
                 self._emit_kernel_text(node.payload)
+            elif node.stderr:
+                # Flush buffered stdout first so interleaved stdout/stderr
+                # bytes match the C backend (fflush(stdout) then fd 2).
+                asm.call(self._helper("flush_stdout"))
+                self._emit_text_write(node.payload, 2)
             else:
                 index = self._data_blob(node.payload)
                 asm.mov_r32_data(RDI, index)
@@ -3704,12 +3760,26 @@ class _CodeGen:
             self._emit_expr(node.value, frame)
             asm.mov_rr(RDI, RAX)
             if self.ring3:
+                if node.stderr:  # pragma: no cover - parser refuses stderr here
+                    raise NativeBackendError(
+                        "native backend: stderr output is Linux only")
                 if not node.newline:  # pragma: no cover - parser refuses this
                     raise NativeBackendError(
                         "native backend: Ring3 reports must end with a newline")
                 asm.mov_ri(RAX, SYS_REPORT_I64 if node.signed_output
                            else SYS_REPORT_U64, bits=32)
                 asm.int80()
+            elif node.stderr:
+                if self.kernel:  # pragma: no cover - parser refuses stderr here
+                    raise NativeBackendError(
+                        "native backend: stderr output is Linux only")
+                # flush_stdout clobbers RDI, so keep the printed value on the
+                # stack across the flush, exactly as C flushes before fputc.
+                asm.push(RDI)
+                asm.call(self._helper("flush_stdout"))
+                asm.pop(RDI)
+                name = "eprint_i64" if node.signed_output else "eprint_u64"
+                asm.call(self._helper(name if node.newline else name + "_raw"))
             else:
                 name = "print_i64" if node.signed_output else "print_u64"
                 asm.call(self._helper(name if node.newline else name + "_raw"))
@@ -3836,6 +3906,11 @@ class _CodeGen:
         elif isinstance(node, ReturnIR):
             if self._return_label is None:
                 raise NativeBackendError("native backend: <return> outside a function")
+            if node.value is None:
+                # Bare <return/> in a returns="void" function: jump to the
+                # epilogue without touching RAX.
+                asm.jmp(self._return_label)
+                return
             if isinstance(node.value.type, StructType):
                 if frame.return_slot is None:  # pragma: no cover - IR invariant
                     raise NativeBackendError(
@@ -3850,9 +3925,12 @@ class _CodeGen:
             self._emit_expr(node.value, frame)
             asm.jmp(self._return_label)
         elif isinstance(node, HaltIR):
-            if node.code is not None and not self.ring3:
+            if node.code is not None and self.kernel:
                 raise NativeBackendError(
-                    "native backend: halt codes belong to the Ring3 target, not Linux")
+                    "native backend: halt codes are not supported on the kernel target")
+            if node.code is not None and not 0 <= node.code <= 255:
+                raise NativeBackendError(
+                    f"native backend: halt code {node.code} is outside 0..255")
             asm.jmp(self._exit_label)
         else:  # pragma: no cover - fail closed on an unknown node
             raise NativeBackendError(
@@ -4067,7 +4145,7 @@ class _CodeGen:
         frame.store(asm, node.count.id)
 
     def _emit_print_bytes(self, node: PrintBytesIR, frame: _Frame) -> None:
-        """Write ``length`` raw bytes from a bytes buffer to stdout (Linux)."""
+        """Write ``length`` raw bytes from a bytes buffer to stdout/stderr (Linux)."""
         if self.ring3 or self.kernel:  # pragma: no cover - parser refuses bytes there
             raise NativeBackendError(
                 "native backend: bytes output is only supported on the Linux target")
@@ -4086,6 +4164,22 @@ class _CodeGen:
             raise NativeBackendError("native backend: unknown bytes length rule")
         elif capacity is None:  # pragma: no cover
             raise NativeBackendError("native backend: unknown bytes length rule")
+        if node.stderr:
+            # stream="stderr": flush buffered stdout, then write the bytes
+            # straight to fd 2 through write_fd (length kept on the stack
+            # across flush_stdout, which clobbers RAX/RSI/RDI).
+            asm.push(RAX)
+            asm.call(self._helper("flush_stdout"))
+            asm.pop(RSI)
+            if capacity is None:
+                asm.mov_load(RDI, disp)
+            else:
+                asm.lea(RDI, disp)
+            asm.mov_ri(RDX, 2, bits=32)
+            asm.call(self._helper("write_fd"))
+            if node.newline:
+                self._emit_text_write(b"\n", 2)
+            return
         asm.mov_rr(RSI, RAX)
         if capacity is None:
             asm.mov_load(RDI, disp)
@@ -5887,6 +5981,138 @@ class _CodeGen:
         asm.mov_load(RDI, -16)
         asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
         asm.call(self._helper("print_u64"))
+        asm.leave()
+        asm.ret()
+
+    def _emit_eprint_u64_raw(self) -> None:
+        """eprint_u64_raw(rdi=value): decimal digits only, on stderr (no newline)."""
+        asm = self.asm
+        digits = asm.label()
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -32)
+        asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
+        asm.mov_rr(R8, RSI)          # end position
+        asm.mov_rr(RAX, RDI)
+        if self._optimize_constants:
+            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+        else:
+            asm.mov_ri(RCX, 10)
+        asm.bind(digits)
+        if self._optimize_constants:
+            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
+            asm.mov_rr(RAX, RDX)              # quotient for the next digit
+            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
+            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
+            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, R9)
+        else:
+            asm.mov_ri(RDX, 0, bits=32)
+            asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit
+            asm.code += b"\x80\xC2\x30"       # ADD DL, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["ne"], digits)
+        asm.mov_rr(RDI, RSI)         # start of digits
+        asm.mov_rr(RSI, R8)
+        asm.alu_rr(_ALU["sub"], RSI, RDI)
+        asm.mov_ri(RDX, 2, bits=32)  # stderr
+        asm.call(self._helper("write_fd"))
+        asm.leave()
+        asm.ret()
+
+    def _emit_eprint_u64(self) -> None:
+        """eprint_u64(rdi=value): decimal digits, then a newline, on stderr."""
+        asm = self.asm
+        digits = asm.label()
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -32)
+        asm.lea(RSI, -1)
+        asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
+        asm.mov_rr(R8, RSI)          # last byte position (newline)
+        asm.mov_rr(RAX, RDI)
+        if self._optimize_constants:
+            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+        else:
+            asm.mov_ri(RCX, 10)
+        asm.bind(digits)
+        if self._optimize_constants:
+            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
+            asm.mov_rr(RAX, RDX)              # quotient for the next digit
+            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
+            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
+            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, R9)
+        else:
+            asm.mov_ri(RDX, 0, bits=32)
+            asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit
+            asm.code += b"\x80\xC2\x30"       # ADD DL, '0'
+            asm.code += b"\x48\xFF\xCE"       # DEC RSI
+            asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["ne"], digits)
+        asm.mov_rr(RDI, RSI)         # start of digits (newline is at R8)
+        asm.mov_rr(RSI, R8)
+        asm.alu_rr(_ALU["sub"], RSI, RDI)
+        asm.add_ri32(RSI, 1)         # include the newline byte
+        asm.mov_ri(RDX, 2, bits=32)  # stderr
+        asm.call(self._helper("write_fd"))
+        asm.leave()
+        asm.ret()
+
+    def _emit_eprint_i64_raw(self) -> None:
+        """eprint_i64_raw(rdi=sign-extended value): optional '-' then digits."""
+        asm = self.asm
+        negative = asm.label()
+        asm.alu_rr(_ALU["test"], RDI, RDI)
+        asm.jcc(CONDITIONS["s"], negative)
+        asm.jmp(self._helper("eprint_u64_raw"))
+        asm.bind(negative)
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -16)
+        asm.mov_store(-16, RDI)
+        asm.mov_byte_imm(-1, 0x2D)   # '-'
+        asm.lea(RDI, -1)
+        asm.mov_ri(RSI, 1, bits=32)
+        asm.mov_ri(RDX, 2, bits=32)  # stderr
+        asm.call(self._helper("write_fd"))
+        asm.mov_load(RDI, -16)
+        asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
+        asm.call(self._helper("eprint_u64_raw"))
+        asm.leave()
+        asm.ret()
+
+    def _emit_eprint_i64(self) -> None:
+        """eprint_i64(rdi=sign-extended value): optional '-' then eprint_u64."""
+        asm = self.asm
+        negative = asm.label()
+        asm.alu_rr(_ALU["test"], RDI, RDI)
+        asm.jcc(CONDITIONS["s"], negative)
+        asm.jmp(self._helper("eprint_u64"))
+        asm.bind(negative)
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -16)
+        asm.mov_store(-16, RDI)      # saved value, clear of the '-' byte below
+        asm.mov_byte_imm(-1, 0x2D)   # '-'
+        asm.lea(RDI, -1)
+        asm.mov_ri(RSI, 1, bits=32)
+        asm.mov_ri(RDX, 2, bits=32)  # stderr
+        asm.call(self._helper("write_fd"))
+        asm.mov_load(RDI, -16)
+        asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
+        asm.call(self._helper("eprint_u64"))
         asm.leave()
         asm.ret()
 
