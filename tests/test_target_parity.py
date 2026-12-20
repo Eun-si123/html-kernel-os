@@ -93,9 +93,9 @@ MATRIX = {
                     'browser': 'bounded'},
     'numeric_report': {'linux': 'full', 'kernel': 'full', 'ring3': 'bounded',
                        'browser': 'bounded'},
-    # <halt code> is a Ring3 exit status; the kernel/Linux targets have no such
-    # channel and refuse it by name (HK211_TARGET).
-    'halt_code': {'linux': 'none', 'kernel': 'none', 'ring3': 'ring3',
+    # <halt code> is a Linux process exit status and a Ring3 exit status; the
+    # kernel target has no such channel and refuses it (HK211_TARGET).
+    'halt_code': {'linux': 'full', 'kernel': 'none', 'ring3': 'ring3',
                   'browser': 'ring3'},
     # <input> reads the Linux process's stdin/argv; the kernel and Ring3 targets
     # have no input channel and refuse it by name (HK211_TARGET).
@@ -422,13 +422,15 @@ class LanguageParityTests(unittest.TestCase):
                     else:
                         native_x86.compile_user_source(source)
 
-    def test_halt_code_is_ring3_only_and_named_everywhere_else(self):
-        for target in ('linux', 'kernel'):
-            with self.subTest(target=target):
-                source = wrap('', target).replace('<halt/>', '<halt code="3"/>')
-                result = check(source, target)
-                self.assertFalse(result['ok'])
-                self.assertEqual(result['diagnostics'][0]['code'], 'HK211_TARGET')
+    def test_halt_code_runs_on_linux_and_ring3_and_kernel_refuses(self):
+        source = wrap('', 'kernel').replace('<halt/>', '<halt code="3"/>')
+        result = check(source, 'kernel')
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['diagnostics'][0]['code'], 'HK211_TARGET')
+        linux = wrap('', 'linux').replace('<halt/>', '<halt code="3"/>')
+        self.assertTrue(check(linux, 'linux')['ok'])
+        self.assertIn('fflush(stdout) == EOF || ferror(stdout) ? 1 : 3',
+                      compile_html(linux, target='linux'))
         source = ('<program><main><print>ok</print><halt code="3"/>'
                   '</main></program>')
         generated = compile_html(source, target='user')

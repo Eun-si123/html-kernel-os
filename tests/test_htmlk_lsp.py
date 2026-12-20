@@ -359,23 +359,24 @@ class HtmlkLspTests(unittest.TestCase):
                          ['HK101_TAG', 'HK301_BOUNDS'])
 
     def test_formatting_requires_the_active_target_to_accept_the_source(self):
-        user_only = '<program><main><print value="1"/><halt code="7"/></main></program>'
+        linux_only = ('<program><main><print newline="false">x</print>'
+                      '<halt/></main></program>')
         done, frames = run_server([
-            request('initialize', {'initializationOptions': {'target': 'user'}}, 1),
+            request('initialize', {'initializationOptions': {'target': 'linux'}}, 1),
             request('textDocument/didOpen', {'textDocument': {
-                'uri': URI, 'version': 1, 'text': user_only}}),
+                'uri': URI, 'version': 1, 'text': linux_only}}),
             request('textDocument/formatting', {'textDocument': {'uri': URI}}, 2),
-            request('workspace/didChangeConfiguration', {'settings': {'htmlk': {'target': 'linux'}}}),
-            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 3),
             request('workspace/didChangeConfiguration', {'settings': {'htmlk': {'target': 'user'}}}),
+            request('textDocument/formatting', {'textDocument': {'uri': URI}}, 3),
+            request('workspace/didChangeConfiguration', {'settings': {'htmlk': {'target': 'linux'}}}),
             request('textDocument/formatting', {'textDocument': {'uri': URI}}, 4),
             request('shutdown', identifier=5), request('exit')])
         self.assertEqual(done.returncode, 0, done.stderr)
         results = {f['id']: f['result'] for f in frames if 'id' in f}
         edit, = results[2]
-        self.assertEqual(apply_edit(user_only, edit),
-                         format_source(user_only, target='user').text)
-        self.assertIsNone(results[3])   # linux rejects <halt code="7">: fail closed
+        self.assertEqual(apply_edit(linux_only, edit),
+                         format_source(linux_only, target='linux').text)
+        self.assertIsNone(results[3])   # Ring3 user rejects newline="false": fail closed
         self.assertEqual(results[4], results[2])
         self.assertEqual([p['diagnostics'][0]['code'] if p['diagnostics'] else None
                           for p in diagnostics_of(frames)], [None, 'HK211_TARGET', None])

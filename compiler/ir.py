@@ -50,7 +50,7 @@ if __package__:
     from .language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
         ARRAY_INDEX_TYPE_ERROR, VOID_TYPE, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
-        STRUCT_CALL_STATEMENT_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR, RETURN_VALUE_REQUIRED_ERROR, HALT_CODE_TARGET_ERROR,
         BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
@@ -62,7 +62,7 @@ if __package__:
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
-        print_text_payload, set_target,
+        print_stream, print_text_payload, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -72,7 +72,7 @@ else:
     from language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
         ARRAY_INDEX_TYPE_ERROR, VOID_TYPE, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
-        STRUCT_CALL_STATEMENT_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR, RETURN_VALUE_REQUIRED_ERROR, HALT_CODE_TARGET_ERROR,
         BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
@@ -84,7 +84,7 @@ else:
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
-        print_text_payload, set_target,
+        print_stream, print_text_payload, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -487,6 +487,7 @@ class PrintTextIR(StmtIR):
     text: str
     payload: bytes
     newline: bool = True
+    stderr: bool = False
 
 
 @dataclass(frozen=True)
@@ -494,6 +495,7 @@ class PrintValueIR(StmtIR):
     value: ExprIR
     signed_output: bool
     newline: bool = True
+    stderr: bool = False
 
 
 @dataclass(frozen=True)
@@ -504,6 +506,8 @@ class PrintBytesIR(StmtIR):
     to write; a count above the buffer's capacity faults with the same exit 66
     ``HTMLK_ARRAY_BOUNDS`` contract as an out-of-range array index. Like every
     other <print>, the default appends a trailing LF; newline="false" omits it.
+    "stderr" selects stream="stderr" (Linux only): buffered stdout is flushed
+    before the bytes reach file descriptor 2.
     """
 
     buffer: Binding
@@ -511,6 +515,7 @@ class PrintBytesIR(StmtIR):
     bounds: BoundsRule
     fault: FaultRule
     newline: bool = True
+    stderr: bool = False
 
 
 @dataclass(frozen=True)
@@ -649,7 +654,7 @@ class ContinueIR(StmtIR):
 
 @dataclass(frozen=True)
 class ReturnIR(StmtIR):
-    value: ExprIR
+    value: ExprIR | None
 
 
 @dataclass(frozen=True)
@@ -711,7 +716,8 @@ class ProgramIR:
             elif isinstance(node, PrintBytesIR):
                 yield from walk_expr(node.length)
             elif isinstance(node, (LetIR, SetIR, ReturnIR, CallStmtIR)):
-                yield from walk_expr(node.value)
+                if node.value is not None:
+                    yield from walk_expr(node.value)
             elif isinstance(node, SetFieldIR):
                 yield from walk_expr(node.value)
             elif isinstance(node, ArraySetFieldIR):
@@ -1274,6 +1280,7 @@ class _Lowerer:
         scope = self._scope_path()
         if tag == "print":
             newline = print_newline(node)
+            stderr = print_stream(node) == "stderr"
             if "length" in node.attrs:
                 if self.target is not Target.LINUX:  # pragma: no cover - parser gate
                     fail(node, BYTES_LINUX_ONLY)
@@ -1294,15 +1301,15 @@ class _Lowerer:
                     bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
                               else BoundsRule.RUNTIME_CHECKED)
                 return PrintBytesIR(pos, scope, weight, buffer, length, bounds,
-                                    FaultRule.ARRAY_BOUNDS, newline)
+                                    FaultRule.ARRAY_BOUNDS, newline, stderr)
             if "value" in node.attrs:
                 value = self._lower_expr(node.attrs["value"], node)
                 return PrintValueIR(pos, scope, weight, value,
-                                    value.type in (Type.I32, Type.I64), newline)
+                                    value.type in (Type.I32, Type.I64), newline, stderr)
             text = "".join(node.text)
             return PrintTextIR(pos, scope, weight, text,
                                (text + ("\n" if newline else "")).encode("utf-8"),
-                               newline)
+                               newline, stderr)
         if tag == "let":
             name = validate_name(node)
             declared = node.attrs.get("type")
@@ -1509,7 +1516,12 @@ class _Lowerer:
             value = self._lower_expr(node.attrs["value"], node, statement_call=True)
             return CallStmtIR(pos, scope, weight, value)
         if tag == "return":
-            # The parser already rejects <return> outside a <function>.
+            # The parser already rejects <return> outside a <function>, value=
+            # inside a void function and a bare <return/> elsewhere.
+            if "value" not in node.attrs:
+                if self._return_type not in (None, Type.VOID):  # pragma: no cover
+                    fail(node, RETURN_VALUE_REQUIRED_ERROR)
+                return ReturnIR(pos, scope, weight, None)
             if isinstance(self._return_type, StructType):
                 value = self._lower_struct_value(node.attrs["value"], node,
                                            self._return_type.name)
@@ -2283,8 +2295,8 @@ def _check_target(program: Program, target: str) -> Target:
             refuse_linux_only(definition.body)
             if BYTES_REF in definition.param_types.values():
                 fail(definition.source_node, BYTES_LINUX_ONLY)
-    if target != "user" and statements and "code" in statements[-1].attrs:
-        fail(statements[-1], "halt code is only valid for native Ring3 user programs")
+    if target == "kernel" and statements and "code" in statements[-1].attrs:
+        fail(statements[-1], HALT_CODE_TARGET_ERROR)
     if target == "user":
         # Same target-level contract the C path enforces for Ring3 apps.
         def ensure_bounded_reports(nodes: list[Node]) -> None:

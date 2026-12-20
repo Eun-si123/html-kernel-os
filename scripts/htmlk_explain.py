@@ -416,13 +416,13 @@ CATALOG: tuple[Entry, ...] = (
              "names for that tag; the hint lists them."),
         failing=Example(
             kind="source",
-            description="<print> accepts value, length and newline only; colour is unknown.",
+            description="<print> accepts value, length, newline and stream only; colour is unknown.",
             target="linux",
             source='<program>\n  <main>\n    <print value="42" colour="red"/>\n'
                    '    <halt/>\n  </main>\n</program>\n',
             produces=Observed("HK102_ATTRS", 3, 5,
-                              'Allowed attributes: length, newline, value. Use documented names and '
-                              'quoted values; value semantics are target-specific.')),
+                              'Allowed attributes: length, newline, stream, value. Use documented '
+                              'names and quoted values; value semantics are target-specific.')),
         fixed=Example(
             kind="source",
             description="Only the documented attribute.",
@@ -783,31 +783,32 @@ CATALOG: tuple[Entry, ...] = (
         docs=(EXPLAIN_DOC, "docs/M5_HTML_USER_PROGRAM.md")),
     Entry(
         code="HK211_TARGET",
-        title="<halt code> belongs to native Ring3 programs only",
+        title="<halt code> is supported on Linux and the Ring3 user target only",
         category="target",
         meaning=(
-            "An exit status is delivered to the kernel by a Ring3 program's syscall "
-            "boundary. Kernel and Linux builds have no such status, so <halt "
+            "An exit status is supported on the Linux target (the process exit status "
+            "after flushing stdout) and on the Ring3 user target (reported to the "
+            "kernel by syscall 1). The kernel target has no such status, so <halt "
             "code=\"...\"> is refused there instead of being ignored."),
-        causes=("copying <halt code=\"7\"/> into a Linux or kernel source",
-                ("building a Ring3 program with a target other than user")),
-        fix=("Use <halt/> for kernel and Linux sources, or build with --target user "
-             "when the exit status is the point."),
+        causes=("copying <halt code=\"7\"/> into a kernel source",
+                ("building a kernel image from a program that ends in <halt code=\"...\">")),
+        fix=("Use <halt/> in kernel source, or build with --target linux or --target "
+             "user when the exit status is the point."),
         failing=Example(
             kind="source",
-            description="A Linux build cannot report an exit status this way.",
-            target="linux",
-            source='<program>\n  <main>\n    <print value="42"/>\n'
-                   '    <halt code="7"/>\n  </main>\n</program>\n',
+            description="The kernel target refuses <halt code>.",
+            target="kernel",
+            source='<kernel arch="x86_64">\n  <onboot>\n    <print>42</print>\n'
+                   '    <halt code="7"/>\n  </onboot>\n</kernel>\n',
             produces=Observed("HK211_TARGET", 4, 5,
-                              "Use <halt/> on kernel/Linux or --target user for "
-                              "<halt code=\"7\"/>.")),
+                              'Use <halt/> on kernel, or <halt code="7"/> (0..255) on '
+                              'Linux and --target user.')),
         fixed=Example(
             kind="source",
-            description="A plain <halt/> for the Linux target.",
+            description="A Linux program exits with status 7 after flushing stdout.",
             target="linux",
-            source='<program>\n  <main>\n    <print value="42"/>\n    <halt/>\n'
-                   '  </main>\n</program>\n'),
+            source='<program>\n  <main>\n    <print value="42"/>\n'
+                   '    <halt code="7"/>\n  </main>\n</program>\n'),
         related=("HK210_USER_TARGET", "HK104_ARCH"),
         docs=(EXPLAIN_DOC, "docs/M5_HTML_EXIT_STATUS.md")),
     Entry(

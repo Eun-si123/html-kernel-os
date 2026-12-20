@@ -115,6 +115,14 @@ SURFACE: list[tuple[str, str, str]] = [
      '<print value="get(p)"/><print value="pts[1].x"/><halt/></onboot></kernel>', "kernel"),
     ("halt", kernel("<print>x</print><halt/>"), "kernel"),
     ("halt code for Ring3", program('<print value="1"/><halt code="0"/>'), "user"),
+    ("halt code on Linux", program('<print value="1"/><halt code="3"/>'), "linux"),
+    ("print stream stderr on Linux",
+     program('<print stream="stderr">err</print><print stream="stdout">out</print><halt/>'),
+     "linux"),
+    ("void early bare return",
+     program('<print>ok</print><halt/>',
+             '<function name="v" params="" returns="void">'
+             '<if test="1 == 1"><return/></if></function>'), "linux"),
     ("input from stdin (Linux only)",
      program('<input name="n" type="u64"/><print value="n"/><halt/>'), "linux"),
     ("input from argv (Linux only)",
@@ -259,9 +267,21 @@ INVALID: list[tuple[str, str, str, str, bool]] = [
     ("halt code outside 0..255", kernel('<print>x</print><halt code="256"/>'),
      "kernel", r"halt code must be a decimal integer between 0 and 255", True),
     ("halt code on the kernel target", kernel('<print>x</print><halt code="1"/>'),
-     "kernel", r"halt code is only valid for native Ring3 user programs", True),
-    ("halt code on the Linux target", kernel('<print value="1"/><halt code="1"/>'),
-     "linux", r"halt code is only valid for native Ring3 user programs", True),
+     "kernel", r"halt code is only valid on the Linux and native Ring3 user targets", True),
+    ("print stream unknown value", kernel('<print stream="err">x</print>'),
+     "kernel", r"stream must be \"stdout\" or \"stderr\"", True),
+    ("print stream stderr on the kernel target", kernel('<print stream="stderr">x</print>'),
+     "kernel", r'stream="stderr" is only supported on the Linux target', True),
+    ("print stream stderr on Ring3", program('<print stream="stderr">x</print><halt/>'),
+     "user", r'stream="stderr" is only supported on the Linux target', True),
+    ("void return with a value",
+     program('<print>ok</print><halt/>',
+             '<function name="v" params="" returns="void"><return value="1"/></function>'),
+     "linux", r"has no value to return", True),
+    ("bare return in a value function",
+     program('<print>ok</print><halt/>',
+             '<function name="v" params="" returns="u64"><return/></function>'),
+     "linux", r"must return one", True),
     # Limits.
     ("print text above 4096 bytes", kernel("<print>" + "A" * 4097 + "</print>"),
      "kernel", r"<print> must contain 1\.\.4096 UTF-8 bytes", True),
@@ -638,7 +658,7 @@ class StructuralPositionTests(unittest.TestCase):
                 cwd=ROOT, capture_output=True, text=True, timeout=60)
             diagnostic, = json.loads(result.stdout)["diagnostics"]
             self.assertEqual(diagnostic["code"], "HK102_ATTRS")
-            self.assertIn("Allowed attributes: length, newline, value", diagnostic["hint"])
+            self.assertIn("Allowed attributes: length, newline, stream, value", diagnostic["hint"])
             self.assertIn("bare name has no value", diagnostic["hint"])
 
 

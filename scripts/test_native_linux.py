@@ -29,9 +29,8 @@ from compiler.language import CompileError  # noqa: E402
 from compiler.native_x86 import compile_source  # noqa: E402
 
 EXAMPLES = ROOT / "examples"
-# libraries-app.html only compiles after bundling; html-u64-report.html is a
-# Ring3 program whose halt code the Linux target rejects on purpose.
-SKIPPED = {"libraries-app.html", "html-u64-report.html"}
+# libraries-app.html only compiles after bundling.
+SKIPPED = {"libraries-app.html"}
 TIMEOUT = 20
 
 
@@ -126,15 +125,15 @@ def main() -> int:
             else:
                 print(f"PASS {name}: exit {status_code} with {marker!r} on stderr")
 
-        # Linux packaging must still reject a Ring3-only halt code.
+        # The kernel target still refuses a halt code by name.
         ring3 = (EXAMPLES / "user-programs/html-u64-report.html").read_text(encoding="utf-8")
         try:
-            compile_source(ring3)
+            compile_html(ring3, target="kernel")
         except CompileError as exc:
-            print(f"PASS ring3 refusal: {exc}")
+            print(f"PASS kernel halt-code refusal: {exc}")
         else:
             failures += 1
-            print("FAIL ring3 refusal: Linux-target compile unexpectedly succeeded")
+            print("FAIL kernel halt-code refusal: kernel compile unexpectedly succeeded")
 
     print(f"\n{'ALL NATIVE PROOFS PASS' if not failures else f'{failures} FAILURE(S)'}")
     return 0 if not failures else 1

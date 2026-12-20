@@ -615,7 +615,10 @@ function validateStmt(stmt, depth = 0) {
     case 'break':
     case 'continue':
       return;
-    case 'return': validateExpr(stmt.value); return;
+    case 'return':
+      /* A bare <return/> (value null) is the void function early return. */
+      if (stmt.value !== null) validateExpr(stmt.value);
+      return;
     case 'call':
       require(stmt.value && stmt.value.kind === 'call', 'HKX_IR', 'call statement needs a call');
       validateExpr(stmt.value);
@@ -626,6 +629,22 @@ function validateStmt(stmt, depth = 0) {
       return;
     default:
       fail('HKX_IR', 'unsupported IR statement kind: ' + String(stmt.kind));
+  }
+}
+
+/* A value-returning function needs value= on every return; only a void
+ * function may use the bare <return/> (value null) to return early. */
+function checkReturnValues(nodes, returnType) {
+  for (const node of nodes) {
+    if (node.kind === 'return') {
+      require((node.value === null) === (returnType === 'void'), 'HKX_IR',
+              'return value does not match the function return type');
+    } else if (node.kind === 'if') {
+      checkReturnValues(node.body, returnType);
+      checkReturnValues(node.alternative, returnType);
+    } else if (node.kind === 'repeat' || node.kind === 'while') {
+      checkReturnValues(node.body, returnType);
+    }
   }
 }
 
@@ -663,6 +682,7 @@ function validateIr(ir) {
     } else if (fn.return_type !== BOOL_TYPE && fn.return_type !== 'void') checkIntType(fn.return_type);
     require(Array.isArray(fn.body), 'HKX_IR', 'missing function body');
     fn.body.forEach(node => validateStmt(node));
+    checkReturnValues(fn.body, fn.return_type);
   }
   ir.structs = Array.from(structs.values());
   return ir;
@@ -1352,6 +1372,12 @@ class Backend {
         return;
       }
       case 'return':
+        if (stmt.value === null) {
+          /* Bare <return/> in a void function: jump straight to the epilogue. */
+          if (!this.epilogue) fail('HKX_IR', 'return outside a function');
+          jmp(enc, this.epilogue);
+          return;
+        }
         if (structTypeName(stmt.value.type) !== null) {
           if (this.returnSlot === null) fail('HKX_IR', 'struct return without a destination');
           movRFromSlot(enc, RAX, this.returnSlot);

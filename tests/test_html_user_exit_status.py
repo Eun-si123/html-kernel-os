@@ -20,21 +20,24 @@ class HtmlUserExitStatusTests(unittest.TestCase):
         self.assertIn('htmlk_user_call(UINT64_C(1), UINT64_C(0))',
                       compile_html(BASE,target='user'))
 
-    def test_kernel_and_linux_reject_exit_code_attribute(self):
-        for target in ('kernel','linux'):
-            with self.subTest(target=target):
-                with self.assertRaisesRegex(CompileError,'only valid for native Ring3'):
-                    compile_html(BASE.replace('<halt/>','<halt code="7"/>'),target=target)
-                # Existing ordinary halt remains legal on both targets.
-                compile_html(BASE,target=target)
+    def test_kernel_rejects_exit_code_and_linux_accepts_it(self):
+        with self.assertRaisesRegex(CompileError, 'only valid on the Linux and native Ring3'):
+            compile_html(BASE.replace('<halt/>','<halt code="7"/>'), target='kernel')
+        # Existing ordinary halt remains legal on both targets.
+        compile_html(BASE,target='kernel')
+        compile_html(BASE,target='linux')
+        linux = compile_html(BASE.replace('<halt/>','<halt code="255"/>'), target='linux')
+        self.assertIn('fflush(stdout) == EOF || ferror(stdout) ? 1 : 255', linux)
+        self.assertIn('ferror(stdout) ? 1 : 0', compile_html(BASE, target='linux'))
 
     def test_out_of_range_or_noncanonical_numeric_attributes_rejected(self):
         for value in ('-1','256','999','1000','0x10','1+1','1.0',
                       '+1',' 7','7 ','', '７','1e0'):
             with self.subTest(value=value):
-                with self.assertRaisesRegex(CompileError,'halt code'):
-                    compile_html(BASE.replace('<halt/>',f'<halt code="{value}"/>'),
-                                 target='user')
+                for target in ('user', 'linux'):
+                    with self.assertRaisesRegex(CompileError,'halt code'):
+                        compile_html(BASE.replace('<halt/>',f'<halt code="{value}"/>'),
+                                     target=target)
         with self.assertRaises(CompileError):
             parse(BASE.replace('<halt/>','<halt code="1" code="2"/>'))
         with self.assertRaises(CompileError):

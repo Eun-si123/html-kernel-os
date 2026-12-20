@@ -838,11 +838,16 @@ class NativeFailClosedTests(unittest.TestCase):
             self.assertIn("relocatable object", result.stdout)
             self.assertEqual(out.read_bytes()[:4], b"\x7fELF")
 
-    def test_ring3_halt_code_is_refused_for_linux(self) -> None:
+    def test_halt_code_is_accepted_for_linux_and_refused_for_kernel(self) -> None:
         source = ('<program><main><print value="1"/><halt code="7"/></main></program>')
+        image = compile_source(source)
+        self.assertEqual(image.elf[:4], b"\x7fELF")
+        self.assertIn('ferror(stdout) ? 1 : 7', compile_html(source, target="linux"))
+        kernel_source = ('<kernel arch="x86_64"><onboot><print>1</print>'
+                         '<halt code="7"/></onboot></kernel>')
         with self.assertRaises(CompileError) as caught:
-            compile_source(source)
-        self.assertIn("halt code is only valid for native Ring3 user programs",
+            compile_html(kernel_source, target="kernel")
+        self.assertIn("halt code is only valid on the Linux and native Ring3 user targets",
                       str(caught.exception))
 
 
