@@ -193,18 +193,37 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'value="1"/> and print text with <print>text</print>.')
     if "<read> is only supported on the Linux target" in message:
         return "HK211_TARGET", (
-            'HTMLK <read> fills a bytes buffer from the Linux process stdin: build '
-            'with --target linux. Declare the buffer first '
+            'HTMLK <read> fills a bytes buffer from the Linux process stdin or '
+            'argv[k]: build with --target linux. Declare the buffer first '
             '(<let name="buf" type="bytes" length="64"/>), a u64 count variable '
             'and optionally a bool eof flag, then write <read into="buf" '
-            'count="n" mode="line|word" eof="done"/>. The kernel and Ring3 targets '
-            'have no stdin channel and refuse <read> by name.')
+            'count="n" mode="line|word" eof="done"/> or <read into="buf" '
+            'count="n" arg="1"/>. The kernel and Ring3 targets have no stdin or '
+            'argv channel and refuse <read> by name.')
     if "<read> mode must be" in message:
         return "HK202_TYPE", (
             'mode= chooses how many bytes one <read> takes: mode="line" reads one '
             'line (strips the trailing LF or CRLF) and mode="word" skips ASCII '
             'whitespace and reads one word. Any other spelling is refused at compile '
-            'time; write mode="line" or mode="word".')
+            'time; write mode="line" or mode="word", or arg="k" to copy argv[k].')
+    if "<read> arg must be" in message:
+        return "HK102_ATTRS", (
+            'arg= is a literal command-line argument position starting at 1: '
+            'arg="1" copies argv[1] into the bytes buffer. Write positive decimal '
+            'digits only (no 0, sign, name or expression); omit arg= to read from '
+            'stdin with mode="line" or mode="word".')
+    if "<read> arg= reads argv[k] directly and cannot be combined" in message:
+        return "HK102_ATTRS", (
+            'arg= copies one argv[k] directly into the buffer and takes no mode= or '
+            'eof=: write <read into="buf" count="n" arg="1"/> alone, or read stdin '
+            'with <read into="buf" count="n" mode="line|word" eof="done"/> '
+            'without arg=.')
+    if "<read> needs mode=" in message:
+        return "HK102_ATTRS", (
+            'Write mode="line" or mode="word" to read stdin into the bytes buffer, '
+            'or arg="1" to copy argv[1]: <read into="buf" count="n" mode="line"/> '
+            'or <read into="buf" count="n" arg="1"/>. into= and count= are always '
+            'required.')
     if "<read>" in message and "must be the plain name of a declared variable" in message:
         return "HK202_TYPE", (
             'into=, count= and eof= take bare declared variable names (no brackets, '
@@ -232,9 +251,15 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if "invalid attributes on <read>" in message:
         return "HK102_ATTRS", (
             '<read> takes into= (a declared bytes buffer), count= (a declared u64 '
-            'variable), mode="line" or mode="word", and optional eof= (a declared '
-            'bool variable): <read into="buf" count="n" mode="line" eof="done"/>. '
-            'All three of into, count and mode are required.')
+            'variable), plus either mode="line" or mode="word" (with optional eof=, '
+            'a declared bool variable) or arg="k" (copy argv[k]): <read '
+            'into="buf" count="n" mode="line" eof="done"/> or <read '
+            'into="buf" count="n" arg="1"/>. into= and count= are always required, '
+            'and arg= cannot be combined with mode= or eof=.')
+    if "<read> arg= needs a positive decimal integer literal" in message:
+        return "HK102_ATTRS", (
+            'Write <read into="buf" count="n" arg="1"/> with a positive decimal '
+            'argv index and no mode= or eof=.')
     if "bytes store literal value must be in 0..255" in message:
         return "HK301_BOUNDS", (
             'One byte holds 0..255. A literal value= stored into a bytes buffer is '
@@ -997,7 +1022,7 @@ def describe() -> dict[str, Any]:
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
             "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer. Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "On the Linux target only, <print> accepts optional stream=\"stdout|stderr\" (default \"stdout\"): stream=\"stderr\" flushes buffered stdout first, then writes that print's text, number or bytes to stderr, so interleaved stdout/stderr bytes match between generated C and the direct x86-64 backend. Kernel and Ring3 refuse stream=\"stderr\" with HK211_TARGET. Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
-            "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67, identically in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
+            "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode= is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. Instead of mode=, <read into=\"buf\" count=\"n\" arg=\"k\"/> copies the raw bytes of argv[k] (a 1-based decimal literal 1..2147483647, matching <input arg=\"k\"/>) into the buffer and stores its byte count in count=; a missing argv[k] writes HTMLK_INPUT_ERROR: MISSING_ARG to stderr and exits 67, and argv[k] longer than the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. arg= cannot be combined with mode= or eof=. Every outcome is identical in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
             "Calls are written <call value=\"fn(a, b)\"/>; a function with returns=\"void\" produces no value and is only called this way, while a scalar-returning function's result may also be discarded by <call>. Struct-returning calls stay bound with <let>. A returns=\"void\" function may write a bare <return/> (no value=) to return early; <return value=\"...\"/> is refused there and a bare <return/> is refused in a value-returning function.",
             "On the Linux and Ring3 user targets, a final top-level <halt code=\"N\"/> (decimal integer literal 0..255) sets the process exit status: Linux flushes buffered stdout first and exits 1 if that write fails, otherwise N; Ring3 reports N to the kernel. The kernel target refuses code= with HK211_TARGET.",
             "Linux functions accept up to 6 parameters (System V registers rdi, rsi, rdx, rcx, r8, r9); kernel and Ring3 keep the 4-parameter limit.",
@@ -1091,7 +1116,7 @@ def brief() -> dict[str, Any]:
     input_caps = caps["input"]
     print_caps = caps["print"]
     scalars = "/".join(caps["scalar_types"])
-    read_order = ("into", "count", "mode", "eof")
+    read_order = ("into", "count", "arg", "mode", "eof")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"] if name not in read_order])
     read_signature = " ".join(f'{name}="..."' for name in read_names)
@@ -1153,7 +1178,8 @@ def brief() -> dict[str, Any]:
              "(0..255) and write <store name=\"s\" index=\"i\" value=\"v\"/>."),
             (f"Linux only: <read {read_signature}/> fills a bytes buffer from stdin "
              f"(required: {required_read}; mode is {'|'.join(read_caps['modes'])}; "
-             "count= receives the byte count; optional eof= names a bool set true on EOF)."),
+             "count= receives the byte count; optional eof= names a bool set true on EOF; "
+             "arg=\"k\" copies argv[k] instead and cannot be combined with mode=/eof=)."),
             (f"Linux only: <input name=\"n\" type=\"{input_types}\" arg=\"k\"/> reads one "
              "integer token from stdin, or argv[k] with arg= (attributes: "
              f"{', '.join(input_caps['attributes'])})."),
@@ -1179,7 +1205,8 @@ def brief() -> dict[str, Any]:
             "linux-native": (f'<program><main>...</main></program>, ending with <print> then <halt/>; '
                              f'on Linux <while> needs no max= and loops accept up to {limits["linux_loop_max"]}, '
                              'static output is uncapped, <input name="n" type="u64" arg="1"/> reads argv[1], '
-                             '<read into="buf" count="n" mode="line"/> reads stdin into bytes, <print> '
+                             '<read into="buf" count="n" mode="line"/> reads stdin into bytes '
+                             'or <read into="buf" count="n" arg="1"/> copies argv[1], <print> '
                              'prints text or bytes with a trailing newline by default, <print '
                              'stream="stderr">... uses stderr, and <halt code="N"/> sets the exit code'),
             "kernel": ('<kernel arch="x86_64"><onboot>...</onboot></kernel> (<print> text and '

@@ -650,7 +650,7 @@ class RefusalTests(unittest.TestCase):
              '<let name="buf" type="bytes" length="4"/>'
              '<let name="n" type="u64" value="0"/>'
              '<read into="buf" count="n"/><print value="n"/>',
-             "invalid attributes on <read>; unknown=[], missing=['mode']",
+             '<read> needs mode="line|word" or arg="k"',
              "HK102_ATTRS"),
             ("into-expression",
              '<let name="buf" type="bytes" length="4"/>'

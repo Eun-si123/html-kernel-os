@@ -137,6 +137,8 @@ VALUES = {
     "to": "num",
     "times": "num",
     "max": "num",
+    # argv index for both <input arg="k"> and <read arg="k">; the compiler
+    # accepts only a positive decimal literal 1..2147483647 at check time.
     "arg": "num",
     "length": "num",
     "values": "numlist",

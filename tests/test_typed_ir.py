@@ -285,8 +285,16 @@ class _Checker:
                     self.problems.append(f"{self.where}: read buffer not BytesType")
                 if stmt.count.type.value != "u64":
                     self.problems.append(f"{self.where}: read count not u64")
-                if stmt.mode != node.attrs["mode"]:
-                    self.problems.append(f"{self.where}: read mode mismatch")
+                if "arg" in node.attrs:
+                    if stmt.arg != int(node.attrs["arg"]):
+                        self.problems.append(f"{self.where}: read arg mismatch")
+                    if stmt.mode is not None:
+                        self.problems.append(f"{self.where}: read arg mode should be absent")
+                else:
+                    if stmt.arg is not None:
+                        self.problems.append(f"{self.where}: read arg should be absent")
+                    if stmt.mode != node.attrs["mode"]:
+                        self.problems.append(f"{self.where}: read mode mismatch")
                 if "eof" in node.attrs:
                     if stmt.eof is None or stmt.eof.type.value != "bool":
                         self.problems.append(f"{self.where}: read eof not bool")

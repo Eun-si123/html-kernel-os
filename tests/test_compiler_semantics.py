@@ -138,6 +138,11 @@ SURFACE: list[tuple[str, str, str]] = [
              '<let name="n" type="u64" value="0"/>'
              '<read into="buf" count="n" mode="word"/>'
              '<print value="n"/><halt/>'), "linux"),
+    ("read argv[k] into a bytes buffer (Linux only)",
+     program('<let name="buf" type="bytes" length="8"/>'
+             '<let name="n" type="u64" value="0"/>'
+             '<read into="buf" count="n" arg="1"/>'
+             '<print value="n"/><halt/>'), "linux"),
     ("call statement and void function",
      '<program><function name="bump" params="a:u64[],n:u64" returns="void">'
      '<store name="a" index="0" value="n"/></function>'
