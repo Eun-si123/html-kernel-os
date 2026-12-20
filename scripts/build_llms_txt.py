@@ -80,6 +80,7 @@ def render() -> str:
     chain_caps = caps["branch_chains"]
     unbounded = caps["linux_unbounded"]
     array_caps = caps["arrays"]
+    recursion = caps["recursion"]
     read_order = ("into", "count", "mode", "eof")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"]
@@ -133,6 +134,14 @@ def render() -> str:
             if not unbounded["static_steps_and_output_capped"] else
             "the static step/output caps stay; ")
          + f"{', '.join(unbounded['bounded_targets'])} keep the bounded caps."),
+        (f"- `<function>` recursion (Linux only): direct and mutual calls are bounded "
+         f"by max_depth=\"N\" (default min({recursion['default_max_depth']}, "
+         f"{recursion['stack_budget']} // frame_size)) inside one "
+         f"{recursion['stack_budget']}-byte (4 MiB) stack budget; exceeding the depth "
+         f"flushes stdout, writes {recursion['overflow_marker']} to stderr and exits "
+         f"{recursion['overflow_exit_code']} identically in generated C and direct "
+         f"x86-64. {', '.join(recursion['bounded_targets'])} keep refusing recursive "
+         f"cycles and max_depth= with {recursion['bounded_code']}."),
         (f"- `<print>`: attributes {_attributes(print_caps['attributes'])}; prints "
          + (" or ".join([", ".join(print_caps['forms'][:-1]),
                          print_caps['forms'][-1]]))

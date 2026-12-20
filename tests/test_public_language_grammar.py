@@ -8,11 +8,15 @@ import sys
 import tempfile
 import unittest
 
-from compiler.diagnostics import describe
-from compiler.htmlk import compile_html
-from compiler.language import CHILDREN, ALLOWED, REQUIRED
-
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from compiler.diagnostics import describe  # noqa: E402
+from compiler.htmlk import compile_html  # noqa: E402
+from compiler.language import CHILDREN, ALLOWED, REQUIRED  # noqa: E402
+from scripts.build_public_language_grammar import MAX_PUBLIC_GRAMMAR_BYTES  # noqa: E402
+
 BUILD = ROOT/'scripts/build_public_language_grammar.py'
 
 
@@ -32,7 +36,8 @@ class PublicGrammarTests(unittest.TestCase):
                     self.assertEqual(set(metadata['tags'][tag]['attributes']),ALLOWED[tag])
                     self.assertEqual(set(metadata['tags'][tag]['required_attributes']),
                                      REQUIRED.get(tag,set()))
-                self.assertLessEqual(source.stat().st_size,16384)
+                self.assertEqual(MAX_PUBLIC_GRAMMAR_BYTES, 32768)
+                self.assertLess(source.stat().st_size, MAX_PUBLIC_GRAMMAR_BYTES)
                 self.assertEqual(metadata['compiler_source_sha256']['compiler/language.py'],
                                  hashlib.sha256((ROOT/'compiler/language.py').read_bytes()).hexdigest())
                 before=source.read_bytes()

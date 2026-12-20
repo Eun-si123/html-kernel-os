@@ -1041,3 +1041,90 @@ from a disassembler pass whose exact selection this measurement cannot reproduce
 so the item stays open with the count that can be reproduced. It is still a
 register-allocation decision (`RAX` itself as a home for a loop-carried value),
 not a peephole, and it is the next slice.
+
+## Linux program measurements at `160eb17` (2026-12-20 audit: I/O buffering, large arrays, recursion)
+
+This section records an independent same-host whole-program measurement at
+`origin/main` `160eb17c2ccdfa9bc02adde6482d8fc556b31ef0` (the PR #310 merge),
+after the Linux language additions (#298–#303, #306, #308–#310) and the N2
+stdin/stdout buffering change (#305). It measures the actual example programs
+and a few scratch workloads, not fixed compute kernels, so build/launch and
+output serialisation are included in every number.
+
+- **Host and tools:** AMD EPYC 9R14 96-Core Processor, Linux
+  `6.12.118-guest-1.2` x86-64, a shared guest (load average `0.75 0.70 0.33`
+  at start, `0.87 0.72 0.34` at end), Python 3.12.16, GCC 11.2.1 20211120 with
+  `-O2 -static`. The N2 program is the direct Linux ELF from
+  `compiler/native_x86.py`.
+- **Method:** pinned to CPU 2 with `taskset -c 2`; each trial used
+  `os.posix_spawn` and `os.wait4` for wall time and child CPU (user+sys);
+  stdout/stderr were `/dev/null` and input files were in the page cache.
+  Three warmups, then alternating A/B order (even trials N2→GCC, odd trials
+  GCC→N2): 21 trials for fast workloads, 15 for `wordcount`, 11 for the 1M
+  `primes-input`. Tables give the median (ms); the ratio is `N2 / GCC`
+  (above 1.00 means N2 is slower). Every workload's stdout and stderr bytes
+  were confirmed identical with `cmp`.
+
+| Program | Input / condition | N2 median (min–max) ms | GCC median (min–max) ms | N2/GCC |
+| --- | --- | ---: | ---: | ---: |
+| `examples/bytes-buffer.html` | 25 bytes | 0.055 (0.052–0.082) | 0.068 | **0.805** |
+| `examples/read-line-words-upper.html` | one 255-byte line | 0.070 (0.053–0.228) | 0.078 | **0.896** |
+| `examples/read-lines-count.html` | 200 bytes | 0.213 (0.060–0.726) | 0.207 | 1.030 (noise-dominated; CPU ratio 0.853) |
+| `examples/sort-input.html` | N=50,000 (`sort50k.in`) | 9.138 (8.972–10.092) | 5.344 (5.14–6.30) | **1.710** |
+| `examples/recursion-fib.html` | `fib(30)` + `sum_to(5000)` | 11.665 (11.323–12.085) | 6.176 (6.00–6.45) | **1.889** |
+| `examples/primes-input.html` | N=100,000 | 5.687 (5.594–5.800) | 5.466 | 1.040 |
+| `examples/primes-input.html` | N=1,000,000 | 135.146 (132.00–141.02) | 131.111 (130.11–147.90) | **1.031** |
+| `examples/primes-list.html` | N=100,000 | 5.729 (5.659–5.959) | 5.452 | 1.051 |
+| `wordcount.html` (scratch) | 22 MiB text, 23,068,672 B | 56.897 (55.28–65.52) | 67.712 (65.52–69.20) | **0.840** |
+| `fizzbuzz.html` (scratch) | 1,000,000 lines | 11.893 (9.20–12.26) | 18.484 (18.20–18.99) | **0.643** |
+| `bytes-upper-loop.html` (scratch) | 64 KiB buffer × 64 rounds, `i % 26` fill + `text[j]-32` | 12.471 (11.94–18.75) | 4.787 (4.58–6.33) | **2.605** |
+
+`wordcount.html` and `fizzbuzz.html` are the local fixtures from the earlier
+N2 I/O-buffering work (kept under a local scratch directory, not in
+`examples/`); `bytes-upper-loop.html` is a scratch loop added for this audit
+because the repository's bytes examples are only 25–255 bytes long. Recorded
+outputs matched on both backends, for example `recursion-fib` 16 bytes
+(`832040\n12502500\n`), `primes-input` 100k→`9592` and 1M→`78498`, and
+`wordcount` `4352580\n18716093\n`. The raw JSON and harness stayed in the
+audit workspace; the table above is the recorded result.
+
+### What the numbers say (and do not say)
+
+- **I/O buffering (#305) shows where N2 already wins.** With the two 64 KiB
+  `.bss` buffers, `wordcount` over 22 MiB is `0.840×` GCC
+  (56.897 vs 67.712 ms) and one million `fizzbuzz` lines is `0.643×`
+  (11.893 vs 18.484 ms). A separate phase fixture confirmed the same for
+  output-only work: 50,000 eight-digit `<print>` calls were `0.596×` GCC
+  (0.871 vs 1.461 ms) and parsing 50,000 `<input>` integers was `0.600×`
+  (1.551 vs 2.583 ms). The gain belongs to stdin/stdout handling; it does not
+  say anything about compute-bound loops.
+- **`sort-input` at N=50,000 (#309) is `1.710×` slower, and the gap is the
+  sort, not input.** Its phase breakdown was: parse `0.600×`, array fill
+  `0.860×`, and heapsort `2.438×` (5.273 vs 2.191 ms). The hot `sift` loop's
+  data-dependent `if a[child] < a[child+1] { child = child + 1 }` is a branch
+  in N2 while GCC emits `cmov`, and the array reference parameter's
+  `(ptr,len)` view is reloaded from frame slots on every access. Neither a
+  bounds-check removal (`0.991×`) nor a constant-condition removal (`1.000×`)
+  moved the time, so bounds guards are not the cause.
+- **`recursion-fib` (#310) is `1.889×` slower, almost all in `fib(30)`.**
+  `fib(30)` alone (11.966 vs 6.333 ms) is `1.889×`, while `sum_to(5000)` is
+  `0.886×` (0.098 vs 0.111 ms). A measurement-only probe with `max_depth=0`
+  (guards removed) brought `fib(30)` to 3.825 ms (`0.342×`), showing the
+  global `.bss` depth counter's read-modify-write chain on every call is the
+  dominant cost; a callee-saved register prototype reached 4.146 ms
+  (`0.345×`, `0.651×` GCC). These are prototypes, not merged behavior.
+- **`primes-input` at N=1,000,000 is `1.031×` — parity within noise.** Both
+  backends spend nearly all time on the same 64-bit `DIV` for `p % d`; moving
+  loop variables into registers was `0.989×` (no measurable effect).
+- **`bytes-upper-loop` is `2.605×` slower and is dominated by `i % 26`.**
+  Replacing `% 26` with `% 16` cut 4.59 ms from N2; a constant-divisor
+  magic-multiply prototype reached 8.344 ms (`0.703×` of the current N2) and
+  exposed a second, ~2× slot-traffic cost in the bytes load/store path.
+
+These are whole-process numbers on one shared host with tiny fixtures. They
+are not a language ranking, not steady-state CPU throughput, not kernel
+performance, and not a before/after claim for any individual PR (no pre-#305
+or pre-#309 baseline was re-run in this audit): the attribution above comes
+from the recorded phase decomposition, and all new optimization ideas remain
+unmerged. Reproduce with the same GCC/flags and inputs once the harness is
+committed; treat cross-host differences as noise.

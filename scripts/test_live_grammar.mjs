@@ -23,6 +23,7 @@ test('public grammar is produced from the exact compiler, not a JS second parser
   assert.ok(schema.tags.let.attributes.includes('type'));
   assert.deepEqual(schema.tags.let.required_attributes,['name']);
   assert.equal(SCHEMA_URL,'../htmlk-language.json');
+  assert.equal(MAX_SCHEMA_BYTES,32768);
   assert.ok(Buffer.byteLength(source)<MAX_SCHEMA_BYTES);
 });
 
@@ -43,7 +44,7 @@ test('client rejects invalid schemas and unbounded fetched metadata',async()=>{
   assert.equal(verifyGrammar(null),false);
   await assert.rejects(loadGrammar(async()=>({ok:true,text:async()=>'{'})),SyntaxError);
   await assert.rejects(loadGrammar(async()=>({ok:false,status:500})),/HTTP 500/);
-  await assert.rejects(loadGrammar(async()=>({ok:true,text:async()=> 'X'.repeat(MAX_SCHEMA_BYTES+1)})),/16\s*KiB/);
+  await assert.rejects(loadGrammar(async()=>({ok:true,text:async()=> 'X'.repeat(MAX_SCHEMA_BYTES+1)})),/32\s*KiB/);
 });
 
 test('actual JSON fetch is read-only and grammar data stays intact',async()=>{

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler import diagnostics  # noqa: E402
+from compiler import diagnostics, native_x86  # noqa: E402
 from compiler.diagnostics import brief, describe, render_brief  # noqa: E402
 from compiler.language import (  # noqa: E402
     ALLOWED, CHILDREN, INPUT_KIND, MAX_BYTES_DECLS, MAX_BYTES_LENGTH,
@@ -174,6 +174,21 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
         self.assertEqual(set(tags["input"]["attributes"]),
                          {"name", "type", "arg"})
         self.assertIn("newline", tags["print"]["attributes"])
+
+    def test_linux_recursion_guidance_is_derived_from_the_compiler(self):
+        recursion = describe()["capabilities"]["recursion"]
+        self.assertEqual(recursion["stack_budget"], diagnostics.MAX_STACK_BUDGET)
+        self.assertEqual(recursion["default_max_depth"], diagnostics.MAX_DEFAULT_DEPTH)
+        self.assertEqual(recursion["overflow_exit_code"], native_x86.STACK_OVERFLOW_EXIT)
+        self.assertEqual(recursion["overflow_marker"],
+                         native_x86.STACK_OVERFLOW_MESSAGE.decode().strip())
+        self.assertEqual(diagnostics.STACK_OVERFLOW_EXIT, native_x86.STACK_OVERFLOW_EXIT)
+        for name, text in self.outputs().items():
+            with self.subTest(output=name):
+                self.assertIn("max_depth", text)
+                self.assertIn("HTMLK_STACK_OVERFLOW", text)
+                self.assertIn(str(recursion["overflow_exit_code"]), text)
+                self.assertIn("4194304", text)
 
     def test_llms_txt_still_satisfies_the_discovery_contract(self):
         summary = SITE_LLMS.read_text(encoding="utf-8")

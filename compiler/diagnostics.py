@@ -72,6 +72,12 @@ BOOL_ORDER = "bool values are compared with == and != only"
 BOOL_NAME = "is a bool literal, not a name"
 BOOL_ARRAY = "is not an array element type"
 BOOL_CONVERSION = "conversion requires an integer; a bool is a condition"
+# Runtime contract for bounded Linux recursion. compiler/native_x86.py owns the
+# backend constant STACK_OVERFLOW_EXIT and the generated C emits exit(68); this
+# module stays free of native_x86 so the browser compiler bundle (which ships
+# diagnostics.py but not native_x86.py) can import it unchanged. Tests pin both
+# backends and this published value together.
+STACK_OVERFLOW_EXIT = 68
 def _array_limit_hint(over: str) -> str:
     """The array limit, the headroom, and the two shapes that stay inside it."""
     return (f'One <array> holds at most 64 elements and a program declares at most 16 '
@@ -788,6 +794,18 @@ def capabilities() -> dict[str, Any]:
             "ref_parameter": "name:u64[]",
             "element_types": ["u32", "u64", "i32", "i64"],
         },
+        "recursion": {
+            "targets": ["linux"],
+            "bounded_targets": ["kernel", "user"],
+            "direct_and_mutual": True,
+            "attribute": "max_depth",
+            "default_max_depth": MAX_DEFAULT_DEPTH,
+            "default_rule": "min(default_max_depth, stack_budget // frame_size)",
+            "stack_budget": MAX_STACK_BUDGET,
+            "overflow_marker": "HTMLK_STACK_OVERFLOW",
+            "overflow_exit_code": STACK_OVERFLOW_EXIT,
+            "bounded_code": "HK211_TARGET",
+        },
     }
 
 
@@ -885,6 +903,14 @@ def describe() -> dict[str, Any]:
             "A branch chain writes <elseif test=\"...\"> (alias <elif>) in two forms: inside its <if> as the final clauses matching <else> (<if>...<elseif>...</elseif><else>...</else></if>, preferred), or as siblings directly after </if> or </elseif> at the same level (<if>...</if><elseif>...</elseif><else>...</else>); at most one final <else>. Both lower to the same nested <if>/<else> tree as <else><if>, so chains cost no nesting depth. Mixing the inner and sibling forms is refused with HK108_CHAIN.",
             "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
             "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
+            (f"On the Linux target only, <function> may call itself directly or mutually: each "
+             f"recursive function accepts optional max_depth=\"N\" (a positive decimal literal; "
+             f"default min({MAX_DEFAULT_DEPTH}, {MAX_STACK_BUDGET} // frame_size)), and the shared "
+             f"{MAX_STACK_BUDGET}-byte (4 MiB) stack budget requires max_depth * frame_size <= "
+             f"{MAX_STACK_BUDGET}. Exceeding the depth flushes stdout first, writes "
+             f"HTMLK_STACK_OVERFLOW to stderr and exits {STACK_OVERFLOW_EXIT} identically in "
+             "generated C and the direct x86-64 backend. The kernel and Ring3 targets keep "
+             "refusing recursive cycles and max_depth= with HK211_TARGET."),
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
@@ -987,6 +1013,7 @@ def brief() -> dict[str, Any]:
     required_read = ", ".join(read_caps["required_attributes"])
     input_types = "|".join(input_caps["types"])
     bounded = "/".join(caps["linux_unbounded"]["bounded_targets"])
+    recursion = caps["recursion"]
     return {
         "schema_version": 1,
         "dialect": schema["dialect"],
@@ -1041,6 +1068,14 @@ def brief() -> dict[str, Any]:
              f"inside them compiles; {bounded} keep {limits['loop_max']} iterations, "
              f"{limits['estimated_steps']} steps and {limits['estimated_output_bytes']} "
              "output bytes."),
+            (f"Linux only: <function> may call itself directly or mutually; max_depth=\"N\" "
+             f"caps the shared call depth (default min({recursion['default_max_depth']}, "
+             f"{recursion['stack_budget']} // frame_size)), and the "
+             f"{recursion['stack_budget']}-byte stack budget requires max_depth * frame_size "
+             f"<= {recursion['stack_budget']}. Exceeding it flushes stdout, writes "
+             f"HTMLK_STACK_OVERFLOW to stderr and exits {recursion['overflow_exit_code']} "
+             "identically in generated C and direct x86-64. Kernel/user refuse recursive "
+             f"cycles and max_depth= with {recursion['bounded_code']}."),
             "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64 or non-negative literals.",
         ],
         # The same structured, compiler-derived block describe() publishes, so

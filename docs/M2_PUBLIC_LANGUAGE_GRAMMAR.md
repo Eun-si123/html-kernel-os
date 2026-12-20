@@ -9,7 +9,7 @@ python3 scripts/build_public_language_grammar.py --out build/htmlk-language.json
 python3 scripts/htmlk_check.py --describe --json
 ```
 
-The public JSON is created at build time directly from the **existing authoritative** `compiler.diagnostics.describe()` using `compiler/language.py` tag, parent, required/allowed attribute and scalar type declarations. It is **not** another JavaScript language implementation. The JSON includes SHA-256 of `compiler/language.py` and `compiler/htmlk.py` for reproducibility/consistency, **not a third-party signature or executable attestation**. The metadata is limited to 16KiB and written only into an existing directory (symlink destinations rejected).
+The public JSON is created at build time directly from the **existing authoritative** `compiler.diagnostics.describe()` using `compiler/language.py` tag, parent, required/allowed attribute and scalar type declarations. It is **not** another JavaScript language implementation. The JSON includes SHA-256 of `compiler/language.py` and `compiler/htmlk.py` for reproducibility/consistency, **not a third-party signature or executable attestation**. The metadata is limited to 32KiB (32,768 bytes; raised from 16KiB when the growing description left only 193 bytes of headroom) and written only into an existing directory (symlink destinations rejected).
 
 The effective parent list includes `main` for statements accepted inside the app-friendly `<program><main>` aliases, in addition to the canonical legacy `onboot` parent. The compiler still canonicalizes aliases into the same typed AST: this metadata change **does not add a second parse or relax actual code generation**. The source examples and native Linux/Ring3 program outputs remain the same.
 

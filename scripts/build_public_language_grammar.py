@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from compiler.diagnostics import describe  # noqa: E402
 
+# Safe bound for the generated metadata. The cap was 16,384 bytes, which the
+# growing compiler-derived description passed with only 193 bytes to spare
+# (16,191 bytes); 32 KiB leaves room for new tags, attributes and limits
+# without dropping compiler-derived content. site/live/grammar.mjs mirrors it.
+MAX_PUBLIC_GRAMMAR_BYTES = 32768
+
 
 def generate() -> dict:
     grammar = describe()
@@ -36,8 +42,10 @@ def main() -> None:
         raise FileNotFoundError("metadata output directory must already exist")
     payload = json.dumps(generate(), ensure_ascii=False, sort_keys=True,
                          separators=(',', ':')) + '\n'
-    if len(payload.encode('utf-8')) > 16384:
-        raise ValueError("public grammar exceeds 16 KiB")
+    size = len(payload.encode('utf-8'))
+    if size > MAX_PUBLIC_GRAMMAR_BYTES:
+        raise ValueError(
+            f"public grammar exceeds {MAX_PUBLIC_GRAMMAR_BYTES // 1024} KiB ({size} bytes)")
     path.write_text(payload, encoding='utf-8')
     print('HTMLK_PUBLIC_GRAMMAR_BYTES=' + str(len(payload.encode('utf-8'))))
 
