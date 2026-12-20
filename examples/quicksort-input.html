@@ -1,0 +1,46 @@
+<!-- Linux-only: read N and N integers, quicksort in place with void functions and signed i64 indexes, print. -->
+<program>
+  <function name="swap" params="a:i64[],i:i64,j:i64" returns="void">
+    <let name="tmp" type="i64" value="a[i]"/>
+    <store name="a" index="i" value="a[j]"/>
+    <store name="a" index="j" value="tmp"/>
+  </function>
+  <function name="partition" params="a:i64[],lo:i64,hi:i64" returns="i64">
+    <let name="pivot" type="i64" value="a[hi]"/>
+    <let name="i" type="i64" value="lo - 1"/>
+    <let name="j" type="i64" value="lo"/>
+    <while test="j &lt; hi">
+      <if test="a[j] &lt;= pivot">
+        <set name="i" value="i + 1"/>
+        <call value="swap(a, i, j)"/>
+      </if>
+      <set name="j" value="j + 1"/>
+    </while>
+    <call value="swap(a, i + 1, hi)"/>
+    <return value="i + 1"/>
+  </function>
+  <function name="quicksort" params="a:i64[],lo:i64,hi:i64" returns="void">
+    <if test="lo &lt; hi">
+      <let name="p" type="i64" value="partition(a, lo, hi)"/>
+      <call value="quicksort(a, lo, p - 1)"/>
+      <call value="quicksort(a, p + 1, hi)"/>
+    </if>
+  </function>
+  <main>
+    <array name="values" type="i64" length="65536"/>
+    <input name="n" type="i64"/>
+    <let name="k" type="i64" value="0"/>
+    <while test="k &lt; n">
+      <input name="item" type="i64"/>
+      <store name="values" index="k" value="item"/>
+      <set name="k" value="k + 1"/>
+    </while>
+    <call value="quicksort(values, 0, n - 1)"/>
+    <let name="j" type="i64" value="0"/>
+    <while test="j &lt; n">
+      <print value="values[j]"/>
+      <set name="j" value="j + 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>

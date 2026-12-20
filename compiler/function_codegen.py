@@ -39,6 +39,8 @@ def _result_type(kind: str) -> str:
     A scalar keeps its fixed-width type; a declared struct uses the one
     canonical aggregate type every backend lays out slot by slot.
     """
+    if kind == "void":
+        return "void"
     struct_name = struct_details(kind)
     if struct_name is not None:
         return f"struct htmlk_struct_{struct_name}"
@@ -120,6 +122,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                             struct_expected: str | None = None,
                             type_out: list[str] | None = None,
                             byte_store: bool = False,
+                            statement_call: bool = False,
                             called_out: list[str] | None = None) -> str:
                     called: list[str] = []
                     value = expression(expr, node, resolve(), boolean=boolean,
@@ -127,7 +130,8 @@ def compile_functions(functions: dict[str, FunctionDef],
                                        variable_types=resolve_types(),
                                        expected_type=expected_type, type_out=type_out,
                                        structs=structs, struct_expected=struct_expected,
-                                       byte_store=byte_store, sequence=linux)
+                                       byte_store=byte_store, sequence=linux,
+                                       statement_call=statement_call)
                     if called_out is not None:
                         called_out.extend(called)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
@@ -527,6 +531,9 @@ def compile_functions(functions: dict[str, FunctionDef],
                     scopes.pop()
                     type_scopes.pop()
                     code.append(f"{pad}}}")
+                elif node.tag == "call":
+                    value = checked(node.attrs["value"], statement_call=True)
+                    code.append(f"{pad}{value};")
                 elif node.tag == "return":
                     if struct_details(fn.return_type) is None:
                         value = checked(node.attrs["value"], expected_type=fn.return_type)
@@ -544,14 +551,23 @@ def compile_functions(functions: dict[str, FunctionDef],
         code.append("}")
         if recursive:
             arguments = ", ".join(f"htmlk_v_{arg}" for arg in fn.params)
-            code += [
-                f"{result_type} htmlk_fn_{fn.name}({params}) {{",
-                f"  if (++htmlk_call_depth > UINT64_C({fn.max_depth})) htmlk_stack_overflow();",
-                f"  {result_type} htmlk_result = {symbol}({arguments});",
-                "  --htmlk_call_depth;",
-                "  return htmlk_result;",
-                "}",
-            ]
+            if result_type == "void":
+                code += [
+                    f"void htmlk_fn_{fn.name}({params}) {{",
+                    f"  if (++htmlk_call_depth > UINT64_C({fn.max_depth})) htmlk_stack_overflow();",
+                    f"  {symbol}({arguments});",
+                    "  --htmlk_call_depth;",
+                    "}",
+                ]
+            else:
+                code += [
+                    f"{result_type} htmlk_fn_{fn.name}({params}) {{",
+                    f"  if (++htmlk_call_depth > UINT64_C({fn.max_depth})) htmlk_stack_overflow();",
+                    f"  {result_type} htmlk_result = {symbol}({arguments});",
+                    "  --htmlk_call_depth;",
+                    "  return htmlk_result;",
+                    "}",
+                ]
         lines.extend(code)
         calls_by_function[fn.name] = calls_by_node
 

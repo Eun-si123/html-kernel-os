@@ -29,8 +29,8 @@
     <let name="filled_big" type="u64" value="fill_lower(big, 20)"/>
     <let name="upper_small" type="u64" value="to_upper(small, filled_small)"/>
     <let name="upper_big" type="u64" value="to_upper(big, filled_big)"/>
-    <let name="ignored_a" type="u64" value="show(small, upper_small)"/>
-    <let name="ignored_b" type="u64" value="show(big, upper_big)"/>
+    <call value="show(small, upper_small)"/>
+    <call value="show(big, upper_big)"/>
     <print value="filled_small + filled_big"/>
     <halt/>
   </main>

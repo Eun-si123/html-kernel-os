@@ -10,12 +10,16 @@ import re
 
 if __package__:
     from .numeric_types import (
-        BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
+        BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES, VOID_TYPE,
+        MAX_LINUX_FUNCTION_ARGS, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
     )
 else:
     from numeric_types import (
-        BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES,
+        BOOLEAN_TYPE, INTEGER_TYPE_SET, SIGNED_TYPES, UNSIGNED_TYPES, VOID_TYPE,
+        MAX_LINUX_FUNCTION_ARGS, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
+        STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
     )
 
@@ -87,8 +91,8 @@ BYTES_TYPE = "bytes"
 BYTES_REF = "bytes:*"
 DYNAMIC_LENGTH = -1
 BYTES_LINUX_ONLY = "bytes is only supported on the Linux target"
-BYTES_INDEX_TYPE_ERROR = ("bytes index must be u32/u64 or a non-negative "
-                          "integer literal")
+BYTES_INDEX_TYPE_ERROR = "bytes index must be u32/u64/i32/i64 or an integer literal"
+ARRAY_INDEX_TYPE_ERROR = "array index must be u32/u64/i32/i64 or an integer literal"
 BYTES_LENGTH_TYPE_ERROR = ("bytes length must be u32/u64 or a non-negative "
                            "integer literal")
 #: Every <print> form appends a trailing LF unless newline="false" (Linux/kernel).
@@ -163,6 +167,7 @@ CHILDREN["input"] = set(CHILDREN["let"])
 # <read> is a statement that fills a pre-declared bytes buffer from stdin; it
 # may sit anywhere <let>/<store> may.
 CHILDREN["read"] = set(CHILDREN["let"])
+CHILDREN["call"] = set(CHILDREN["let"])
 # A <switch> is a statement where an <if> may appear; it lowers as read.
 CHILDREN["switch"] = set(CHILDREN["if"])
 CHILDREN["case"] = {"switch"}
@@ -177,7 +182,7 @@ ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "elseif": {"test"},
            "switch": {"expr"}, "case": {"value"}, "default": set(),
            "input": {"name", "type", "arg"},
-           "read": {"into", "count", "mode", "eof"},
+           "read": {"into", "count", "mode", "eof"}, "call": {"value"},
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "struct": {"name"}, "field": {"name", "type"},
@@ -185,7 +190,7 @@ REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "if": {"test"}, "repeat": {"times"}, "for": {"name", "from", "to"}, "while": {"test", "max"},
             "elseif": {"test"},
             "input": {"name", "type"},
-            "read": {"into", "count", "mode"},
+            "read": {"into", "count", "mode"}, "call": {"value"},
             "switch": {"expr"}, "case": {"value"},
             "function": {"name", "params", "returns"}, "return": {"value"}}
 # Surface spelling -> canonical tag. <elif> is an accepted alias of <elseif>;
@@ -1010,6 +1015,9 @@ class KernelParser(HTMLParser):
             fail(node, "no statements are allowed after <halt/>")
         if tag == "return" and not inside_function:
             fail(node, "<return> is only allowed inside a <function>")
+        if tag == "return" and any(i.tag == "function" and i.attrs.get("returns") == VOID_TYPE
+                                   for i in self.stack):
+            fail(node, VOID_RETURN_ERROR)
         if tag in {"break", "continue"} and not any(item.tag in {"repeat", "while"} for item in self.stack):
             fail(node, f"<{tag}> requires an enclosing <repeat> or <while>")
         if len(pairs) != len(attrs):
@@ -1072,7 +1080,7 @@ class KernelParser(HTMLParser):
                     fail(node, "only returns=u32/u64/i32/i64/bool is implemented; "
                                "other widths need an explicit conversion")
                 if not NAME.fullmatch(returned) or keyword.iskeyword(returned):
-                    fail(node, "returns= takes u32/u64/i32/i64, bool or a declared "
+                    fail(node, "returns= takes u32/u64/i32/i64, bool, void or a declared "
                                "<struct> name")
         elif tag == "struct":
             name = validate_name(node)
@@ -1485,7 +1493,8 @@ class KernelParser(HTMLParser):
         elif node.tag == "onboot":
             self.program = node.children
         elif tag == "function":
-            if not node.children or node.children[-1].tag != "return":
+            if node.attrs.get("returns") != VOID_TYPE and (
+                    not node.children or node.children[-1].tag != "return"):
                 fail(node, '<function> must end with a top-level <return value="..."/>')
             self.functions.append(node)
             if len(self.functions) > MAX_FUNCTIONS:
@@ -1599,8 +1608,9 @@ class KernelParser(HTMLParser):
                 fail(fn, f"function {name!r} conflicts with struct {name!r}")
             raw = fn.attrs["params"].strip()
             parts = [] if not raw else [part.strip() for part in raw.split(",")]
-            if len(parts) > MAX_FUNCTION_ARGS:
-                fail(fn, f"function parameters exceed limit of {MAX_FUNCTION_ARGS}")
+            limit = MAX_LINUX_FUNCTION_ARGS if self.target == "linux" else MAX_FUNCTION_ARGS
+            if len(parts) > limit:
+                fail(fn, f"function parameters exceed limit of {limit}")
             params: list[str] = []
             types: dict[str, str] = {}
             for part in parts:
@@ -1652,7 +1662,9 @@ class KernelParser(HTMLParser):
                     check_return_order(nodes[-1].children)
             check_return_order(fn.children)
             returned = fn.attrs["returns"]
-            if returned in SCALAR_TYPES:
+            if returned == VOID_TYPE:
+                return_type = VOID_TYPE
+            elif returned in SCALAR_TYPES:
                 return_type = returned
             elif returned in structs:
                 # A struct return value is built by the callee and copied out of
@@ -1660,10 +1672,10 @@ class KernelParser(HTMLParser):
                 return_type = struct_code(returned)
             else:
                 fail(fn, f"unknown struct type {returned!r} in returns=; "
-                         "only returns=u32/u64/i32/i64 or a declared <struct> "
+                         "only returns=u32/u64/i32/i64, bool, void or a declared <struct> "
                          "name is implemented")
-            funcs[name] = FunctionDef(name, tuple(params), fn.children[-1], fn,
-                                      fn.children, types, return_type)
+            funcs[name] = FunctionDef(name, tuple(params), (fn.children[-1] if fn.children else fn),
+                                      fn, fn.children, types, return_type)
         if self.target == "linux":
             apply_linux_recursion(funcs, structs)
         check_struct_uses(self.program, structs)
@@ -1841,7 +1853,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                index_label: str = "array",
                count_only: int | None = None,
                byte_store: bool = False,
-               sequence: bool = False) -> str:
+               sequence: bool = False,
+               statement_call: bool = False) -> str:
     """Typecheck/emit one expression as C11 with explicit wrap and conversions."""
     if not source or len(source.encode("utf-8")) > 256:
         fail(node, "expression must contain 1..256 UTF-8 bytes")
@@ -1851,6 +1864,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         fail(node, f"invalid expression {source!r}: {exc.msg}")
     if sum(1 for _ in ast.walk(tree)) > 64:
         fail(node, "expression too complex (over 64 AST nodes)")
+    if statement_call and not (isinstance(tree.body, ast.Call)
+                               and isinstance(tree.body.func, ast.Name)
+                               and not tree.body.keywords):
+        fail(node, CALL_STATEMENT_ERROR)
     if byte_store:
         # A bytes <store> literal is checked before code generation: only a
         # runtime value keeps the low-8-bit truncation (v mod 256).
@@ -2032,10 +2049,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             if name not in variables or (detail is None and not is_bytes):
                 fail(node, f"undefined array {name!r}; declare <array> first")
             index_type = kind(item.slice)
-            if index_type not in unsigned | {"literal"}:
-                if is_bytes:
-                    fail(node, BYTES_INDEX_TYPE_ERROR)
-                fail(node, "array index must be u32/u64 or a non-negative integer literal")
+            if index_type not in unsigned | signed | literals:
+                fail(node, BYTES_INDEX_TYPE_ERROR if is_bytes else ARRAY_INDEX_TYPE_ERROR)
             if is_bytes:
                 # One byte read is an unsigned 0..255 value, typed u64.
                 return "u64"
@@ -2064,7 +2079,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             if not isinstance(item.func, ast.Name) or item.keywords:
                 fail(node, "unsupported function call; expected a plain name and positional integer arguments")
             name = item.func.id
+            root_call = statement_call and item is tree.body
             if name in INT_TYPES:
+                if root_call:
+                    fail(node, CALL_STATEMENT_ERROR)
                 if len(item.args) != 1:
                     fail(node, f"{name}(...) conversion expects exactly 1 argument")
                 inner = kind(item.args[0])
@@ -2081,6 +2099,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             func = funcs.get(name)
             if func is None:
                 fail(node, f"undefined function {name!r}")
+            if func.return_type == VOID_TYPE and not root_call:
+                fail(node, VOID_VALUE_ERROR.format(name=name))
+            if root_call and struct_details(func.return_type) is not None:
+                fail(node, STRUCT_CALL_STATEMENT_ERROR)
             if len(item.args) != len(func.params):
                 fail(node, f"function {name!r} expects {len(func.params)} arguments; got {len(item.args)}")
             for arg, param in zip(item.args, func.params):
@@ -2277,10 +2299,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         checked than `a[i]`.
         """
         index_type = kind(item)
-        if index_type not in unsigned | {"literal"}:
-            if label == "bytes":
-                fail(node, BYTES_INDEX_TYPE_ERROR)
-            fail(node, "array index must be u32/u64 or a non-negative integer literal")
+        if index_type not in unsigned | signed | literals:
+            fail(node, BYTES_INDEX_TYPE_ERROR if label == "bytes" else ARRAY_INDEX_TYPE_ERROR)
         preferred_index = "u64" if index_type == "literal" else None
         emitted = emit(item, preferred_index)
         constant = constant_integer(item, preferred_index)

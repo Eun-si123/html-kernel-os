@@ -18,6 +18,16 @@ INTEGER_TYPE_SET = frozenset(INTEGER_TYPES)
 BOOLEAN_TYPE = "bool"
 UNSIGNED_TYPES = frozenset(("u32", "u64"))
 SIGNED_TYPES = frozenset(("i32", "i64"))
+#: A <function returns="void"> produces no value; only <call> invokes it.
+VOID_TYPE = "void"
+#: Linux has six System V integer argument registers (rdi, rsi, rdx, rcx, r8, r9).
+MAX_LINUX_FUNCTION_ARGS = 6
+CALL_STATEMENT_ERROR = '<call> takes one function call expression: <call value="fn(a, b)"/>'
+VOID_VALUE_ERROR = ("function {name!r} returns void and has no value; call it with "
+                    '<call value="{name}(...)"/>')
+STRUCT_CALL_STATEMENT_ERROR = ('a struct-returning function produces a value; bind it '
+                               'with <let name="p" type="StructName" value="make(...)"/>')
+VOID_RETURN_ERROR = 'a returns="void" function has no value to return; remove <return>'
 
 
 def width(name: str) -> int:

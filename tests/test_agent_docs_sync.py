@@ -69,7 +69,7 @@ class GeneratedSummaryTests(unittest.TestCase):
         summary = SITE_LLMS.read_text(encoding="utf-8")
         schema = describe()
         self.assertEqual(set(schema["tags"]), set(CHILDREN))
-        self.assertEqual(len(schema["tags"]), 27)
+        self.assertEqual(len(schema["tags"]), 28)
         for tag, entry in schema["tags"].items():
             with self.subTest(tag=tag):
                 section = summary.split(f"### Tags ({len(schema['tags'])})", 1)[1]

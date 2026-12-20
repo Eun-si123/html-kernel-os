@@ -47,6 +47,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | --- | --- | --- | --- |
 | `<array>` | `length`, `name`, `type`, `values` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<break>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
+| `<call>` | `value` | `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<case>` | `value` | `value` | `switch` |
 | `<continue>` | — | — | `else`, `for`, `if`, `repeat`, `while` |
 | `<default>` | — | — | `switch` |
@@ -98,6 +99,11 @@ reference, and prints the sorted numbers (verified byte-identical in generated
 C and the direct backend at N=50000 by `tests/test_large_arrays_ref.py`).
 
 On the Linux target only, `<function>` may call itself directly or mutually:
+Linux functions accept up to 6 parameters (System V argument registers `rdi`,
+`rsi`, `rdx`, `rcx`, `r8`, `r9`); kernel and Ring3 keep the 4-parameter limit.
+`returns="void"` declares a function with no return value and calls are written
+as `<call value="fn(a, b)"/>` (a scalar return value may also be discarded
+this way; a struct-returning call needs `<let>`).
 any function that lies on a call-graph cycle is **bounded recursion**. Kernel,
 Ring3 and browser keep rejecting cycles with `recursive function calls` and
 refuse `max_depth=` with `HK211_TARGET`. Linux budgets recursion against a
@@ -284,7 +290,8 @@ backslash escapes (`\n`, `\t`, `\\`, `\"`) to that decoded text.
 | `bytes_length` | 65536 |
 | `bytes_declarations` | 16 |
 | `functions` | 32 |
-| `function_parameters` | 4 |
+| `function_parameters` | 4 (Linux: 6) |
+| `linux_function_parameters` | 6 |
 | `function_depth` | 8 |
 
 `open_elements` (16 simultaneously open elements) is a structural limit of the
@@ -328,7 +335,7 @@ whole. No invalid input is accepted silently — each case raises
 | Misplaced `<elseif>` chain element | `<elseif>` with no preceding `<if>` or `</elseif>` at the same level, `<elseif>` after a final `<else>` | positioned `an <elseif> must directly follow an </if>, </elseif> or </elif> in the same block` / `an <elseif> cannot follow a final <else>; put every <elseif> before the <else> that closes the branch` / `<elseif> may contain at most one <else>` |
 | Loop control outside a loop | `<break/>` under `<onboot>` | positioned `<break> is not allowed under <onboot>` |
 | `<return>` outside a function | `<return value="1"/>` under `<onboot>` | positioned `<return> is not allowed under <onboot>` |
-| Function without final return | body not ending in `<return>` | positioned `<function> must end with a top-level <return value="..."/>` |
+| Function without final return | body not ending in `<return>` (except `returns="void"`) | positioned `<function> must end with a top-level <return value="..."/>` |
 | Duplicate attribute | `<let name="x" name="y" .../>` | positioned `duplicate attributes on <let>` |
 | Unknown or missing attribute | `extra="1"`, `<repeat>` | positioned `invalid attributes on <print>; unknown=['extra'], missing=[]` |
 | Attribute without a value | `<print value>`, `<repeat times>`, `<while test max>` | positioned `missing value for attribute 'value' on <print>; write value="..."` / `missing values for attributes 'max', 'test' on <while>` |
@@ -377,7 +384,7 @@ whole. No invalid input is accepted silently — each case raises
 | Nested attribute chain | `p.x.y` | positioned `only a struct variable field (name.field) can be accessed` |
 | Unsafe / unknown call | `__import__('os')`, `nope(1)` | positioned `undefined function '__import__'` / `undefined function 'nope'` |
 | Literal division by zero | `1 / 0` | positioned `division or remainder by zero literal` |
-| Array index | `a[5]` on `length="2"`, signed index | positioned `array index 5 out of bounds for length 2` / `array index must be u32/u64 or a non-negative integer literal` |
+| Array index | `a[5]` on `length="2"`, negative literal `a[-1]`, bool index | positioned `array index 5 out of bounds for length 2` / `array index -1 out of bounds for length 2` / `array index must be u32/u64/i32/i64 or an integer literal`; a signed i32/i64 runtime value that is negative or at/above the length exits 66 with `HTMLK_ARRAY_BOUNDS` |
 | Non-boolean condition | `<if test="42">` | positioned `expected boolean expression, got number` |
 | A bool used as a number (M2-UX27) | `<print value="flag"/>`, `0 + flag`, `u64(flag)`, `<if test="a < b">` for two flags | positioned `expected number expression, got bool: a stored bool is a condition, not a number` / `arithmetic operands must be integers, not boolean` / `u64(...) conversion requires an integer; a bool is a condition, not a number` / `bool values are compared with == and != only: < and > have no meaning for a condition` — each `HK202_TYPE` with a repair hint |
 | A number or a literal where a bool belongs | `<let type="bool" value="3"/>`, `<set name="p.ok" value="1"/>`, `f(3)` for `a:bool` | positioned `expected bool expression, got number: a bool needs a condition, not a number` (`HK202_TYPE`) |

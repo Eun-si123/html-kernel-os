@@ -20,7 +20,9 @@ from .language import (
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
     MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES, MAX_BYTES_LENGTH, MAX_BYTES_DECLS,
     MAX_ARRAY_DECLS, MAX_LINUX_ARRAY_LENGTH, MAX_LINUX_ARRAY_DECLS,
-    MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
+    MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_LINUX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
+    VOID_TYPE, ARRAY_INDEX_TYPE_ERROR, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
+    STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR,
     MAX_STACK_BUDGET, MAX_DEFAULT_DEPTH,
     MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, MAX_STRUCT_DEPTH,
     BYTES_TYPE, BYTES_TEXT_ESCAPES, INPUT_KIND, READ_MODES,
@@ -308,12 +310,47 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'The value= of a bytes print must be the bare name of a declared bytes '
             'buffer (not a number, string or expression): keep the buffer in a variable '
             'such as s and write <print value="s" length="n"/>.')
-    if "bytes index must be u32/u64 or a non-negative integer literal" in message:
+    if "bytes index must be u32/u64/i32/i64 or an integer literal" in message:
         return "HK202_TYPE", (
-            'A bytes index is a u32/u64 value or a non-negative integer literal, '
-            'exactly like an array index: write s[i] with i declared as u64 or an '
-            'expression such as i + 1. The runtime check faults with exit 66 and '
-            'HTMLK_ARRAY_BOUNDS when the index is at or above the buffer capacity.')
+            'A bytes index is a u32/u64/i32/i64 value or an integer literal, exactly '
+            'like an array index: write s[i] with i declared as an integer type. A '
+            'signed value (the index < 0) or an index at or above the buffer capacity '
+            'faults at run time with exit 66 and HTMLK_ARRAY_BOUNDS on both generated C '
+            'and the direct x86-64 backend.')
+    if ARRAY_INDEX_TYPE_ERROR in message:
+        return "HK202_TYPE", (
+            'An array index is a u32/u64/i32/i64 value or an integer literal: declare '
+            'the index with one of those types (a signed index such as i64 is allowed '
+            'and checked at run time). A bool is a condition, not an index. A negative '
+            'or too-large runtime index exits 66 with HTMLK_ARRAY_BOUNDS on both '
+            'generated C and the direct x86-64 backend.')
+    if "returns void and has no value" in message:
+        return "HK202_TYPE", (
+            'A returns="void" function produces no value: call it as a statement with '
+            '<call value="name(a, b)"/> instead of using it in <let>, <set>, <print>, '
+            '<return> or another expression.')
+    if "has no value to return" in message or message == VOID_RETURN_ERROR:
+        return "HK202_TYPE", (
+            'A returns="void" function has no value to return: end it without '
+            '<return>. If the function must produce a value, declare returns="u64" '
+            '(or i64/i32/u32/bool/a struct) and end every path with <return value="..."/>.')
+    if CALL_STATEMENT_ERROR in message:
+        return "HK201_EXPR", (
+            'The <call> statement names exactly one function call: '
+            '<call value="fn(a, b)"/>. Conversions such as u64(x) and expressions '
+            'such as fn(x) + 1 are not call statements; bind a value with <let> instead.')
+    if STRUCT_CALL_STATEMENT_ERROR in message:
+        return "HK202_TYPE", (
+            'A struct-returning call produces a whole struct value, not a bare '
+            'statement: bind it with <let name="p" type="StructName" '
+            'value="make(...)"/> or pass it directly where that struct type is '
+            'required.')
+    if "function parameters exceed limit of" in message:
+        return "HK301_BOUNDS", (
+            f'Functions take at most {MAX_LINUX_FUNCTION_ARGS} parameters on Linux '
+            f'(six System V argument registers: rdi, rsi, rdx, rcx, r8, r9) and at most '
+            f'{MAX_FUNCTION_ARGS} on kernel and Ring3. Group related values into a '
+            '<struct> parameter to pass more than that in one argument.')
     if "bytes length must be u32/u64 or a non-negative integer literal" in message:
         return "HK202_TYPE", (
             'The length= of <print value="s" length="n"/> is a u32/u64 value or a '
@@ -794,6 +831,18 @@ def capabilities() -> dict[str, Any]:
             "ref_parameter": "name:u64[]",
             "element_types": ["u32", "u64", "i32", "i64"],
         },
+        "indexes": {
+            "types": ["u32", "u64", "i32", "i64"],
+            "literal": "integer literal (a constant out-of-range index is a compile error)",
+            "runtime_signed": "negative or >= length exits 66 with HTMLK_ARRAY_BOUNDS",
+        },
+        "functions": {
+            "parameters": MAX_FUNCTION_ARGS,
+            "linux_parameters": MAX_LINUX_FUNCTION_ARGS,
+            "void_return": VOID_TYPE,
+            "call_statement": '<call value="fn(a, b)"/>',
+            "call_statement_returns": "scalar return values are discarded; struct returns need <let>",
+        },
         "recursion": {
             "targets": ["linux"],
             "bounded_targets": ["kernel", "user"],
@@ -872,6 +921,7 @@ def describe() -> dict[str, Any]:
             "bytes_length": MAX_BYTES_LENGTH,
             "bytes_declarations": MAX_BYTES_DECLS,
             "functions": MAX_FUNCTIONS, "function_parameters": MAX_FUNCTION_ARGS,
+            "linux_function_parameters": MAX_LINUX_FUNCTION_ARGS,
             "function_depth": MAX_FUNCTION_DEPTH,
             "stack_budget": MAX_STACK_BUDGET,
             "default_recursion_depth": MAX_DEFAULT_DEPTH,
@@ -917,6 +967,9 @@ def describe() -> dict[str, Any]:
             "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer. Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
             "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67, identically in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
+            "Calls are written <call value=\"fn(a, b)\"/>; a function with returns=\"void\" produces no value and is only called this way, while a scalar-returning function's result may also be discarded by <call>. Struct-returning calls stay bound with <let>.",
+            "Linux functions accept up to 6 parameters (System V registers rdi, rsi, rdx, rcx, r8, r9); kernel and Ring3 keep the 4-parameter limit.",
+            "Array and bytes indexes accept u32/u64/i32/i64 and integer literals: a constant out-of-range index is a compile-time error, while a signed runtime value that is negative or at or above the length exits 66 with HTMLK_ARRAY_BOUNDS on both generated C and the direct x86-64 backend.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
             "Native Ring3 user output is bounded and requires a final print then halt.",
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",
@@ -1033,6 +1086,7 @@ def brief() -> dict[str, Any]:
             "source_bytes": limits["source_bytes"],
             "functions": limits["functions"],
             "function_parameters": limits["function_parameters"],
+            "linux_function_parameters": limits["linux_function_parameters"],
             "function_depth": limits["function_depth"],
             "structs": limits["structs"],
             "struct_fields": limits["struct_slots"],
@@ -1076,7 +1130,7 @@ def brief() -> dict[str, Any]:
              f"HTMLK_STACK_OVERFLOW to stderr and exits {recursion['overflow_exit_code']} "
              "identically in generated C and direct x86-64. Kernel/user refuse recursive "
              f"cycles and max_depth= with {recursion['bounded_code']}."),
-            "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64 or non-negative literals.",
+            "Unsigned arithmetic wraps modulo 2**width; indexes are u32/u64/i32/i64 or integer literals (runtime signed/negative or out-of-range indexes exit 66 HTMLK_ARRAY_BOUNDS).",
         ],
         # The same structured, compiler-derived block describe() publishes, so
         # `describe --brief --json` carries tag attributes and target rules too.
@@ -1122,7 +1176,8 @@ def render_brief(document: dict[str, Any]) -> str:
          f"Kernel/Ring3 only, lifted on Linux), {limits['ast_nodes']} nodes, "
          f"{limits['source_bytes']} source bytes"),
         (f"  functions {limits['functions']} ({limits['function_parameters']} parameters, "
-         f"depth {limits['function_depth']}), structs {limits['structs']} "
+         f"{limits['linux_function_parameters']} on Linux; depth {limits['function_depth']}), "
+         f"structs {limits['structs']} "
          f"({limits['struct_fields']} fields), switch {limits['switch_cases']} cases"),
         "",
         "numbers, conditions and Linux text/input",

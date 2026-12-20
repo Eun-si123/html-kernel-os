@@ -59,7 +59,7 @@ class ArrayTests(unittest.TestCase):
         self.reject('<array name="a" type="u64" length="2"/>'
                     '<store name="a" index="3" value="1"/>', "out of bounds")
         self.reject('<array name="a" type="u64" length="2"/>'
-                    '<print value="a[-1]"/>', "array index must")
+                    '<print value="a[-1]"/>', "out of bounds")
 
     def test_literal_cast_indices_agree_with_native_integer_conversions(self):
         values = {
@@ -123,8 +123,8 @@ class ArrayTests(unittest.TestCase):
                     '<store name="a" index="0" value="u64(3)"/>', "expected u32")
         self.reject('<store name="missing" index="0" value="1"/>', "undefined array")
         self.reject('<array name="a" type="u32" length="1"/>'
-                    '<let name="x" type="i64" value="-1"/>'
-                    '<store name="a" index="x" value="1"/>', "array index must")
+                    '<let name="flag" type="bool" value="1 == 1"/>'
+                    '<store name="a" index="flag" value="1"/>', "array index must")
         self.reject('<array name="a" type="u64" length="1"/>'
                     '<set name="a" value="1"/>', "requires an indexed element")
         self.reject('<let name="a" type="u64" value="1"/>'
