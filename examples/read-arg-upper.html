@@ -1,0 +1,18 @@
+<!-- Linux-only: copy argv[1] into a bytes buffer, uppercase ASCII letters, print it. -->
+<program>
+  <main>
+    <let name="buf" type="bytes" length="64"/>
+    <let name="n" type="u64" value="0"/>
+    <read into="buf" count="n" arg="1"/>
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; n">
+      <let name="c" type="u64" value="buf[i]"/>
+      <if test="c &gt;= 97 and c &lt;= 122">
+        <store name="buf" index="i" value="c - 32"/>
+      </if>
+      <set name="i" value="i + 1"/>
+    </while>
+    <print value="buf" length="n"/>
+    <halt/>
+  </main>
+</program>

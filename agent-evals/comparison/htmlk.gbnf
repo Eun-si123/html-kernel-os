@@ -142,7 +142,8 @@ at-program ::= ( at-program-arch )*
 at-program-arch ::= ws "arch" ws "=" ws "\"" ident "\""
 body-program ::= ws ( ( el-array | el-call | el-elif | el-else | el-elseif | el-for | el-function | el-halt | el-if | el-import | el-input | el-let | el-main | el-print | el-read | el-repeat | el-set | el-store | el-struct | el-switch | el-while ) ws )*
 el-read ::= "<" "read" at-read ws "/>"
-at-read ::= ( at-read-count | at-read-eof | at-read-into | at-read-mode )*
+at-read ::= ( at-read-arg | at-read-count | at-read-eof | at-read-into | at-read-mode )*
+at-read-arg ::= ws "arg" ws "=" ws "\"" num "\""
 at-read-count ::= ws "count" ws "=" ws "\"" ident "\""
 at-read-eof ::= ws "eof" ws "=" ws "\"" ident "\""
 at-read-into ::= ws "into" ws "=" ws "\"" ident "\""

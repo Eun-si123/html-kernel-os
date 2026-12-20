@@ -84,7 +84,7 @@ def render() -> str:
     function_caps = caps["functions"]
     index_caps = caps["indexes"]
     halt_caps = caps["halt_code"]
-    read_order = ("into", "count", "mode", "eof")
+    read_order = ("into", "count", "arg", "mode", "eof")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"]
                      if name not in read_order])
@@ -113,10 +113,12 @@ def render() -> str:
          "variable). Read s[i] as 0..255, write <store name=\"s\" index=\"i\" "
          "value=\"v\"/>."),
         (f"  - `<read>`: <read {read_signature}/> fills a bytes buffer from stdin "
-         f"(attributes: {_attributes(read_caps['attributes'])}; required: "
+         f"with mode=, or copies argv[k] into it with arg= (attributes: "
+         f"{_attributes(read_caps['attributes'])}; required: "
          f"{_attributes(read_caps['required_attributes'])}; modes: "
          f"{'|'.join(read_caps['modes'])}; count= receives the byte count and "
-         "optional eof= names a bool set true on EOF)."),
+         "optional eof= names a bool set true on EOF; arg= from 1 to 2147483647 "
+         "cannot be combined with mode= or eof=)."),
         (f"  - `<input>`: <input {input_signature}/> reads one integer token from "
          f"stdin or argv[k] with arg= (types: {'|'.join(input_caps['types'])}; "
          f"required: {_attributes(input_caps['required_attributes'])})."),

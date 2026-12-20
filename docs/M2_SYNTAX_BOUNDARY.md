@@ -65,7 +65,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<onboot>` | — | — | `kernel` |
 | `<print>` | `length`, `newline`, `stream`, `value` | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<program>` | `arch` | — | document root |
-| `<read>` | `count`, `eof`, `into`, `mode` | `count`, `into`, `mode` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<read>` | `arg`, `count`, `eof`, `into`, `mode` | `count`, `into` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<return>` | `value` | — | `else`, `for`, `function`, `if`, `repeat`, `while` |
 | `<set>` | `name`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
@@ -217,15 +217,22 @@ kernel refuses `code=` with `HK211_TARGET`.
 On the Linux target only, `<read into="buf" count="n" mode="line|word" eof="done"/>`
 reads text from stdin into a declared `bytes` buffer. `into=` is a declared
 `bytes` buffer, `count=` a declared `u64` variable that receives the number of
-stored bytes, `mode=` is required (`"line"` reads one line, dropping the
+stored bytes, `mode=` (`"line"` reads one line, dropping the
 trailing LF or CRLF; `"word"` skips ASCII whitespace `0x20`/`0x09..0x0D` and
-reads one word), and `eof=` is an optional declared `bool` variable set `true`
+reads one word) and `eof=` is an optional declared `bool` variable set `true`
 when stdin ends before any content byte (`count=0`) and `false` after any line
 or word. Without `eof=` that EOF writes `HTMLK_INPUT_ERROR: EOF\n` to stderr and
 exits 67; input that exceeds the buffer capacity writes
 `HTMLK_INPUT_ERROR: OUT_OF_RANGE\n` and exits 67, identically on generated C and
-the direct x86-64 backend. The kernel and Ring3 targets refuse `<read>` with
-`HK211_TARGET` (`<read> is only supported on the Linux target`).
+the direct x86-64 backend.
+Instead of `mode=`, `<read into="buf" count="n" arg="k"/>` copies the raw
+bytes of the 1-based command-line argument `argv[k]` (a positive decimal
+literal 1..2147483647, the same rule as `<input arg="k"/>`) into the buffer
+and stores its byte count in `count=`; a missing `argv[k]` writes
+`HTMLK_INPUT_ERROR: MISSING_ARG\n` and exits 67, and an argument longer than the
+buffer capacity writes `HTMLK_INPUT_ERROR: OUT_OF_RANGE\n` and exits 67.
+`arg=` cannot be combined with `mode=` or `eof=`. The kernel and Ring3 targets
+refuse `<read>` with `HK211_TARGET` (`<read> is only supported on the Linux target`).
 `<struct>` declarations are siblings of the entrypoint, exactly like
 `<function>`: each holds 1..8 `<field name="f" type="u32|u64|i32|i64"/>`
 children, and a `<let>` naming that type declares a zero-initialised struct

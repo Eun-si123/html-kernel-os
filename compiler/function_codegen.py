@@ -261,20 +261,26 @@ def compile_functions(functions: dict[str, FunctionDef],
                         fail(node, READ_LINUX_ONLY)
                     capacity, count_name, eof_name = check_read_targets(
                         node, resolve_types())
-                    mode = node.attrs["mode"]
-                    if mode not in READ_MODES:  # pragma: no cover - parser gate
-                        fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
                     variables = resolve()
-                    helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
-                    done_arg = (f"&{variables[eof_name]}"
-                                if eof_name is not None else "NULL")
                     into = variables[node.attrs["into"]]
                     if bytes_is_ref(resolve_types()[node.attrs["into"]]):
                         data, limit = f"{into}.data", f"{into}.len"
                     else:
                         data, limit = into, f"UINT64_C({capacity})"
-                    code.append(f"{pad}{variables[count_name]} = {helper}("
-                                f"{data}, {limit}, {done_arg});")
+                    if "arg" in node.attrs:  # pragma: no cover - eof absent by parser gate
+                        assert eof_name is None
+                        code.append(f"{pad}{variables[count_name]} = htmlk_read_arg("
+                                    f"UINT64_C({node.attrs['arg']}), {data}, {limit});")
+                    else:
+                        mode = node.attrs["mode"]
+                        if mode not in READ_MODES:  # pragma: no cover - parser gate
+                            fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+                        helper = ("htmlk_read_line" if mode == "line"
+                                  else "htmlk_read_word")
+                        done_arg = (f"&{variables[eof_name]}"
+                                    if eof_name is not None else "NULL")
+                        code.append(f"{pad}{variables[count_name]} = {helper}("
+                                    f"{data}, {limit}, {done_arg});")
                 elif node.tag == "input":
                     name = validate_name(node)
                     if name in scopes[-1]:

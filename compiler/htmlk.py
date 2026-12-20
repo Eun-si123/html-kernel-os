@@ -72,7 +72,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                     and node.attrs.get("type") == BYTES_TYPE)
                                 or (node.tag == "print" and "length" in node.attrs))
             contains_input |= node.tag == "input"
-            contains_arg_input |= node.tag == "input" and "arg" in node.attrs
+            contains_arg_input |= ((node.tag == "input" or node.tag == "read")
+                                   and "arg" in node.attrs)
             contains_read |= node.tag == "read"
             scan(node.children)
     scan(program)
@@ -404,6 +405,24 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 "  return n;",
                 "}",
             ]
+            if contains_arg_input:
+                # <read into="buf" count="n" arg="k"/>: copy argv[k]'s raw bytes
+                # (without the terminating NUL) into the buffer. flush(stdout)
+                # first so pending output precedes any exit-67 stderr marker,
+                # exactly like the direct backend's read_arg helper.
+                lines += [
+                    "static inline uint64_t htmlk_read_arg(uint64_t index, uint8_t *buf, uint64_t cap) {",
+                    "  uint64_t length = 0;",
+                    "  const char *p;",
+                    "  (void)fflush(stdout);",
+                    '  if (index >= (uint64_t)(unsigned)htmlk_argc) htmlk_input_error("MISSING_ARG");',
+                    "  p = htmlk_argv[index];",
+                    "  while (p[length] != 0) ++length;",
+                    '  if (length > cap) htmlk_input_error("OUT_OF_RANGE");',
+                    "  for (uint64_t i = 0; i < length; ++i) buf[i] = (uint8_t)p[i];",
+                    "  return length;",
+                    "}",
+                ]
     lines.extend(c_helpers())
     for definition in structs.values():
         # Every field keeps one 8-byte slot holding its canonical value form
@@ -775,14 +794,23 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 capacity, count_name, eof_name = check_read_targets(
                     node, resolve(type_scopes))
                 assert capacity is not None
-                mode = node.attrs["mode"]
-                if mode not in READ_MODES:  # pragma: no cover - parser gate
-                    fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
                 symbols = resolve(scopes)
-                helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
-                done_arg = f"&{symbols[eof_name]}" if eof_name is not None else "NULL"
-                lines.append(f"{pad}{symbols[count_name]} = {helper}({symbols[node.attrs['into']]}, "
-                             f"UINT64_C({capacity}), {done_arg});")
+                if "arg" in node.attrs:  # pragma: no cover - eof absent by parser gate
+                    assert eof_name is None
+                    lines.append(
+                        f"{pad}{symbols[count_name]} = htmlk_read_arg("
+                        f"UINT64_C({node.attrs['arg']}), "
+                        f"{symbols[node.attrs['into']]}, UINT64_C({capacity}));")
+                else:
+                    mode = node.attrs["mode"]
+                    if mode not in READ_MODES:  # pragma: no cover - parser gate
+                        fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+                    helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
+                    done_arg = (f"&{symbols[eof_name]}" if eof_name is not None
+                                else "NULL")
+                    lines.append(f"{pad}{symbols[count_name]} = {helper}("
+                                 f"{symbols[node.attrs['into']]}, "
+                                 f"UINT64_C({capacity}), {done_arg});")
             elif tag == "input":
                 name = validate_name(node)
                 if name in scopes[-1]:

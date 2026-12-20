@@ -44,6 +44,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
+import re
 from typing import Iterator
 
 if __package__:
@@ -55,7 +56,7 @@ if __package__:
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
-        SCALAR_TYPES, UINT64_MAX,
+        INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
@@ -77,7 +78,7 @@ else:
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
-        SCALAR_TYPES, UINT64_MAX,
+        INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
@@ -551,12 +552,19 @@ class ReadIR(StmtIR):
     ``HTMLK_INPUT_ERROR: EOF`` failure shared with <input>. Input that does
     not fit the buffer's capacity is always exit 67 with
     ``HTMLK_INPUT_ERROR: OUT_OF_RANGE``.
+
+    ``<read into="buf" count="n" arg="k"/>`` instead copies the raw bytes of
+    argv[k] (the 1-based literal ``arg``, ``mode`` is None) into ``buffer`` and
+    stores its byte count in ``count``. A missing argv[k] exits 67 with
+    ``HTMLK_INPUT_ERROR: MISSING_ARG`` and argv[k] longer than the capacity
+    exits 67 with ``HTMLK_INPUT_ERROR: OUT_OF_RANGE``.
     """
 
     buffer: Binding
     count: Binding
-    mode: str
+    mode: str | None
     eof: Binding | None
+    arg: int | None = None
 
 
 @dataclass(frozen=True)
@@ -1355,12 +1363,23 @@ class _Lowerer:
         if tag == "read":
             if self.target is not Target.LINUX:  # pragma: no cover - parser gate
                 fail(node, READ_LINUX_ONLY)
-            mode = node.attrs["mode"]
-            if mode not in READ_MODES:  # pragma: no cover - parser gate
-                fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+            arg_text = node.attrs.get("arg")
+            if arg_text is not None:
+                if ("mode" in node.attrs or "eof" in node.attrs
+                        or not re.fullmatch(r"[1-9][0-9]{0,9}", arg_text)
+                        or int(arg_text) > INPUT_ARG_LIMIT):  # pragma: no cover
+                    fail(node, "<read> arg= needs a positive decimal integer "
+                               "literal and cannot be combined with mode= or eof=")
+                mode = None
+                eof_name = None
+            else:
+                mode = node.attrs["mode"]
+                if mode not in READ_MODES:  # pragma: no cover - parser gate
+                    fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+                eof_name = node.attrs.get("eof")
             named = {node.attrs["into"], node.attrs["count"]}
-            if "eof" in node.attrs:
-                named.add(node.attrs["eof"])
+            if eof_name is not None:
+                named.add(eof_name)
             visible: dict[str, str] = {}
             for name in named:
                 binding = self._lookup(name)
@@ -1370,9 +1389,10 @@ class _Lowerer:
             check_read_targets(node, visible)
             buffer = self._lookup(node.attrs["into"])
             count = self._lookup(node.attrs["count"])
-            eof = self._lookup(node.attrs["eof"]) if "eof" in node.attrs else None
+            eof = self._lookup(eof_name) if eof_name is not None else None
             assert buffer is not None and count is not None
-            return ReadIR(pos, scope, weight, buffer, count, mode, eof)
+            return ReadIR(pos, scope, weight, buffer, count, mode, eof,
+                          int(arg_text) if arg_text is not None else None)
         if tag == "array":
             name = validate_name(node)
             declared = node.attrs["type"]

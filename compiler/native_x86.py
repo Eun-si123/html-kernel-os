@@ -249,7 +249,7 @@ HELPER_ORDER = ("out_byte", "write_fd", "flush_stdout", "out_bytes", "stdin_getc
                 "fault_divide_by_zero", "fault_array_bounds", "fault_stack_overflow",
                 "abort_syscall", "fault_input_eof", "fault_input_missing_arg",
                 "fault_input_invalid_token", "fault_input_out_of_range",
-                "input_stdin", "input_arg", "read_line", "read_word")
+                "input_stdin", "input_arg", "read_line", "read_word", "read_arg")
 
 
 class NativeBackendError(CompileError):
@@ -3256,9 +3256,12 @@ COND_INCREMENT_SCRATCH = (R9, R10, R11, RSI, RDI)
 
 
 def _uses_arg_input(program: ProgramIR) -> bool:
-    """True when the program reads argv[k], which needs the entry stack saved."""
-    return any(isinstance(statement, InputIR) and statement.arg is not None
-               for statement in program.statements())
+    """True when the program reads argv[k] (<input arg> or <read arg>), which
+    needs the entry stack pointer saved in R15."""
+    return any(
+        (isinstance(statement, InputIR) and statement.arg is not None)
+        or (isinstance(statement, ReadIR) and statement.arg is not None)
+        for statement in program.statements())
 
 
 class _CodeGen:
@@ -3321,9 +3324,10 @@ class _CodeGen:
         self._exit_label = self.asm.label()
         self._entry_label = self.asm.label()
         self._helper_labels: dict[str, int] = {}
-        # <input arg="k"> reads argv from the initial process stack. R15 keeps
-        # that stack pointer for the whole process (callee-saved, and no home
-        # pool, helper or scratch allocator uses it while it is reserved).
+        # <input arg="k"> and <read arg="k"> read argv from the initial process
+        # stack. R15 keeps that stack pointer for the whole process (callee-saved,
+        # and no home pool, helper or scratch allocator uses it while it is
+        # reserved).
         self._arg_input = _uses_arg_input(program)
         # Recursion depth (Linux only, when a recursive function exists) lives
         # in R14 for the whole process instead of the .bss word: every recursive
@@ -3377,6 +3381,7 @@ class _CodeGen:
                     "input_arg": self._emit_input_arg,
                     "read_line": self._emit_read_line,
                     "read_word": self._emit_read_word,
+                    "read_arg": self._emit_read_arg,
                 })
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
@@ -4117,18 +4122,32 @@ class _CodeGen:
         asm.mov_byte_reg(RCX, RAX)
 
     def _emit_read(self, node: ReadIR, frame: _Frame) -> None:
-        """``<read into=... count=... mode=... eof=.../>``: fill a bytes buffer.
+        """``<read into=... count=... mode=... eof=.../>`` or ``... arg="k"/>``.
 
-        The helper takes the buffer address and capacity, fills the bytes and
-        returns the count in RAX and the eof flag (0/1) in RDX; the count and
-        optional eof variable are then written to their homes (frame slot or
-        register), exactly like any other assignment.
+        ``arg=`` calls read_arg(rdi=argv index, rsi=buf, rdx=cap), which copies
+        argv[k]'s raw bytes and returns their count in RAX. The mode forms call
+        the line/word helpers, which fill the bytes and return the count in RAX
+        and the eof flag (0/1) in RDX. The count and optional eof variable are
+        then written to their homes (frame slot or register), exactly like any
+        other assignment.
         """
         if self.ring3 or self.kernel:  # pragma: no cover - parser refuses <read>
             raise NativeBackendError(
                 "native backend: <read> is only supported on the Linux target")
         asm = self.asm
         disp = frame.slot(node.buffer.id)
+        if node.arg is not None:
+            # read_arg(rdi=argv index, rsi=buf, rdx=cap) -> RAX=length.
+            asm.mov_ri(RDI, node.arg, bits=32)
+            if node.buffer.type.length is None:
+                asm.mov_load(RSI, disp)
+                asm.mov_load(RDX, disp + 8)
+            else:
+                asm.lea(RSI, disp)
+                asm.mov_ri(RDX, node.buffer.type.length, bits=32)
+            asm.call(self._helper("read_arg"))
+            frame.store(asm, node.count.id)
+            return
         if node.buffer.type.length is None:
             asm.mov_load(RDI, disp)
             asm.mov_load(RSI, disp + 8)
@@ -6546,6 +6565,67 @@ class _CodeGen:
         asm.bind(fault_eof)
         asm.call(self._helper("fault_input_eof"))
         asm.ud2()
+        asm.bind(out_of_range)
+        asm.call(self._helper("fault_input_out_of_range"))
+        asm.ud2()
+
+    def _emit_read_arg(self) -> None:
+        """read_arg(rdi=argv index, rsi=buf, rdx=cap) -> RAX=length.
+
+        The same contract as htmlk_read_arg() in the generated C: flush
+        buffered stdout first, then exit 67 with HTMLK_INPUT_ERROR:
+        MISSING_ARG when index >= argc, or OUT_OF_RANGE when strlen(argv[index])
+        exceeds cap. On success the raw bytes of argv[index] (without the
+        terminating NUL) are copied into buf and their count returned in RAX,
+        so an empty argument succeeds with count 0 and leaves buf untouched.
+
+        Frame slots: [rbp-8] index, [rbp-16] buf, [rbp-24] cap, [rbp-32] argv[k].
+        R8 = length, R9 = source pointer.
+        """
+        asm = self.asm
+        present, scan, scanned, out_of_range = (asm.label(), asm.label(),
+                                                asm.label(), asm.label())
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -48)
+        asm.mov_store(-8, RDI)
+        asm.mov_store(-16, RSI)
+        asm.mov_store(-24, RDX)
+        asm.call(self._helper("flush_stdout"))
+        asm.mov_load(RDI, -8)
+        asm.mov_load_base(RAX, R15, 0)       # argc at initial [rsp]
+        asm.alu_rr(_ALU["cmp"], RAX, RDI)
+        asm.jcc(CONDITIONS["a"], present)    # argc > k (unsigned)
+        asm.call(self._helper("fault_input_missing_arg"))
+        asm.ud2()
+        asm.bind(present)
+        asm.mov_rr(RSI, R15)
+        asm.add_ri32(RSI, 8)                 # &argv[0]
+        asm.mov_ri(RCX, 8)
+        asm.imul_rr(RCX, RDI)                # 8 * k
+        asm.alu_rr(_ALU["add"], RSI, RCX)
+        asm.mov_load_base(RSI, RSI, 0)       # argv[k]
+        asm.mov_store(-32, RSI)
+        asm.alu_rr(_ALU["xor"], R8, R8)      # length = 0
+        asm.mov_rr(R9, RSI)                  # p = argv[k]
+        asm.bind(scan)
+        asm.movzx_load_base(RAX, R9)
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["e"], scanned)
+        asm.inc_rr(R8)
+        asm.inc_rr(R9)
+        asm.jmp(scan)
+        asm.bind(scanned)
+        asm.mov_load(RDX, -24)
+        asm.alu_rr(_ALU["cmp"], R8, RDX)
+        asm.jcc(CONDITIONS["a"], out_of_range)  # length > cap (unsigned)
+        asm.mov_load(RDI, -16)               # destination buffer
+        asm.mov_load(RSI, -32)               # source argv[k]
+        asm.mov_rr(RCX, R8)
+        asm.rep_movsb()
+        asm.mov_rr(RAX, R8)
+        asm.leave()
+        asm.ret()
         asm.bind(out_of_range)
         asm.call(self._helper("fault_input_out_of_range"))
         asm.ud2()

@@ -168,9 +168,9 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
         for attribute in ("length", "text", "count"):
             self.assertIn(attribute, tags["let"]["attributes"])
         self.assertEqual(set(tags["read"]["attributes"]),
-                         {"into", "count", "mode", "eof"})
+                         {"into", "count", "mode", "eof", "arg"})
         self.assertEqual(set(tags["read"]["required_attributes"]),
-                         {"into", "count", "mode"})
+                         {"into", "count"})
         self.assertEqual(set(tags["input"]["attributes"]),
                          {"name", "type", "arg"})
         self.assertIn("newline", tags["print"]["attributes"])
