@@ -56,11 +56,17 @@ aspirations.
   structs of those four field types (one 8-byte slot per field); no floats and
   no pointers. The Linux target also has fixed-length `bytes` buffers
   (`<let type="bytes" length="N"/>`), UTF-8 string literals (`text="..."`
-  with `count="n"`), `<read>` and `<input>`, and the direct N2 x86-64 backend
-  buffers Linux stdin and stdout in two 64 KiB `.bss` buffers (PR #305). The
-  `kernel` and `user` targets stay bounded: they refuse `bytes`, `<read>` and
-  `<input>` by name and keep the bounded `<print>` text, loop, step and output
-  caps.
+  with `count="n"`), `<read>` (stdin modes or `arg="k"` copying `argv[k]`,
+  PR #319) and `<input>` (stdin or `arg="k"`), and the direct N2 x86-64 backend
+  buffers Linux stdin and stdout in two 64 KiB `.bss` buffers (PR #305). Linux
+  also accepts a final `<halt code="N"/>` (0..255, flushes stdout then exits N,
+  or 1 if that stdout write fails) and `<print stream="stdout|stderr">`
+  (default `stdout`; `stderr` flushes buffered stdout before writing, PR #318).
+  The `kernel` and `user` targets stay bounded: they refuse `bytes`, `<read>`
+  and `<input>` by name and keep the bounded `<print>` text, loop, step and
+  output caps; `kernel` refuses `halt code=` and both `kernel` and `user`
+  refuse `stream="stderr"` with `HK211_TARGET` (the Ring3 `user` target keeps
+  its own `<halt code="N"/>`).
 * Signed arithmetic wraps on the two's-complement bit pattern without C
   undefined behaviour; `INT_MIN / -1` is defined (`INT_MIN` for division, `0`
   for remainder); division/remainder by zero faults.
@@ -90,13 +96,15 @@ aspirations.
   capacity}` view pair; mutations affect the caller, forwarding passes the same
   view, and every indexed read/`<store>` checks the runtime caller capacity
   (exit 66 `HTMLK_ARRAY_BOUNDS`). Kernel and Ring3 refuse both parameters.
-  A function may declare `returns="void"` (no final `<return>`, and a `<return>`
-  inside it is refused) and is then called as a statement with
-  `<call value="fn(a, b)"/>`; `<call>` may also discard a scalar return value,
-  while a struct-returning call must stay bound with `<let>` (`HK202_TYPE`).
-  The typed IR carries this as a call statement with `Type.VOID`, and generated
-  C, the direct backends and the browser `site/live/x86.mjs` all implement it
-  (PR #314).
+  A function may declare `returns="void"` (no final `<return>`) and is then
+  called as a statement with `<call value="fn(a, b)"/>`; a bare `<return/>`
+  (no `value=`) returns early from a void function and is refused in a
+  value-returning one, while `<return value="..."/>` is refused in a void
+  function (`HK202_TYPE`, PR #318). Generated C, the direct backends and the
+  browser `site/live/x86.mjs` all implement it. `<call>` may also discard a
+  scalar return value, while a struct-returning call must stay bound with
+  `<let>` (`HK202_TYPE`). The typed IR carries this as a call statement with
+  `Type.VOID` (PR #314).
 * Bounded control flow: `repeat times`, `while max`, `for from/to`, each ≤64
   iterations; `break`/`continue`; `if`/single final `else`; and — M2-UX21 — a
   `<switch expr>` with up to 64 `<case value>` branches and one final
@@ -152,6 +160,16 @@ temporaries when an expression calls a function with a `bytes` or numeric-array
 reference parameter that can mutate a caller buffer, preserving short-circuit
 `&&`/`||`), and generated C flushes stdout before `<input>`/`<read>` so a prompt
 printed with `newline="false"` is visible before the read blocks.
+
+Output and input on Linux share the same byte order in generated C and N2 (PR
+#318, #319): a `<print stream="stderr">` flushes the buffered stdout first and
+then writes its text, number or raw bytes to stderr; `<read into="buf"
+count="n" arg="k"/>` copies `argv[k]` (without its trailing NUL) into a local
+`bytes` buffer or `bytes` reference parameter and stores the byte count, with a
+missing argument writing `HTMLK_INPUT_ERROR: MISSING_ARG` and an over-capacity
+argument `HTMLK_INPUT_ERROR: OUT_OF_RANGE` to stderr and exiting 67. A Linux
+final `<halt code="N"/>` flushes buffered stdout and exits with N (or 1 if that
+stdout write fails).
 
 For Ring3, `htmlk check --native --target user` reports `HK212_NATIVE_SCOPE`
 when code and text exceed 4064 bytes or the aligned frame sum plus a 768-byte

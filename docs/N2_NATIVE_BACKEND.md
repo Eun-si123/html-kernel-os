@@ -73,6 +73,8 @@ carries rather than re-derived at emission time:
 | `CallIR`, `CallStmtIR` | arguments evaluated left-to-right into stack temps, then `RDI, RSI, RDX, RCX`, plus `R8, R9` for the fifth and sixth Linux parameters; `CALL rel32`. `CallStmtIR` is a `<call value="fn(...)"/>` statement whose result is discarded (PR #314) |
 | `PrintTextIR` | buffered `out_bytes` on stdout; `stream="stderr"` flushes stdout then `write(2, rodata, len)` |
 | `PrintValueIR` | `print_u64` / `print_i64` helpers (decimal digits + newline); `stream="stderr"` flushes stdout then `eprint_u64` / `eprint_i64` (`write_fd` fd 2) |
+| `InputIR` | integer token from buffered stdin (`input_stdin`) or `argv[k]` (`input_arg`); failures write `HTMLK_INPUT_ERROR: EOF\|MISSING_ARG\|INVALID_TOKEN\|OUT_OF_RANGE` to stderr and exit 67 |
+| `ReadIR` | stdin `mode="line"`/`"word"` (`read_line`/`read_word`) into a `bytes` buffer, or `arg="k"` (`read_arg`, entry stack pointer in `R15`) copying `argv[k]`; missing argument or overflow writes the matching `HTMLK_INPUT_ERROR` to stderr and exits 67 (PR #319) |
 | `HaltIR` | `JMP` to the process exit; on Linux the final `<halt code="N"/>` flushes buffered stdout and exits with N (1 on a stdout write failure), while the kernel target refuses a halt code |
 
 Unsupported or unknown nodes raise `NativeBackendError`; they are never encoded
@@ -109,14 +111,16 @@ kernel packager, [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md)) and `build_hkex`
 | Segments | one `PT_LOAD`, `p_flags=R+X`, `p_offset=0` covering the whole file; one `PT_NOTE` pointing inside it |
 | Sections / relocations | none: `e_shoff = 0`, `e_shnum = 0`, no `.rela*`, no `.dynamic`, no `DT_NEEDED` |
 | Attestation | `PT_NOTE` (`name="HTMLK"`) carrying `backend=…`, `target=linux`, `source-sha256=<exact source digest>` |
-| I/O | `write` (fd 1 stdout, fd 2 for fault markers) and `exit_group`; nothing else |
-| Exit status | `0` on normal completion; `65` zero-divisor; `66` array bounds — the same statuses and stderr markers the C backend's Linux path uses |
+| I/O | `write` (fd 1 stdout, fd 2 stderr and fault markers), `read` (stdin), `exit_group`; nothing else |
+| Exit status | `0` on normal completion; `65` zero-divisor; `66` array bounds; `67` input error (`HTMLK_INPUT_ERROR`); `68` recursion overflow (`HTMLK_STACK_OVERFLOW`); a final Linux `<halt code="N"/>` sets N; `1` on a stdout write failure — the same statuses and stderr markers the C backend's Linux path uses |
 | Determinism | layout, helper order, data-blob order and instruction choice depend only on the program; two builds are byte-identical |
 | Size | 516–1752 bytes for the checked example corpus (see §5) |
 
-Runtime helpers (`write` retry, `print_u64`, `print_i64`, the two fault stubs)
-are appended only when used, so a program that never divides carries no
-division-fault code.
+Runtime helpers (`write` retry, `print_u64`, `print_i64`, `eprint_u64`,
+`eprint_i64`, `flush_stdout`, `input_stdin`, `input_arg`, `read_line`,
+`read_word`, `read_arg` and the fault stubs) are appended only when used, so a
+program that never divides carries no division-fault code and a program that
+does not read arguments carries no `argv` code.
 
 ## 4. Evidence obtained, and its class
 

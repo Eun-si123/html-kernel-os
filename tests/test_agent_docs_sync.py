@@ -210,6 +210,36 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
         self.assertIn(json.dumps(functions["call_statement"])[1:-1], schema)
         self.assertIn(indexes["runtime_signed"], schema)
 
+    def test_void_return_halt_code_stream_and_read_arg_are_derived(self):
+        caps = describe()["capabilities"]
+        functions = caps["functions"]
+        halt = caps["halt_code"]
+        print_caps = caps["print"]
+        read_caps = caps["read"]
+        self.assertEqual(functions["void_return_statement"], "<return/>")
+        self.assertEqual(halt["targets"], ["linux", "user"])
+        self.assertEqual(halt["range"], "0..255")
+        self.assertEqual(halt["linux_exit_on_stdout_error"], 1)
+        self.assertTrue(halt["linux_flushes_stdout"])
+        self.assertEqual(print_caps["stream_default"], "stdout")
+        self.assertEqual(print_caps["stream_values"], ["stdout", "stderr"])
+        self.assertEqual(print_caps["stderr_targets"], ["linux"])
+        self.assertTrue(print_caps["stderr_flushes_stdout"])
+        self.assertIn("arg", read_caps["attributes"])
+        self.assertEqual(read_caps["required_attributes"], ["count", "into"])
+        self.assertEqual(read_caps["modes"], ["line", "word"])
+        for name, text in self.outputs().items():
+            with self.subTest(output=name):
+                self.assertIn("<return/>", text)
+                self.assertIn("<halt code", text)
+                self.assertIn("stderr", text)
+                self.assertIn("stream", text)
+                self.assertIn("arg=", text)
+        summary = SITE_LLMS.read_text(encoding="utf-8")
+        self.assertIn(f"{halt['range']}", summary)
+        self.assertIn("copies argv[k]", summary)
+        self.assertIn("stream=\"stderr\"", summary)
+
     def test_llms_txt_still_satisfies_the_discovery_contract(self):
         summary = SITE_LLMS.read_text(encoding="utf-8")
         self.assertTrue(summary.startswith("# HTMLK "))
