@@ -921,7 +921,11 @@ class NativeDisassemblyTests(unittest.TestCase):
                 image = build_example(path)
                 rows = self._disassemble(image.text)
                 self.assertTrue(rows)
-                self.assertFalse(any("bad" in row[3] for row in rows), "undecodable byte")
+                # objdump prints an undecodable instruction as ``(bad)`` or
+                # ``.byte``; a plain substring test on the whole row also hits
+                # hex displacements/comments that happen to contain "bad".
+                self.assertFalse(any(row[2] in ("(bad)", ".byte") for row in rows),
+                                 "undecodable byte")
                 decoded = sum(row[1] for row in rows)
                 self.assertEqual(decoded, len(image.text))
                 self.assertEqual(rows[0][0], 0)
