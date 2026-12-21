@@ -1,0 +1,55 @@
+<!-- The text helpers in use: read one line (up to 64 bytes, newline excluded)
+     from stdin, answer the same queries for any input, then uppercase it.
+       printf '  Hello 42\n' | python3 scripts/htmlk.py run examples/stdlib/text-app.html --native
+     prints spaces 3, first 0, last 7, halves false (first half vs last half),
+     digit0 false, space0 true, number invalid and upper "  HELLO 42". -->
+<program>
+  <import path="./text.html"/>
+  <main>
+    <let name="line" type="bytes" length="64"/>
+    <let name="n" type="u64" value="0"/>
+    <let name="eof" type="bool" value="false"/>
+    <read into="line" count="n" mode="line" eof="eof"/>
+    <array name="number" type="u64" length="1"/>
+    <store name="number" index="0" value="0"/>
+    <print newline="false">spaces: </print>
+    <print value="count_byte(line, n, 32)"/>
+    <print newline="false">first: </print>
+    <print value="find_byte(line, n, 32)"/>
+    <print newline="false">last: </print>
+    <print value="find_last_byte(line, n, 32)"/>
+    <let name="half" type="u64" value="n / 2"/>
+    <print newline="false">halves: </print>
+    <if test="bytes_eq(line, 0, half, line, n - half, half)">
+      <print>true</print>
+      <else>
+        <print>false</print>
+      </else>
+    </if>
+    <print newline="false">digit0: </print>
+    <if test="is_ascii_digit(line[0])">
+      <print>true</print>
+      <else>
+        <print>false</print>
+      </else>
+    </if>
+    <print newline="false">space0: </print>
+    <if test="is_ascii_space(line[0])">
+      <print>true</print>
+      <else>
+        <print>false</print>
+      </else>
+    </if>
+    <if test="parse_u64(line, n, number)">
+      <print newline="false">number: </print>
+      <print value="number[0]"/>
+      <else>
+        <print>number: invalid</print>
+      </else>
+    </if>
+    <call value="to_upper_inplace(line, n)"/>
+    <print newline="false">upper: </print>
+    <print value="line" length="n"/>
+    <halt/>
+  </main>
+</program>

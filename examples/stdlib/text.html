@@ -1,0 +1,125 @@
+<!-- HTMLK standard-library module: Linux text helpers over bytes slices.
+     Linux only: a parameter spelled buf:bytes receives the caller's buffer by
+     reference (zero copy) and its capacity travels with it, so every read and
+     store in these functions is checked against the caller's real buffer.
+     Every function takes a slice as an explicit (buffer, length) or
+     (buffer, start, length) pair because a module has no <struct> to return
+     and a bytes buffer is fixed-length storage, not a sized view.
+     Loops are bounded at 65537, one step past the largest 65536-byte buffer, so
+     a length above the caller's capacity always reaches the runtime bounds
+     check instead of stopping silently at the loop bound.
+     Import it from a program in this directory tree:
+     <import path="./text.html"/>. -->
+<function name="is_ascii_digit" params="c:u64" returns="bool">
+  <!-- 1 when c is the ASCII code of a decimal digit '0'..'9'. -->
+  <return value="c &gt;= 48 and c &lt;= 57"/>
+</function>
+<function name="is_ascii_space" params="c:u64" returns="bool">
+  <!-- 1 for ASCII space, tab, newline, vertical tab, form feed or carriage return. -->
+  <return value="c == 32 or (c &gt;= 9 and c &lt;= 13)"/>
+</function>
+<function name="bytes_eq" params="a:bytes,a_start:u64,a_len:u64,b:bytes,b_start:u64,b_len:u64" returns="bool">
+  <!-- Compare a[a_start..a_start+a_len) with b[b_start..b_start+b_len).
+       Six parameters fill the Linux System V argument registers (rdi..r9),
+       and two bytes reference parameters carry both capacities. -->
+  <if test="a_len != b_len">
+    <return value="false"/>
+  </if>
+  <!-- An offset whose slice wraps past u64 max is refused, never aliased to a low index. -->
+  <if test="a_start &gt; 18446744073709551615 - a_len">
+    <return value="false"/>
+  </if>
+  <if test="b_start &gt; 18446744073709551615 - b_len">
+    <return value="false"/>
+  </if>
+  <let name="i" type="u64" value="0"/>
+  <while test="i &lt; a_len" max="65537">
+    <if test="a[a_start + i] != b[b_start + i]">
+      <return value="false"/>
+    </if>
+    <set name="i" value="i + 1"/>
+  </while>
+  <return value="true"/>
+</function>
+<function name="find_byte" params="buf:bytes,len:u64,needle:u64" returns="i64">
+  <!-- First index in buf[0..len) holding needle, or -1 when absent. -->
+  <let name="i" type="u64" value="0"/>
+  <while test="i &lt; len" max="65537">
+    <if test="buf[i] == needle">
+      <return value="i64(i)"/>
+    </if>
+    <set name="i" value="i + 1"/>
+  </while>
+  <return value="i64(-1)"/>
+</function>
+<function name="find_last_byte" params="buf:bytes,len:u64,needle:u64" returns="i64">
+  <!-- Last index in buf[0..len) holding needle, or -1 when absent.
+       The walk uses a signed i64 index from len-1 down to 0; the early return
+       on len == 0 keeps a negative index from ever reaching the buffer. -->
+  <if test="len == 0">
+    <return value="i64(-1)"/>
+  </if>
+  <let name="i" type="i64" value="i64(len) - 1"/>
+  <while test="i &gt;= 0" max="65537">
+    <if test="buf[i] == needle">
+      <return value="i"/>
+    </if>
+    <set name="i" value="i - 1"/>
+  </while>
+  <return value="i64(-1)"/>
+</function>
+<function name="count_byte" params="buf:bytes,len:u64,needle:u64" returns="u64">
+  <!-- How many bytes equal needle in buf[0..len). -->
+  <let name="i" type="u64" value="0"/>
+  <let name="count" type="u64" value="0"/>
+  <while test="i &lt; len" max="65537">
+    <if test="buf[i] == needle">
+      <set name="count" value="count + 1"/>
+    </if>
+    <set name="i" value="i + 1"/>
+  </while>
+  <return value="count"/>
+</function>
+<function name="to_upper_inplace" params="buf:bytes,len:u64" returns="void">
+  <!-- Uppercase ASCII 'a'..'z' in buf[0..len) in place; every other byte stays.
+       A void function returns early with a bare <return/> when there is no slice. -->
+  <if test="len == 0">
+    <return/>
+  </if>
+  <let name="i" type="u64" value="0"/>
+  <while test="i &lt; len" max="65537">
+    <let name="c" type="u64" value="buf[i]"/>
+    <if test="c &gt;= 97 and c &lt;= 122">
+      <store name="buf" index="i" value="c - 32"/>
+    </if>
+    <set name="i" value="i + 1"/>
+  </while>
+</function>
+<function name="parse_u64" params="buf:bytes,len:u64,out:u64[]" returns="bool">
+  <!-- Parse the whole slice buf[0..len) as unsigned decimal into out[0].
+       Returns true and stores the value when every byte is a digit '0'..'9'
+       and the value fits u64; returns false and leaves out[0] untouched on an
+       empty slice, a non-digit byte or an overflow. Leading zeros are accepted. -->
+  <if test="len == 0">
+    <return value="false"/>
+  </if>
+  <let name="i" type="u64" value="0"/>
+  <let name="acc" type="u64" value="0"/>
+  <while test="i &lt; len" max="65537">
+    <let name="c" type="u64" value="buf[i]"/>
+    <if test="c &lt; 48 or c &gt; 57">
+      <return value="false"/>
+    </if>
+    <let name="digit" type="u64" value="c - 48"/>
+    <if test="acc &gt; 1844674407370955161">
+      <return value="false"/>
+    </if>
+    <if test="acc == 1844674407370955161 and digit &gt; 5">
+      <return value="false"/>
+    </if>
+    <set name="acc" value="acc * 10 + digit"/>
+    <set name="i" value="i + 1"/>
+  </while>
+  <store name="out" index="0" value="acc"/>
+  <return value="true"/>
+</function>
