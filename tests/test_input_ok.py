@@ -578,6 +578,35 @@ class RejectionTests(unittest.TestCase):
                             CompileError, "<input> ok= must be the plain name"):
                         build()
 
+    def test_ok_errors_carry_a_declared_bool_flag_hint(self):
+        cases = (
+            ("undeclared",
+             '<input name="v" type="u64" ok="done"/><print value="v"/>'),
+            ("not-bool",
+             '<let name="n" type="u64" value="0"/>'
+             '<input name="v" type="u64" ok="n"/><print value="v"/>'),
+            ("plain-name",
+             '<let name="flag" type="bool" value="false"/>'
+             '<input name="v" type="u64" ok="flag[0]"/><print value="v"/>'),
+        )
+        for name, body in cases:
+            with self.subTest(case=name):
+                report = diagnostics.check(program(body + "<halt/>"),
+                                           target="linux", file="ok.html")
+                self.assertFalse(report["ok"])
+                diagnostic = report["diagnostics"][0]
+                self.assertEqual(diagnostic["code"], "HK202_TYPE", diagnostic)
+                hint = diagnostic["hint"]
+                for phrase in (
+                        "ok= names a pre-declared bool variable",
+                        '<let name="flag" type="bool" value="false"/>',
+                        '<input name="n" type="u64" ok="flag"/>',
+                        "Linux target only",
+                        "exit 67",
+                        "HTMLK_INPUT_ERROR"):
+                    self.assertIn(phrase, hint)
+                self.assertNotIn("explicit u32/u64/i32/i64 types", hint)
+
     def test_unknown_attribute_is_still_refused_with_ok(self):
         source = program(
             '<let name="flag" type="bool" value="false"/>'
@@ -585,7 +614,9 @@ class RejectionTests(unittest.TestCase):
             '<print value="v"/><halt/>')
         report = diagnostics.check(source, target="linux", file="attrs.html")
         self.assertFalse(report["ok"])
-        self.assertEqual(report["diagnostics"][0]["code"], "HK102_ATTRS")
+        diagnostic = report["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+        self.assertIn("ok (a declared bool variable", diagnostic["hint"])
         with self.assertRaises(CompileError):
             compile_html(source, target="linux")
         with self.assertRaises(CompileError):

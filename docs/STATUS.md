@@ -1268,3 +1268,69 @@ Linux `<halt code>`, `<print stream="stderr">` and `<read arg="k"/>`, and extend
 read-arg and void-return capabilities. `site/llms.txt` is already generated
 from `describe()` by `scripts/build_llms_txt.py` and `--check` is clean; no
 compiler, IR, native backend, site JS or workflow file changes.
+
+## PR #320–#322 — Linux `<input ok="flag">`, the Linux text stdlib and the #317–#319 docs sync (merged 2026-12-22)
+
+Three PRs merged after `c9e4a46` (#319). PR #320 is the docs-only sync recorded
+above; #321 and #322 are Linux-only userspace features. Every PR head passed
+all its run checks: `Validate prototype` PR-head test jobs `50844928427` (#320,
+`test` pass in 12m51s, `Markdown-only documentation validation` skipped),
+`50849723459` (#322, `test` pass in 14m16s, markdown-only validation skipped)
+and `50849387861` (#321, `test` pass in 18m0s, markdown-only validation
+skipped), with `Change scope (fail open)` passing on all three; CodeQL
+(`50844928512` for #320, `50849723412` for #322, `50849387707` for #321: all
+four Analyze jobs and CodeQL pass), Gitleaks (`50844928436`, `50849723543`,
+`50849388603`), `Agent standards integrity` (`50844928407`, `50849723464`,
+`50849387761`) and dependency review (`50844928460`, `50849723458`,
+`50849387858`) all passed. Merge-commit `push` runs: `4f94f99` (#320) ran
+`Validate prototype` `50847630740`, CodeQL `50847631065`, Gitleaks
+`50847630895`, `Agent standards integrity` `50847630984` and Pages
+`50847631001`, all SUCCESS. `eaa33c0` (#322) ran CodeQL `50852660014`,
+Gitleaks `50852659976`, `Agent standards integrity` `50852660055` and Pages
+`50852659870` SUCCESS; its `Validate prototype` `50852660012` was cancelled
+under the workflow's `cancel-in-progress` group when #321 merged next, so the
+merged-main `Validate prototype` evidence for this tree is run `50853083597`
+on `6aa8c67` (SUCCESS, including the `test` job; on `6aa8c67`, CodeQL
+`50853083548`, Gitleaks `50853083700`, `Agent standards integrity`
+`50853083626` and Pages `50853083800` all SUCCESS). A cancelled job is not a
+pass.
+
+| PR | Squash merge | Landed |
+| --- | --- | --- |
+| #320 | `4f94f99` | Docs-only sync of #317–#319 (section above): `docs/STATUS.md` record, `docs/NATIVE_BACKEND.md`, `docs/N2_NATIVE_BACKEND.md`, `docs/M2_LANGUAGE_CONTRACT.md`, `site/index.html` M2 row for void early `<return/>`, Linux `<halt code>`, `<print stream="stderr">` and `<read arg="k"/>`, and `tests/test_agent_docs_sync.py` pins for the derived capabilities. `site/llms.txt` was already generated (7,391 bytes); no compiler, IR, native backend, site JS or workflow change. |
+| #321 | `6aa8c67` | Linux `<input name="x" type="u32\|u64\|i32\|i64\|bool" [arg="k"] ok="flag"/>`: `ok="flag"` names a pre-declared `bool` variable. A valid token stores the parsed value and sets `flag=true`; `EOF`, `MISSING_ARG`, `INVALID_TOKEN` and `OUT_OF_RANGE` store 0 (`false` for `bool`), set `flag=false`, write no stderr, do not exit 67 and continue. Without `ok=` the exit-67 `HTMLK_INPUT_ERROR` contract is unchanged. An undeclared, non-`bool` or non-plain `ok=` target is refused with `HK202_TYPE` like `<read eof="...">`; kernel and Ring3 refuse `<input>` with `HK211_TARGET`. Generated C (`htmlk_input_fail` plus an `ok` pointer on `htmlk_input_finish`/`htmlk_input_number_stdin`/`htmlk_input_number_arg`) and the direct x86-64 backend (`input_stdin`/`input_arg` return the success bit in `RDX`, stored into the flag's frame slot or register home) are byte-identical on stdout, stderr and exit code. GBNF metadata (`at-input-ok`), `site/llms.txt`, `docs/M2_SYNTAX_BOUNDARY.md` and `docs/TARGET_PARITY.md` updated; `examples/input-ok-flag.html` added; `tests/test_input_ok.py` adds 21 tests, with `tests/test_compiler_semantics.py`, `tests/test_agent_docs_sync.py` and `tests/test_typed_ir.py` updated; `compiler/language.py` 113,722 bytes. |
+| #322 | `eaa33c0` | `examples/stdlib/text.html`: Linux `bytes`-slice text helper module exporting `bytes_eq` (six parameters, two reference slices, `u64` offset-wrap refusal), `find_byte`, `find_last_byte` (signed `i64` indexes), `count_byte`, `is_ascii_digit`, `is_ascii_space`, `to_upper_inplace` (void, bare early `<return/>`) and `parse_u64` (strict decimal with `u64` overflow check into an `out:u64[]` slot); loops are bounded at 65537 so a length above the caller's capacity reaches the runtime bounds check (exit 66 `HTMLK_ARRAY_BOUNDS`). `examples/stdlib/text-app.html` is the runnable stdin driver; `tests/test_stdlib_text.py` (11 tests) checks the module fragment and its Linux-only refusal, compares every export and the demo against an independent Python oracle, and requires byte-identical stdout/stderr/exit status between the direct x86-64 backend and host-gcc generated C. No compiler, IR, native backend, site or workflow change. |
+
+Validation evidence from the PR bodies (local host tests, not QEMU or
+physical-hardware claims): #320 ran `build_llms_txt.py --check` (7,391 bytes),
+`build_htmlk_gbnf.py --check`, `check_docs.py`, `agent_feature_map.py
+validate` (48 features), `roadmap.py --check` and `tests.test_agent_docs_sync
+tests.test_site tests.test_site_discovery` (29 tests OK; Node-dependent tests
+skipped because `node` is not installed in that container). #321 ran
+`tests.test_input_ok` (21 tests with host gcc), the full `tests` discovery
+(1,666 tests with only the pre-existing environment-limited failures), the
+related suites, `scripts/test_native_linux.py` (ALL NATIVE PROOFS PASS
+including `input-ok-flag.html`), `scripts/test_linux.py` (P2 LINUX USERSPACE
+PROOF PASS), `build_htmlk_gbnf.py --check`, `build_llms_txt.py --check`,
+`agent_feature_map.py validate`, `roadmap.py --check`, `check_docs.py` and
+`.agents/check_standards.py` (`compiler/language.py` 113,722 bytes, 13.24%
+under the browser compiler cap). #322 ran `tests.test_stdlib_text` (11 tests,
+native only and with bundled gcc 11.2.1 native + generated-C parity),
+`check_docs.py`, `agent_feature_map.py validate` (48 features),
+`roadmap.py --check`, `htmlk.py fmt --check`/`check` on both new files and
+`scripts/test_native_linux.py` (46 PASS entries); `tests.test_htmlk_bundle`
+fails in that container only because `readelf` is missing (`HK310_TOOLCHAIN`).
+The Browser target is N/A for the text stdlib (bytes reference parameters and
+the 65536 loop bound are Linux-only), and no QEMU or physical-hardware run
+applies to these Linux userspace changes.
+
+This docs PR syncs the remaining diagnostics and prose with #320–#322:
+`compiler/diagnostics.py` gains a dedicated `HK202_TYPE` hint for `<input>
+ok=` errors (the declared `bool` flag recipe, the non-fatal success/failure
+values and the Linux-only scope, matching the `<read eof="...">` hint), and
+its `<input>` attribute hint and `describe()` note now list `ok=`;
+`site/index.html` names Linux `<input … ok="flag"/>` and the
+`examples/stdlib/text.html` helpers; `tests/test_input_ok.py` pins the new
+hint. `site/llms.txt` is already generated from the compiler and `--check` is
+clean. No `compiler/language.py`, `compiler/native_x86.py`, IR, native
+backend, site JS or workflow file changes.

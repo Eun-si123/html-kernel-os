@@ -248,6 +248,16 @@ def hint_for(message: str) -> tuple[str, str | None]:
             'type="bool" value="false"/> then <read into="buf" count="n" '
             'mode="line" eof="done"/>. Without eof= an immediate EOF ends the '
             'process with exit 67 and HTMLK_INPUT_ERROR: EOF.')
+    if "<input> ok=" in message:
+        return "HK202_TYPE", (
+            'ok= names a pre-declared bool variable that reports whether the token '
+            'was read: <let name="flag" type="bool" value="false"/> then <input '
+            'name="n" type="u64" ok="flag"/> on the Linux target only. A valid '
+            'token stores the value and sets flag true; EOF, MISSING_ARG, '
+            'INVALID_TOKEN or OUT_OF_RANGE stores 0 (false for bool), sets flag '
+            'false and continues without stderr or exit 67. Write one bare '
+            'declared bool variable name, never an expression or brackets; without '
+            'ok= a failed read exits 67 with HTMLK_INPUT_ERROR.')
     if "invalid attributes on <read>" in message:
         return "HK102_ATTRS", (
             '<read> takes into= (a declared bytes buffer), count= (a declared u64 '
@@ -444,7 +454,8 @@ def hint_for(message: str) -> tuple[str, str | None]:
         return "HK102_ATTRS", (
             'HTMLK <input> is not an HTML form input: there is no placeholder, '
             'value, min or name=... form field. Allowed attributes are name, type '
-            'and the optional arg (argv index). type must be one of u32, u64, i32, '
+            'and the optional arg (argv index) and ok (a declared bool variable for '
+            'a non-fatal read). type must be one of u32, u64, i32, '
             'i64, bool. Example: <input name="n" type="u64"/> reads one token from '
             'stdin; <input name="n" type="u64" arg="1"/> reads argv[1].')
     chain = next((fragment for fragment in CHAIN_ERRORS if fragment in message), None)
@@ -1018,7 +1029,7 @@ def describe() -> dict[str, Any]:
              "generated C and the direct x86-64 backend. The kernel and Ring3 targets keep "
              "refusing recursive cycles and max_depth= with HK211_TARGET."),
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
-            "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. Input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
+            "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. An optional ok=\"flag\" names a pre-declared bool variable: a valid token stores the value and sets it true, while EOF, MISSING_ARG, INVALID_TOKEN or OUT_OF_RANGE stores 0 (false for bool), sets it false and continues without stderr or exit 67. Without ok=, input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
             "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer. Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "On the Linux target only, <print> accepts optional stream=\"stdout|stderr\" (default \"stdout\"): stream=\"stderr\" flushes buffered stdout first, then writes that print's text, number or bytes to stderr, so interleaved stdout/stderr bytes match between generated C and the direct x86-64 backend. Kernel and Ring3 refuse stream=\"stderr\" with HK211_TARGET. Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
