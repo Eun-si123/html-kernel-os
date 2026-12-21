@@ -1551,7 +1551,10 @@ def _register_locals(statements: tuple, params: tuple = (),
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length, weight, position)
             elif isinstance(node, InputIR):
-                pass                              # declares a fresh binding only
+                # The optional ok flag receives the success bit, so its home
+                # stays reserved through this statement.
+                if node.ok is not None and node.ok.id in ends:
+                    ends[node.ok.id] = max(ends[node.ok.id], position)
             elif isinstance(node, ArrayDeclIR):
                 # A bytes let with count="n" writes its literal byte length
                 # into the pre-declared u64 target, extending its home interval.
@@ -2073,6 +2076,8 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
                 note_expr(node.value)
             elif isinstance(node, InputIR):
                 note(node.binding.id)          # the input value's store
+                if node.ok is not None:
+                    note(node.ok.id)           # the ok flag store
             elif isinstance(node, ArrayDeclIR):
                 if node.count is not None:
                     note(node.count.id)        # the count store
@@ -2905,6 +2910,9 @@ def _written_bindings(statements: tuple) -> set[int]:
             elif isinstance(node, ArrayDeclIR):
                 if node.count is not None:
                     written.add(node.count.id)
+            elif isinstance(node, InputIR):
+                if node.ok is not None:
+                    written.add(node.ok.id)
             elif isinstance(node, ReadIR):
                 written.add(node.count.id)
                 if node.eof is not None:
@@ -3169,6 +3177,12 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
                 else:
                     value = rewrite_expr(node.value, current)
                     out.append(node if value is node.value else _replace_ir(node, value=value))
+            elif isinstance(node, InputIR):
+                # <input ok="flag"> overwrites the flag with a runtime value, so
+                # no earlier interval fact about it survives.
+                if node.ok is not None:
+                    current.pop(node.ok.id, None)
+                out.append(node)
             elif isinstance(node, ReadIR):
                 # <read> overwrites count and eof with runtime values, so no
                 # earlier interval fact about them survives it.
@@ -3817,14 +3831,23 @@ class _CodeGen:
                 raise NativeBackendError(
                     "native backend: <input> is only supported on the Linux target")
             kind = INPUT_KIND_CODES[node.binding.type.value]
+            # input_stdin(rdi=kind, rsi=nonfatal) and input_arg(rdi=index,
+            # rsi=kind, rdx=nonfatal) return the value in RAX and the success
+            # bit in RDX. A nonfatal (ok=) failure returns 0/false instead of
+            # exiting 67, so the flag is stored from RDX just like <read eof>.
+            nonfatal = 1 if node.ok is not None else 0
             if node.arg is None:
                 asm.mov_ri(RDI, kind, bits=32)
+                asm.mov_ri(RSI, nonfatal, bits=32)
                 asm.call(self._helper("input_stdin"))
             else:
                 asm.mov_ri(RDI, node.arg, bits=32)
                 asm.mov_ri(RSI, kind, bits=32)
+                asm.mov_ri(RDX, nonfatal, bits=32)
                 asm.call(self._helper("input_arg"))
             frame.store(asm, node.binding.id)
+            if node.ok is not None:
+                frame.store_from(asm, node.ok.id, RDX)
             self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, ReadIR):
             self._emit_read(node, frame)
@@ -6183,11 +6206,11 @@ class _CodeGen:
         asm.ud2()
 
     def _emit_input_stdin(self) -> None:
-        """input_stdin(rdi=kind) -> RAX: one token read from fd 0."""
+        """input_stdin(rdi=kind, rsi=nonfatal) -> RAX=value, RDX=ok."""
         self._emit_input_parse(arg_mode=False)
 
     def _emit_input_arg(self) -> None:
-        """input_arg(rdi=argv index, rsi=kind) -> RAX: one token from argv[k]."""
+        """input_arg(rdi=argv index, rsi=kind, rdx=nonfatal) -> RAX=value, RDX=ok."""
         self._emit_input_parse(arg_mode=True)
 
     def _emit_input_parse(self, *, arg_mode: bool) -> None:
@@ -6196,7 +6219,11 @@ class _CodeGen:
         The token grammar and the numeric ranges are byte-for-byte the same
         rules as the generated C helper: optional whitespace, an optional '-'
         only at the first character, decimal digits, then whitespace/end.
-        Frame slots: [rbp-8] kind, [rbp-16] argv text pointer (arg mode).
+        Frame slots: [rbp-8] kind, [rbp-16] argv text pointer (arg mode),
+        [rbp-24] nonfatal flag. On success RAX = value and RDX = 1. A failure
+        with nonfatal = 0 calls the same fault_input_* helper as before (flush
+        stdout, stderr marker, exit 67); with nonfatal = 1 (<input ok="flag">)
+        it returns RAX = 0 and RDX = 0 without writing stderr or exiting.
         stdin bytes come from the shared 64 KiB buffered stdin_getc.
         R8 = magnitude, R9 = flags (1 negative, 2 digits seen, 4 invalid,
         8 overflow), R10 = kind.
@@ -6205,14 +6232,28 @@ class _CodeGen:
         asm.push(RBP)
         asm.mov_rr(RBP, RSP)
         asm.add_ri32(RSP, -64)
+
+        def fail(helper_name: str) -> None:
+            fatal = asm.label()
+            asm.mov_load(RAX, -24)               # nonfatal
+            asm.alu_rr(_ALU["test"], RAX, RAX)
+            asm.jcc(CONDITIONS["e"], fatal)
+            asm.alu_rr(_ALU["xor"], RAX, RAX)     # value = 0
+            asm.alu_rr(_ALU["xor"], RDX, RDX)     # ok = false
+            asm.leave()
+            asm.ret()
+            asm.bind(fatal)
+            asm.call(self._helper(helper_name))
+            asm.ud2()
+
         if arg_mode:
             asm.mov_store(-8, RSI)
+            asm.mov_store(-24, RDX)
             asm.mov_load_base(RAX, R15, 0)       # argc at initial [rsp]
             present = asm.label()
             asm.alu_rr(_ALU["cmp"], RAX, RDI)
             asm.jcc(CONDITIONS["a"], present)    # argc > k (unsigned)
-            asm.call(self._helper("fault_input_missing_arg"))
-            asm.ud2()
+            fail("fault_input_missing_arg")
             asm.bind(present)
             asm.mov_rr(RSI, R15)
             asm.add_ri32(RSI, 8)                 # &argv[0]
@@ -6223,6 +6264,7 @@ class _CodeGen:
             asm.mov_store(-16, RSI)
         else:
             asm.mov_store(-8, RDI)               # kind
+            asm.mov_store(-24, RSI)              # nonfatal
         asm.mov_load(R10, -8)
         asm.alu_rr(_ALU["xor"], R8, R8)          # magnitude = 0
         asm.alu_rr(_ALU["xor"], R9, R9)          # flags = 0
@@ -6307,11 +6349,7 @@ class _CodeGen:
         else:
             asm.jmp(finish)                      # stdin consumed the space
         asm.bind(skip_eof)
-        if arg_mode:
-            asm.call(self._helper("fault_input_invalid_token"))
-        else:
-            asm.call(self._helper("fault_input_eof"))
-        asm.ud2()
+        fail("fault_input_invalid_token" if arg_mode else "fault_input_eof")
         asm.bind(finish)
         have_digits = asm.label()
         asm.test_imm(R9, 2)
@@ -6321,19 +6359,16 @@ class _CodeGen:
         valid = asm.label()
         asm.test_imm(R9, 4)
         asm.jcc(CONDITIONS["e"], valid)
-        asm.call(self._helper("fault_input_invalid_token"))
-        asm.ud2()
+        fail("fault_input_invalid_token")
         asm.bind(valid)
         in_range = asm.label()
         asm.test_imm(R9, 8)
         asm.jcc(CONDITIONS["e"], in_range)
-        asm.call(self._helper("fault_input_out_of_range"))
-        asm.ud2()
+        fail("fault_input_out_of_range")
         asm.bind(in_range)
 
         def range_fault() -> None:
-            asm.call(self._helper("fault_input_out_of_range"))
-            asm.ud2()
+            fail("fault_input_out_of_range")
 
         kind_u64, kind_u32, kind_bool = asm.label(), asm.label(), asm.label()
         kind_i32, kind_i64, done = asm.label(), asm.label(), asm.label()
@@ -6401,6 +6436,7 @@ class _CodeGen:
         asm.bind(kind_i64)
         signed_check(9223372036854775807, 9223372036854775808)
         asm.bind(done)
+        asm.mov_ri(RDX, 1, bits=32)             # ok = true
         asm.leave()
         asm.ret()
 

@@ -58,7 +58,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<function>` | `max_depth`, `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
 | `<halt>` | `code` | — | `onboot` |
 | `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
-| `<input>` | `arg`, `name`, `type` | `name`, `type` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<input>` | `arg`, `name`, `ok`, `type` | `name`, `type` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<kernel>` | `arch` | — | document root |
 | `<let>` | `count`, `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
@@ -154,10 +154,17 @@ spellings share one typed AST, so equivalent sources generate identical C.
 integer token from stdin; with `arg="k"` (a literal positive decimal index,
 `1..2147483647`) it reads `argv[k]` instead. It is accepted only on the Linux
 target: the kernel and Ring3 targets refuse it with
-`<input> is only supported on the Linux target`. A grammar or range failure
-writes `HTMLK_INPUT_ERROR: <reason>` (one of `EOF`, `MISSING_ARG`,
+`<input> is only supported on the Linux target`. Without `ok=`, a grammar or
+range failure writes `HTMLK_INPUT_ERROR: <reason>` (one of `EOF`, `MISSING_ARG`,
 `INVALID_TOKEN`, `OUT_OF_RANGE`) to stderr and exits 67 on both generated C and
 the direct x86-64 backend. `bool` reads `0` or `1`.
+
+An optional `ok="flag"` names a pre-declared `bool` variable. On a valid token
+`n` receives the parsed value and `flag` becomes `true`; on any of the four
+failures above the program does not exit or write stderr, `n` becomes `0`
+(`false` for `bool`) and `flag` becomes `false`, and execution continues. An
+undeclared or non-`bool` `ok=` target is refused like `<read eof="...">`
+(`HK202_TYPE`).
 
 On the Linux target only, `<let name="s" type="bytes" length="N"/>` declares a
 fixed-length stack byte buffer: `N` is a decimal literal in `1..65536`, at most

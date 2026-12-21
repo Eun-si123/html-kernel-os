@@ -13,7 +13,8 @@ if __package__:
         READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element, array_is_ref,
         bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
-        bytes_text_literal, c_declaration, check_bytes_count_target, check_read_targets, element_code,
+        bytes_text_literal, c_declaration, check_bytes_count_target, check_input_ok,
+        check_read_targets, element_code,
         function_costs, is_bytes_kind, print_newline, print_stream, scatter_name,
         struct_code, struct_details, struct_member, struct_store, struct_target_type,
         set_target,
@@ -25,7 +26,8 @@ else:
         READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES, StructDef,
         expression, fail, validate_name, array_code, array_details, array_element, array_is_ref,
         bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
-        bytes_text_literal, c_declaration, check_bytes_count_target, check_read_targets, element_code,
+        bytes_text_literal, c_declaration, check_bytes_count_target, check_input_ok,
+        check_read_targets, element_code,
         function_costs, is_bytes_kind, print_newline, print_stream, scatter_name,
         struct_code, struct_details, struct_member, struct_store, struct_target_type,
         set_target,
@@ -285,17 +287,20 @@ def compile_functions(functions: dict[str, FunctionDef],
                     name = validate_name(node)
                     if name in scopes[-1]:
                         fail(node, f"variable {name!r} already declared in this scope")
+                    ok_name = check_input_ok(node, resolve_types())
+                    ok_symbol = resolve()[ok_name] if ok_name is not None else None
                     typ = node.attrs["type"]
                     kind = INPUT_KIND[typ]
                     symbol = f"htmlk_local_{fn.name}_{bindings}"
                     bindings += 1
                     scopes[-1][name] = symbol
                     type_scopes[-1][name] = typ
+                    ok_arg = f", &{ok_symbol}" if ok_symbol is not None else ", NULL"
                     if "arg" in node.attrs:
                         call = (f"htmlk_input_number_arg(UINT64_C({node.attrs['arg']}), "
-                                f"{kind}u)")
+                                f"{kind}u{ok_arg})")
                     else:
-                        call = f"htmlk_input_number_stdin({kind}u)"
+                        call = f"htmlk_input_number_stdin({kind}u{ok_arg})"
                     code.extend((f"{pad}{c_type(typ)} {symbol} = ({c_type(typ)})({call});",
                                  f"{pad}(void){symbol};"))
                 elif node.tag == "array":

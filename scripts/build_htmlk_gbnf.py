@@ -140,6 +140,8 @@ VALUES = {
     # argv index for both <input arg="k"> and <read arg="k">; the compiler
     # accepts only a positive decimal literal 1..2147483647 at check time.
     "arg": "num",
+    # <input ok="flag"> names a pre-declared bool variable (Linux only).
+    "ok": "ident",
     "length": "num",
     "values": "numlist",
     "type": "type",

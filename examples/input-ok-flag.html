@@ -1,0 +1,29 @@
+<!-- Linux-only: ok="flag" makes a failed <input> non-fatal and reports it in a bool flag. -->
+<program>
+  <main>
+    <let name="ok" type="bool" value="false"/>
+    <let name="sum" type="u64" value="0"/>
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; 3">
+      <input name="v" type="u64" ok="ok"/>
+      <if test="ok">
+        <set name="sum" value="sum + v"/>
+        <else>
+          <break/>
+        </else>
+      </if>
+      <set name="i" value="i + 1"/>
+    </while>
+    <print newline="false">sum=</print>
+    <print value="sum"/>
+    <input name="first" type="u64" arg="1" ok="ok"/>
+    <if test="ok">
+      <print newline="false">argv1=</print>
+      <print value="first"/>
+      <else>
+        <print>argv1 missing or invalid</print>
+      </else>
+    </if>
+    <halt/>
+  </main>
+</program>
