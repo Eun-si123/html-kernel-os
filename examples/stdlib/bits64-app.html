@@ -1,0 +1,34 @@
+<!-- The bits64 helpers in use: read x and r (whitespace-separated u64 tokens)
+     from stdin, then print the deterministic word results for x and the
+     rotations by r.
+       printf '42 5\n' | python3 scripts/htmlk.py run examples/stdlib/bits64-app.html --native
+     prints pow2: false, popcount: 3, ctz: 1, clz: 58, rotl: 1344,
+     rotr: 5764607523034234881 and next_pow2: 64. A next_pow2 of 0 marks an
+     overflow above 2^63. -->
+<program>
+  <import path="./bits64.html"/>
+  <main>
+    <input name="x" type="u64"/>
+    <input name="r" type="u64"/>
+    <print newline="false">pow2: </print>
+    <if test="is_pow2_u64(x)">
+      <print>true</print>
+      <else>
+        <print>false</print>
+      </else>
+    </if>
+    <print newline="false">popcount: </print>
+    <print value="popcount_u64(x)"/>
+    <print newline="false">ctz: </print>
+    <print value="ctz_u64(x)"/>
+    <print newline="false">clz: </print>
+    <print value="clz_u64(x)"/>
+    <print newline="false">rotl: </print>
+    <print value="rotl_u64(x, r)"/>
+    <print newline="false">rotr: </print>
+    <print value="rotr_u64(x, r)"/>
+    <print newline="false">next_pow2: </print>
+    <print value="next_pow2_u64(x)"/>
+    <halt/>
+  </main>
+</program>

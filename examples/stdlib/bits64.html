@@ -1,0 +1,64 @@
+<!-- HTMLK standard-library module: u64 bit helpers as a function fragment.
+     Pure scalar u64/bool functions, so every target accepts them without a
+     Linux reference parameter. Kept separate from bits.html (the bitset-word
+     helpers) because a Ring3 program importing bits.html and numeric.html
+     already fills most of its single 4 KiB code page.
+     Import it from a program in this directory tree:
+     <import path="./bits64.html"/> or bundle with
+     `htmlk bundle <app> --library examples/stdlib/bits64.html`. -->
+<function name="is_pow2_u64" params="x:u64" returns="bool">
+  <!-- True when x is a nonzero power of two. The _u64 name keeps it clear of
+       numeric.html's is_pow2 when both modules are imported together. -->
+  <return value="x != 0 and (x &amp; (x - 1)) == 0"/>
+</function>
+<function name="popcount_u64" params="x:u64" returns="u64">
+  <!-- How many set bits x holds; Kernighan's loop clears the lowest set bit. -->
+  <let name="count" value="0"/>
+  <while test="x != 0" max="64">
+    <set name="x" value="x &amp; (x - 1)"/>
+    <set name="count" value="count + 1"/>
+  </while>
+  <return value="count"/>
+</function>
+<function name="ctz_u64" params="x:u64" returns="u64">
+  <!-- Trailing zero bits; 64 for 0. -->
+  <let name="count" value="0"/>
+  <while test="(x &amp; 1) == 0 and count &lt; 64" max="64">
+    <set name="x" value="x &gt;&gt; 1"/>
+    <set name="count" value="count + 1"/>
+  </while>
+  <return value="count"/>
+</function>
+<function name="clz_u64" params="x:u64" returns="u64">
+  <!-- Leading zero bits; 64 for 0. -->
+  <let name="mask" value="9223372036854775808"/>
+  <let name="count" value="0"/>
+  <while test="(x &amp; mask) == 0 and count &lt; 64" max="64">
+    <set name="mask" value="mask &gt;&gt; 1"/>
+    <set name="count" value="count + 1"/>
+  </while>
+  <return value="count"/>
+</function>
+<function name="rotl_u64" params="x:u64,r:u64" returns="u64">
+  <!-- Rotate left by r % 64; a multiple of 64 is the identity and no shift
+       by 64 is ever performed. -->
+  <let name="k" value="r % 64"/>
+  <return value="(x &lt;&lt; k) | (x &gt;&gt; ((64 - k) % 64))"/>
+</function>
+<function name="rotr_u64" params="x:u64,r:u64" returns="u64">
+  <!-- Rotate right by r % 64; a multiple of 64 is the identity. -->
+  <let name="k" value="r % 64"/>
+  <return value="(x &gt;&gt; k) | (x &lt;&lt; ((64 - k) % 64))"/>
+</function>
+<function name="next_pow2_u64" params="x:u64" returns="u64">
+  <!-- Least power of two at least x; 0 -> 1, and any value above 2^63
+       overflows the u64 result and returns 0. -->
+  <if test="x &gt; 9223372036854775808">
+    <return value="0"/>
+  </if>
+  <let name="p" value="1"/>
+  <while test="p &lt; x" max="64">
+    <set name="p" value="p &lt;&lt; 1"/>
+  </while>
+  <return value="p"/>
+</function>
