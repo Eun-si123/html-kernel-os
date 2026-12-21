@@ -89,7 +89,7 @@ def render() -> str:
                   + [name for name in read_caps["attributes"]
                      if name not in read_order])
     read_signature = " ".join(f'{name}="..."' for name in read_names)
-    input_order = ("name", "type", "arg")
+    input_order = ("name", "type", "arg", "ok")
     input_names = ([name for name in input_order if name in input_caps["attributes"]]
                    + [name for name in input_caps["attributes"] if name not in input_order])
     input_signature = " ".join(f'{name}="..."' for name in input_names)
@@ -121,7 +121,9 @@ def render() -> str:
          "cannot be combined with mode= or eof=)."),
         (f"  - `<input>`: <input {input_signature}/> reads one integer token from "
          f"stdin or argv[k] with arg= (types: {'|'.join(input_caps['types'])}; "
-         f"required: {_attributes(input_caps['required_attributes'])})."),
+         f"required: {_attributes(input_caps['required_attributes'])}; optional "
+         "ok= names a declared bool set true on success and false on any failure, "
+         "which yields 0 instead of exiting 67)."),
         (f"  - arrays: top-level numeric arrays inside Linux <main> accept "
          f"1..{array_caps['max_length']} elements and up to "
          f"{array_caps['max_declarations']} declarations, with arrays above "

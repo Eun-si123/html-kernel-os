@@ -172,7 +172,7 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
         self.assertEqual(set(tags["read"]["required_attributes"]),
                          {"into", "count"})
         self.assertEqual(set(tags["input"]["attributes"]),
-                         {"name", "type", "arg"})
+                         {"name", "type", "arg", "ok"})
         self.assertIn("newline", tags["print"]["attributes"])
 
     def test_linux_recursion_guidance_is_derived_from_the_compiler(self):

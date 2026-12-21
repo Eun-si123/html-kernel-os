@@ -275,6 +275,23 @@ class _Checker:
                 declared = node.attrs["type"]
                 if stmt.binding.type.value != declared:
                     self.problems.append(f"{self.where}: input type mismatch")
+                ok_name = node.attrs.get("ok")
+                if ok_name is not None:
+                    names, kinds = self._env()
+                    if ok_name not in kinds:
+                        self.problems.append(
+                            f"{self.where}: input ok target {ok_name!r} not declared before")
+                    elif kinds[ok_name] != "bool":
+                        self.problems.append(
+                            f"{self.where}: input ok target {ok_name!r} is not bool")
+                    if stmt.ok is None or stmt.ok.name != ok_name:
+                        self.problems.append(
+                            f"{self.where}: input ok binding missing or wrong")
+                    elif stmt.ok.type.value != "bool":
+                        self.problems.append(f"{self.where}: input ok not bool")
+                elif stmt.ok is not None:
+                    self.problems.append(
+                        f"{self.where}: input ok should be absent")
                 self.scopes[-1][0][node.attrs["name"]] = node.attrs["name"]
                 self.scopes[-1][1][node.attrs["name"]] = declared
             elif tag == "read":

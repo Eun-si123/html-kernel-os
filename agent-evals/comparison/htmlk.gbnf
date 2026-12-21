@@ -110,9 +110,10 @@ el-import ::= "<" "import" at-import ws "/>"
 at-import ::= at-import-path
 at-import-path ::= ws "path" ws "=" ws "\"" modulepath "\""
 el-input ::= "<" "input" at-input ws "/>"
-at-input ::= ( at-input-arg | at-input-name | at-input-type )*
+at-input ::= ( at-input-arg | at-input-name | at-input-ok | at-input-type )*
 at-input-arg ::= ws "arg" ws "=" ws "\"" num "\""
 at-input-name ::= ws "name" ws "=" ws "\"" path "\""
+at-input-ok ::= ws "ok" ws "=" ws "\"" ident "\""
 at-input-type ::= ws "type" ws "=" ws "\"" type "\""
 el-kernel ::= "<" "kernel" at-kernel ( "/>" | ">" body-kernel "</" "kernel" ">" )
 at-kernel ::= ( at-kernel-arch )*

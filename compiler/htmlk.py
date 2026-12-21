@@ -11,7 +11,8 @@ if __package__:
                            array_code, array_details, array_element, array_is_ref,
                            bytes_code, bytes_length,
                            bytes_print_value_error, bytes_set_error, bytes_text_literal,
-                           c_declaration, check_bytes_count_target, check_read_targets,
+                           c_declaration, check_bytes_count_target, check_input_ok,
+                           check_read_targets,
                            element_code, expression, fail,
                            HALT_CODE_TARGET_ERROR,
                            nested_member_helpers, parse, print_newline, print_stream,
@@ -27,7 +28,8 @@ else:
                           array_code, array_details, array_element, array_is_ref,
                           bytes_code, bytes_length,
                           bytes_print_value_error, bytes_set_error, bytes_text_literal,
-                          c_declaration, check_bytes_count_target, check_read_targets,
+                          c_declaration, check_bytes_count_target, check_input_ok,
+                          check_read_targets,
                           element_code, expression, fail,
                           HALT_CODE_TARGET_ERROR,
                           nested_member_helpers, parse, print_newline, print_stream,
@@ -244,7 +246,9 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         # <input> and <read> are Linux-only (the parser refuses them elsewhere).
         # A token is read the same way by the generated C and the direct backend:
         # optional leading whitespace, optional '-', digits, then whitespace/end;
-        # every grammar or range failure exits 67 with the same stderr marker.
+        # every grammar or range failure exits 67 with the same stderr marker,
+        # unless <input ok="flag"> passes a non-NULL ok pointer: then a failure
+        # stores 0 in *ok and returns 0 instead of exiting.
         # <read> shares that marker and the same whitespace predicate.
         lines += [
             "static inline __attribute__((noreturn)) void htmlk_input_error(const char *reason) {",
@@ -252,6 +256,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  (void)fputs(reason, stderr);",
             '  (void)fputs("\\n", stderr);',
             "  exit(67);",
+            "}",
+            "static inline uint64_t htmlk_input_fail(uint64_t *ok, const char *reason) {",
+            "  if (ok != NULL) { *ok = UINT64_C(0); return UINT64_C(0); }",
+            "  htmlk_input_error(reason);",
             "}",
             "static inline int htmlk_input_space(int c) {",
             "  return c == 32 || (c >= 9 && c <= 13);",
@@ -274,57 +282,61 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "    *flags |= 4u;",
             "  }",
             "}",
-            "static inline uint64_t htmlk_input_finish(uint64_t magnitude, unsigned flags, unsigned kind) {",
-            "  if ((flags & 4u) != 0u || (flags & 2u) == 0u) htmlk_input_error(\"INVALID_TOKEN\");",
-            "  if ((flags & 8u) != 0u) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "static inline uint64_t htmlk_input_finish(uint64_t magnitude, unsigned flags, unsigned kind, uint64_t *ok) {",
+            "  if ((flags & 4u) != 0u || (flags & 2u) == 0u) return htmlk_input_fail(ok, \"INVALID_TOKEN\");",
+            "  if ((flags & 8u) != 0u) return htmlk_input_fail(ok, \"OUT_OF_RANGE\");",
             "  if (kind == 0u) {",
-            "    if ((flags & 1u) != 0u || magnitude > UINT64_C(4294967295)) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    if ((flags & 1u) != 0u || magnitude > UINT64_C(4294967295)) return htmlk_input_fail(ok, \"OUT_OF_RANGE\");",
+            "    if (ok != NULL) *ok = UINT64_C(1);",
             "    return magnitude;",
             "  }",
             "  if (kind == 1u) {",
-            "    if ((flags & 1u) != 0u) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    if ((flags & 1u) != 0u) return htmlk_input_fail(ok, \"OUT_OF_RANGE\");",
+            "    if (ok != NULL) *ok = UINT64_C(1);",
             "    return magnitude;",
             "  }",
             "  if (kind == 4u) {",
-            "    if ((flags & 1u) != 0u || magnitude > UINT64_C(1)) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    if ((flags & 1u) != 0u || magnitude > UINT64_C(1)) return htmlk_input_fail(ok, \"OUT_OF_RANGE\");",
+            "    if (ok != NULL) *ok = UINT64_C(1);",
             "    return magnitude;",
             "  }",
             "  if (kind == 2u) {",
-            "    if (magnitude > ((flags & 1u) != 0u ? UINT64_C(2147483648) : UINT64_C(2147483647))) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    if (magnitude > ((flags & 1u) != 0u ? UINT64_C(2147483648) : UINT64_C(2147483647))) return htmlk_input_fail(ok, \"OUT_OF_RANGE\");",
             "  } else {",
-            "    if (magnitude > ((flags & 1u) != 0u ? UINT64_C(9223372036854775808) : UINT64_C(9223372036854775807))) htmlk_input_error(\"OUT_OF_RANGE\");",
+            "    if (magnitude > ((flags & 1u) != 0u ? UINT64_C(9223372036854775808) : UINT64_C(9223372036854775807))) return htmlk_input_fail(ok, \"OUT_OF_RANGE\");",
             "  }",
+            "  if (ok != NULL) *ok = UINT64_C(1);",
             "  return (flags & 1u) != 0u ? UINT64_C(0) - magnitude : magnitude;",
             "}",
-            "static inline uint64_t htmlk_input_number_stdin(unsigned kind) {",
+            "static inline uint64_t htmlk_input_number_stdin(unsigned kind, uint64_t *ok) {",
             "  int c;",
             "  unsigned flags = 0;",
             "  uint64_t magnitude = 0;",
             "  (void)fflush(stdout);",
             "  do {",
             "    c = getchar();",
-            "    if (c == EOF) htmlk_input_error(\"EOF\");",
+            "    if (c == EOF) return htmlk_input_fail(ok, \"EOF\");",
             "  } while (htmlk_input_space(c));",
             "  for (;;) {",
             "    htmlk_input_feed(&magnitude, &flags, c);",
             "    c = getchar();",
             "    if (c == EOF || htmlk_input_space(c)) break;",
             "  }",
-            "  return htmlk_input_finish(magnitude, flags, kind);",
+            "  return htmlk_input_finish(magnitude, flags, kind, ok);",
             "}",
         ]
         if contains_arg_input:
             lines += [
                 "static int htmlk_argc;",
                 "static char **htmlk_argv;",
-                "static inline uint64_t htmlk_input_number_arg(uint64_t index, unsigned kind) {",
+                "static inline uint64_t htmlk_input_number_arg(uint64_t index, unsigned kind, uint64_t *ok) {",
                 "  unsigned flags = 0;",
                 "  uint64_t magnitude = 0;",
                 "  const char *p;",
-                "  if (index >= (uint64_t)(unsigned)htmlk_argc) htmlk_input_error(\"MISSING_ARG\");",
+                "  if (index >= (uint64_t)(unsigned)htmlk_argc) return htmlk_input_fail(ok, \"MISSING_ARG\");",
                 "  p = htmlk_argv[index];",
                 "  while (htmlk_input_space((unsigned char)*p)) ++p;",
-                "  if (*p == 0) htmlk_input_error(\"INVALID_TOKEN\");",
+                "  if (*p == 0) return htmlk_input_fail(ok, \"INVALID_TOKEN\");",
                 "  for (;;) {",
                 "    htmlk_input_feed(&magnitude, &flags, (unsigned char)*p);",
                 "    ++p;",
@@ -338,7 +350,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 "      break;",
                 "    }",
                 "  }",
-                "  return htmlk_input_finish(magnitude, flags, kind);",
+                "  return htmlk_input_finish(magnitude, flags, kind, ok);",
                 "}",
             ]
         if contains_read:
@@ -815,15 +827,18 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 name = validate_name(node)
                 if name in scopes[-1]:
                     fail(node, f"variable {name!r} is already declared in this scope")
+                ok_name = check_input_ok(node, resolve(type_scopes))
+                ok_symbol = resolve(scopes)[ok_name] if ok_name is not None else None
                 typ = node.attrs["type"]
                 kind = INPUT_KIND[typ]
                 symbol = bind(name, typ)
                 ctype = c_type(typ)
+                ok_arg = f", &{ok_symbol}" if ok_symbol is not None else ", NULL"
                 if "arg" in node.attrs:
                     call = (f"htmlk_input_number_arg(UINT64_C({node.attrs['arg']}), "
-                            f"{kind}u)")
+                            f"{kind}u{ok_arg})")
                 else:
-                    call = f"htmlk_input_number_stdin({kind}u)"
+                    call = f"htmlk_input_number_stdin({kind}u{ok_arg})"
                 lines.append(f"{pad}{ctype} {symbol} = ({ctype})({call});")
                 # An unused declaration is legal source, not a C -Werror failure.
                 lines.append(f"{pad}(void){symbol};")

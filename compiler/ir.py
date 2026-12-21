@@ -59,7 +59,7 @@ if __package__:
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
+        bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
@@ -81,7 +81,7 @@ else:
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
-        bytes_text_literal, bytes_used_as_number, check_bytes_count_target,
+        bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
@@ -527,17 +527,20 @@ class LetIR(StmtIR):
 
 @dataclass(frozen=True)
 class InputIR(StmtIR):
-    """``<input name="n" type="u64" arg="k"/>``: one Linux input token.
+    """``<input name="n" type="u64" [arg="k"] [ok="flag"]/>``: one Linux token.
 
     ``source`` is "stdin" (no ``arg``) or "arg" (the 1-based argv index in
-    ``arg``). The binding holds the canonical 64-bit value of its type; every
-    input failure is the same stderr marker and exit status 67 on both C and
-    the direct x86-64 backend.
+    ``arg``). The binding holds the canonical 64-bit value of its type. When
+    ``ok`` names a declared bool variable, a failed read does not exit 67 or
+    write stderr: it stores 0 (false) in the binding, sets ``ok`` false and
+    continues. Without ``ok`` every input failure is the same stderr marker
+    and exit status 67 on both C and the direct x86-64 backend.
     """
 
     binding: Binding
     source: str
     arg: int | None
+    ok: Binding | None = None
 
 
 @dataclass(frozen=True)
@@ -1356,10 +1359,20 @@ class _Lowerer:
             if declared not in SCALAR_TYPES:  # pragma: no cover - parser checked
                 fail(node, f"<input> type must be one of u32, u64, i32, i64, bool "
                            f"(got {declared!r})")
+            ok_name = node.attrs.get("ok")
+            ok_binding = None
+            if ok_name is not None:
+                ok_binding = self._lookup(ok_name)
+                visible: dict[str, str] = {}
+                if ok_binding is not None:
+                    visible[ok_name] = self._symbolic_type(ok_binding.type)
+                # One shared validator, so the C path and the IR quote one message.
+                check_input_ok(node, visible)
             binding = self._declare(node, name, Type(declared), "local")
             if "arg" in node.attrs:
-                return InputIR(pos, scope, weight, binding, "arg", int(node.attrs["arg"]))
-            return InputIR(pos, scope, weight, binding, "stdin", None)
+                return InputIR(pos, scope, weight, binding, "arg",
+                               int(node.attrs["arg"]), ok_binding)
+            return InputIR(pos, scope, weight, binding, "stdin", None, ok_binding)
         if tag == "read":
             if self.target is not Target.LINUX:  # pragma: no cover - parser gate
                 fail(node, READ_LINUX_ONLY)

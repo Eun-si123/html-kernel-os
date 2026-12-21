@@ -127,6 +127,10 @@ SURFACE: list[tuple[str, str, str]] = [
      program('<input name="n" type="u64"/><print value="n"/><halt/>'), "linux"),
     ("input from argv (Linux only)",
      program('<input name="n" type="u64" arg="1"/><print value="n"/><halt/>'), "linux"),
+    ("input with ok flag (Linux only)",
+     program('<let name="done" type="bool" value="false"/>'
+             '<input name="n" type="u64" arg="1" ok="done"/>'
+             '<print value="n"/><halt/>'), "linux"),
     ("read a line into a bytes buffer (Linux only)",
      program('<let name="buf" type="bytes" length="8"/>'
              '<let name="n" type="u64" value="0"/>'

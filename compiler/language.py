@@ -20,7 +20,8 @@ if __package__:
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
         bytes_index_out_of_bounds, bytes_is_ref, bytes_length, bytes_length_out_of_bounds,
         bytes_print_value_error, bytes_set_error, bytes_text_literal, bytes_text_size,
-        bytes_used_as_number, c_declaration, check_bytes_count_target, check_read_targets,
+        bytes_used_as_number, c_declaration, check_bytes_count_target, check_input_ok,
+        check_read_targets, input_ok_name_error,
         element_code, gather_name, is_bytes_kind, leaf_not_struct_error,
         literal_constant_u64, nested_member_helpers, nested_member_leaves,
         nested_member_source, nested_member_suffix, parse_set_target, print_newline,
@@ -43,7 +44,8 @@ else:
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
         bytes_index_out_of_bounds, bytes_is_ref, bytes_length, bytes_length_out_of_bounds,
         bytes_print_value_error, bytes_set_error, bytes_text_literal, bytes_text_size,
-        bytes_used_as_number, c_declaration, check_bytes_count_target, check_read_targets,
+        bytes_used_as_number, c_declaration, check_bytes_count_target, check_input_ok,
+        check_read_targets, input_ok_name_error,
         element_code, gather_name, is_bytes_kind, leaf_not_struct_error,
         literal_constant_u64, nested_member_helpers, nested_member_leaves,
         nested_member_source, nested_member_suffix, parse_set_target, print_newline,
@@ -95,6 +97,9 @@ INPUT_ARG_ERROR = ("<input> arg must be a positive decimal integer argv index "
                    "from 1 to 2147483647 (got {value!r}); argv[0] is the "
                    "program name and is not accepted")
 INPUT_ARG_LIMIT = 2147483647
+#: Optional <input ok="flag"/> names a declared bool set true on a successful
+#: token and false on any failure (x becomes 0) instead of exiting 67.
+
 #: <read> reads one line or one whitespace-separated word of stdin, or copies
 #: argv[k] (arg="k") into a bytes buffer (Linux only). EOF before any content
 #: byte is either done=true (when eof= names a bool variable) or this shared
@@ -226,7 +231,7 @@ ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "function": {"name", "params", "returns", "max_depth"}, "return": {"value"},
            "elseif": {"test"},
            "switch": {"expr"}, "case": {"value"}, "default": set(),
-           "input": {"name", "type", "arg"},
+           "input": {"name", "type", "arg", "ok"},
            "read": {"into", "count", "mode", "eof", "arg"}, "call": {"value"},
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name"}, "set": {"name", "value"},
@@ -768,6 +773,11 @@ class KernelParser(HTMLParser):
                 if (not re.fullmatch(r"[1-9][0-9]{0,9}", arg)
                         or int(arg) > INPUT_ARG_LIMIT):
                     fail(node, INPUT_ARG_ERROR.format(value=arg))
+            if "ok" in pairs:
+                ok = pairs["ok"]
+                if (not NAME.fullmatch(ok) or keyword.iskeyword(ok)
+                        or ok in BOOL_LITERALS):
+                    fail(node, input_ok_name_error(ok))
         elif tag == "read":
             if self.target != "linux":
                 fail(node, READ_LINUX_ONLY)

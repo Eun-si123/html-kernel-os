@@ -192,6 +192,34 @@ def read_eof_not_bool(name: str, kind: str) -> str:
             f"{value_kind_text(kind)}, not bool")
 
 
+def input_ok_name_error(value: str) -> str:
+    return (f"<input> ok= must be the plain name of a declared bool variable "
+            f"(got {value!r}); write ok=\"flag\", not an expression")
+
+
+def input_ok_undeclared(name: str) -> str:
+    return (f"<input> ok= names {name!r}, which is not declared here; declare "
+            f'<let name="{name}" type="bool" value="false"/> before it')
+
+
+def input_ok_not_bool(name: str, kind: str) -> str:
+    return (f"<input> ok= must name a declared bool variable; {name!r} is "
+            f"{value_kind_text(kind)}, not bool")
+
+
+def check_input_ok(node: Node, types: dict[str, str]) -> str | None:
+    """Validate one <input>'s optional ok= bool flag; return its name or None."""
+    lang = _language_module()
+    ok = node.attrs.get("ok")
+    if ok is None:
+        return None
+    if ok not in types:
+        lang.fail(node, input_ok_undeclared(ok))
+    if types[ok] != "bool":
+        lang.fail(node, input_ok_not_bool(ok, types[ok]))
+    return ok
+
+
 def check_bytes_count_target(node: Node, types: dict[str, str], buffer_name: str) -> str:
     """Validate a bytes text literal's count="n" u64 target (C and typed IR)."""
     lang = _language_module()
