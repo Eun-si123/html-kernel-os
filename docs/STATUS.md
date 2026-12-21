@@ -1172,11 +1172,11 @@ and `test_live_boot_journal.mjs` pass; `scripts/build_htmlk_gbnf.py --check`,
 lacked `make`/QEMU, so the kernel/Ring3 QEMU scripts were not run locally
 there (their unit-level artifact/golden checks in
 `tests/test_native_backend.py` passed); the merged tree's `Validate prototype`
-CI run passed the QEMU/ISO suite. Limitations recorded by #314: a
-`returns="void"` function has no bare early return (use a nested `<if>`), a
-struct-returning call cannot be discarded with `<call>` (bind it with `<let>`),
-and `examples/quicksort-input.html` intentionally exits 68 on sorted 20,000
-input under the default recursion depth.
+CI run passed the QEMU/ISO suite. Limitations recorded by #314 at that
+revision: a `returns="void"` function had no bare early return (added in #318
+below), a struct-returning call cannot be discarded with `<call>` (bind it with
+`<let>`), and `examples/quicksort-input.html` intentionally exits 68 on sorted
+20,000 input under the default recursion depth.
 
 ## PR #315–#316 — docs sync for #311–#314 and `value_types.py` split (merged 2026-12-20)
 
@@ -1208,3 +1208,63 @@ at `a7954ca` in [PERFORMANCE.md](PERFORMANCE.md) (`quicksort-input` 20k
 1.166× / 50k 1.245× GCC, `sort-input` 50k 0.929×, `recursion-fib` 1.114×,
 `bytes-upper-loop` 1.618×; whole-process medians on one shared host, not a
 language ranking).
+
+## PR #317–#319 — fresh benchmarks, void early `<return/>`, Linux `<halt code>`, `<print stream="stderr">` and `<read arg="k">` (merged 2026-12-20)
+
+Three PRs merged after `7bb038d` (#315) / `a7954ca` (#316). Every PR head
+passed all its run checks: `Validate prototype` (`test` job runs
+`50657115892` for #317 docs-only, where `test` was skipped and the
+markdown-only documentation validation passed; `50657968167` for #318;
+`50661718899` for #319), CodeQL, Gitleaks, `Agent standards integrity`,
+dependency review and `Change scope (fail open)`. Every merge commit's own
+`push` validation passed all its triggered main workflows
+(`Validate prototype`, CodeQL, Gitleaks, `Agent standards integrity`, and
+`Publish HTML Kernel OS browser boot lab` where the site path filter applied):
+`4ee7f42` (#317) ran `Validate prototype` `50657300898`, CodeQL `50657300782`,
+Gitleaks `50657300881` and `Agent standards integrity` `50657300814` (its Pages
+workflow did not run because #317 changed only `docs/PERFORMANCE.md` and
+`docs/STATUS.md`); `af9a5b6` (#318) ran `Validate prototype` `50659796974`,
+CodeQL `50659797031`, Gitleaks `50659797033`, `Agent standards integrity`
+`50659797075` and Pages `50659797076`; `c9e4a46` (#319) ran `Validate
+prototype` `50663381041`, CodeQL `50663381098`, Gitleaks `50663381043`,
+`Agent standards integrity` `50663381122` and Pages `50663381071`. All are
+SUCCESS. A skipped job is not a pass.
+
+| PR | Squash merge | Landed |
+| --- | --- | --- |
+| #317 | `4ee7f42` | Fresh same-host whole-program benchmarks at `a7954ca` in [PERFORMANCE.md](PERFORMANCE.md) (`quicksort-input` 20k 1.166×, 50k 1.245× GCC; `bytes-ref-param`; re-measured Linux examples) and the STATUS #315–#316 sync recorded in the section above, fixing the stale "seven canonical Python compiler modules" line to eight. Docs only: no compiler, site, `site/llms.txt` or workflow change. |
+| #318 | `af9a5b6` | DX Wave 2 Linux/void features, byte-identical between generated C, N2 and (for void early return) browser `site/live/x86.mjs`: `returns="void"` functions accept a bare early `<return/>` (no `value=`), while `<return value="..."/>` in a void function and a bare `<return/>` in a value-returning function are refused with `HK202_TYPE`; Linux `<halt code="N"/>` (decimal literal 0..255, leading zeros allowed) flushes buffered stdout and exits with N (exit 1 if that stdout write fails), kernel refuses `code=` with `HK211_TARGET`, existing Ring3 `code=` unchanged; Linux-only `<print stream="stdout\|stderr">` (default `"stdout"`) on text, numeric and raw bytes prints flushes stdout before writing stderr so interleaved bytes match, kernel/Ring3 refuse `stream="stderr"` with `HK211_TARGET`, unknown values are `HK102_ATTRS`; N2 fix so an array passed by reference keeps its frame block instead of register element homes. Capabilities (`print.stream*`, `halt_code`, `functions.void_return_statement`), brief, hint catalog, GBNF, `site/llms.txt`, `docs/M2_LANGUAGE_CONTRACT.md`, `docs/M2_SYNTAX_BOUNDARY.md`, `docs/N2_NATIVE_BACKEND.md`, `docs/TARGET_PARITY.md` updated; `tests/test_dx_wave2.py` added; `compiler/language.py` 111,790 B. `docs/STATUS.md` and `docs/PERFORMANCE.md` were not touched. |
+| #319 | `c9e4a46` | Linux `<read into="buf" count="n" arg="k"/>`: copies the raw bytes of `argv[k]` (same 1-based positive decimal literal 1..2147483647 as `<input arg="k"/>`, no trailing NUL) into a local `bytes` buffer or `bytes` reference parameter; `into=` and `count=` stay required and `arg=` cannot be combined with `mode=`/`eof=`. Missing `argv[k]` flushes stdout, writes `HTMLK_INPUT_ERROR: MISSING_ARG` to stderr and exits 67; an argument longer than the buffer capacity writes `HTMLK_INPUT_ERROR: OUT_OF_RANGE` and exits 67; an empty argument stores `count=0` and leaves the buffer untouched. Generated C (`htmlk_read_arg`, `main(argc, argv)`) and N2 (`read_arg` helper with the saved entry stack pointer in `R15`) are byte-identical on stdout, stderr and exit code; kernel and Ring3 still refuse `<read>` with `HK211_TARGET`. `examples/read-arg-upper.html`, `tests/test_read_arg.py` (18 tests), GBNF, `site/llms.txt`, diagnostics/brief notes, `docs/M2_SYNTAX_BOUNDARY.md` and `docs/TARGET_PARITY.md` updated; `compiler/language.py` 113,241 B. |
+
+Validation evidence from the PR bodies (all local host tests, not a QEMU or
+physical-hardware claim): PR #318 ran `python3 scripts/test_native_linux.py`
+(**ALL NATIVE PROOFS PASS**, 41 examples including `html-u64-report.html` now
+executed on Linux with exit 7 differential and the kernel halt-code refusal),
+`scripts/test_native_fuzz.py` (857 compared cases PASS), `scripts/test_linux.py`
+(LINUX PASS), the affected `tests/` suites including `dx_wave2`,
+`target_parity`, `compiler_semantics`, `htmlk_explain`, `browser_hkex_backend`
+and `agent_docs_sync`, `python3 -m unittest discover -s scripts -p 'test_*.py'`,
+the GBNF/llms/public-grammar/public-browser-compiler and docs/standards checks,
+the Node live tests and a GCC `-Werror` kernel C compile. PR #319 ran
+`python3 -m unittest tests.test_read_arg -v` (18 tests with N2 and GCC
+differential OK), 202 tests across the related suites (1 skipped),
+`python3 scripts/test_native_linux.py` PASS (including `read-arg-upper.html`),
+`scripts/test_native_fuzz.py` 857 cases PASS, `build_htmlk_gbnf.py --check`
+`HTMLK_GBNF_OK 3882edea…`, `build_llms_txt.py --check` OK (7,391 bytes), the
+public browser compiler (8 files) and public grammar (19,939 bytes < 32,768),
+the Node grammar/browser-compiler tests, `unittest discover -s scripts` (79
+OK), and the full `tests` discovery (1,645 tests with only the already-known
+environment-bound host-wrapper/readelf/ASan failures; none touched the
+change). Both are Linux-only changes: QEMU/BIOS boot and physical hardware are
+unaffected by the feature itself and were carried by CI's native/QEMU jobs, not
+re-run locally for this sync.
+
+This docs PR syncs the remaining prose and agent-facing pins with #317–#319:
+corrects the #314 "no bare early return" limitation, records #317–#319 above,
+updates `docs/NATIVE_BACKEND.md`, `docs/N2_NATIVE_BACKEND.md`,
+`docs/M2_LANGUAGE_CONTRACT.md` and `site/index.html` for void early `<return/>`,
+Linux `<halt code>`, `<print stream="stderr">` and `<read arg="k"/>`, and extends
+`tests/test_agent_docs_sync.py` to pin the derived halt-code, print-stream,
+read-arg and void-return capabilities. `site/llms.txt` is already generated
+from `describe()` by `scripts/build_llms_txt.py` and `--check` is clean; no
+compiler, IR, native backend, site JS or workflow file changes.
