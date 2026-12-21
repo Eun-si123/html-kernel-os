@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import argparse
 import struct
+from contextlib import contextmanager
 from dataclasses import dataclass, replace as _replace_ir
 from fractions import Fraction
 from pathlib import Path
@@ -695,6 +696,20 @@ class _Assembler:
         """
         self.code += (self._byte_rex(0, reg) + b"\x0F"
                       + bytes([0x90 | condition]) + self._modrm(3, 0, reg))
+
+    def alu8_mem_imm(self, digit: int, base: int, imm8: int) -> None:
+        """Group-1 8-bit ALU immediate on [base] (mod=00, no displacement).
+
+        ``80 /digit ib`` needs a memory base that mod=00 can encode: RSP/RBP
+        (and their R12/R13 extensions) mean SIB/disp32 instead, so those are
+        refused rather than silently encoding another address form.
+        """
+        if digit not in (0, 1, 4, 5, 6, 7):
+            raise NativeBackendError("native backend: unsupported byte immediate ALU operation")
+        if (base & 7) in (RSP & 7, RBP & 7):
+            raise NativeBackendError("native backend: invalid byte-immediate memory base")
+        self.code += (self._rex(0, 0, 0, base) + b"\x80"
+                      + self._modrm(0, digit, base & 7) + bytes([imm8 & 0xFF]))
 
     def alu8_rr(self, opcode: int, dst: int, src: int) -> None:
         """ADD/OR/AND/SUB/XOR r/m8, r8 (opcode from ``_ALU``)."""
@@ -1587,14 +1602,20 @@ def _register_locals(statements: tuple, params: tuple = (),
     for position, node in enumerate(statements):
         note_statements((node,), position)
     homes: dict[int, int] = {}
-    busy_until = {reg: -2 for reg in pool}
-    for key, start in starts.items():
-        if reads.get(key, 0) < 2:
-            continue
+    # Rank the qualifying locals by read count (ties keep declaration order)
+    # and colour their inclusive intervals. A hotter local takes the first
+    # register of the pool; a later one reuses a register only when its
+    # interval is disjoint from every interval already placed there.
+    order_index = {key: index for index, key in enumerate(starts)}
+    intervals: dict[int, list[tuple[int, int]]] = {reg: [] for reg in pool}
+    candidates = [key for key in starts if reads.get(key, 0) >= 2]
+    candidates.sort(key=lambda key: (-reads[key], order_index[key]))
+    for key in candidates:
+        start, end = starts[key], ends[key]
         for reg in pool:
-            if busy_until[reg] < start:
+            if all(end < s0 or start > e0 for s0, e0 in intervals[reg]):
                 homes[key] = reg
-                busy_until[reg] = ends[key]
+                intervals[reg].append((start, end))
                 break
     return homes
 
@@ -1747,6 +1768,180 @@ def _loop_counter_homes(statements: tuple, taken: set[int],
     return homes
 
 
+def _loop_variable_homes(statements: tuple, taken: set[int],
+                         pool: tuple[int, ...] = LOCAL_REGISTERS,
+                         already: frozenset[int] = frozenset()) -> dict[int, int]:
+    """Home a block-local count-up ``<while>`` counter in a register.
+
+    Matches the shape ``<let name=v value=.../>`` immediately followed by a
+    ``<while test="v < N">`` in the same statement list, where the loop body
+    contains exactly one write to ``v`` and it is ``v = v + 1``. The binding
+    must not be referenced anywhere after the loop in its block, so two
+    sequential loops may reuse one register at the same depth while nested
+    loops take different ones. ``taken`` registers are never reused, and a
+    binding already homed by ``_register_locals`` (``already``) is left alone.
+    """
+    homes: dict[int, int] = {}
+    pool = tuple(pool)
+
+    def expr_reads(expr: ExprIR, binding_id: int) -> bool:
+        if isinstance(expr, VarIR):
+            return expr.binding.id == binding_id
+        return any(expr_reads(child, binding_id) for child in expr.children())
+
+    def references(nodes, binding_id: int) -> bool:
+        """True when ``binding_id`` is read or written anywhere in ``nodes``.
+
+        Any statement shape this walk does not know counts as a reference, so
+        a future node kind cannot silently shorten a counter's live range.
+        """
+        for node in nodes:
+            if isinstance(node, PrintTextIR):
+                continue
+            if isinstance(node, PrintValueIR):
+                if expr_reads(node.value, binding_id):
+                    return True
+            elif isinstance(node, PrintBytesIR):
+                if node.buffer.id == binding_id or expr_reads(node.length, binding_id):
+                    return True
+            elif isinstance(node, LetIR):
+                if node.binding.id == binding_id or expr_reads(node.value, binding_id):
+                    return True
+            elif isinstance(node, InputIR):
+                if (node.binding.id == binding_id
+                        or (node.ok is not None and node.ok.id == binding_id)):
+                    return True
+            elif isinstance(node, ReadIR):
+                if (node.buffer.id == binding_id or node.count.id == binding_id
+                        or (node.eof is not None and node.eof.id == binding_id)):
+                    return True
+            elif isinstance(node, SetIR):
+                if node.binding.id == binding_id or expr_reads(node.value, binding_id):
+                    return True
+            elif isinstance(node, SetFieldIR):
+                if node.binding.id == binding_id or expr_reads(node.value, binding_id):
+                    return True
+            elif isinstance(node, ArrayDeclIR):
+                if (node.binding.id == binding_id
+                        or (node.count is not None and node.count.id == binding_id)):
+                    return True
+            elif isinstance(node, StructDeclIR):
+                if node.binding.id == binding_id:
+                    return True
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                if (node.array.id == binding_id or expr_reads(node.index, binding_id)
+                        or expr_reads(node.value, binding_id)):
+                    return True
+            elif isinstance(node, IfIR):
+                if (expr_reads(node.test, binding_id) or references(node.body, binding_id)
+                        or references(node.alternative, binding_id)):
+                    return True
+            elif isinstance(node, RepeatIR):
+                if (node.index is not None and node.index.id == binding_id) \
+                        or references(node.body, binding_id):
+                    return True
+            elif isinstance(node, WhileIR):
+                if expr_reads(node.test, binding_id) or references(node.body, binding_id):
+                    return True
+            elif isinstance(node, ReturnIR):
+                if node.value is not None and expr_reads(node.value, binding_id):
+                    return True
+            elif isinstance(node, CallStmtIR):
+                if expr_reads(node.value, binding_id):
+                    return True
+            elif isinstance(node, (BreakIR, ContinueIR, HaltIR)):
+                continue
+            else:
+                return True
+        return False
+
+    def writes(nodes, binding_id: int) -> list:
+        """Every statement in ``nodes`` that stores into ``binding_id``."""
+        found: list = []
+        for node in nodes:
+            if isinstance(node, SetIR) and node.binding.id == binding_id:
+                found.append(node)
+            elif isinstance(node, InputIR) and (
+                    node.binding.id == binding_id
+                    or (node.ok is not None and node.ok.id == binding_id)):
+                found.append(node)
+            elif isinstance(node, ReadIR) and (
+                    node.count.id == binding_id
+                    or (node.eof is not None and node.eof.id == binding_id)):
+                found.append(node)
+            elif isinstance(node, ArrayDeclIR) and (
+                    node.binding.id == binding_id
+                    or (node.count is not None and node.count.id == binding_id)):
+                found.append(node)
+            elif isinstance(node, IfIR):
+                found.extend(writes(node.body, binding_id))
+                found.extend(writes(node.alternative, binding_id))
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                found.extend(writes(node.body, binding_id))
+            elif not isinstance(node, (PrintTextIR, PrintValueIR, PrintBytesIR,
+                                       LetIR, SetIR, StructDeclIR, SetFieldIR,
+                                       StoreIR, ArraySetFieldIR, ReturnIR,
+                                       CallStmtIR, BreakIR, ContinueIR, HaltIR)):
+                # Fail closed on an unknown statement shape.
+                found.append(node)
+        return found
+
+    def matches_let(letter, loop) -> bool:
+        if not isinstance(letter, LetIR) or not isinstance(loop, WhileIR):
+            return False
+        binding = letter.binding
+        if not isinstance(binding.type, Type) or not binding.type.integer:
+            return False
+        test = loop.test
+        if not isinstance(test, CompareIR) or test.op not in (CompareOp.LT, CompareOp.LE):
+            return False
+        left = test.left
+        if not (isinstance(left, VarIR) and left.binding.id == binding.id):
+            return False
+        stores = writes(loop.body, binding.id)
+        if len(stores) != 1 or not isinstance(stores[0], SetIR):
+            return False
+        value = stores[0].value
+        if not isinstance(value, BinaryIR) or value.op is not BinaryOp.ADD:
+            return False
+        def is_var(expr) -> bool:
+            return isinstance(expr, VarIR) and expr.binding.id == binding.id
+        def is_one(expr) -> bool:
+            return isinstance(expr, LiteralIR) and expr.value == 1
+        return ((is_var(value.left) and is_one(value.right))
+                or (is_var(value.right) and is_one(value.left)))
+
+    def walk(nodes, active: frozenset[int]) -> None:
+        i = 0
+        while i < len(nodes):
+            node = nodes[i]
+            if (isinstance(node, LetIR) and i + 1 < len(nodes)
+                    and matches_let(node, nodes[i + 1])):
+                loop = nodes[i + 1]
+                binding_id = node.binding.id
+                if (binding_id not in already
+                        and not references(nodes[i + 2:], binding_id)):
+                    free = [reg for reg in pool if reg not in taken and reg not in active]
+                    if free:
+                        reg = free[0]
+                        homes[binding_id] = reg
+                        walk(loop.body, active | {reg})
+                        i += 2
+                        continue
+                # Not homed: let the next iteration walk the WhileIR once.
+                i += 1
+                continue
+            if isinstance(node, IfIR):
+                walk(node.body, active)
+                walk(node.alternative, active)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                walk(node.body, active)
+            i += 1
+
+    walk(statements, frozenset())
+    return homes
+
+
 def _wide_literal(value: int) -> bool:
     """True when no sign-extended imm8/imm32 holds this literal (N2.9).
 
@@ -1780,14 +1975,15 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
     """
     counts: dict[int, int] = {}
     first_seen: dict[int, int] = {}
+    hot_in_loop: set[int] = set()
 
-    def note_expr(expr: ExprIR, weight: int) -> None:
+    def note_expr(expr: ExprIR, weight: int, in_loop: bool = False) -> None:
         if isinstance(expr, CallIR) and expr.name in (inline_functions or {}):
             # The approved inline body is call-free; count its literals at
             # the call site's loop weight, not at the callee's own weight.
             for argument in expr.args:
-                note_expr(argument, weight)
-            note_expr(inline_functions[expr.name][1], weight)
+                note_expr(argument, weight, in_loop)
+            note_expr(inline_functions[expr.name][1], weight, in_loop)
             return
         value = expr.value if isinstance(expr, LiteralIR) else _constant_value(expr)
         if value is not None:
@@ -1799,20 +1995,34 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
                     first_seen[value] = len(first_seen)
                 counts[value] = counts.get(value, 0) + weight
             return
+        if isinstance(expr, BinaryIR) and expr.op in (BinaryOp.DIV, BinaryOp.MOD):
+            # The multiply-high form materialises this synthetic reciprocal
+            # with MOVABS; inside a loop that load repeats every iteration
+            # even when the statement's static weight is 1 (an unbounded
+            # <while>), so it earns a pool register on its own.
+            magic = _magic_constant_division(expr)
+            if magic is not None:
+                mv = magic[1]
+                if _wide_literal(mv):
+                    if mv not in counts:
+                        first_seen[mv] = len(first_seen)
+                    counts[mv] = counts.get(mv, 0) + weight
+                    if in_loop:
+                        hot_in_loop.add(mv)
         if isinstance(expr, BinaryIR):
-            note_expr(expr.left, weight)
+            note_expr(expr.left, weight, in_loop)
             # A shift count or a divisor has to be in CL/RCX whatever home it
             # has (``_emit_right_operand``), so a constant there cannot use the
             # register operand this pool exists for; a nested constant inside a
             # larger right-hand expression still can.
             if not (expr.op in _RCX_OPERAND_OPERATORS
                     and _constant_operand(expr.right) is not None):
-                note_expr(expr.right, weight)
+                note_expr(expr.right, weight, in_loop)
             return
         for child in expr.children():
-            note_expr(child, weight)
+            note_expr(child, weight, in_loop)
 
-    def note_statements(nodes) -> None:
+    def note_statements(nodes, in_loop: bool = False) -> None:
         for node in nodes:
             if not isinstance(node, StmtIR):
                 # A shape this backend has no encoding for is refused by
@@ -1821,29 +2031,32 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
                 continue
             weight = max(1, node.weight)
             if isinstance(node, PrintValueIR):
-                note_expr(node.value, weight)
+                note_expr(node.value, weight, in_loop)
             elif isinstance(node, PrintBytesIR):
-                note_expr(node.length, weight)
+                note_expr(node.length, weight, in_loop)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR, CallStmtIR)):
-                note_expr(node.value, weight)
+                note_expr(node.value, weight, in_loop)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
-                note_expr(node.index, weight)
-                note_expr(node.value, weight)
+                note_expr(node.index, weight, in_loop)
+                note_expr(node.value, weight, in_loop)
             elif isinstance(node, IfIR):
-                note_expr(node.test, weight)
-                note_statements(node.body)
-                note_statements(node.alternative)
+                note_expr(node.test, weight, in_loop)
+                note_statements(node.body, in_loop)
+                note_statements(node.alternative, in_loop)
             elif isinstance(node, (RepeatIR, WhileIR)):
                 if isinstance(node, WhileIR):
-                    note_expr(node.test, weight)
-                note_statements(node.body)
+                    note_expr(node.test, weight,
+                              in_loop or node.max_iterations is None)
+                note_statements(node.body, True)
             elif isinstance(node, ReturnIR):
                 if node.value is not None:
-                    note_expr(node.value, weight)
+                    note_expr(node.value, weight, in_loop)
 
     note_statements(statements)
-    ranked = sorted((value for value, count in counts.items() if count >= 2),
-                    key=lambda value: (-counts[value], first_seen[value]))
+    ranked = sorted(
+        (value for value, count in counts.items()
+         if count >= 2 or value in hot_in_loop),
+        key=lambda value: (-counts[value], first_seen[value]))
     free = [reg for reg in pool if reg not in taken]
     return {value: free[index] for index, value in enumerate(ranked[:len(free)])}
 
@@ -2176,7 +2389,7 @@ def _make_frame(statements: tuple, params: tuple = (),
         # ``avoid`` keeps a register this program reserved for the process
         # entry (R15 holds the initial stack pointer when <input arg=...> is
         # used) out of every home pool.
-        scalar_pool = tuple(reg for reg in LOCAL_REGISTERS if reg not in avoid)
+        scalar_pool = tuple(reg for reg in (R12, R13, R14, R15, RBX) if reg not in avoid)
         array_pool = tuple(reg for reg in ARRAY_REGISTERS if reg not in avoid)
         whole_pool = tuple(reg for reg in CALLEE_SAVED_HOMES if reg not in avoid)
     # A call-free function may keep a numeric array reference parameter's
@@ -2204,6 +2417,12 @@ def _make_frame(statements: tuple, params: tuple = (),
             whole_pool = tuple(reg for reg in whole_pool if reg not in reserved_view)
     registers = (_register_locals(statements, params, scalar_pool)
                  if register_locals else None)
+    if register_locals:
+        extra = _loop_variable_homes(statements, set(registers.values()), scalar_pool,
+                                     frozenset(registers))
+        if extra:
+            registers = dict(registers)
+            registers.update(extra)
     coalesced = (_coalesced_parameter(statements, params, registers)
                  if register_locals else None)
     elements = (_array_element_homes(statements, set(registers.values()), array_pool,
@@ -3268,6 +3487,13 @@ SELECT_BYTE_SCRATCH = (R9, R10, R11, RSI, RDI, RBX, R12, R13, R14, R15)
 # a callee-saved register never clobbers its caller's home.
 COND_INCREMENT_SCRATCH = (R9, R10, R11, RSI, RDI)
 
+# Caller-saved scratch for the unsigned constant modulo form, which keeps the
+# dividend alive across MUL without a PUSH/POP pair. Caller-saved only for the
+# same ABI reason; ``_CodeGen._scratch_busy`` adds registers a surrounding
+# lowering (a branchless select, an inline call's already-loaded arguments)
+# is holding across this expression.
+MAGIC_MOD_SCRATCH = (R8, R9, R10, R11, RSI, RDI)
+
 
 def _uses_arg_input(program: ProgramIR) -> bool:
     """True when the program reads argv[k] (<input arg> or <read arg>), which
@@ -3404,8 +3630,21 @@ class _CodeGen:
         # Last location whose value RAX was just shown to hold, together with
         # the assembler position at that moment (see ``_forwarded_load``).
         self._forward: tuple[tuple, tuple[int, int]] | None = None
+        # Caller-saved registers a surrounding lowering is holding a value in
+        # while a nested expression is emitted (see ``_reserve_scratch``).
+        self._scratch_busy: set[int] = set()
         self.frame_bytes = 0
         self.entry_size = 0
+
+    @contextmanager
+    def _reserve_scratch(self, *registers: int):
+        """Mark scratch registers busy for the duration of a nested lowering."""
+        busy = set(registers)
+        self._scratch_busy |= busy
+        try:
+            yield
+        finally:
+            self._scratch_busy -= busy
 
     # -- adjacent store-to-load forwarding (N2.7) -------------------------
     def _note_forward(self, key: tuple) -> None:
@@ -4096,6 +4335,16 @@ class _CodeGen:
                 raise NativeBackendError("native backend: inconsistent bytes literal index")
             asm.movzx_load(RAX, frame.slot(binding.id) + expr.index.value)
             return
+        index_reg = self._homed_operand(expr.index, frame)
+        if (self._optimize_operands and index_reg is not None
+                and (expr.bounds is BoundsRule.STATIC_IN_RANGE
+                     or (expr.bounds is BoundsRule.RUNTIME_CHECKED
+                         and id(expr) in self._unguarded))):
+            # The index already lives in a register and needs no guard, so
+            # address the stack buffer directly without copying through RAX.
+            asm.lea_scaled_disp(RAX, RBP, index_reg, 1, frame.slot(binding.id))
+            asm.movzx_load_base(RAX, RAX)
+            return
         self._emit_expr(expr.index, frame)
         if expr.bounds is BoundsRule.RUNTIME_CHECKED:
             if id(expr) not in self._unguarded:
@@ -4131,6 +4380,32 @@ class _CodeGen:
                 raise NativeBackendError("native backend: inconsistent bytes literal index")
             self._emit_expr(node.value, frame)
             asm.mov_byte_store_disp(base + node.index.value, RAX)
+            return
+        index_reg = self._homed_operand(node.index, frame)
+        if (self._optimize_operands and index_reg is not None
+                and (node.bounds is BoundsRule.STATIC_IN_RANGE
+                     or (node.bounds is BoundsRule.RUNTIME_CHECKED
+                         and id(node) in self._unguarded))):
+            value = node.value
+            if (isinstance(value, BinaryIR) and value.op is BinaryOp.SUB
+                    and isinstance(value.right, LiteralIR)
+                    and isinstance(value.left, ArrayLoadIR)
+                    and value.left.array.id == binding.id
+                    and isinstance(node.index, VarIR)
+                    and isinstance(value.left.index, VarIR)
+                    and node.index.binding.id == value.left.index.binding.id
+                    and (value.left.bounds is BoundsRule.STATIC_IN_RANGE
+                         or (value.left.bounds is BoundsRule.RUNTIME_CHECKED
+                             and id(value.left) in self._unguarded))):
+                # text[i] = text[i] - imm: the byte already in memory is the
+                # source, so a byte RMW on the same proved-safe address is
+                # exact modulo 256, like the load/sub/store it replaces.
+                asm.lea_scaled_disp(RCX, RBP, index_reg, 1, base)
+                asm.alu8_mem_imm(5, RCX, value.right.value & 0xFF)
+                return
+            self._emit_expr(node.value, frame)
+            asm.lea_scaled_disp(RCX, RBP, index_reg, 1, base)
+            asm.mov_byte_reg(RCX, RAX)
             return
         self._emit_expr(node.index, frame)
         if node.bounds is BoundsRule.RUNTIME_CHECKED:
@@ -4470,10 +4745,12 @@ class _CodeGen:
         if not self._emit_destination_form(R8, other.value, frame):
             self._emit_expr(other.value, frame)    # value when the test fails
             asm.mov_rr(R8, RAX)
-        if not self._emit_destination_form(RDX, taken.value, frame):
-            self._emit_expr(taken.value, frame)    # value when the test holds
-            asm.mov_rr(RDX, RAX)
-        condition = self._emit_test_flags(node.test, frame)
+        with self._reserve_scratch(R8):
+            if not self._emit_destination_form(RDX, taken.value, frame):
+                self._emit_expr(taken.value, frame)    # value when the test holds
+                asm.mov_rr(RDX, RAX)
+        with self._reserve_scratch(R8, RDX):
+            condition = self._emit_test_flags(node.test, frame)
         if condition is None:                  # pragma: no cover - plan-checked
             raise AssertionError("a planned select lost its branchless test")
         # Both arms are parked, so the condition's own operand lowering may
@@ -4564,7 +4841,8 @@ class _CodeGen:
             opcode = _ALU["and" if expr.op.value == "and" else "or"]
             self._emit_bool_bit(expr.operands[0], dst, rest, frame)
             for operand in expr.operands[1:]:
-                self._emit_bool_bit(operand, rest[0], rest[1:], frame)
+                with self._reserve_scratch(dst):
+                    self._emit_bool_bit(operand, rest[0], rest[1:], frame)
                 asm.alu8_rr(opcode, dst, rest[0])
 
     def _emit_repeat(self, node: RepeatIR, frame: _Frame) -> None:
@@ -4655,6 +4933,29 @@ class _CodeGen:
         if node.max_iterations is None:
             # Linux <while test="..."> with no max=: loop while the guard holds.
             head, advance, end = asm.label(), asm.label(), asm.label()
+            if self._optimize_operands:
+                # Rotated loop: one entry guard, then each iteration ends with
+                # the condition branching straight back to the body. The test
+                # runs once before entry and once after every body (continue
+                # reaches the same bottom test; break skips both it and the
+                # back edge), so evaluation count, order and faults match.
+                if not self._branch_if_false(node.test, frame, end):
+                    self._emit_expr(node.test, frame)
+                    asm.alu_rr(_ALU["test"], RAX, RAX)
+                    asm.jcc(CONDITIONS["e"], end)
+                asm.bind(head)
+                self._loops.append((advance, end))
+                self._emit_stmts(node.body, frame)
+                self._loops.pop()
+                asm.bind(advance)
+                if isinstance(node.test, (CompareIR, BoolOpIR, NotIR)):
+                    self._emit_condition_branch(node.test, frame, head, when_true=True)
+                else:
+                    self._emit_expr(node.test, frame)
+                    asm.alu_rr(_ALU["test"], RAX, RAX)
+                    asm.jcc(CONDITIONS["ne"], head)
+                asm.bind(end)
+                return
             asm.bind(head)
             if not self._branch_if_false(node.test, frame, end):
                 self._emit_expr(node.test, frame)
@@ -5302,7 +5603,7 @@ class _CodeGen:
                                        expr.right.value, expr.type.width)
             self._normalize(expr.type)
             return
-        if self._optimize_constants and self._emit_constant_binary(expr):
+        if self._optimize_constants and self._emit_constant_binary(expr, frame):
             return
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
         if immediate is not None and expr.op in _BINARY_ALU:
@@ -5352,7 +5653,7 @@ class _CodeGen:
             asm.shift_imm(RAX, left=True, count=64 - count)
             asm.shift_imm(RAX, left=False, count=64 - count)
 
-    def _emit_constant_binary(self, expr: BinaryIR) -> bool:
+    def _emit_constant_binary(self, expr: BinaryIR, frame: _Frame | None = None) -> bool:
         """Emit a constant-strength form of ``expr`` with its left already in RAX.
 
         Returns False -- emitting nothing -- when ``_reduced_binary`` has no
@@ -5362,7 +5663,7 @@ class _CodeGen:
         """
         reduction = _reduced_binary(expr)
         if reduction is None:
-            return self._emit_magic_division(expr)
+            return self._emit_magic_division(expr, frame)
         asm = self.asm
         kind, argument = reduction
         type_ = expr.type
@@ -5399,33 +5700,53 @@ class _CodeGen:
         self._normalize(type_)
         return True
 
-    def _emit_magic_division(self, expr: BinaryIR) -> bool:
+    def _emit_magic_division(self, expr: BinaryIR, frame: _Frame | None = None) -> bool:
         """Emit an unsigned constant / or % as MUL-high plus a shift.
 
         The reciprocal and its shift come from ``_unsigned_magic_divisor``,
         which only accepts divisors with a proven-exact, add-free form; any
         other divisor returns False and keeps the existing DIV path. The
-        dividend is already canonical in RAX.
+        dividend is already canonical in RAX. When the synthetic reciprocal
+        was pooled in this frame, MUL names its register directly instead of
+        reloading MOVABS RCX inside the loop. For a remainder the dividend is
+        parked in a free caller-saved scratch register rather than PUSH/POP.
         """
         magic = _magic_constant_division(expr)
         if magic is None:
             return False
         kind, M, s, d = magic
         asm = self.asm
+        home = frame.constant(M) if frame is not None else None
+        mr = RCX if home is None else home
         if kind == _FORM_UMAGIC_Q:
-            asm.mov_ri(RCX, M)
-            asm.unary_group3(4, RCX)              # MUL RCX -> RDX:RAX
+            if home is None:
+                asm.mov_ri(RCX, M)
+            asm.unary_group3(4, mr)               # MUL r -> RDX:RAX
             if s:
                 asm.shift_imm(RDX, left=False, count=s)
             asm.mov_rr(RAX, RDX)                  # quotient
         else:
-            asm.push(RAX)                         # keep x for the remainder
-            asm.mov_ri(RCX, M)
-            asm.unary_group3(4, RCX)              # MUL RCX -> RDX:RAX
+            scratch = None
+            if self._optimize_operands and frame is not None:
+                used = frame.homes() | self._reserved | self._scratch_busy
+                for cand in MAGIC_MOD_SCRATCH:
+                    if cand not in used and cand not in (RAX, RCX, RDX):
+                        scratch = cand
+                        break
+            if scratch is not None:
+                asm.mov_rr(scratch, RAX)
+            else:
+                asm.push(RAX)                     # keep x for the remainder
+            if home is None:
+                asm.mov_ri(RCX, M)
+            asm.unary_group3(4, mr)               # MUL r -> RDX:RAX
             if s:
                 asm.shift_imm(RDX, left=False, count=s)
             asm.imul_imm(RDX, RDX, d)             # q * d (d < 2**31 fits imm32)
-            asm.pop(RAX)
+            if scratch is not None:
+                asm.mov_rr(RAX, scratch)
+            else:
+                asm.pop(RAX)
             asm.alu_rr(_ALU["sub"], RAX, RDX)     # x - q*d == x % d
         self._normalize(expr.type)
         return True
@@ -5496,6 +5817,15 @@ class _CodeGen:
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
         if self._emit_masked_test(expr, frame):
             return table[expr.op]
+        if self._optimize_operands:
+            immediate = self._signed_imm32(expr.right)
+            left_reg = self._homed_operand(expr.left, frame)
+            if immediate is not None and left_reg is not None:
+                if immediate == 0:
+                    asm.alu_rr(_ALU["test"], left_reg, left_reg)
+                else:
+                    asm.alu_imm(7, left_reg, immediate)
+                return table[expr.op]
         self._emit_expr(expr.left, frame)
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
         if immediate is not None:
@@ -5613,6 +5943,7 @@ class _CodeGen:
             params, value = inline
             regs = (R8, R9, R10, R11)
             homes = {}
+            loaded: set[int] = set()
             for param, arg, reg in zip(params, expr.args, regs):
                 # An immutable argument value already in a stable caller
                 # home cannot be changed by these call-free arguments.
@@ -5620,10 +5951,12 @@ class _CodeGen:
                 if home in CALLEE_SAVED_HOMES:
                     homes[param.id] = home
                     continue
-                if not self._emit_leaf(arg, frame, reg):
-                    self._emit_expr(arg, frame)
-                    asm.mov_rr(reg, RAX)
+                with self._reserve_scratch(*loaded):
+                    if not self._emit_leaf(arg, frame, reg):
+                        self._emit_expr(arg, frame)
+                        asm.mov_rr(reg, RAX)
                 homes[param.id] = reg
+                loaded.add(reg)
             inline_frame = _Frame({}, {}, 0, homes, constants=frame.constants)
             self._emit_expr(value, inline_frame)
             self._normalize(expr.type)

@@ -24,7 +24,7 @@ import unittest
 from unittest import mock
 
 from compiler.native_x86 import (
-    _SHORT_DISPLACEMENT_BYTES, _frame_access_weights, _make_frame,
+    RAX, _Assembler, _SHORT_DISPLACEMENT_BYTES, _frame_access_weights, _make_frame,
     _weighted_block_order, compile_kernel_source, compile_source,
     compile_user_source,
 )
@@ -198,8 +198,18 @@ class EmissionTests(unittest.TestCase):
     """The same source in both layouts: the bytes, not only the frame record."""
 
     def test_the_hot_array_moves_from_disp32_to_disp8(self):
-        short = b"\x4a\x89\x44\xd5\xe0"                       # MOV [RBP + R10*8 - 32], RAX
-        long_form = b"\x4a\x89\x84\xd5\x78\xff\xff\xff"       # MOV [RBP + R10*8 - 136], RAX
+        body, params = body_and_params(HOT_ARRAY)
+        frame = _make_frame(body, params, register_locals=True, call_free=True,
+                            compact_layout=True)
+        index = frame.registers[binding_of(HOT_ARRAY, "i")]
+
+        def store(displacement):
+            asm = _Assembler(compact_frame=True)
+            asm.mov_store_indexed(index, displacement, RAX)
+            return bytes(asm.code)
+
+        short = store(-32)                                     # disp8
+        long_form = store(-136)                                # disp32
         compact = emitted(HOT_ARRAY)
         ordered = emitted_source_order(HOT_ARRAY)
         self.assertIn(short, compact)

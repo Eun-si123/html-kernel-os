@@ -1,5 +1,7 @@
-"""N2 performance pass: R14 recursion depth, branchless conditional increment,
-multiply-high constant division, and call-free array-view register caching.
+"""N2 performance passes: R14 recursion depth, branchless conditional increment,
+multiply-high constant division, call-free array-view register caching, block-
+local loop counter homes, direct homed compares and byte addressing, rotated
+unbounded <while> loops, byte RMW, and pooled magic reciprocal constants.
 
 Every transformation is Linux-only and must keep the exact language semantics:
 unsigned wrap, signed comparisons, fault order, overflow exit 68 with flushed
@@ -24,8 +26,9 @@ if str(ROOT) not in sys.path:
 from compiler import native_x86  # noqa: E402
 from compiler.ir import lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
-    BSS_CALL_DEPTH, U64_DIV10_MAGIC, U64_DIV10_SHIFT, _CodeGen,
-    _make_frame, _unsigned_magic_divisor, compile_kernel_source,
+    BSS_CALL_DEPTH, RAX, RBX, RCX, R12, R13, R14, R15, U64_DIV10_MAGIC,
+    U64_DIV10_SHIFT, _Assembler, _CodeGen, _loop_variable_homes, _make_frame,
+    _register_locals, _unsigned_magic_divisor, compile_kernel_source,
     compile_source, compile_user_source,
 )
 
@@ -466,7 +469,358 @@ class RecursionRegisterTests(unittest.TestCase):
                          (68, b"before\n", OVERFLOW))
 
 
+class UnboundedWhileRotationTests(unittest.TestCase):
+    """Rotated unbounded <while>: entry guard, bottom test, break/continue."""
+
+    @staticmethod
+    def run_native(source: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory(prefix="htmlk-rotate-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(source).write(binary)
+            return subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                  check=False)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_break_continue_and_side_effect_test_evaluation(self):
+        # step() counts every evaluation of the loop condition in calls[0].
+        # Entry guard + one bottom test per non-break iteration = 5 calls;
+        # continue reaches the bottom test, break skips it.
+        source = native_program(
+            '<array name="calls" type="u64" length="1"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<let name="sum" type="u64" value="0"/>'
+            '<while test="step(calls, i) &lt; 10">'
+            '<set name="i" value="i + 1"/>'
+            '<if test="i == 2"><continue/></if>'
+            '<if test="i == 5"><break/></if>'
+            '<set name="sum" value="sum + i"/>'
+            '</while>'
+            '<print value="sum"/><print value="i"/><print value="calls[0]"/>',
+            '<function name="step" params="a:u64[],n:u64" returns="u64">'
+            '<store name="a" index="0" value="a[0] + 1"/>'
+            '<return value="n"/></function>')
+        observed = self.run_native(source)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"8\n5\n5\n", b""))
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_nested_loops_bool_operators_and_not_at_the_bottom_branch(self):
+        nested = native_program(
+            '<let name="total" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 4">'
+            '<let name="j" type="u64" value="0"/>'
+            '<while test="j &lt; 4">'
+            '<set name="j" value="j + 1"/>'
+            '<if test="j == 2"><continue/></if>'
+            '<if test="j == 4"><break/></if>'
+            '<set name="total" value="total + i * 10 + j"/>'
+            '</while><set name="i" value="i + 1"/></while>'
+            '<print value="total"/>')
+        observed = self.run_native(nested)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"136\n", b""))
+        conditions = native_program(
+            '<let name="a" type="u64" value="0"/>'
+            '<let name="b" type="u64" value="0"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<while test="a &lt; 3 and b &lt; 2">'
+            '<set name="a" value="a + 1"/><set name="b" value="b + 1"/></while>'
+            '<while test="not (n &gt;= 3)"><set name="n" value="n + 1"/></while>'
+            '<print value="a"/><print value="b"/><print value="n"/>')
+        observed = self.run_native(conditions)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"2\n2\n3\n", b""))
+
+
+class BlockLocalCounterHomingTests(unittest.TestCase):
+    """Block-local count-up <while> counters: selection, reuse, scoping."""
+
+    POOL = (R12, R13, R14, R15, RBX)
+
+    def test_sequential_counters_reuse_one_register_and_nested_take_another(self):
+        source = native_program(
+            '<repeat times="1">'
+            '<let name="a" type="u64" value="0"/>'
+            '<while test="a &lt; 2"><set name="a" value="a + 1"/></while>'
+            '<let name="b" type="u64" value="0"/>'
+            '<while test="b &lt; 2"><set name="b" value="b + 1"/></while>'
+            '<let name="c" type="u64" value="0"/>'
+            '<while test="c &lt; 2">'
+            '<let name="d" type="u64" value="0"/>'
+            '<while test="d &lt; 2"><set name="d" value="d + 1"/></while>'
+            '<set name="c" value="c + 1"/></while>'
+            '</repeat><print value="1"/>')
+        body = lower(source, target="linux").entry[0].body
+        homes = _loop_variable_homes(body, {R12}, self.POOL)
+        a, b, c, d = (body[0].binding.id, body[2].binding.id,
+                      body[4].binding.id, body[5].body[0].binding.id)
+        self.assertEqual(homes[a], homes[b])
+        self.assertEqual(homes[b], homes[c])
+        self.assertNotEqual(homes[c], homes[d])
+        self.assertNotIn(R12, homes.values())
+        self.assertTrue(set(homes.values()) <= set(self.POOL))
+
+    def test_referenced_non_count_up_multiply_written_and_struct_read_counters_stay_in_slots(self):
+        source = native_program(
+            '<repeat times="1">'
+            '<let name="post" type="u64" value="0"/>'
+            '<while test="post &lt; 2"><set name="post" value="post + 1"/></while>'
+            '<print value="post"/>'
+            '<let name="down" type="u64" value="4"/>'
+            '<while test="down &lt; 8"><set name="down" value="down - 1"/></while>'
+            '<let name="step2" type="u64" value="0"/>'
+            '<while test="step2 &lt; 8"><set name="step2" value="step2 + 2"/></while>'
+            '<let name="twice" type="u64" value="0"/>'
+            '<while test="twice &lt; 8">'
+            '<set name="twice" value="twice + 1"/><set name="twice" value="twice + 1"/></while>'
+            '</repeat>')
+        body = lower(source, target="linux").entry[0].body
+        self.assertEqual(_loop_variable_homes(body, set(), self.POOL), {})
+        # A struct field write after the loop reads the counter: fail closed.
+        struct_source = (
+            '<program><struct name="P"><field name="x" type="u64"/></struct><main>'
+            '<let name="p" type="P"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 2"><set name="i" value="i + 1"/></while>'
+            '<set name="p.x" value="i"/><print value="p.x"/></main></program>')
+        entry = lower(struct_source, target="linux").entry
+        self.assertEqual(_loop_variable_homes(entry, set(), self.POOL), {})
+
+    def test_a_top_level_counter_already_homed_is_not_rebound(self):
+        source = native_program(
+            '<let name="s" type="u64" value="0"/>'
+            '<let name="v" type="u64" value="0"/>'
+            '<while test="v &lt; 2">'
+            '<set name="s" value="s + 1"/><set name="v" value="v + 1"/></while>'
+            '<print value="s"/>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True)
+        self.assertEqual(frame.registers, _register_locals(entry, (), self.POOL))
+        v_id = next(node.binding.id for node in entry
+                    if getattr(getattr(node, "binding", None), "name", None) == "v")
+        self.assertEqual(_loop_variable_homes(entry, set(), self.POOL, frozenset({v_id})), {})
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_function_saves_a_block_local_counter_and_runs_correctly(self):
+        functions = (
+            '<function name="id" params="x:u64" returns="u64">'
+            '<return value="x"/></function>'
+            '<function name="f" params="x:u64" returns="u64">'
+            '<let name="s" type="u64" value="0"/>'
+            '<repeat times="2">'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 3">'
+            '<set name="s" value="s + id(x) + i"/><set name="i" value="i + 1"/></while>'
+            '</repeat><return value="s"/></function>')
+        source = native_program('<print value="f(10)"/>', functions)
+        ir = lower(source, target="linux")
+        function = next(fn for fn in ir.functions if fn.name == "f")
+        frame = _make_frame(function.body, function.params, register_locals=True)
+        i_id = next(node.binding.id for node in function.body[1].body
+                    if getattr(getattr(node, "binding", None), "name", None) == "i")
+        self.assertIn(i_id, frame.registers)
+        self.assertIn(frame.registers[i_id], frame.stored_registers())
+        with tempfile.TemporaryDirectory(prefix="htmlk-counter-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(source).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"66\n", b""))
+
+
+class ByteRmwAndDirectCompareTests(unittest.TestCase):
+    """Homed byte index addressing, byte RMW, bounds fault and direct CMP."""
+
+    PROVEN = native_program(
+        '<let name="text" type="bytes" length="4"/>'
+        '<let name="i" type="u64" value="0"/>'
+        '<while test="i &lt; 4"><store name="text" index="i" value="97"/>'
+        '<set name="i" value="i + 1"/></while>'
+        '<let name="j" type="u64" value="0"/>'
+        '<while test="j &lt; 4"><store name="text" index="j" value="text[j] - 32"/>'
+        '<set name="j" value="j + 1"/></while>'
+        '<let name="sum" type="u64" value="0"/>'
+        '<let name="k" type="u64" value="0"/>'
+        '<while test="k &lt; 4"><set name="sum" value="sum + u64(text[k])"/>'
+        '<set name="k" value="k + 1"/></while>'
+        '<print value="text[0]"/><print value="text[3]"/><print value="sum"/>')
+    GUARDED = native_program(
+        '<let name="text" type="bytes" length="4"/>'
+        '<store name="text" index="0" value="65"/>'
+        '<let name="i" type="u64" value="0"/>'
+        '<while test="i &lt; 5">'
+        '<store name="text" index="i" value="text[i] - 32"/>'
+        '<set name="i" value="i + 1"/></while>'
+        '<print value="text[0]"/>')
+
+    def test_proven_bytes_rmw_emits_sub_byte(self):
+        image = compile_source(self.PROVEN)
+        rmw = _Assembler()
+        rmw.alu8_mem_imm(5, RCX, 0x20)
+        self.assertIn(bytes(rmw.code), image.text)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_proven_bytes_rmw_execution(self):
+        with tempfile.TemporaryDirectory(prefix="htmlk-bytes-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(self.PROVEN).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"65\n65\n260\n", b""))
+
+    def test_guarded_bytes_rmw_keeps_the_bounds_check(self):
+        image = compile_source(self.GUARDED)
+        rmw = _Assembler()
+        rmw.alu8_mem_imm(5, RCX, 0x20)
+        self.assertNotIn(bytes(rmw.code), image.text)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_guarded_bytes_store_exits_66_with_bounds_marker(self):
+        with tempfile.TemporaryDirectory(prefix="htmlk-bytes-guard-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(self.GUARDED).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (66, b"", BOUNDS_MARKER))
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_direct_cmp_of_homed_left_against_imm32(self):
+        source = native_program(
+            '<let name="v" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 4"><set name="v" value="v + 1"/>'
+            '<set name="i" value="i + 1"/></while><print value="v"/>')
+        ir = lower(source, target="linux")
+        frame = _make_frame(ir.entry, register_locals=True)
+        i_id = next(node.binding.id for node in ir.entry
+                    if getattr(getattr(node, "binding", None), "name", None) == "i")
+        home = frame.registers[i_id]
+        image = compile_source(source)
+        cmp_imm = _Assembler()
+        cmp_imm.alu_imm(7, home, 4)
+        self.assertIn(bytes(cmp_imm.code), image.text)
+        with tempfile.TemporaryDirectory(prefix="htmlk-cmp-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"4\n", b""))
+
+
+class PooledMagicDivisionTests(unittest.TestCase):
+    """Synthetic magic reciprocals in the constant pool and scratch modulo."""
+
+    LOOP_FUNCTION = (
+        '<function name="m" params="x:u64" returns="u64">'
+        '<let name="i" type="u64" value="0"/>'
+        '<let name="s" type="u64" value="0"/>'
+        '<while test="i &lt; 2">'
+        '<set name="s" value="s + x % 26"/><set name="i" value="i + 1"/></while>'
+        '<return value="s"/></function>')
+    PLAIN_FUNCTION = (
+        '<function name="p" params="x:u64" returns="u64">'
+        '<return value="x % 26"/></function>')
+    EDGE_VALUES = (0, 1, 26, 1 << 32, 1 << 63, (1 << 64) - 1)
+
+    def test_magic_reciprocal_is_pooled_only_inside_a_loop(self):
+        M, _ = _unsigned_magic_divisor(26)
+        loop_ir = lower(native_program('<print value="m(30)"/>', self.LOOP_FUNCTION),
+                        target="linux")
+        fn = loop_ir.functions[0]
+        loop_frame = _make_frame(fn.body, fn.params, register_locals=True, call_free=True)
+        self.assertIsNotNone(loop_frame.constant(M))
+        plain_ir = lower(native_program('<print value="p(30)"/>', self.PLAIN_FUNCTION),
+                         target="linux")
+        fnp = plain_ir.functions[0]
+        plain_frame = _make_frame(fnp.body, fnp.params, register_locals=True, call_free=True)
+        self.assertIsNone(plain_frame.constant(M))
+        image = compile_source(native_program('<print value="m(30)"/>', self.LOOP_FUNCTION))
+        home = loop_frame.constant(M)
+        mul = _Assembler()
+        mul.unary_group3(4, home)
+        movabs = _Assembler()
+        movabs.mov_ri(RCX, M)
+        self.assertIn(bytes(mul.code), image.text)
+        self.assertNotIn(bytes(movabs.code), image.text)
+
+    @staticmethod
+    def edge_source() -> str:
+        values = (0, 1, 26, 1 << 32, 1 << 63, (1 << 64) - 1)
+        conditions = "".join(
+            f'<if test="i == {index}"><set name="a" value="{value}"/></if>'
+            for index, value in enumerate(values) if index > 0)
+        return native_program(
+            '<let name="a" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 6">' + conditions +
+            '<print value="a % 26"/><print value="a / 26"/>'
+            '<set name="i" value="i + 1"/></while>')
+
+    def test_pooled_mod_uses_scratch_instead_of_push_pop_rax(self):
+        source = self.edge_source()
+        pushed: list[int] = []
+        popped: list[int] = []
+        original_push = native_x86._Assembler.push
+        original_pop = native_x86._Assembler.pop
+
+        def push(self, reg):
+            pushed.append(reg)
+            original_push(self, reg)
+
+        def pop(self, reg):
+            popped.append(reg)
+            original_pop(self, reg)
+
+        with mock.patch.object(native_x86._Assembler, "push", push), \
+                mock.patch.object(native_x86._Assembler, "pop", pop):
+            image = compile_source(source)
+        self.assertNotIn(RAX, pushed)
+        self.assertNotIn(RAX, popped)
+        M, _ = _unsigned_magic_divisor(26)
+        frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
+        home = frame.constant(M)
+        self.assertIsNotNone(home)
+        mul = _Assembler()
+        mul.unary_group3(4, home)
+        self.assertIn(bytes(mul.code), image.text)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_pooled_magic_div_and_mod_match_edge_values(self):
+        source = self.edge_source()
+        expected = "\n".join(str(value)
+                             for number in self.EDGE_VALUES
+                             for value in (number % 26, number // 26)) + "\n"
+        with tempfile.TemporaryDirectory(prefix="htmlk-magic-edge-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(source).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stderr),
+                         (0, b""))
+        self.assertEqual(observed.stdout.decode(), expected)
+
+
 class TargetGateTests(unittest.TestCase):
+    def test_loop_variable_homing_and_byte_rmw_never_run_off_gate(self) -> None:
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        kernel_source = (ROOT / "examples" / "kernel.html").read_text(encoding="utf-8")
+
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
+
+        with mock.patch.object(native_x86, "_loop_variable_homes", refuse), \
+                mock.patch.object(native_x86._Assembler, "alu8_mem_imm", refuse):
+            user = compile_user_source(user_source)
+            kernel = compile_kernel_source(kernel_source)
+        self.assertEqual(user.image, compile_user_source(user_source).image)
+        self.assertEqual(kernel.obj, compile_kernel_source(kernel_source).obj)
+
     def test_new_lowerings_never_run_for_ring3_or_kernel(self) -> None:
         def refuse(*_arguments, **_keywords):
             raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
