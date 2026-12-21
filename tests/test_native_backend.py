@@ -302,21 +302,22 @@ def top_level_bindings(source: str) -> dict:
 
 
 class NativeRegisterLocalSelectionTests(unittest.TestCase):
-    def test_four_top_level_scalars_in_source_order_and_the_rest_in_memory(self):
+    def test_five_top_level_scalars_in_source_order_and_the_rest_in_memory(self):
         source = program(
             '<let name="a" value="1" type="u64"/><let name="b" value="2" type="u64"/>'
             '<let name="c" value="3" type="u64"/><let name="d" value="4" type="u64"/>'
-            '<let name="e" value="5" type="u64"/>'
+            '<let name="e" value="5" type="u64"/><let name="f" value="6" type="u64"/>'
             '<print value="a + b + c + d"/><print value="a + b + c + d"/>'
-            '<print value="e"/><print value="e"/>')
+            '<print value="e"/><print value="e"/><print value="f"/><print value="f"/>')
         bindings = top_level_bindings(source)
         frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
         self.assertEqual(frame.registers,
                          {bindings["a"].id: R12, bindings["b"].id: R13,
-                          bindings["c"].id: R14, bindings["d"].id: R15})
-        # A fifth qualifying binding keeps its slot: the register set is fixed.
-        self.assertNotIn(bindings["e"].id, frame.registers)
-        self.assertLess(frame.slot(bindings["e"].id), 0)
+                          bindings["c"].id: R14, bindings["d"].id: R15,
+                          bindings["e"].id: RBX})
+        # A sixth qualifying binding keeps its slot: RBX completes the pool.
+        self.assertNotIn(bindings["f"].id, frame.registers)
+        self.assertLess(frame.slot(bindings["f"].id), 0)
         # A register-resident binding has no slot to consult by mistake.
         with self.assertRaises(AssertionError):
             frame.slot(bindings["a"].id)
@@ -920,7 +921,11 @@ class NativeDisassemblyTests(unittest.TestCase):
                 image = build_example(path)
                 rows = self._disassemble(image.text)
                 self.assertTrue(rows)
-                self.assertFalse(any("bad" in row[3] for row in rows), "undecodable byte")
+                # objdump prints an undecodable instruction as ``(bad)`` or
+                # ``.byte``; a plain substring test on the whole row also hits
+                # hex displacements/comments that happen to contain "bad".
+                self.assertFalse(any(row[2] in ("(bad)", ".byte") for row in rows),
+                                 "undecodable byte")
                 decoded = sum(row[1] for row in rows)
                 self.assertEqual(decoded, len(image.text))
                 self.assertEqual(rows[0][0], 0)
