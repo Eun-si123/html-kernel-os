@@ -2465,3 +2465,38 @@ existing encoding/selection tests were updated for the intended behaviour
 changes: the scalar pool now has five homes (with `RBX`) and the frame-weight
 emission test derives its index register from the frame instead of hardcoding
 `R10`.
+
+## 22. N2.18 — a leaf `<let>` loads straight into its home (2026-12-24)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow or
+site change. One rule in `compiler/native_x86.py` (`_emit_leaf_let`, called from
+the `LetIR` branch of `_emit_stmt`).
+
+- **Rule.** When a scalar `<let>` has a register home and its value is a leaf
+  the backend already knows how to load in one instruction — a scalar local
+  (`VarIR`) or a statically proven array element (`ArrayLoadIR` with a literal
+  index) — the value is loaded once directly into that home. The
+  `MOV dst, RAX` copy and the `MOV RAX, src` reload the accumulator model would
+  otherwise emit both disappear; a local whose home is already `dst` emits
+  nothing. Literals and field reads stay on the general path.
+- **Exactness.** The load is the same one the general path performs for the
+  value, so no fault, width normalisation or evaluation order changes: a
+  converted initialiser (`u32(x)`) is a `ConvertIR`, not a leaf, and keeps the
+  general path. RAX no longer holds the result after the shortcut, so the
+  forwarded-load fact (`_forward`) is cleared.
+- **Size (fixed kernels, `benchmark_compute.function_bytes` + objdump, 11
+  workloads).** Total 288 → 279 instructions, 987 → 960 bytes (−9 / −27 B,
+  −2.7 %): `phases` 73 → 66 instructions / 257 → 236 B, `loop-constants`
+  22 → 21 / 75 → 72, `invariant-prefix` 21 → 20 / 66 → 63; the other eight
+  unchanged. No timing claim: on this host the change is inside the ±1 % noise.
+- **Verification.** `python3 -m unittest discover -s tests -p 'test_native*.py'`
+  — 511 tests OK (1 skipped), including the five new `LeafLetHomeTests`
+  (encoding without `MOV dst, RAX`, printed values and forwarded-load
+  invalidation, converted initialiser, static array element, target gate);
+  `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS;
+  `python3 scripts/test_native_fuzz.py` — all compared cases match the C
+  backend; `check_docs.py`, `agent_feature_map.py validate`,
+  `roadmap.py --check` OK.
+- **What is left.** The general accumulator copy (a `RAX` home for a
+  loop-carried value) is still a register-allocation decision and remains the
+  next slice; this is a peephole for the leaf initialiser shape only.
