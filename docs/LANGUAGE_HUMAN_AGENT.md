@@ -821,9 +821,11 @@ check (exit 66, `HTMLK_ARRAY_BOUNDS`) and the module is refused on kernel/Ring3
 with `HK211_TARGET`:
 
 - `examples/stdlib/array.html`: `sum_u64`, `min_i64`, `max_i64`,
-  `is_sorted_u64`, `reverse_u64_inplace`, `binary_search_u64` and
-  `lower_bound_u64` over `a[0..len)`; the two searches require a sorted slice
-  (`is_sorted_u64` checks that precondition).
+  `is_sorted_u64`, `reverse_u64_inplace`, `binary_search_u64`,
+  `lower_bound_u64` and `sort_u64_inplace` (void insertion sort into
+  non-decreasing order, in place) over `a[0..len)`; the two searches require a
+  sorted slice (`is_sorted_u64` checks that precondition and `sort_u64_inplace`
+  produces it).
 - `examples/stdlib/text.html`: `bytes_eq`, `find_byte`, `find_last_byte`,
   `count_byte`, `is_ascii_digit`, `is_ascii_space`, `to_upper_inplace` and
   `parse_u64` over `bytes` slices.
