@@ -1,7 +1,7 @@
 <!-- Christmas Eve demo for the new sort_u64_inplace helper (PR #328).
-       Runs with no input:
+     Runs with no input:
        python3 scripts/htmlk.py run examples/stdlib/xmas-sort-app.html --native
-       Prints the sack before sorting, the sorted weights, and checks that the
+     Prints the sack before sorting, the sorted weights, and checks that the
      result is sorted with is_sorted_u64. -->
 <program>
   <import path="./array.html"/>
@@ -22,6 +22,6 @@
     </while>
     <if test="is_sorted_u64(sack, 12)">
       <print>sorted: is_sorted_u64 agrees</print>
-  </if>
+    </if>
   </main>
-</program>
+      </program>
