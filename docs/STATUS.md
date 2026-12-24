@@ -1334,3 +1334,52 @@ its `<input>` attribute hint and `describe()` note now list `ok=`;
 hint. `site/llms.txt` is already generated from the compiler and `--check` is
 clean. No `compiler/language.py`, `compiler/native_x86.py`, IR, native
 backend, site JS or workflow file changes.
+
+## PR #323–#326 — the `<input ok="flag">` docs sync, Linux array helpers, `bits64` helpers and N2 loop-byte optimizations (merged 2026-12-22)
+
+Four PRs merged after `6aa8c67` (#321): #323 is the docs-only sync recorded
+above, #324 and #326 are Linux-only standard-library modules and #325 is a
+Linux-only N2 emitter slice. Every PR head passed all its run checks: `Validate
+prototype` PR-head test jobs `50854138351` (#324, head `76e8c51`), `50859137481`
+(#326, head `8913718`) and `50860254186` (#325, head `558f2f3`), with CodeQL
+(`50854138263` / `50859137288` / `50860254201`), Gitleaks (`50854138399` /
+`50859137710` / `50860249559`), `Agent standards integrity` (`50854138345` /
+`50859137457` / `50860254222`) and dependency review (`50854138236` /
+`50859137276` / `50860254639`) all passing. An earlier #325 head `b3485bc`
+failed `Validate prototype` `50859134480` and was superseded by `558f2f3`.
+Merge-commit `push` runs: `bcb87cc` (#324) ran `Validate prototype`
+`50857717568`, CodeQL `50857717604`, Gitleaks `50857717584`, `Agent standards
+integrity` `50857717580` and Pages `50857718182`, all SUCCESS. `81b27c0` (#323)
+ran CodeQL `50860825683`, Gitleaks `50860826091`, `Agent standards integrity`
+`50860825817` and Pages `50860825762` SUCCESS; its `Validate prototype`
+`50860825781` was cancelled under the workflow's `cancel-in-progress` group.
+`de20269` (#326) ran CodeQL `50862992456`, Gitleaks `50862991841`, `Agent
+standards integrity` `50862991794` and Pages `50862992467` SUCCESS; its
+`Validate prototype` `50862992440` was cancelled. `acb4d36` (#325) ran
+`Validate prototype` `50863734329`, CodeQL `50863734369`, Gitleaks
+`50863734377`, `Agent standards integrity` `50863734441` and Pages
+`50863734382`, all SUCCESS; the scheduled CodeQL run `51310181732` on
+2026-12-23 also passed. A cancelled job is not a pass.
+
+| PR | Squash merge | Landed |
+| --- | --- | --- |
+| #323 | `81b27c0` | Docs-only sync of #320–#322 (section above): the `HK202_TYPE` hint for `<input ok="flag">`, `docs/STATUS.md` record, the `site/index.html` M2 row naming Linux `<input … ok="flag"/>` and the `examples/stdlib/text.html` helpers, and `tests/test_input_ok.py` pins. No compiler, IR, native backend, site JS or workflow change. |
+| #324 | `bcb87cc` | `examples/stdlib/array.html`: Linux array helpers over array slices (`a:u64[]`, `a:i64[]` reference parameters) — `sum_u64` (wrapping sum), `min_i64`/`max_i64` (0 for an empty slice), `is_sorted_u64` (non-decreasing precondition), `reverse_u64_inplace` (void, bare early `<return/>`), `binary_search_u64` (lowest index or -1, overflow-free midpoint `lo + (hi - lo) / 2`) and `lower_bound_u64` (first index >= target or len). Loops are bounded at 65537 so a length above the caller's capacity reaches the runtime bounds check (exit 66, `HTMLK_ARRAY_BOUNDS`). `examples/stdlib/array-app.html` is the runnable stdin driver; `tests/test_stdlib_array.py` (13 tests) compares every export and the demo with an independent Python oracle and requires byte-identical stdout/stderr/exit status between the direct x86-64 backend and host-gcc generated C. |
+| #326 | `de20269` | `examples/stdlib/bits64.html`: pure scalar `u64`/`bool` bit helpers on every target — `is_pow2_u64`, `popcount_u64` (Kernighan's loop), `ctz_u64`/`clz_u64` (64 for 0), `rotl_u64`/`rotr_u64` (`r % 64`, identity on multiples of 64, no shift by 64) and `next_pow2_u64` (0 → 1, above 2^63 overflows to 0). It is a separate module because `bits.html` is at the Ring3 code-page cap (`prime-flags.html` uses 4038 of 4064 bytes). `examples/stdlib/bits64-app.html` is the stdin driver; `tests/test_stdlib_bits.py` (14 tests) checks every export and the demo against an independent Python oracle and N2/C parity. |
+| #325 | `acb4d36` | Linux-only N2 optimizations inside the `_optimize_operands` gate (Ring3 and kernel artifacts byte-identical): block-local count-up `<while>` counters homed in scalar registers, `RBX` added to the non-call-free scalar pool, direct `CMP reg, imm32` for a register home, pooled magic reciprocal constants in loops, homed-index bytes load/store addressing without the RAX copy, `SUB byte [addr], imm8` for the proved-safe same-array `text[i] = text[i] - imm` shape, rotated unbounded `<while>` loops, and the magic-remainder dividend parked in a scratch register. Benchmarks (taskset -c 2, 21 trials x 3 passes, median): `bytes-upper-loop` 8.401 → 5.138 ms (−38.8%, ratio to HTMLK-C 1.806× → 1.104×) and `quicksort-input` (50k) 7.338 → 6.843 ms (−6.7%, 1.303× → 1.215×). Verification: 506 native tests, `scripts/test_native_linux.py` ALL NATIVE PROOFS PASS, `scripts/test_native_fuzz.py` 1200 cases (857 compared, all matched C), Ring3 (28) and kernel (23) example artifacts 0-byte diff. |
+
+Validation evidence from the PR bodies (local host tests, not QEMU or
+physical-hardware claims): #324 ran `tests.test_stdlib_array` (13 tests),
+`htmlk.py fmt --check` on both new files, `check_docs.py`,
+`agent_feature_map.py validate` (48 features) and the related stdlib suites;
+host-gcc parity ran on the PR CI. #326 ran `tests.test_stdlib_bits` (14 tests,
+N2 + host-gcc via the bundled toolchain), `tests.test_stdlib` (23 passed, 1
+skipped), `tests.test_htmlk_fmt` and `tests.test_modules` (69 passed). #325 ran
+`unittest discover -s tests -p 'test_native*.py'` (506 tests OK, 7 skipped),
+`scripts/test_native_linux.py`, `scripts/test_native_fuzz.py`, the `scripts`
+discovery (79 tests OK), `check_docs.py` and `agent_feature_map.py validate`,
+and added focused tests in `tests/test_native_perf_n2.py`. This sync also adds
+the N2.17 section to `docs/PERFORMANCE.md` (the PR's two measured workloads and
+its correctness evidence, with the accumulator-copy item left open). The Browser
+target is N/A for the Linux-only stdlib modules and N2 slice; no QEMU or
+physical-hardware run applies to these Linux userspace changes.

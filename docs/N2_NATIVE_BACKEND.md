@@ -2405,3 +2405,63 @@ counts it would take differ by three bytes over the corpus. The size claim is th
 per-program table plus the two generated corpora, on this emitter, these fixtures
 and this host, and it says nothing about programs outside them or about any other
 machine.
+
+## 21. N2.17 — block-loop counter homes, rotated unbounded `<while>` and byte RMW (PR #325, merged 2026-12-22)
+
+Linux only, inside the `_optimize_operands` gate (Ring3 and kernel artifacts stay
+byte-identical: 28 Ring3 images and 23 kernel objects, 0-byte diff against
+`6aa8c67`). No IR, ABI, budget, workflow or site change; the work is in
+`compiler/native_x86.py` with new tests in `tests/test_native_perf_n2.py`.
+
+- **Block-loop counters homed.** A `<let v=.../>` immediately followed by
+  `<while test="v < N">` with one `v = v + 1` write and no reference after the
+  loop in its block gets a scalar register home. Sequential loops at the same
+  depth reuse a register and nested loops take distinct ones. `RBX` joins the
+  non-call-free scalar pool (`R12`–`R15`, `RBX`), and qualifying locals are
+  ranked by read count before interval colouring.
+- **Direct compare.** A comparison whose left operand is already a register home
+  and whose right operand is an imm32 literal emits `CMP reg, imm32` (or
+  `TEST reg, reg` for zero) instead of reloading through `RAX`.
+- **Pooled magic constants.** Synthetic magic reciprocals for a division or
+  remainder inside a loop are pooled and emitted as `MUL reg` instead of
+  reloading `MOVABS RCX` each iteration.
+- **Homed-index bytes addressing.** A bytes load/store with a homed index uses
+  `LEA [rbp + idx + disp]` directly, without copying the index through `RAX` or
+  push/pop.
+- **Rotated unbounded `<while>`.** An unbounded `<while test>` gets one entry
+  guard, the body, then a bottom conditional branch back to the body head.
+  `break` goes to the end, `continue` goes to the bottom test, and the test is
+  evaluated once before entry and once after each body — the source order,
+  count and fault order are preserved. The non-optimized path is byte-identical.
+- **Byte RMW.** `text[i] = text[i] - imm` on the same bytes array and the same
+  homed `VarIR` index, when both accesses are proved safe, lowers to
+  `SUB byte [addr], imm8` (exact modulo 256).
+- **Magic-remainder scratch.** The dividend is parked in a free caller-saved
+  scratch register instead of `PUSH/POP RAX`; registers held by a branchless
+  select or by already-loaded inline call arguments are tracked busy.
+
+### 21.1 Benchmarks (from the PR body)
+
+Pinned `taskset -c 2`, 21 trials × 3 passes, median wall time, GCC 11.2.1
+`-std=c11 -O2 -static`:
+
+| Case | Before (`6aa8c67`) | After | Delta | HTMLK-C | Before ratio | After ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bytes-upper-loop` | 8.401 ms | 5.138 ms | −38.8% (0.612×) | 4.653 ms | 1.806× | 1.104× |
+| `quicksort-input` (50k) | 7.338 ms | 6.843 ms | −6.7% (0.933×) | 5.633 ms | 1.303× | 1.215× |
+
+Outputs were verified byte-identical against before and the HTMLK-C binary.
+This is a Linux-only emitter slice: not a register allocator, and not a speed
+claim for other targets.
+
+### 21.2 Verification
+
+`python3 -m unittest discover -s tests -p 'test_native*.py'` — 506 tests OK (7
+skipped); `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS;
+`python3 scripts/test_native_fuzz.py` — 1200 cases, 857 compared, all matched
+the C backend (seed 20261214); `unittest discover -s scripts -p 'test_*.py'` —
+79 tests OK; `check_docs.py` and `agent_feature_map.py validate` OK. Two
+existing encoding/selection tests were updated for the intended behaviour
+changes: the scalar pool now has five homes (with `RBX`) and the frame-weight
+emission test derives its index register from the frame instead of hardcoding
+`R10`.

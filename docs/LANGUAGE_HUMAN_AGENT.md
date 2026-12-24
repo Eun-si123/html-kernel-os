@@ -799,9 +799,14 @@ single-file program, a diagnostic inside a module, and every refusal above.
 
 `examples/stdlib/bits.html` (u64 word bit operations: `bit_word`, `bit_mask`,
 `bit_test`, `bit_set`, `bit_clear`, `bit_flip`, `popcount`, `bitset_flags`,
-`rotl`, `rotr`) and `examples/stdlib/numeric.html` (`min_u`, `max_u`, `min_i`,
+`rotl`, `rotr`), `examples/stdlib/numeric.html` (`min_u`, `max_u`, `min_i`,
 `max_i`, `abs_i`, `clamp_u`, `clamp_i`, `div_ceil`, `is_pow2`, `next_pow2`,
-`log2_u`, `sat_add_u`, `sat_sub_u`) are ordinary modules, not a second language.
+`log2_u`, `sat_add_u`, `sat_sub_u`) and `examples/stdlib/bits64.html` (pure
+scalar u64/bool helpers on every target: `is_pow2_u64`, `popcount_u64`,
+`ctz_u64`, `clz_u64`, `rotl_u64`, `rotr_u64`, `next_pow2_u64`) are ordinary
+modules, not a second language. `bits64.html` lives in its own file because
+`bits.html` is at the Ring3 4 KiB code-page cap (`prime-flags.html` uses 4038 of
+4064 bytes), so extra exports there would push existing Ring3 programs over it.
 They name once what the language forces on every caller instead of repeating it:
 there is no `u8` and no bit-array type, so a bitset wider than 64 flags is an
 array of u64 words and `bit_word(n)`/`bit_mask(n)` carry the `/ 64` and `% 64`
@@ -809,6 +814,25 @@ pair; there is no `min`, `max` or `~`-style clamp operator, so `clamp_u`,
 `min_u` and `max_u` do; and `popcount` replaces a 64-step loop that every caller
 would otherwise write. `examples/stdlib/prime-flags.html` uses both modules for a
 128-flag sieve — two words instead of the one word that holds only 64 flags.
+
+Two Linux-only modules take array slices as reference parameters (`a:u64[]`,
+`a:i64[]`), so a length above the caller's capacity reaches the runtime bounds
+check (exit 66, `HTMLK_ARRAY_BOUNDS`) and the module is refused on kernel/Ring3
+with `HK211_TARGET`:
+
+- `examples/stdlib/array.html`: `sum_u64`, `min_i64`, `max_i64`,
+  `is_sorted_u64`, `reverse_u64_inplace`, `binary_search_u64` and
+  `lower_bound_u64` over `a[0..len)`; the two searches require a sorted slice
+  (`is_sorted_u64` checks that precondition).
+- `examples/stdlib/text.html`: `bytes_eq`, `find_byte`, `find_last_byte`,
+  `count_byte`, `is_ascii_digit`, `is_ascii_space`, `to_upper_inplace` and
+  `parse_u64` over `bytes` slices.
+
+Each module has a runnable stdin driver beside it (`array-app.html`,
+`text-app.html`, `bits64-app.html`), and `tests/test_stdlib_array.py`,
+`tests/test_stdlib_text.py` and `tests/test_stdlib_bits.py` compare every export
+and demo with an independent Python oracle and the direct Linux ELF against
+host-gcc generated C.
 
 ```sh
 python3 scripts/htmlk.py run   examples/stdlib/prime-flags.html --native  # 31 1 2 10 15 128 "stdlib ok"

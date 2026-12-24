@@ -267,6 +267,33 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
         self.assertIn("capabilities", payload)
         self.assertEqual(payload["capabilities"], describe()["capabilities"])
 
+    def test_standard_library_docs_name_every_shipped_module(self):
+        """The stdlib prose and the site M2 row list the modules that exist.
+
+        A module added without its sentence in LANGUAGE_HUMAN_AGENT.md or the
+        site milestone row drifts the same way the old hand-written capability
+        summaries did, so each shipped file under examples/stdlib/ is required
+        to be named in both places, and no named module may be missing.
+        """
+        stdlib = ROOT / "examples" / "stdlib"
+        shipped = sorted(path.name for path in stdlib.glob("*.html")
+                         if not path.name.endswith("-app.html"))
+        docs = (ROOT / "docs" / "LANGUAGE_HUMAN_AGENT.md").read_text(encoding="utf-8")
+        site = (ROOT / "site" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("bits64.html", shipped)
+        self.assertIn("array.html", shipped)
+        self.assertIn("text.html", shipped)
+        for name in shipped:
+            with self.subTest(module=name):
+                self.assertIn(f"examples/stdlib/{name}", docs)
+                if name != "prime-flags.html" and name != "library-app.html":
+                    self.assertIn(name, site)
+        self.assertIn("examples/stdlib/bits64.html", docs)
+        self.assertIn("examples/stdlib/array.html", docs)
+        self.assertIn("examples/stdlib/text.html", docs)
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
