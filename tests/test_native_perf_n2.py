@@ -805,6 +805,121 @@ class PooledMagicDivisionTests(unittest.TestCase):
         self.assertEqual(observed.stdout.decode(), expected)
 
 
+class LeafLetHomeTests(unittest.TestCase):
+    """A leaf ``<let>`` loads straight into the destination's home (N2.18)."""
+
+    SOURCE = native_program(
+        '<let name="v0" type="u64" value="7"/>'
+        '<repeat times="8"><set name="v0" value="(v0 ^ (v0 &gt;&gt; 7)) * 3 + 1"/></repeat>'
+        '<let name="v1" type="u64" value="v0"/>'
+        '<repeat times="8"><set name="v1" value="(v1 ^ (v1 &gt;&gt; 7)) * 3 + 1"/></repeat>'
+        '<print value="v1"/>')
+
+    def test_leaf_let_loads_from_the_source_home_without_rax(self):
+        copies: list[tuple[int, int]] = []
+        original = native_x86._Assembler.mov_rr
+
+        def mov_rr(self, dst, src, **kwargs):
+            if not kwargs.get("bits"):
+                copies.append((dst, src))
+            original(self, dst, src, **kwargs)
+
+        with mock.patch.object(native_x86._Assembler, "mov_rr", mov_rr):
+            compile_source(self.SOURCE)
+        # ``v0`` and ``v1`` share the two caller-saved homes (r8, r9) in this
+        # entry frame: the let must copy r8 into r9 directly, never through
+        # RAX (``mov r9, rax``).
+        # Entry-frame homes are the callee-saved r12/r13; the let copies
+        # r12 into r13 directly and never through RAX (``mov r13, rax``).
+        from compiler.native_x86 import R12, R13
+        self.assertIn((R13, R12), copies)
+        self.assertNotIn((R13, RAX), copies)
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_leaf_let_values_and_forwarded_load_invalidation(self):
+        # ``b`` is a leaf let and is printed right after: the print must load
+        # ``b``'s home, not reuse a stale "RAX holds it" fact.
+        source = native_program(
+            '<let name="a" type="u64" value="41"/>'
+            '<let name="b" type="u64" value="a"/>'
+            '<print value="b"/><print value="a"/>'
+            '<let name="c" type="u64" value="b"/>'
+            '<set name="c" value="c + 1"/>'
+            '<print value="c"/><print value="b"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-leaf-let-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(source).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"41\n41\n42\n41\n", b""))
+
+    def test_a_converted_initializer_is_not_a_leaf_let(self):
+        # ``u32(x)`` is a ConvertIR, not a VarIR: the shortcut must not skip
+        # the width normalisation the general path performs.
+        source = native_program(
+            '<let name="x" type="u64" value="4294967296"/>'
+            '<let name="v" type="u32" value="u32(x)"/>'
+            '<print value="u64(v)"/>')
+        entry = lower(source, target="linux").entry
+        let = entry[1]
+        self.assertEqual(type(let.value).__name__, "ConvertIR")
+        if HOST:
+            with tempfile.TemporaryDirectory(prefix="htmlk-leaf-conv-") as directory:
+                binary = Path(directory) / "native"
+                compile_source(source).write(binary)
+                observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                          check=False)
+            self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                             (0, b"0\n", b""))
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_a_static_array_element_leaf_let_uses_the_element_home(self):
+        source = native_program(
+            '<array name="a" type="u64" length="4"/>'
+            '<store name="a" index="0" value="9"/>'
+            '<store name="a" index="1" value="4"/>'
+            '<let name="v" type="u64" value="a[1]"/>'
+            '<print value="v"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-leaf-array-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(source).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"4\n", b""))
+
+    def test_leaf_let_never_runs_for_ring3_or_kernel(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64" returns="u64">'
+            '<let name="b" type="u64" value="a"/>'
+            '<return value="b"/></function>'
+            '<onboot><print value="mix(3)"/><halt/></onboot></kernel>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        expected_kernel = compile_kernel_source(kernel_source).obj
+        expected_user = compile_user_source(user_source).image
+
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
+
+        with mock.patch.object(_CodeGen, "_emit_leaf_let", refuse):
+            self.assertEqual(compile_kernel_source(kernel_source).obj, expected_kernel)
+            self.assertEqual(compile_user_source(user_source).image, expected_user)
+        linux_source = (
+            '<program><function name="mix" params="a:u64" returns="u64">'
+            '<let name="v0" type="u64" value="a"/>'
+            '<repeat times="4"><set name="v0" value="(v0 ^ (v0 &gt;&gt; 7)) * 3 + 1"/></repeat>'
+            '<let name="v1" type="u64" value="v0"/>'
+            '<repeat times="4"><set name="v1" value="(v1 ^ (v1 &gt;&gt; 7)) * 3 + 1"/></repeat>'
+            '<return value="v1"/></function>'
+            '<main><print value="mix(3)"/></main></program>')
+        with mock.patch.object(_CodeGen, "_emit_leaf_let", refuse):
+            with self.assertRaises(AssertionError):
+                compile_source(linux_source)
+
+
 class TargetGateTests(unittest.TestCase):
     def test_loop_variable_homing_and_byte_rmw_never_run_off_gate(self) -> None:
         user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
