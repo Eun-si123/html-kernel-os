@@ -1042,6 +1042,55 @@ so the item stays open with the count that can be reproduced. It is still a
 register-allocation decision (`RAX` itself as a home for a loop-carried value),
 not a peephole, and it is the next slice.
 
+## N2.17 — block-loop counter homes, rotated unbounded `<while>` and byte RMW (PR #325, 2026-12-22)
+
+Status: **a Linux-only N2 slice with two measured whole-program workloads, taken
+from the PR body**. Design, rule and verification list:
+[N2 backend §21](N2_NATIVE_BACKEND.md). Everything is inside the
+`_optimize_operands` gate, so Ring3 (28 images) and kernel (23 objects) artifacts
+are byte-identical to `6aa8c67`.
+
+What changed, in one sentence: block-local count-up `<while>` counters get a
+scalar register home (and `RBX` joins the non-call-free pool), a register-home
+comparison with an imm32 right operand emits `CMP reg, imm32` directly, magic
+reciprocal constants are pooled inside loops, homed-index bytes loads/stores drop
+the `RAX` copy, the proved-safe `text[i] = text[i] - imm` shape becomes
+`SUB byte [addr], imm8`, unbounded `<while>` loops are rotated to one entry guard
+plus a bottom branch, and the magic-remainder dividend is parked in a scratch
+register.
+
+### Measured (PR body: `taskset -c 2`, 21 trials × 3 passes, median, GCC 11.2.1 `-std=c11 -O2 -static`)
+
+| Case | Before (`6aa8c67`) | After | Delta | HTMLK-C | Before ratio | After ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `bytes-upper-loop` | 8.401 ms | 5.138 ms | **−38.8%** (0.612×) | 4.653 ms | 1.806× | **1.104×** |
+| `quicksort-input` (50k) | 7.338 ms | 6.843 ms | **−6.7%** (0.933×) | 5.633 ms | 1.303× | **1.215×** |
+
+Outputs were verified byte-identical against before and the HTMLK-C binary
+(`bytes-upper-loop` sha256 `72cba03e…`; `quicksort-input` 444,435 B sha256
+`1d3cee5b…`). These are the two workloads the PR measured; the fixed-kernel
+table was not re-timed for this slice, and no other target is claimed.
+
+### Correctness evidence for the slice
+
+506 native tests, `scripts/test_native_linux.py` ALL NATIVE PROOFS PASS,
+`scripts/test_native_fuzz.py` 1200 cases (857 compared, all matched the C
+backend, seed 20261214), `unittest discover -s scripts -p 'test_*.py'` 79 tests
+OK, and Ring3/kernel artifacts 0-byte diff against `6aa8c67`. New focused tests
+in `tests/test_native_perf_n2.py` cover break/continue and side-effect test order
+in rotated loops, nested loops and boolean conditions, block-local counter
+scoping/reuse/negative shapes, byte RMW encoding plus bounds exit 66, direct
+compare, pooled magic constants and edge values (0, 1, 26, 2^32, 2^63, 2^64−1).
+Two existing encoding/selection tests were updated for the intended behaviour
+changes: the scalar pool now has five homes (with `RBX`) and the frame-weight
+emission test derives its index register from the frame instead of hardcoding
+`R10`.
+
+What is left, unchanged from N2.16: the accumulator copy (`mov_rr` 483
+instructions / 1,432 bytes of 14,190) is still a register-allocation decision
+(`RAX` as a home for a loop-carried value), not a peephole, and it is the next
+slice.
+
 ## Linux program measurements at `160eb17` (2026-12-20 audit: I/O buffering, large arrays, recursion)
 
 This section records an independent same-host whole-program measurement at
