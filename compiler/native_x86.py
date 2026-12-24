@@ -4053,6 +4053,8 @@ class _CodeGen:
             home = (frame.registers or {}).get(node.binding.id)
             if home is not None and self._emit_destination_form(home, node.value, frame):
                 return
+            if home is not None and self._emit_leaf_let(home, node.value, frame):
+                return
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
@@ -5233,6 +5235,27 @@ class _CodeGen:
         return (isinstance(expr, ArrayLoadIR)
                 and self._static_element(expr.array, expr.index,
                                          expr.bounds, frame) is not None)
+
+    def _emit_leaf_let(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """``<let>`` straight into its own home for a leaf value (N2.18).
+
+        When the bound value is a scalar local or a statically proven array
+        element, the value can be loaded once, directly into the destination's
+        register home -- the ``MOV dst, RAX`` copy and the ``MOV RAX, src``
+        reload the accumulator model would otherwise emit both disappear. A
+        local whose home is already ``dst`` emits nothing. The load is exactly
+        the one the general path would perform for the value, so no fault or
+        evaluation order changes, and RAX no longer holds the result, which is
+        why the forwarded-load fact is cleared.
+        """
+        if not self._optimize_operands:
+            return False
+        if not isinstance(expr, (VarIR, ArrayLoadIR)) or not self._is_leaf(expr, frame):
+            return False
+        if not self._emit_leaf(expr, frame, dst):
+            return False
+        self._forward = None
+        return True
 
     def _emit_leaf(self, expr: ExprIR, frame: _Frame, reg: int) -> bool:
         """Load a leaf operand straight into ``reg``; False when not a leaf."""
