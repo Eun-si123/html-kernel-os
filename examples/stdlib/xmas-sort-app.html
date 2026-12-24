@@ -1,0 +1,27 @@
+<!-- Christmas Eve demo for the new sort_u64_inplace helper (PR #328).
+     Runs with no input:
+       python3 scripts/htmlk.py run examples/stdlib/xmas-sort-app.html --native
+     Prints the sack before sorting, the sorted weights, and checks that the
+     result is sorted with is_sorted_u64. -->
+<program>
+  <import path="./array.html"/>
+  <main>
+    <array name="sack" values="9, 3, 12, 1, 7, 5, 11, 2, 8, 4, 10, 6"/>
+    <print>--- Santa's sack, as packed ---</print>
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; 12" max="65537">
+      <print value="sack[i]"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <call value="sort_u64_inplace(sack, 12)"/>
+    <print>--- Santa sorted the sack: lightest first ---</print>
+    <let name="k" type="u64" value="0"/>
+    <while test="k &lt; 12" max="65537">
+      <print value="sack[k]"/>
+      <set name="k" value="k + 1"/>
+    </while>
+    <if test="is_sorted_u64(sack, 12)">
+      <print>sorted: is_sorted_u64 agrees</print>
+    </if>
+  </main>
+</program>
