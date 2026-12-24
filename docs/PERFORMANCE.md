@@ -1091,6 +1091,28 @@ instructions / 1,432 bytes of 14,190) is still a register-allocation decision
 (`RAX` as a home for a loop-carried value), not a peephole, and it is the next
 slice.
 
+## N2.18 — a leaf `<let>` loads straight into its home (2026-12-24)
+
+Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
+11 fixed compute kernels**. Rule and verification:
+[N2 backend §22](N2_NATIVE_BACKEND.md). Everything is inside the
+`_optimize_operands` gate, so Ring3 and kernel artifacts stay byte-identical.
+
+| Kernel | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| `phases` | 73 / 257 | 66 / 236 | −7 / −21 |
+| `loop-constants` | 22 / 75 | 21 / 72 | −1 / −3 |
+| `invariant-prefix` | 21 / 66 | 20 / 63 | −1 / −3 |
+| other 8 kernels | unchanged | unchanged | 0 |
+| **total** | **288 / 987** | **279 / 960** | **−9 / −27 (−2.7 %)** |
+
+The rule: a scalar `<let>` whose value is a leaf (a scalar local or a
+statically proven array element) is loaded once straight into its register home,
+so the `MOV dst, RAX` copy and the `MOV RAX, src` reload both go away. No
+timing claim — on this host the change is inside the ±1 % noise. What is left is
+unchanged: the general accumulator copy (`RAX` as a home for a loop-carried
+value) is still a register-allocation decision and the next slice.
+
 ## Linux program measurements at `160eb17` (2026-12-20 audit: I/O buffering, large arrays, recursion)
 
 This section records an independent same-host whole-program measurement at
