@@ -9,7 +9,8 @@
      so a length above the caller's capacity always reaches the runtime bounds
      check instead of stopping silently at the loop bound.
      binary_search_u64 and lower_bound_u64 require a[0..len) to be sorted in
-     non-decreasing order; is_sorted_u64 checks that precondition.
+     non-decreasing order; is_sorted_u64 checks that precondition and
+     sort_u64_inplace produces that order.
      Import it from a program in this directory tree:
      <import path="./array.html"/>. -->
 <function name="sum_u64" params="a:u64[],len:u64" returns="u64">
@@ -124,4 +125,29 @@
     </if>
   </while>
   <return value="lo"/>
+</function>
+<function name="sort_u64_inplace" params="a:u64[],len:u64" returns="void">
+  <!-- Sort a[0..len) into non-decreasing order in place; elements at index
+       len.. stay untouched. Insertion sort: after pass i the prefix a[0..i]
+       is sorted, each pass shifts the larger values of that prefix one slot
+       right and drops the saved key into the hole. Equal values are never
+       swapped, so a run of duplicates keeps its order. The inner guard is
+       short-circuit: j &gt; 0 is checked before a[j - 1] is read, so an empty
+       or one-element slice returns early and no negative index is ever
+       formed. A length above the caller's capacity reaches the runtime
+       bounds check on the first a[i] read (exit 66, HTMLK_ARRAY_BOUNDS). -->
+  <if test="len &lt; 2">
+    <return/>
+  </if>
+  <let name="i" type="u64" value="1"/>
+  <while test="i &lt; len" max="65537">
+    <let name="key" type="u64" value="a[i]"/>
+    <let name="j" type="u64" value="i"/>
+    <while test="j &gt; 0 and a[j - 1] &gt; key" max="65537">
+      <store name="a" index="j" value="a[j - 1]"/>
+      <set name="j" value="j - 1"/>
+    </while>
+    <store name="a" index="j" value="key"/>
+    <set name="i" value="i + 1"/>
+  </while>
 </function>

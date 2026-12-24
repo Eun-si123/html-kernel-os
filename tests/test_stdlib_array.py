@@ -13,7 +13,9 @@ The exports are:
     ``<return/>`` for empty and one-element slices;
   * ``binary_search_u64`` -- lowest matching index or -1, overflow-free
     midpoint ``lo + (hi - lo) / 2``, duplicates resolve to the first index;
-  * ``lower_bound_u64`` -- first index with ``a[i] >= target`` or ``len``.
+  * ``lower_bound_u64`` -- first index with ``a[i] >= target`` or ``len``;
+  * ``sort_u64_inplace`` -- void in-place insertion sort into non-decreasing
+    order with a bare early ``<return/>`` for empty and one-element slices.
 
 Loops are bounded at 65537 so a length above the caller's capacity reaches the
 runtime bounds check (exit 66, ``HTMLK_ARRAY_BOUNDS``) instead of ending
@@ -66,6 +68,7 @@ EXPECTED_EXPORTS = [
     "reverse_u64_inplace",
     "binary_search_u64",
     "lower_bound_u64",
+    "sort_u64_inplace",
 ]
 
 #: Representative call spelling for every export, kept next to the tests that
@@ -78,6 +81,7 @@ COVERED_CALLS = [
     "reverse_u64_inplace(values, 8)",
     "binary_search_u64(values, 8, 9)",
     "lower_bound_u64(values, 8, 9)",
+    "sort_u64_inplace(values, 8)",
 ]
 
 
@@ -146,6 +150,11 @@ def oracle_binary_search(values: list[int], length: int, target: int) -> int:
 
 def oracle_lower_bound(values: list[int], length: int, target: int) -> int:
     return bisect.bisect_left(values[:length], target)
+
+
+def oracle_sort(values: list[int], length: int) -> list[int]:
+    """The sorted prefix a[0..len); the tail past len stays untouched."""
+    return sorted(values[:length]) + values[length:]
 
 
 # --- execution helpers -------------------------------------------------------
@@ -273,6 +282,9 @@ class ModuleShapeTests(unittest.TestCase):
         self.assertIn(
             "uint64_t htmlk_fn_lower_bound_u64(struct htmlk_aref_u64 htmlk_v_a, "
             "uint64_t htmlk_v_len, uint64_t htmlk_v_target) {", emitted)
+        self.assertIn(
+            "void htmlk_fn_sort_u64_inplace(struct htmlk_aref_u64 htmlk_v_a, "
+            "uint64_t htmlk_v_len) {", emitted)
         self.assertIn("return;", emitted)
 
 
@@ -480,6 +492,87 @@ class LowerBoundTests(unittest.TestCase, PairMixin):
                         stdout=("\n".join(expected) + "\n").encode())
 
 
+class SortTests(unittest.TestCase, PairMixin):
+    """sort_u64_inplace sorts a[0..len) ascending and leaves the tail alone."""
+
+    ARRAYS = {
+        # An array literal needs 1..64 values, so the empty slice is length 0
+        # of a one-element array; its single element stays untouched.
+        "empty": [0],
+        "single": [7],
+        "pair": [2, 1],
+        "pair_sorted": [1, 2],
+        "dups": [3, 1, 3, 2, 1, 3, 2, 1],
+        "reverse": [9, 8, 7, 6, 5, 4, 3, 2, 1],
+        "sorted": [1, 2, 3, 4, 5, 6, 7, 8],
+        "extreme": [MASK64, 0, 1 << 63, (1 << 63) - 1, MASK64, 0],
+        "mixed": [42, 0, 17, 0, MASK64, 5],
+    }
+    CASES = [
+        ("empty", 0), ("single", 1), ("single", 0),
+        ("pair", 2), ("pair", 1), ("pair", 0),
+        ("pair_sorted", 2),
+        ("dups", 8), ("dups", 5), ("dups", 2),
+        ("reverse", 9), ("reverse", 4),
+        ("sorted", 8), ("sorted", 3),
+        ("extreme", 6), ("extreme", 3), ("extreme", 1),
+        ("mixed", 6), ("mixed", 4),
+    ]
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_sort_matches_the_oracle_and_is_sorted_afterwards(self):
+        lines = [array_decl(name, "u64", values)
+                 for name, values in self.ARRAYS.items()]
+        expected: list[str] = []
+        for name, length in self.CASES:
+            lines.append(f'    <call value="sort_u64_inplace({name}, {length})"/>')
+            for value in oracle_sort(self.ARRAYS[name], length):
+                lines.append(f'    <print value="{value}"/>')
+            expected.extend(str(value) for value in oracle_sort(self.ARRAYS[name], length))
+            lines.extend(bool_lines(f"is_sorted_u64({name}, {length})").splitlines())
+            expected.append("1")
+        self.check_both(source_for("\n".join(lines)),
+                        stdout=("\n".join(expected) + "\n").encode())
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_sort_leaves_the_tail_past_len_untouched(self):
+        lines = [
+            padded_decl("pad", "u64", 8, [5, 1, 4, 2]),
+            '    <call value="sort_u64_inplace(pad, 4)"/>',
+        ]
+        expected: list[str] = []
+        state = [5, 1, 4, 2, 0, 0, 0, 0]
+        state[:4] = sorted(state[:4])
+        for index in range(8):
+            lines.append(f'    <print value="pad[{index}]"/>')
+            expected.append(str(state[index]))
+        self.check_both(source_for("\n".join(lines)),
+                        stdout=("\n".join(expected) + "\n").encode())
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_sort_result_feeds_binary_search_and_lower_bound(self):
+        lines = [
+            array_decl("v", "u64", [5, 1, 4, 2, 8, 3, 4]),
+            '    <call value="sort_u64_inplace(v, 7)"/>',
+            '    <print value="binary_search_u64(v, 7, 4)"/>',
+            '    <print value="lower_bound_u64(v, 7, 4)"/>',
+            '    <print value="binary_search_u64(v, 7, 99)"/>',
+        ]
+        self.check_both(source_for("\n".join(lines)),
+                        stdout=("3\n3\n-1\n").encode())
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_sort_on_an_already_sorted_slice_keeps_every_value(self):
+        lines = [array_decl("v", "u64", [1, 2, 2, 3, 5]),
+                 '    <call value="sort_u64_inplace(v, 5)"/>']
+        expected = []
+        for index in range(5):
+            lines.append(f'    <print value="v[{index}]"/>')
+            expected.append(str([1, 2, 2, 3, 5][index]))
+        self.check_both(source_for("\n".join(lines)),
+                        stdout=("\n".join(expected) + "\n").encode())
+
+
 class CapacityFaultTests(unittest.TestCase, PairMixin):
     """The capacity travels with the reference parameter and guards each access."""
 
@@ -528,6 +621,15 @@ class CapacityFaultTests(unittest.TestCase, PairMixin):
                 grow
                 + '\n    <print value="lower_bound_u64(grow, '
                   '18446744073709551615, 5)"/>'),
+            "sort_u64_inplace": (
+                grow
+                + '\n    <call value="sort_u64_inplace(grow, 9)"/>'
+                + '\n    <print value="1"/>'),
+            "sort_u64_inplace_max_len": (
+                grow
+                + '\n    <call value="sort_u64_inplace(grow, '
+                  '18446744073709551615)"/>'
+                + '\n    <print value="1"/>'),
         }
         for name, body in cases.items():
             with self.subTest(function=name):
