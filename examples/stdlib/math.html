@@ -1,0 +1,93 @@
+<!-- HTMLK standard-library module: pure u64 integer math helpers the language
+     has no operator for. There is no float, so isqrt_u64 is the only square
+     root; a * b wraps on overflow, so mul_mod_u64 stays exact modulo m where
+     the direct product would wrap; and gcd_u64/lcm_u64 carry the division
+     loop and the overflow guard every caller would repeat.
+     Every function is a pure scalar u64 function whose loops run at most 64
+     times, so every target accepts the module without a Linux reference
+     parameter. mul_mod_u64 requires m != 0 (a zero divisor traps).
+     Modular exponentiation is not here: a u64 exponent loop over a u64
+     multiply loop exceeds the non-Linux 20,000-step work estimate.
+     Kept separate from numeric.html, whose smaller helpers share no name.
+     Import it from a program in this directory tree:
+     <import path="./math.html"/>. -->
+<function name="gcd_u64" params="a:u64,b:u64" returns="u64">
+  <!-- Greatest common divisor of a and b; gcd(0, 0) is 0 and gcd(a, 0) is a.
+       Each loop iteration performs two Euclidean steps, so the 64-iteration
+       cap covers the 91 division steps a u64 pair can ever need (Lamé's
+       bound: the smallest pair that needs 92 steps starts at F(94), which is
+       above 2^64). The loop exits on b == 0. -->
+  <while test="b != 0" max="64">
+    <let name="r" value="a % b"/>
+    <set name="a" value="b"/>
+    <set name="b" value="r"/>
+    <if test="b != 0">
+      <let name="s" value="a % b"/>
+      <set name="a" value="b"/>
+      <set name="b" value="s"/>
+    </if>
+  </while>
+  <return value="a"/>
+</function>
+<function name="lcm_u64" params="a:u64,b:u64" returns="u64">
+  <!-- Least common multiple of a and b; 0 when either is 0, and 0 when the
+       true answer does not fit u64 (overflow), so the caller can tell the
+       two cases apart by the operands. Divides before multiplying so the
+       product only overflows when the answer itself does not fit. -->
+  <if test="a == 0 or b == 0">
+    <return value="0"/>
+  </if>
+  <let name="q" value="a / gcd_u64(a, b)"/>
+  <if test="q &gt; 18446744073709551615 / b">
+    <return value="0"/>
+  </if>
+  <return value="q * b"/>
+</function>
+<function name="isqrt_u64" params="x:u64" returns="u64">
+  <!-- Floor of the square root of x: the largest r with r * r <= x. There is
+       no float in HTMLK, so the root is built one bit from the top: bit i of
+       the root is kept when (root | 1 << i)^2 <= x. A candidate is at most
+       2^32 - 1, and (2^32 - 1)^2 = 18446744065119617025 fits u64, so the
+       square never wraps. 32 iterations, and isqrt_u64(0) is 0. -->
+  <let name="root" value="0"/>
+  <let name="i" value="32"/>
+  <while test="i &gt; 0" max="32">
+    <set name="i" value="i - 1"/>
+    <let name="candidate" value="root | (1 &lt;&lt; i)"/>
+    <if test="candidate * candidate &lt;= x">
+      <set name="root" value="candidate"/>
+    </if>
+  </while>
+  <return value="root"/>
+</function>
+<function name="mul_mod_u64" params="a:u64,b:u64,m:u64" returns="u64">
+  <!-- (a * b) mod m without ever forming the full product. m must not be 0
+       (a zero divisor traps). Russian-peasant doubling: each iteration adds
+       the current x when the low bit of y is set and doubles x modulo m.
+       r + x is kept below m by testing r >= m - x instead of r + x >= m, and
+       x + x likewise, so no intermediate sum can wrap u64 even when m is
+       near 2^64. y is shifted right every pass, so 64 iterations suffice. -->
+  <let name="r" value="0"/>
+  <let name="x" value="a % m"/>
+  <let name="y" value="b % m"/>
+  <while test="y != 0" max="64">
+    <if test="(y &amp; 1) == 1">
+      <if test="r &gt;= m - x">
+        <set name="r" value="r - (m - x)"/>
+        <else>
+          <set name="r" value="r + x"/>
+        </else>
+      </if>
+    </if>
+    <set name="y" value="y &gt;&gt; 1"/>
+    <if test="y != 0">
+      <if test="x &gt;= m - x">
+        <set name="x" value="x - (m - x)"/>
+        <else>
+          <set name="x" value="x + x"/>
+        </else>
+      </if>
+    </if>
+  </while>
+  <return value="r"/>
+</function>
