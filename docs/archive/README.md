@@ -7,7 +7,7 @@ current canonical document, the current material wins.
 
 | Snapshot | Preserves | Current document |
 | --- | --- | --- |
-| [STATUS_HISTORY.md](STATUS_HISTORY.md) | The pre-2026-12-25 `docs/STATUS.md`: full baseline capability table and every chronological milestone section with PR numbers, SHAs, CI run IDs, bytes and limitations | [STATUS.md](../STATUS.md) |
+| [STATUS_HISTORY.md](STATUS_HISTORY.md) | The pre-2026-12-25 `docs/STATUS.md`: full baseline capability table and every chronological milestone section with PR numbers, SHAs, CI run IDs, bytes and limitations, plus a 2026-12-25 post-snapshot addendum carrying the PR #328–#330 sections from PR #332 verbatim | [STATUS.md](../STATUS.md) |
 | [ROADMAP_HISTORY.md](ROADMAP_HISTORY.md) | The pre-2026-12-25 `docs/ROADMAP.md`: full M2–M5 delivery narratives and dated milestone notes | [ROADMAP.md](../ROADMAP.md) |
 | [README_HISTORY.md](README_HISTORY.md) | The pre-2026-12-25 root `README.md`: the complete feature-by-feature walkthrough and experiment instructions | [README.md](../../README.md) |
 
