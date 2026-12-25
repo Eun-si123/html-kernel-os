@@ -1008,7 +1008,7 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
             self.assertEqual(len(materialised.text) - len(fused.text), 9)
             # The unsigned "not below" exit replaces SETB+MOVZX+TEST+JZ, and
             # N2.14 emits that reachable branch in the two-byte rel8 form.
-            self.assertIn(bytes.fromhex("4839c873"), fused.text)
+            self.assertIn(bytes.fromhex("483b45f0730c"), fused.text)
             self.assertNotIn(bytes.fromhex("4839c80f83"), fused.text)
             self.assertIn(bytes.fromhex("0f92"), materialised.text)
             self.assertNotIn(bytes.fromhex("0f92"), fused.text)
