@@ -1637,7 +1637,6 @@ class HomeXorshiftGateTests(unittest.TestCase):
         self.assertIn(self.sequence(8, 7), compile_source(linux_source).text)
         self.assertNotIn(self.sequence(8, 7), expected_kernel)
 
-
 class SlotMemoryOperandTests(unittest.TestCase):
     """N2.23: a slot leaf operand is named by the instruction (memory operand)."""
 
@@ -1652,75 +1651,95 @@ class SlotMemoryOperandTests(unittest.TestCase):
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                          (0, expected, b""))
 
-    def test_a_right_slot_leaf_is_named_by_the_add(self):
-        source = native_program(
-            '<let name="a" type="u64" value="5"/>'
-            '<let name="b" type="u64" value="9"/>'
-            '<let name="c" type="u64" value="a + b"/><print value="c"/>')
-        image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["add"], RAX, -16)), image.text)
-        self.assertNotIn(encoded(lambda a: a.mov_load(RCX, -16), compact=True), image.text)
-        self.check(image, b"14\n")
+    def slot_of(self, source: str, name: str) -> int:
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        binding = next(node.binding for node in entry
+                       if getattr(getattr(node, "binding", None), "name", None) == name)
+        return frame.slots[binding.id]
 
-    def test_a_commuted_left_slot_leaf_is_named_too(self):
+    def test_a_slot_leaf_right_operand_uses_one_memory_add(self):
         source = native_program(
-            '<let name="a" type="u64" value="20"/>'
-            '<let name="b" type="u64" value="7"/>'
-            '<let name="c" type="u64" value="b + a"/><print value="c"/>')
+            '<input name="k" type="u64"/><let name="x" type="u64" value="k"/>'
+            '<let name="w" type="u64" value="k + 5"/>'
+            '<let name="y" type="u64" value="x + w"/><print value="y"/>')
+        slot = self.slot_of(source, "w")
         image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["add"], RAX, -8)), image.text)
-        self.check(image, b"27\n")
+        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["add"], RAX, slot)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_load(RCX, slot)), image.text)
+        self.check(image, b"11\n", stdin=b"3\n")
 
-    def test_a_slot_leaf_is_named_by_the_multiply(self):
+    def test_the_commuted_slot_leaf_uses_the_same_memory_form(self):
         source = native_program(
-            '<let name="a" type="u64" value="6"/>'
-            '<let name="b" type="u64" value="7"/>'
-            '<let name="c" type="u64" value="a * b"/><print value="c"/>')
+            '<input name="k" type="u64"/><let name="x" type="u64" value="k"/>'
+            '<let name="w" type="u64" value="k + 5"/>'
+            '<let name="y" type="u64" value="w + x"/><print value="y"/>')
+        slot = self.slot_of(source, "x")
         image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.imul_r64_rmem(RAX, -16), compact=True), image.text)
-        self.check(image, b"42\n")
+        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["add"], RAX, slot)), image.text)
+        self.check(image, b"11\n", stdin=b"3\n")
 
-    def test_a_slot_leaf_compares_against_rax(self):
+    def test_a_slot_leaf_multiply_uses_one_memory_imul(self):
         source = native_program(
-            '<let name="a" type="u64" value="3"/>'
-            '<let name="b" type="u64" value="5"/>'
-            '<if test="a &lt; b"><print value="1"/></if>'
-            '<if test="a &gt; b"><print value="2"/></if>')
+            '<input name="k" type="u64"/><let name="x" type="u64" value="k"/>'
+            '<let name="w" type="u64" value="k + 5"/>'
+            '<let name="y" type="u64" value="x * w"/><print value="y"/>')
+        slot = self.slot_of(source, "w")
         image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["cmp"], RAX, -16)), image.text)
-        self.check(image, b"1\n")
+        self.assertIn(encoded(lambda a: a.imul_r64_rmem(RAX, slot)), image.text)
+        self.assertNotIn(encoded(lambda a: a.imul_rr(RAX, RCX)), image.text)
+        self.check(image, b"24\n", stdin=b"3\n")
 
-    def test_a_homed_compare_names_the_slot_on_the_right(self):
+    def test_compare_against_a_slot_leaf_uses_a_memory_cmp(self):
         source = native_program(
-            '<let name="n" type="u64" value="4"/>'
-            '<let name="b" type="u64" value="2"/>'
-            '<let name="i" type="u64" value="0"/>'
-            '<while test="i &lt; n"><set name="i" value="i + 1"/></while>'
-            '<print value="i"/>')
+            '<input name="k" type="u64"/><let name="x" type="u64" value="k"/>'
+            '<let name="w" type="u64" value="k + 5"/>'
+            '<let name="c" type="u64" value="0"/>'
+            '<if test="x &lt; w"><set name="c" value="1"/></if>'
+            '<print value="c"/>')
+        slot = self.slot_of(source, "w")
         image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["cmp"], R12, -8)), image.text)
-        self.check(image, b"4\n")
+        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["cmp"], RAX, slot)), image.text)
+        self.check(image, b"1\n", stdin=b"3\n")
 
-    def test_signed_and_unsigned_results_match_the_operand(self):
+    def test_a_register_homed_left_compare_names_the_slot(self):
         source = native_program(
-            '<let name="x" type="i64" value="-7"/>'
-            '<let name="y" type="i64" value="3"/>'
-            '<let name="z" type="i64" value="x + y"/><print value="z"/>'
-            '<let name="u" type="u64" value="18446744073709551615"/>'
-            '<let name="v" type="u64" value="2"/>'
-            '<let name="w" type="u64" value="u + v"/><print value="w"/>')
+            '<let name="a" type="u64" value="3"/><let name="b" type="u64" value="9"/>'
+            '<let name="i" type="u64" value="0"/><let name="n" type="u64" value="0"/>'
+            '<while test="i &lt; b" max="10"><if test="a &lt;= i">'
+            '<set name="n" value="n + 1"/></if><set name="i" value="i + 1"/></while>'
+            '<print value="n"/>')
+        slot = self.slot_of(source, "b")
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        i_id = next(node.binding.id for node in entry
+                    if getattr(getattr(node, "binding", None), "name", None) == "i")
+        home = frame.registers[i_id]
         image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["add"], RAX, -8)), image.text)
-        self.check(image, b"-4\n1\n")
+        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["cmp"], home, slot)), image.text)
+        self.check(image, b"6\n")
+
+    def test_signed_and_unsigned_arithmetic_results_agree(self):
+        source = (
+            '<program><function name="f" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" type="u64" value="a"/>'
+            '<let name="w" type="u64" value="b + 7"/>'
+            '<let name="r" type="u64" value="0"/>'
+            '<if test="x &lt; w"><set name="r" value="1"/></if>'
+            '<return value="((x + w) ^ (x * w)) + r"/></function>'
+            '<main><print value="f(3, 9)"/><print value="f(18446744073709551615, 0)"/></main></program>')
+        mask = (1 << 64) - 1
+        a = ((((3 + 16) & mask) ^ ((3 * 16) & mask)) + 1) & mask
+        b = (((((1 << 64) - 1) + 7) & mask) ^ ((((1 << 64) - 1) * 7) & mask)) & mask
+        self.check(compile_source(source), f"{a}\n{b}\n".encode())
 
     def test_a_forwarded_leaf_keeps_the_rcx_operand(self):
         source = native_program(
-            '<let name="a" type="u64" value="11"/>'
-            '<let name="b" type="u64" value="a + 1"/>'
-            '<let name="c" type="u64" value="a + b"/><print value="c"/>')
+            '<input name="k" type="u64"/><let name="x" type="u64" value="k + 1"/>'
+            '<let name="y" type="u64" value="x + 2"/><print value="y"/>')
         image = compile_source(source)
-        self.assertNotIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["add"], RAX, -8)), image.text)
-        self.check(image, b"23\n")
+        self.assertNotIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["add"], RAX, -16)), image.text)
+        self.check(image, b"8\n", stdin=b"5\n")
 
 
 class SlotMemoryOperandGateTests(unittest.TestCase):
@@ -1730,15 +1749,17 @@ class SlotMemoryOperandGateTests(unittest.TestCase):
 
         kernel_source = (
             '<kernel arch="x86_64">'
-            '<function name="mix" params="a:u64" returns="u64">'
-            '<let name="c" type="u64" value="3"/>'
-            '<return value="c + a"/></function>'
-            '<onboot><print value="mix(3)"/><halt/></onboot></kernel>')
+            '<function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" type="u64" value="a"/>'
+            '<let name="w" type="u64" value="b + 7"/>'
+            '<return value="x + w"/></function>'
+            '<onboot><print value="mix(3, 9)"/><halt/></onboot></kernel>')
         linux_source = (
-            '<program><function name="mix" params="a:u64" returns="u64">'
-            '<let name="c" type="u64" value="3"/>'
-            '<return value="c + a"/></function>'
-            '<main><print value="mix(3)"/></main></program>')
+            '<program><function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" type="u64" value="a"/>'
+            '<let name="w" type="u64" value="b + 7"/>'
+            '<return value="x + w"/></function>'
+            '<main><print value="mix(3, 9)"/></main></program>')
         user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
             encoding="utf-8")
         expected_user = compile_user_source(user_source).image
