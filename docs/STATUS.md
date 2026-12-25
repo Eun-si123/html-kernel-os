@@ -1383,3 +1383,56 @@ the N2.17 section to `docs/PERFORMANCE.md` (the PR's two measured workloads and
 its correctness evidence, with the accumulator-copy item left open). The Browser
 target is N/A for the Linux-only stdlib modules and N2 slice; no QEMU or
 physical-hardware run applies to these Linux userspace changes.
+
+
+## PR #328–#329 — the `sort_u64_inplace` stdlib helper and N2.18 leaf `<let>` homes (merged 2026-12-24)
+
+Two PRs merged after `6dbeb55` (#327): #328 is a Linux-only standard-library
+addition and #329 is a Linux-only N2 emitter slice. Every PR-head check passed:
+`Validate prototype` PR-head runs `51530657290` (#328, head `cd2ec64`) and
+`51537702015` (#329, head `d15ce92`), with CodeQL (`51530656502` /
+`51537702072`), `Agent standards integrity` (`51530656493` / `51537702152`),
+Gitleaks (`51530652104` / `51537698316`) and dependency review
+(`51530656586` / `51537702187`) all SUCCESS. Both PRs merged with every check
+complete and no failing check (11 passed, 0 failing on each PR page).
+
+| PR | Squash merge | Landed |
+| --- | --- | --- |
+| #328 | `0d02f7b` | `examples/stdlib/array.html`: `sort_u64_inplace(a:u64[], len:u64)` — in-place ascending insertion sort over a `u64` slice, `max="65537"` loops so a length above the caller's capacity reaches the runtime bounds check (exit 66, `HTMLK_ARRAY_BOUNDS`), short-circuit inner guard so no negative index is formed, early bare `<return/>` for `len < 2`, elements at index `len..` untouched. After it runs `is_sorted_u64` is true and the two search helpers' precondition holds. New `SortTests` in `tests/test_stdlib_array.py` (empty/one/two, duplicates, reverse, already sorted, 2^63 / 2^64−1, tail preservation, bounds exit 66, export list, generated-C signature), compared with an independent Python oracle and byte-for-byte between N2 and host-gcc generated C. `docs/LANGUAGE_HUMAN_AGENT.md` stdlib export list names `sort_u64_inplace`. |
+| #329 | `fe21c24` | Linux-only N2.18 inside the `_optimize_operands` gate (Ring3 and kernel artifacts byte-identical): a scalar `<let>` whose value is a scalar local (`VarIR`) or a statically proven array element (`ArrayLoadIR` with a literal index) loads once straight into its register home, dropping the `MOV dst, RAX` copy and the `MOV RAX, src` reload. Literals, field reads and converted initialisers (`ConvertIR`) keep the general path; the forwarded-load fact is cleared because RAX no longer holds the result. Fixed compute kernels (`benchmark_compute.function_bytes` + objdump, 11 workloads): 288 → 279 instructions, 987 → 960 bytes (−2.7 %); `phases` 73 → 66 / 257 → 236, `loop-constants` 22 → 21 / 75 → 72, `invariant-prefix` 21 → 20 / 66 → 63. New `LeafLetHomeTests` in `tests/test_native_perf_n2.py`; `docs/N2_NATIVE_BACKEND.md` §22 and `docs/PERFORMANCE.md` record the rule, exactness argument and size table. |
+
+Validation evidence from the PR bodies (local host tests, not QEMU or
+physical-hardware claims): #328 ran `tests.test_stdlib_array` (17 tests OK),
+`htmlk.py fmt --check examples/stdlib/array.html`, `check_docs.py`,
+`agent_feature_map.py validate` (48 features), `roadmap.py --check` and
+`tests.test_agent_docs_sync tests.test_stdlib_text` (26 tests OK). #329 ran
+`unittest discover -s tests -p 'test_native*.py'` (511 tests OK, 1 skipped),
+`scripts/test_native_linux.py` (ALL NATIVE PROOFS PASS),
+`scripts/test_native_fuzz.py` (every compared program matched the C backend),
+`check_docs.py`, `agent_feature_map.py validate` and `roadmap.py --check`. No
+timing claim is made for #329 (the change is inside the ±1 % noise on the
+measuring host); only instruction and byte counts are claimed. The Browser
+target is N/A for both; no QEMU or physical-hardware run applies to these Linux
+userspace changes. No IR, ABI, budget, workflow or site JS change.
+
+## PR #330 — the `xmas-sort-app.html` example (merged 2026-12-24)
+
+One example file after `fe21c24` (#329): `examples/stdlib/xmas-sort-app.html`,
+an input-free demo beside `array-app.html` that prints a 12-value sack, sorts
+it with `sort_u64_inplace`, prints it again and checks `is_sorted_u64`. It sits
+in `examples/stdlib/` because `<import path="./array.html"/>` resolves within
+that directory. Merged as squash commit `c416230` (`feat(examples): add an
+xmas-sort demo using sort_u64_inplace (#330)`), 27 additions, 1 file. Two
+follow-up commits on the PR branch fixed editor-inserted indentation before the
+merge (`7037766`, `926ca39`), after which `htmlk.py fmt --check` was clean.
+PR-head checks on `926ca39`: `Validate prototype` run `51581067873`, CodeQL
+`51581067594`, `Agent standards integrity` `51581067663`, Gitleaks
+`51581063928` and dependency review `51581067589`, all SUCCESS; 11 passed, 0
+failing on the PR page. Local validation: `htmlk.py fmt --check
+examples/stdlib/xmas-sort-app.html`, `htmlk.py run ... --native` and the C path
+(the same output), `tests.test_agent_docs_sync tests.test_typed_ir
+tests.test_htmlk_fmt tests.test_site` (72 tests OK), `tests.test_typed_ir
+tests.test_htmlk_fmt tests.test_htmlk_grammar tests.test_modules
+tests.test_stdlib_array` (128 tests OK, 1 skipped), `check_docs.py` and
+`agent_feature_map.py validate` (48 features). No compiler, IR, test, site,
+workflow or other doc change; no QEMU or physical-hardware run applies.
