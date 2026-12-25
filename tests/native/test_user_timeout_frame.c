@@ -25,6 +25,16 @@ int main(void) {
     f->rflags|=1ULL<<17;assert(!ACCEPT());f->rflags=0x202U;
     f->rip=HTMLK_M4_USER_BASE+45U;assert(!ACCEPT());f->rip=HTMLK_M4_USER_BASE+5U;
     f->rsp=HTMLK_M4_USER_BASE+4096U;assert(!ACCEPT());f->rsp=HTMLK_M4_USER_STACK-16U;
+    /* Boundary: last code byte, one-past-top stack value and the 4064-byte
+     * maximum code image are accepted; one byte outside each is rejected. */
+    f->rip=HTMLK_M4_USER_BASE+44U;assert(ACCEPT());f->rip=HTMLK_M4_USER_BASE+5U;
+    f->rsp=HTMLK_M4_USER_STACK;assert(ACCEPT());
+    f->rsp=HTMLK_M4_USER_STACK+1U;assert(!ACCEPT());
+    f->rsp=HTMLK_M4_USER_BASE+4097U;assert(ACCEPT());f->rsp=HTMLK_M4_USER_STACK-16U;
+    f->rip=HTMLK_M4_USER_BASE+4063U;
+    assert(htmlk_m5_timeout_frame_valid(f,top,4064U,root,root));
+    assert(!htmlk_m5_timeout_frame_valid(f,top,4063U,root,root));
+    f->rip=HTMLK_M4_USER_BASE+5U;
     assert(!htmlk_m5_timeout_frame_valid(f,top,45U,root+4096U,root));
     assert(!htmlk_m5_timeout_frame_valid(f,top,45U,root,root+4096U));
     assert(!htmlk_m5_timeout_frame_valid(f,top+8U,45U,root,root));

@@ -62,6 +62,27 @@ static void history_contract(void) {
     assert(!htmlk_run_can_start(&h) && h.total == UINT64_MAX);
     assert(!htmlk_run_record_append(&h, "/next", HTMLK_RUN_OK, 0, usage));
     assert(htmlk_run_history_at(&h, 7)->sequence == UINT64_MAX);
+    /* 63 bytes is the longest canonical path a record copies; 64 bytes or a
+     * non-canonical 63-byte path is refused without changing the ring. */
+    struct htmlk_run_history hlong = {0};
+    char longpath[66];
+    longpath[0] = '/';
+    for (unsigned i = 1; i < 63U; ++i) longpath[i] = 'p';
+    longpath[63] = 0;
+    assert(strlen(longpath) == 63);
+    assert(htmlk_run_record_append(&hlong, longpath, HTMLK_RUN_FAULT, 0, usage));
+    assert(hlong.total == 1 && hlong.counts[HTMLK_RUN_FAULT] == 1);
+    assert(strcmp(hlong.entries[0].path, longpath) == 0 &&
+           hlong.entries[0].path[63] == 0);
+    const struct htmlk_run_record *lr = htmlk_run_history_find(&hlong, 1);
+    assert(lr && strcmp(lr->path, longpath) == 0);
+    longpath[63] = 'p'; longpath[64] = 0;
+    assert(strlen(longpath) == 64);
+    assert(!htmlk_run_record_append(&hlong, longpath, HTMLK_RUN_FAULT, 0, usage));
+    longpath[62] = '/'; longpath[63] = 0; /* 63 bytes ending with '/' */
+    assert(strlen(longpath) == 63 && !htmlk_run_record_append(&hlong, longpath,
+           HTMLK_RUN_FAULT, 0, usage));
+    assert(hlong.total == 1);
 }
 int main(void) {
     history_contract();

@@ -51,19 +51,29 @@ POISONED_MARKER = {'sp-push0': PF6_SP, 'sp-call0': PF6_SP, 'sp-pop0': PF4_SP,
 
 
 def make_bad(root: Path, work: Path) -> Path:
-    first = None
-    for name, stack in BAD_USER_STACKS.items():
-        src = work / f'bad-pf5-{name}.S'
-        src.write_text(ASM_HEADER + f' {stack}\n'
-                       ' movabsq $0xffffffff80001000,%rax\n'
-                       ' movq (%rax),%rax\n' + ASM_END)
-        build_image(src, root / f'bad-pf5-{name}.hke')
-        if first is None: first = src
+    """Build the poisoned-RSP #PF programs the no-timer boot runs.
+
+    Only the `null` #PF5 stack variant is needed here; the other three
+    stack shapes are added later for the timer image so the 16-file ROMFS
+    cap stays intact while the supervisor-write #PF7 program fits.
+    """
+    src = work / 'bad-pf5-null.S'
+    src.write_text(ASM_HEADER + f' {BAD_USER_STACKS["null"]}\n'
+                   ' movabsq $0xffffffff80001000,%rax\n'
+                   ' movq (%rax),%rax\n' + ASM_END)
+    build_image(src, root / 'bad-pf5-null.hke')
     src = work / 'bad-pf7-null.S'
     src.write_text(ASM_HEADER + ' xorq %rsp,%rsp\n'
                    ' movabsq $0x0000400000000000,%rax\n'
                    ' movq $0x12,(%rax)\n' + ASM_END)
     build_image(src, root / 'bad-pf7-null.hke')
+    # The write form of a real CPL3 #PF7: a store to the inherited present
+    # supervisor kernel mapping. With the poisoned RSP it used to fail-stop.
+    src = work / 'bad-pf7-super.S'
+    src.write_text(ASM_HEADER + ' xorq %rsp,%rsp\n'
+                   ' movabsq $0xffffffff80001000,%rax\n'
+                   ' movq $0x12,(%rax)\n' + ASM_END)
+    build_image(src, root / 'bad-pf7-super.hke')
     # M5-E3-V: the same poisoned RSP, but a non-present user read far from the
     # guard page. M5-E3-H proved this stayed a whole-kernel failure; on merged
     # main `0bf95b5` it is a real CPL3 #PF4 at CR2=0x400000005000 that no gate
@@ -73,8 +83,18 @@ def make_bad(root: Path, work: Path) -> Path:
                    ' movabsq $0x0000400000005000,%rax\n'
                    ' movq (%rax),%rax\n' + ASM_END)
     build_image(src, root / 'bad-pf4-null.hke')
-    assert first is not None
-    return first
+    return work / 'bad-pf5-null.S'
+
+
+def add_pf5_variants(root: Path, work: Path) -> None:
+    for name, stack in BAD_USER_STACKS.items():
+        if name == 'null':
+            continue
+        src = work / f'bad-pf5-{name}.S'
+        src.write_text(ASM_HEADER + f' {stack}\n'
+                       ' movabsq $0xffffffff80001000,%rax\n'
+                       ' movq (%rax),%rax\n' + ASM_END)
+        build_image(src, root / f'bad-pf5-{name}.hke')
 
 
 def make_poisoned_sp(root: Path, work: Path) -> Path:
@@ -106,22 +126,28 @@ def main() -> None:
             (b'run /apps/hello.hke\r', b'M5_RUN_DONE\n'),
             (b'run /bad-pf7-null.hke\r', FAULT),
             (b'run /apps/hello.hke\r', b'M5_RUN_DONE\n'),
+            (b'run /bad-pf7-super.hke\r', FAULT),
+            (b'run /apps/hello.hke\r', b'M5_RUN_DONE\n'),
             (b'run /bad-pf4-null.hke\r', PF4_SP),
             (b'run /apps/hello.hke\r', b'M5_RUN_DONE\n'),
             (b'exit\r', b'M5_CONSOLE_EXIT\n'+HTML),
         ]
         out, uart = exercise(no_timer, commands, HTML)
-        assert out.count(PF5) == out.count(PF7) == out.count(PF4_SP) == 1, out
+        assert out.count(PF5) == 1 and out.count(PF7) == 2 and out.count(PF4_SP) == 1, out
         assert out.count(PF6_SP) == 0, out
-        assert out.count(RECLAIM) == 3 and out.count(GOOD) == 3, out
-        assert out.count(b'M3_IST_PF_STACK_OK\n') == 3, out
+        assert out.count(RECLAIM) == 4 and out.count(GOOD) == 4, out
+        assert out.count(b'M3_IST_PF_STACK_OK\n') == 4, out
         assert b'M3_EXCEPTION' not in out and b'M5_CONSOLE_FATAL' not in out, out
         assert b'M5_E2_X2APIC_TIMER_READY' not in out
-        print('M5-E3-H/V E1 NO TIMER: actual poisoned-RSP #PF5/#PF7/#PF4 owned '
-              'IST2 recovery PASS')
+        print('M5-E3-H/V E1 NO TIMER: actual poisoned-RSP #PF5/#PF7 code-page/'
+              '#PF7 supervisor-write/#PF4 owned IST2 recovery PASS')
         # The 16-file ROMFS cap is a safety contract: keep the timer image
-        # inside it by dropping the extra no-timer-only image.
+        # inside it by dropping the no-timer-only images and adding back the
+        # remaining #PF5 stack variants only for this build.
         (romfs / 'bad-pf4-null.hke').unlink()
+        (romfs / 'bad-pf7-super.hke').unlink()
+        add_pf5_variants(romfs, work)
+
 
         timed = work / 'timer.iso'
         build_timer(ROOT/'examples/kernel.html', timed, work, cache,

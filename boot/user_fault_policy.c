@@ -37,7 +37,13 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
          * `int n` gate fault adds the IDT index form. */
         return htmlk_m5_gp_user_error(error);
     if (vector == 14U)
-        return (error & 4U) != 0U && (error & ~UINT64_C(0x7f)) == 0;
+        /* Exactly the four CPL3 data forms this kernel's private page tables
+         * can produce from an in-image instruction: not-present read/write
+         * (4/6) and present protection read/write (5/7). RSVD, instruction
+         * fetch, PK and SS bits can never come from valid user code here, so
+         * they stay fail-stop instead of retiring a task over a kernel-side
+         * page-table or provenance defect. */
+        return error == 4U || error == 5U || error == 6U || error == 7U;
     return false;
 }
 
@@ -174,9 +180,10 @@ bool htmlk_m5_bad_gp_stack_owned(const struct htmlk_m5_bad_gp_owner *ctx) {
     return bad_rsp_owner_valid(&ctx->frame);
 }
 
-/* Only scoped user-origin #PF: present-page 5/7 or nonpresent guard 4/6.
- * A kernel fault or a fault delivered to some other stack can never use
- * this emergency user-process retirement. */
+/* Only scoped user-origin #PF: present-page 5/7 (supervisor read, code-page
+ * write or supervisor write) or nonpresent guard 4/6. A kernel fault or a
+ * fault delivered to some other stack can never use this emergency
+ * user-process retirement. */
 static bool pf_frame_owned(const struct htmlk_m5_bad_pf_owner *ctx) {
     if (!ctx || ctx->ist2_top == 0 ||
         ctx->frame.tss_rsp0 != ctx->ist2_top ||
@@ -194,9 +201,12 @@ bool htmlk_m5_bad_pf_stack_owned(const struct htmlk_m5_bad_pf_owner *ctx) {
         /* Read access from CPL3 to a privileged canonical high address. */
         if (ctx->cr2 < UINT64_C(0xffff800000000000)) return false;
     } else if (ctx->error_code == 7U) {
-        /* CPL3 attempted to write its private mapped RX user code page. */
-        if (ctx->cr2 < HTMLK_M4_USER_BASE ||
-            ctx->cr2 - HTMLK_M4_USER_BASE >= UINT64_C(4096)) return false;
+        /* CPL3 protection-violation write: its private mapped RX code page,
+         * or any present supervisor page (the write form of the error-5
+         * read above, e.g. a store to the inherited kernel mapping). */
+        const bool code_page = ctx->cr2 >= HTMLK_M4_USER_BASE &&
+                               ctx->cr2 - HTMLK_M4_USER_BASE < UINT64_C(4096);
+        if (!code_page && ctx->cr2 < UINT64_C(0xffff800000000000)) return false;
     } else if (ctx->error_code == 4U || ctx->error_code == 6U) {
         /* Nonpresent user data access only to the immediately adjacent
          * unmapped guard page. The private page table wires only entries

@@ -7,11 +7,28 @@ from scripts.gen_romfs import collect, generate, valid_path
 
 class RomfsGeneratorTests(unittest.TestCase):
     def test_canonical_names(self):
-        for path in ("/foo", "/config/build-1.txt", "/a_2/b.3"):
+        for path in ("/foo", "/config/build-1.txt", "/a_2/b.3", "/..."):
             self.assertTrue(valid_path(path))
         for path in ("foo", "/", "/a/../b", "/a//b", "/.hidden/./x",
                      "/with space", "/unicode-가", "/" + "x"*64):
             self.assertFalse(valid_path(path))
+
+    def test_max_path_and_file_count_boundaries(self):
+        # 63 bytes including the leading slash is the longest canonical path;
+        # one more byte is rejected. Only the exact '.'/'..' segments are
+        # traversal, so a '...' filename remains canonical.
+        self.assertTrue(valid_path("/" + "x" * 62))
+        self.assertFalse(valid_path("/" + "x" * 63))
+        self.assertFalse(valid_path("/" + "x" * 61 + "/"))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "root"
+            root.mkdir()
+            for index in range(16):
+                (root / f"f{index:02d}").write_bytes(b"x")
+            self.assertEqual(len(collect(root)), 16)
+            (root / "f16").write_bytes(b"x")
+            with self.assertRaisesRegex(ValueError, "limit"):
+                collect(root)
 
     def test_deterministic_and_sorted_and_empty_file(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -19,6 +19,51 @@ int main(void) {
     assert(!GOOD(14U,0)); assert(!GOOD(14U,1));
     assert(!GOOD(14U,0x84)); assert(!GOOD(13U,1));
     assert(!GOOD(0U,1)); assert(!GOOD(1U,1)); assert(!GOOD(3U,1));
+    /* Strict #PF error word: exactly the four CPU P|W|U data forms this
+     * kernel's private mappings can produce from an in-image CPL3 instruction.
+     * RSVD/I/PK/SS bits (0x0c..0x7f with U=1) are never produced by valid user
+     * code, so they must fail-stop rather than retire the task. */
+    for (uint64_t err=0; err<256U; ++err)
+        assert(GOOD(14U,err) == (err >= 4U && err <= 7U));
+    assert(!GOOD(14U,UINT64_C(0x0c))); assert(!GOOD(14U,UINT64_C(0x0f)));
+    assert(!GOOD(14U,UINT64_C(0x14))); assert(!GOOD(14U,UINT64_C(0x15)));
+    assert(!GOOD(14U,UINT64_C(0x24))); assert(!GOOD(14U,UINT64_C(0x44)));
+    assert(!GOOD(14U,UINT64_C(0x7c))); assert(!GOOD(14U,UINT64_C(0x7f)));
+    assert(!GOOD(14U,UINT64_C(0x8000000000000007)));
+    assert(!GOOD(14U,UINT64_C(0xffffffffffffffff)));
+    /* No-error-code vectors only ever carry error word zero; #MF (16) keeps
+     * the same strict zero-error contract. */
+    for (uint64_t err=0; err<256U; ++err) {
+        assert(GOOD(0U,err) == (err == 0U));
+        assert(GOOD(1U,err) == (err == 0U));
+        assert(GOOD(3U,err) == (err == 0U));
+        assert(GOOD(6U,err) == (err == 0U));
+        assert(GOOD(16U,err) == (err == 0U));
+    }
+    /* Frame boundary: code length 1..4064, and the last executable byte
+     * (4063) versus one past the image (4064) for fault and trap classes. */
+    assert(ok(0U,HTMLK_M4_USER_BASE+4063U,0x2b,2,HTMLK_M4_USER_STACK-16,
+              0x33,0,0x2000,0x2000,4064));
+    assert(!ok(0U,HTMLK_M4_USER_BASE+4064U,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x2000,0x2000,4064));
+    assert(ok(3U,HTMLK_M4_USER_BASE+4064U,0x2b,2,HTMLK_M4_USER_STACK-16,
+              0x33,0,0x2000,0x2000,4064));
+    assert(!ok(3U,HTMLK_M4_USER_BASE+4065U,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x2000,0x2000,4064));
+    assert(!ok(3U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x2000,0x2000,4065));
+    assert(!ok(3U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x2000,0x2000,0));
+    /* RSP interval is (BASE+4096, STACK]: the one-past-top value is legal,
+     * the bottom of the code page and anything above STACK are not. */
+    assert(ok(0U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK,
+              0x33,0,0x2000,0x2000,64));
+    assert(!ok(0U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK+1U,
+               0x33,0,0x2000,0x2000,64));
+    assert(!ok(0U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_BASE+4096U,
+               0x33,0,0x2000,0x2000,64));
+    assert(ok(0U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_BASE+4097U,
+              0x33,0,0x2000,0x2000,64));
     assert(ok(1U,HTMLK_M4_USER_BASE+64,0x2b,2,HTMLK_M4_USER_STACK-16,
               0x33,0,0x2000,0x2000,64)); /* INT1 trap at end */
     assert(ok(3U,HTMLK_M4_USER_BASE+64,0x2b,2,HTMLK_M4_USER_STACK-16,
@@ -250,6 +295,20 @@ int main(void) {
     assert(htmlk_m5_bad_pf_stack_owned(&pf));
     pf.cr2=user_base+4095U;assert(htmlk_m5_bad_pf_stack_owned(&pf));
     pf.cr2=user_base+4096U;assert(!htmlk_m5_bad_pf_stack_owned(&pf));
+    /* A CPL3 store to a present supervisor page is the write form of error 5:
+     * the same canonical-high CR2 bound is admitted. Low unmapped addresses,
+     * the mapped guard page and the user-writable stack page are not. */
+    pf.cr2=UINT64_C(0xffff800000000000);assert(htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=UINT64_C(0xffffffff80001000);assert(htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=UINT64_C(0xffff7fffffffffff);assert(!htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=UINT64_C(0x1000);assert(!htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=HTMLK_M4_USER_STACK;assert(!htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=HTMLK_M4_USER_STACK+4095U;assert(!htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=HTMLK_M4_USER_STACK-1U;assert(!htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.error_code=5U;
+    pf.cr2=UINT64_C(0xffff800000000000);assert(htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=UINT64_C(0xffff7fffffffffff);assert(!htmlk_m5_bad_pf_stack_owned(&pf));
+    pf.cr2=user_base;assert(!htmlk_m5_bad_pf_stack_owned(&pf));
     pf.error_code=5U;pf.cr2=UINT64_C(0xffffffff80001000);
     for (unsigned bad_error=0;bad_error<128U;++bad_error) {
         if (bad_error==5U || bad_error==7U) continue;
@@ -349,6 +408,14 @@ int main(void) {
     sp.error_code=7U;sp.cr2=user_base;
     assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
     assert(htmlk_m5_bad_pf_stack_owned(&sp));
+    /* Present write 7 with a supervisor-high CR2 stays with the 5/7 gate and
+     * is never admitted by the not-present poisoned-pointer gate. */
+    sp.cr2=UINT64_C(0xffffffff80001000);
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    assert(htmlk_m5_bad_pf_stack_owned(&sp));
+    sp.cr2=UINT64_C(0xffff7fffffffffff);
+    assert(!htmlk_m5_bad_pf_poisoned_sp_owned(&sp));
+    assert(!htmlk_m5_bad_pf_stack_owned(&sp));
     sp.error_code=4U;sp.cr2=UINT64_C(0xfffffffffffffff8);
     /* A valid user stack keeps the strict path and can never use the
      * poisoned-pointer fallback. */
