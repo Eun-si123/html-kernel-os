@@ -260,7 +260,7 @@ class ChangeScopeTests(unittest.TestCase):
         self.git("update-index", "--chmod=+x", "site/index.html")
         self.git("commit", "-qm", "mark executable")
         self.assertFalse(self._static(base, self.git("rev-parse", "HEAD")))
-        self.git("checkout", "--detach", base)
+        self.git("checkout", "--detach", "-f", base)
         p = self.repo / "site" / "pointer.css"
         p.symlink_to("../README.md")
         self.git("add", "site/pointer.css")
