@@ -59,3 +59,5 @@ The ownership argument does not need the address bound: a supervisor-origin or k
 ## Limits
 
 Still only trusted, compile-time ROMFS HKEX images in the opt-in shell. This closes the not-present stack-pointer #PF forms; it does not add a general #PF fixup, nested-exception safety, #AC/#NM, FS/GS/FPU/SMP context, an ELF loader or a universal untrusted-binary sandbox. `#AC` (17) stays untestable here because QEMU TCG does not implement it, and `#NM` needs `CR0.TS/EM` for the app lifetime, which would break every legitimate FPU task. No UEFI, XSAVE/AVX or physical hardware claim. [M5 tracking issue #75](https://github.com/Eun-si123/html-kernel-os/issues/75).
+
+*2026-12-25 follow-up:* the M5-E3-H/J gate now also owns the error-7 write form on a present supervisor page (canonical-high CR2, the symmetric sibling of error 5), and the strict M5-E1 #PF validator admits only error words 4–7; see the [M5-E3-H follow-up](M5_USER_BAD_PF.md#2026-12-25-follow-up--supervisor-page-write-pf7-and-strict-pf-error-mask).

@@ -48,6 +48,36 @@ int main(void) {
     assert(!htmlk_hke_validate(image,sizeof(image),&result));
     write_le32(image+12,sizeof(code));
     assert(htmlk_hke_validate(image,sizeof(image),&result));
+
+    /* Header-only 32-byte image: code length zero is always rejected. */
+    uint8_t header_only[HTMLK_HKE_HEADER_BYTES] = {0};
+    memcpy(header_only,image,sizeof(header_only));
+    write_le32(header_only+12,0U);
+    write_le32(header_only+16,htmlk_hke_fnv1a(image+32,0));
+    assert(!htmlk_hke_validate(header_only,sizeof(header_only),&result));
+
+    /* Exact maximum image: 32-byte header + 4064 code bytes = 4096. */
+    static uint8_t big[HTMLK_HKE_HEADER_BYTES + HTMLK_HKE_MAX_CODE_BYTES + 1U];
+    memset(big,0,sizeof(big));
+    memset(big+HTMLK_HKE_HEADER_BYTES,0x90,HTMLK_HKE_MAX_CODE_BYTES);
+    memcpy(big,"HKEX",4);
+    big[4]=1; big[5]=HTMLK_HKE_HEADER_BYTES;
+    write_le32(big+12,HTMLK_HKE_MAX_CODE_BYTES);
+    write_le32(big+16,htmlk_hke_fnv1a(big+HTMLK_HKE_HEADER_BYTES,
+                                     HTMLK_HKE_MAX_CODE_BYTES));
+    assert(htmlk_hke_validate(big,HTMLK_HKE_HEADER_BYTES+HTMLK_HKE_MAX_CODE_BYTES,&result));
+    assert(result.code_length==HTMLK_HKE_MAX_CODE_BYTES && result.entry_offset==0);
+    /* One byte short or one byte over the 4096-byte page is rejected. */
+    assert(!htmlk_hke_validate(big,HTMLK_HKE_HEADER_BYTES+HTMLK_HKE_MAX_CODE_BYTES-1U,&result));
+    assert(!htmlk_hke_validate(big,HTMLK_HKE_HEADER_BYTES+HTMLK_HKE_MAX_CODE_BYTES+1U,&result));
+    assert(result.code_length==0 && result.entry_offset==0);
+    /* A 4097-byte file whose header claims 4065 code bytes with a matching
+     * checksum is still rejected by the page and code-length limits. */
+    write_le32(big+12,HTMLK_HKE_MAX_CODE_BYTES+1U);
+    write_le32(big+16,htmlk_hke_fnv1a(big+HTMLK_HKE_HEADER_BYTES,
+                                     HTMLK_HKE_MAX_CODE_BYTES+1U));
+    assert(!htmlk_hke_validate(big,sizeof(big),&result));
+    assert(result.code_length==0 && result.entry_offset==0);
     puts("M5 HKEX NATIVE HEADER/HASH/SIZE/NEGATIVES PASS");
     return 0;
 }

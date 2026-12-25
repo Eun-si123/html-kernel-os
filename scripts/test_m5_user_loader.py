@@ -93,9 +93,10 @@ def main() -> None:
         iso_app = work / "changed-app.iso"
         make_iso(source, iso_app, work, cache, "--user-app-source", str(app_source))
         changed_program = SUCCESS.replace("M5_C_USER_VALUE=2026", "M5_C_USER_VALUE=2027")
-        require(iso_app, SUCCESS_EXIT, changed_program)
+        changed_output = require(iso_app, SUCCESS_EXIT, changed_program)
         assert iso_app.read_bytes() != original.read_bytes()
-        assert "M5_C_USER_VALUE=2026" not in changed_program
+        assert "M5_C_USER_VALUE=2027" in changed_output
+        assert "M5_C_USER_VALUE=2026" not in changed_output
         print("M5-C1 INDEPENDENT USER ASSEMBLY MUTATION CHANGES REAL CPL3 SYSCALL OUTPUT")
 
         app_image = work / "app.hke"
