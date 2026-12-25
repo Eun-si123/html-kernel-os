@@ -2679,3 +2679,96 @@ decision that this slice does not make. Copy folding only applies to a
 top-level `<let>` whose value is a bare variable whose source dies at that
 statement. Nothing changes which accesses are guarded, how faults are
 reported, or any Ring3/kernel artifact.
+
+## 24. N2.20 — a 64-bit slot leaf compares against an immediate in place (2026-12-25)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow or
+site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. It continues the N2.19 leaf direction on the
+comparison path: a 64-bit left operand that is a leaf kept in its stack slot is
+compared against a signed imm32 literal with one `CMP qword [rbp+disp], imm32`
+instead of `MOV RAX, [rbp+disp]` followed by `CMP RAX, imm32`.
+
+- **`_slot_operand`.** The mirror of `_homed_operand`: returns the displacement
+  of a scalar local without a register home (`frame.slots`), a struct field
+  (`frame.slots` base + 8 × index) or a statically proven array element whose
+  `_static_element` location is `("slot", disp)`. A register home, a pooled
+  literal, a `.bss` element and any computed expression return `None` and keep
+  the general path. A binding whose type is not a scalar `Type` also returns
+  `None`.
+- **`_emit_compare_operands`.** After the existing `_homed_operand` branches,
+  when the left has no register home, the right is a `_signed_imm32` literal and
+  `expr.operand_type.width == 64`, the slot displacement is compared in place
+  with the existing `_Assembler.mem_cmp_imm` (reused from the loop counters; no
+  new encoding). The forwarded-load fact is cleared because RAX is no longer
+  written, and a leaf already forwarded in RAX keeps the accumulator compare.
+  The condition table (`operand_type.signed`) is unchanged.
+- **Why it is exact.** The left is a leaf (one non-faulting `MOV reg, [rbp+d]`
+  on the general path), the right is a literal, so evaluation order and faults
+  do not change. `CMP r/m64, imm32` sets the same ZF/SF/OF/CF/PF as
+  `CMP r64, imm32`. `_signed_imm32` only admits literals whose sign extension
+  reproduces the exact 64-bit pattern. 32-bit comparisons keep the general path
+  so their width normalisation still runs.
+
+### 24.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` + `objdump -D -b binary -m i386:x86-64
+-M intel`, 11 fixed kernels, at `d203ab1` (before) and this slice (after):
+**unchanged, 261 instructions / 928 bytes** — every fixed kernel's left operand
+is a register home already handled by the N2.19 homed branch.
+
+`.text` bytes from the image and objdump instructions over the whole `.text`
+of the 14 algorithm programs in `examples/algorithms/`:
+
+| Program | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| fibonacci | 189 / 650 | 189 / 650 | 0 |
+| rule30 | 417 / 1,550 | 416 / 1,548 | −1 / −2 |
+| xoshiro256 | 555 / 2,169 | 555 / 2,169 | 0 |
+| monte-carlo-pi | 377 / 1,349 | 377 / 1,349 | 0 |
+| crc32 | 184 / 619 | 184 / 619 | 0 |
+| sort-search | 274 / 1,031 | 273 / 1,029 | −1 / −2 |
+| bitset-sieve | 238 / 836 | 238 / 836 | 0 |
+| rle-roundtrip | 278 / 1,060 | 278 / 1,060 | 0 |
+| tiny-cpu | 417 / 1,532 | 397 / 1,471 | −20 / −61 |
+| graph-bfs | 248 / 955 | 248 / 955 | 0 |
+| min-heap | 288 / 1,086 | 287 / 1,084 | −1 / −2 |
+| hash-table | 302 / 1,219 | 296 / 1,197 | −6 / −22 |
+| ring-buffer | 232 / 884 | 231 / 881 | −1 / −3 |
+| memory-pool | 333 / 1,434 | 326 / 1,413 | −7 / −21 |
+| **total** | **4,332 / 16,374** | **4,295 / 16,261** | **−37 / −113 (−0.85 % / −0.69 %)** |
+
+Seven programs shrink and the other seven are unchanged; none grows. In
+`tiny-cpu` the new form appears 20 times, for example `CMP QWORD PTR
+[rbp-0x20], 0xffff` and `CMP QWORD PTR [rbp-0x8], 0x7`. A `TEST RAX, RAX` on a
+slot value becomes `CMP QWORD PTR [rbp+d], 0` (5 bytes against 7).
+
+### 24.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 532 tests OK
+  (1 skipped) with a host GCC on `PATH`. New tests: `SlotCompareTests` (6: the
+  single memory `CMP` for a slot scalar, signed and unsigned boundary values for
+  u64 and i64, a forwarded leaf keeping the accumulator compare, a register
+  home keeping the homed compare, a 32-bit slot compare keeping the general
+  path, and field / static slot-element compares in place) and
+  `SlotCompareGateTests` (1: `_slot_operand` is never called for Ring3 or
+  kernel).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 1,200 generated cases, 343 refused by
+  the checker, **857 executed and all matched the C backend** (37 runtime
+  faults agreed), seed `20261214`.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are **byte-identical** to `d203ab1` by SHA-256 (160
+  program/kind pairs: 28 Ring3 images, 23 kernel objects compiled, 109 refused
+  identically), 0 mismatches.
+
+### 24.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. The
+remaining accumulator copy (a value computed into `RAX`, and `RAX` as a home
+for a loop-carried value) is unchanged and still a register-allocation
+decision. Only 64-bit comparisons with an imm32 literal right operand take the
+new path; a slot-to-slot or slot-to-register compare keeps the existing
+lowering. Nothing changes which accesses are guarded, how faults are reported,
+or any Ring3/kernel artifact.
