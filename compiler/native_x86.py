@@ -1534,11 +1534,22 @@ def _register_locals(statements: tuple, params: tuple = (),
     declaration, array, struct, or counter shares a scalar home. ``pool`` is
     the ABI class the homes come from: the callee-saved set for a function that
     calls (N2.5), the caller-saved set for a call-free one (N2.12).
+
+    One copy is folded rather than blocked (N2.19): a top-level ``<let
+    name="b" value="a"/>`` whose source is register-homed and has no further
+    read or write after that statement takes the source's own home, so the
+    copy emits nothing. The two intervals meet at the copy position only,
+    where the source value is consumed to produce the very same value in the
+    same register; every other binding already on that register must still be
+    disjoint from the new interval.
     """
     starts = {binding.id: -1 for binding in params if isinstance(binding.type, Type)}
+    copy_source: dict[int, int] = {}
     for position, node in enumerate(statements):
         if isinstance(node, (LetIR, InputIR)) and isinstance(node.binding.type, Type):
             starts[node.binding.id] = position
+            if isinstance(node, LetIR) and isinstance(node.value, VarIR):
+                copy_source[node.binding.id] = node.value.binding.id
     ends = starts.copy()
     reads: dict[int, int] = {}
 
@@ -1607,15 +1618,23 @@ def _register_locals(statements: tuple, params: tuple = (),
     # register of the pool; a later one reuses a register only when its
     # interval is disjoint from every interval already placed there.
     order_index = {key: index for index, key in enumerate(starts)}
-    intervals: dict[int, list[tuple[int, int]]] = {reg: [] for reg in pool}
+    intervals: dict[int, list[tuple[int, int, int]]] = {reg: [] for reg in pool}
     candidates = [key for key in starts if reads.get(key, 0) >= 2]
     candidates.sort(key=lambda key: (-reads[key], order_index[key]))
     for key in candidates:
         start, end = starts[key], ends[key]
-        for reg in pool:
-            if all(end < s0 or start > e0 for s0, e0 in intervals[reg]):
+        source = copy_source.get(key)
+        if source is not None and source in homes and ends[source] == start:
+            reg = homes[source]
+            if all(end < s0 or start > e0
+                   for s0, e0, other in intervals[reg] if other != source):
                 homes[key] = reg
-                intervals[reg].append((start, end))
+                intervals[reg].append((start, end, key))
+                continue
+        for reg in pool:
+            if all(end < s0 or start > e0 for s0, e0, _ in intervals[reg]):
+                homes[key] = reg
+                intervals[reg].append((start, end, key))
                 break
     return homes
 
@@ -4015,8 +4034,14 @@ class _CodeGen:
                 asm.mov_ri(RSI, len(node.payload), bits=32)
                 asm.call(self._helper("out_bytes"))
         elif isinstance(node, PrintValueIR):
-            self._emit_expr(node.value, frame)
-            asm.mov_rr(RDI, RAX)
+            if (self._optimize_operands and not self._is_forwarded_leaf(node.value, frame)
+                    and self._emit_leaf(node.value, frame, RDI)):
+                # A leaf value is loaded once, straight into the helper's
+                # argument register: the MOV RDI, RAX copy disappears (N2.19).
+                self._forward = None
+            else:
+                self._emit_expr(node.value, frame)
+                asm.mov_rr(RDI, RAX)
             if self.ring3:
                 if node.stderr:  # pragma: no cover - parser refuses stderr here
                     raise NativeBackendError(
@@ -4064,6 +4089,9 @@ class _CodeGen:
                                        _slot_count(node.binding.type), frame)
                 return
             if not self._emit_scalar_update(node, frame):
+                home = (frame.registers or {}).get(node.binding.id)
+                if home is not None and self._emit_leaf_let(home, node.value, frame):
+                    return
                 self._emit_expr(node.value, frame)
                 frame.store(asm, node.binding.id)
                 self._note_forward(("scalar", node.binding.id))
@@ -4518,6 +4546,13 @@ class _CodeGen:
             # be evaluated (and may fault) before any store takes place.
             kind, value = location
             if kind == "home" and self._emit_destination_form(value, node.value, frame):
+                return
+            if (kind == "home" and self._optimize_operands
+                    and not self._is_forwarded_leaf(node.value, frame)
+                    and self._emit_leaf(node.value, frame, value)):
+                # A leaf value loads straight into the element's home: no
+                # accumulator round trip and no MOV home, RAX copy (N2.19).
+                self._forward = None
                 return
             self._emit_expr(node.value, frame)
             if kind == "home":
@@ -5236,21 +5271,47 @@ class _CodeGen:
                 and self._static_element(expr.array, expr.index,
                                          expr.bounds, frame) is not None)
 
-    def _emit_leaf_let(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
-        """``<let>`` straight into its own home for a leaf value (N2.18).
+    def _forwarded_leaf_key(self, expr: ExprIR, frame: _Frame) -> tuple | None:
+        """The forwarding key a leaf load would look up, if any (N2.19).
 
-        When the bound value is a scalar local or a statically proven array
-        element, the value can be loaded once, directly into the destination's
-        register home -- the ``MOV dst, RAX`` copy and the ``MOV RAX, src``
-        reload the accumulator model would otherwise emit both disappear. A
-        local whose home is already ``dst`` emits nothing. The load is exactly
-        the one the general path would perform for the value, so no fault or
-        evaluation order changes, and RAX no longer holds the result, which is
-        why the forwarded-load fact is cleared.
+        When the accumulator already holds this leaf's value (the adjacent
+        store-to-load fact of N2.7), the general path is one register copy --
+        or none -- and beats reloading the leaf into a destination register,
+        so every leaf-to-destination rule defers to it.
+        """
+        if isinstance(expr, VarIR):
+            return ("scalar", expr.binding.id)
+        if isinstance(expr, FieldIR):
+            return ("field", expr.binding.id, expr.index)
+        if isinstance(expr, ArrayLoadIR) and isinstance(expr.index, LiteralIR):
+            location = self._static_element(expr.array, expr.index, expr.bounds, frame)
+            if location is not None:
+                return ("element", expr.array.id, expr.index.value)
+        return None
+
+    def _is_forwarded_leaf(self, expr: ExprIR, frame: _Frame) -> bool:
+        key = self._forwarded_leaf_key(expr, frame)
+        return key is not None and self._forwarded_load(key)
+
+    def _emit_leaf_let(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """``<let>``/``<set>`` straight into its own home for a leaf (N2.18/19).
+
+        When the bound value is a single non-faulting load -- a literal, a
+        scalar local, a struct field or a statically proven array element --
+        the value is loaded once, directly into the destination's register
+        home: the ``MOV dst, RAX`` copy and the ``MOV RAX, src`` reload the
+        accumulator model would otherwise emit both disappear. A local whose
+        home is already ``dst`` (including a coalesced copy, N2.19) emits
+        nothing. The load is exactly the one the general path would perform
+        for the value, so no fault or evaluation order changes, and RAX no
+        longer holds the result, which is why the forwarded-load fact is
+        cleared. A value already forwarded in RAX defers to the general path.
         """
         if not self._optimize_operands:
             return False
-        if not isinstance(expr, (VarIR, ArrayLoadIR)) or not self._is_leaf(expr, frame):
+        if not self._is_leaf(expr, frame):
+            return False
+        if self._is_forwarded_leaf(expr, frame):
             return False
         if not self._emit_leaf(expr, frame, dst):
             return False
@@ -5261,7 +5322,16 @@ class _CodeGen:
         """Load a leaf operand straight into ``reg``; False when not a leaf."""
         asm = self.asm
         if isinstance(expr, LiteralIR):
-            asm.mov_ri(reg, expr.value)
+            home = frame.constant(expr.value)
+            if home is not None:
+                if reg != home:
+                    asm.mov_rr(reg, home)
+            elif expr.value == 0 and self._optimize_operands:
+                # A 64-bit XOR of a register with itself is the three-byte zero
+                # idiom; every caller only reads flags set after this load.
+                asm.alu_rr(_ALU["xor"], reg, reg)
+            else:
+                asm.mov_ri(reg, expr.value)
             return True
         if isinstance(expr, VarIR):
             frame.load(asm, reg, expr.binding.id)
@@ -5433,13 +5503,17 @@ class _CodeGen:
     def _emit_destination_form(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Compute ``expr`` straight into ``dst`` in its own final form (N2.13).
 
-        Two shapes name the destination as the instruction's result, so neither
-        needs the ``MOV dst, RAX`` copy the general lowering leaves behind:
-        the N2.12 address form (one ``LEA``) and the shift-and-xor update
-        ``X ^ (Y >> k)`` (``MOV dst, Y`` / ``SHR dst, k`` / ``XOR dst, X``, the
-        exact three instructions GCC emits for ``a[i] = a[j] ^ (a[k] >> n)``).
+        The shapes that name the destination as the instruction's result need
+        never emit the ``MOV dst, RAX`` copy the general lowering leaves
+        behind: the N2.12 address form (one ``LEA``), the shift-and-xor update
+        ``X ^ (Y >> k)`` (``MOV dst, Y`` / ``SHR dst, k`` / ``XOR dst, X``,
+        the exact three instructions GCC emits for ``a[i] = a[j] ^ (a[k]
+        >> n)``), and the N2.19 two-operand leaf operation (``MOV dst, left`` /
+        ``op dst, right``) below.
         """
-        return self._emit_lea(dst, expr, frame) or self._emit_shift_xor(dst, expr, frame)
+        return (self._emit_lea(dst, expr, frame)
+                or self._emit_shift_xor(dst, expr, frame)
+                or self._emit_leaf_binary(dst, expr, frame))
 
     def _emit_shift_xor(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Emit ``dst = X ^ (Y >> k)`` in place, or nothing when not exact.
@@ -5482,6 +5556,133 @@ class _CodeGen:
             asm.alu_rr(_ALU["xor"], dst, source)
             return True
         return False
+
+    def _apply_leaf_op(self, dst: int, op, operand: ExprIR, home: int | None,
+                       frame: _Frame) -> None:
+        """Apply ``dst op= operand`` for a 64-bit ALU/MUL ``op`` (N2.19).
+
+        The operand is a leaf whose home register ``home`` (if any) the caller
+        resolved. An imm32 literal becomes the instruction immediate, a pooled
+        or homed operand is named as the source register, and any other leaf
+        is a single load into RCX -- which is never a language home. FLAGS are
+        defined by the emitted ALU instruction and nothing here reads them.
+        """
+        asm = self.asm
+        immediate = self._signed_imm32(operand) if isinstance(operand, LiteralIR) else None
+        source = home
+        if immediate is None and source is None:
+            if not self._emit_leaf(operand, frame, RCX):  # pragma: no cover
+                raise AssertionError("an operand checked as a leaf was not one")
+            source = RCX
+        if immediate is not None:
+            if op is BinaryOp.MUL:
+                asm.imul_imm(dst, dst, immediate)
+            else:
+                digits = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
+                          BinaryOp.SUB: 5, BinaryOp.XOR: 6}
+                asm.alu_imm(digits[op], dst, immediate)
+        elif op is BinaryOp.MUL:
+            asm.imul_rr(dst, source)
+        else:
+            asm.alu_rr(_ALU[_BINARY_ALU[op]], dst, source)
+
+    def _emit_leaf_binary(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Compute a two-operand 64-bit operation straight into ``dst`` (N2.19).
+
+        The general lowering evaluates into the accumulator RAX and then copies
+        the result into its destination home. When both operands are single
+        non-faulting loads (a literal, a scalar local, a struct field or a
+        statically proven array element) and the operation is one the 64-bit
+        canonical form performs exactly, the destination itself can be the
+        instruction's operand: ``MOV dst, left`` / ``op dst, right`` (or ``op
+        dst, imm32``). Either the destination already holds one operand -- its
+        own home, as in ``v = v + bias`` or an in-place element update ``a[0] =
+        a[0] ^ a[1]``, or a coalesced copy of it -- or the destination's old
+        value is dead, because the inclusive intervals of ``_register_locals``
+        never share a register with a live binding. A commutative operator may
+        use the right operand in place of ``dst``; ``-`` only uses the left
+        that way, because the right value would be destroyed before the
+        subtraction. Both operands are non-faulting loads, so their order is
+        unobservable; RCX is the only scratch register and is never a home.
+        Constant-strength forms (``x * 0``, ``x / 2``, ``x % 4`` ...) keep their
+        ``_reduced_binary`` lowering and are not handled here.
+        """
+        if not self._optimize_operands or not isinstance(expr, BinaryIR):
+            return False
+        if expr.type not in (Type.U64, Type.I64):
+            return False
+        op = expr.op
+        left, right = expr.left, expr.right
+        if not self._is_leaf(left, frame) or self._is_forwarded_leaf(left, frame):
+            return False
+        if self._optimize_constants and _constant_value(expr) is not None:
+            return False
+        asm = self.asm
+        if op in (BinaryOp.SHL, BinaryOp.SHR):
+            if not isinstance(right, LiteralIR):
+                return False
+            count = right.value
+            if count >= expr.type.width:
+                asm.alu_rr(_ALU["xor"], dst, dst)
+            else:
+                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
+                    raise AssertionError("an operand checked as a leaf was not one")
+                if count:
+                    asm.shift_imm(dst, left=op is BinaryOp.SHL, count=count)
+            self._forward = None
+            return True
+        if op not in _BINARY_ALU and op is not BinaryOp.MUL:
+            return False
+        if not self._is_leaf(right, frame) or self._is_forwarded_leaf(right, frame):
+            return False
+        reduction = (_reduced_binary(expr)
+                     if self._optimize_constants and isinstance(right, LiteralIR) else None)
+        if reduction is not None:
+            kind, argument = reduction
+            if kind is _FORM_LEFT:
+                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
+                    raise AssertionError("an operand checked as a leaf was not one")
+            elif kind is _FORM_ZERO:
+                asm.alu_rr(_ALU["xor"], dst, dst)
+            elif kind in (_FORM_SHL, _FORM_SHR):
+                if argument >= expr.type.width:
+                    asm.alu_rr(_ALU["xor"], dst, dst)
+                else:
+                    if not self._emit_leaf(left, frame, dst):  # pragma: no cover
+                        raise AssertionError("an operand checked as a leaf was not one")
+                    if argument:
+                        asm.shift_imm(dst, left=kind is _FORM_SHL, count=argument)
+            elif kind is _FORM_AND:
+                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
+                    raise AssertionError("an operand checked as a leaf was not one")
+                mask = (1 << argument) - 1
+                if mask < 2 ** 31:
+                    asm.alu_imm(4, dst, mask)
+                else:
+                    asm.shift_imm(dst, left=True, count=64 - argument)
+                    asm.shift_imm(dst, left=False, count=64 - argument)
+            elif kind is _FORM_LEA:
+                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
+                    raise AssertionError("an operand checked as a leaf was not one")
+                asm.lea_scaled(dst, dst, dst, argument)
+            else:
+                return False
+            self._forward = None
+            return True
+        left_home = self._homed_operand(left, frame)
+        right_home = self._homed_operand(right, frame)
+        if left_home != dst and right_home == dst:
+            if op not in _COMMUTATIVE_OPERATORS:
+                return False
+            self._apply_leaf_op(dst, op, left, left_home, frame)
+            self._forward = None
+            return True
+        if left_home != dst:
+            if not self._emit_leaf(left, frame, dst):  # pragma: no cover
+                raise AssertionError("an operand checked as a leaf was not one")
+        self._apply_leaf_op(dst, op, right, right_home, frame)
+        self._forward = None
+        return True
 
     def _emit_scalar_update(self, node: SetIR, frame: _Frame) -> bool:
         """Lower a fault-free 64-bit left chain into its own stable home.
@@ -5843,11 +6044,25 @@ class _CodeGen:
         if self._optimize_operands:
             immediate = self._signed_imm32(expr.right)
             left_reg = self._homed_operand(expr.left, frame)
-            if immediate is not None and left_reg is not None:
+            if left_reg is not None and immediate is not None:
                 if immediate == 0:
                     asm.alu_rr(_ALU["test"], left_reg, left_reg)
                 else:
                     asm.alu_imm(7, left_reg, immediate)
+                return table[expr.op]
+            if left_reg is not None and self._is_leaf(expr.right, frame):
+                # Both operands are already values in registers or single
+                # non-faulting loads: compare the left home in place instead
+                # of loading it through RAX first (N2.19).
+                if self._is_forwarded_leaf(expr.right, frame):
+                    source = RAX
+                else:
+                    source = self._homed_operand(expr.right, frame)
+                    if source is None:
+                        if not self._emit_leaf(expr.right, frame, RCX):  # pragma: no cover
+                            raise AssertionError("an operand checked as a leaf was not one")
+                        source = RCX
+                asm.alu_rr(_ALU["cmp"], left_reg, source)
                 return table[expr.op]
         self._emit_expr(expr.left, frame)
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
@@ -5982,6 +6197,28 @@ class _CodeGen:
                 loaded.add(reg)
             inline_frame = _Frame({}, {}, 0, homes, constants=frame.constants)
             self._emit_expr(value, inline_frame)
+            self._normalize(expr.type)
+            return
+        if (self._optimize_operands and inline is None
+                and all(isinstance(parameter.type, Type) for parameter in parameters)
+                and all(self._is_leaf(argument, frame) for argument in expr.args)
+                and not (frame.homes() & frozenset(ARGUMENT_REGISTERS[:len(expr.args)]))):
+            # Every argument is a single non-faulting load and no argument
+            # register holds a frame value: load each one straight into its
+            # ABI register instead of PUSH/POP through RAX (N2.19). One value
+            # may already be forwarded in RAX; it is copied from there.
+            forwarded = next((position for position, argument in enumerate(expr.args)
+                              if self._is_forwarded_leaf(argument, frame)), None)
+            for position, argument in enumerate(expr.args):
+                target = ARGUMENT_REGISTERS[position]
+                if position == forwarded:
+                    asm.mov_rr(target, RAX)
+                elif not self._emit_leaf(argument, frame, target):  # pragma: no cover
+                    raise AssertionError("an argument checked as a leaf was not one")
+            self._forward = None
+            if struct_return is not None:
+                asm.lea(R11, struct_return)
+            asm.call(self._function_labels[expr.name])
             self._normalize(expr.type)
             return
         view_positions = [position for position, parameter in enumerate(parameters)

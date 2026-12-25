@@ -24,12 +24,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler import native_x86  # noqa: E402
-from compiler.ir import lower  # noqa: E402
+from compiler.ir import LetIR, lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
-    BSS_CALL_DEPTH, RAX, RBX, RCX, R12, R13, R14, R15, U64_DIV10_MAGIC,
-    U64_DIV10_SHIFT, _Assembler, _CodeGen, _loop_variable_homes, _make_frame,
-    _register_locals, _unsigned_magic_divisor, compile_kernel_source,
-    compile_source, compile_user_source,
+    BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R12, R13, R14, R15,
+    U64_DIV10_MAGIC, U64_DIV10_SHIFT, _ALU, _Assembler, _CodeGen,
+    _loop_variable_homes, _make_frame, _register_locals,
+    _unsigned_magic_divisor, compile_kernel_source, compile_source,
+    compile_user_source,
 )
 
 HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
@@ -71,6 +72,13 @@ def function_region(gen, name: str):
     branches = [(offset - start, kind) for offset, kind in gen.asm.branches
                 if start <= offset < end]
     return bytes(region), branches
+
+
+def encoded(action) -> bytes:
+    """Bytes of one instruction encoded the way the optimized Linux emitter does."""
+    asm = _Assembler(compact_frame=True, compact_immediates=True, relax_branches=True)
+    action(asm)
+    return bytes(asm.code)
 
 
 class MagicDivisionMathTests(unittest.TestCase):
@@ -813,7 +821,7 @@ class LeafLetHomeTests(unittest.TestCase):
         '<repeat times="8"><set name="v0" value="(v0 ^ (v0 &gt;&gt; 7)) * 3 + 1"/></repeat>'
         '<let name="v1" type="u64" value="v0"/>'
         '<repeat times="8"><set name="v1" value="(v1 ^ (v1 &gt;&gt; 7)) * 3 + 1"/></repeat>'
-        '<print value="v1"/>')
+        '<print value="v1"/><print value="v0"/>')
 
     def test_leaf_let_loads_from_the_source_home_without_rax(self):
         copies: list[tuple[int, int]] = []
@@ -920,6 +928,241 @@ class LeafLetHomeTests(unittest.TestCase):
                 compile_source(linux_source)
 
 
+class LeafDestinationTests(unittest.TestCase):
+    """N2.19: a leaf value goes straight to its destination, never via RAX."""
+
+    def check(self, image, expected: bytes) -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n219-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_a_literal_let_uses_the_home_directly(self):
+        source = native_program(
+            '<let name="v" type="u64" value="0"/>'
+            '<repeat times="4"><set name="v" value="(v ^ (v &gt;&gt; 7)) * 3 + 1"/></repeat>'
+            '<print value="v"/>')
+        image = compile_source(source)
+        # The zero literal is the three-byte XOR idiom, not MOV EAX,0 +
+        # MOV R12,RAX, and nothing copies R12 out of the accumulator.
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], R12, R12)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
+        v = 0
+        for _ in range(4):
+            v = ((v ^ (v >> 7)) * 3 + 1) & UINT64_MAX
+        self.check(image, f"{v}\n".encode())
+
+    def test_a_literal_set_loads_straight_into_the_home(self):
+        # No <else>: a two-arm if/else is a branchless select (N2.11), which
+        # parks both arms; these are the plain branch's SetIR literal paths.
+        source = native_program(
+            '<let name="s" type="u64" value="2"/>'
+            '<if test="s == 2"><set name="s" value="0"/></if>'
+            '<if test="s == 0"><set name="s" value="7"/></if>'
+            '<print value="s"/><print value="s"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], R12, R12)), image.text)
+        self.assertIn(encoded(lambda a: a.mov_ri(R12, 7)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
+        self.check(image, b"7\n7\n")
+
+    def test_a_field_leaf_loads_straight_into_the_home(self):
+        source = ('<program><struct name="P"><field name="a" type="u64"/>'
+                  '<field name="b" type="u64"/></struct>'
+                  '<main><let name="p" type="P"/><set name="p.a" value="7"/>'
+                  '<set name="p.b" value="3"/>'
+                  '<let name="t" type="u64" value="p.a"/><print value="t"/><print value="t"/>'
+                  '</main></program>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        p = next(node.binding for node in entry
+                 if getattr(getattr(node, "binding", None), "name", None) == "p")
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_load(R12, frame.field_slot(p.id, 0))), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
+        self.check(image, b"7\n7\n")
+
+    def test_an_element_home_takes_a_leaf_store_without_rax(self):
+        source = native_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="0" value="123"/><store name="a" index="1" value="9"/>'
+            '<store name="a" index="0" value="45"/>'
+            '<print value="a[0]"/><print value="a[0]"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_ri(R12, 45)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
+        self.check(image, b"45\n45\n")
+
+    def test_an_element_update_is_in_place_and_sub_keeps_operands(self):
+        commutative = native_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="0" value="12"/><store name="a" index="1" value="10"/>'
+            '<repeat times="3"><store name="a" index="0" value="a[0] ^ a[1]"/></repeat>'
+            '<print value="a[0]"/><print value="a[0]"/>')
+        image = compile_source(commutative)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], R12, R13)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
+        self.check(image, b"6\n6\n")
+        # ``a[0] = a[1] - a[0]``: the right operand is the destination, so the
+        # non-commutative subtraction cannot overwrite it before reading it.
+        reversed_sub = native_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<store name="a" index="0" value="100"/><store name="a" index="1" value="7"/>'
+            '<store name="a" index="0" value="a[1] - a[0]"/>'
+            '<print value="a[0]"/><print value="a[0]"/>')
+        expected = (7 - 100) % (1 << 64)
+        self.check(compile_source(reversed_sub), f"{expected}\n{expected}\n".encode())
+
+    def test_two_operand_leaf_forms_into_a_home(self):
+        source = native_program(
+            '<let name="x" type="u64" value="123"/>'
+            '<let name="y" type="u64" value="7"/>'
+            '<let name="shifted" type="u64" value="x &gt;&gt; 4"/>'
+            '<let name="diff" type="u64" value="x - y"/>'
+            '<let name="masked" type="u64" value="x &amp; y"/>'
+            '<print value="shifted"/><print value="shifted"/>'
+            '<print value="diff"/><print value="diff"/>'
+            '<print value="masked"/><print value="masked"/>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        homes = {node.binding.name: frame.registers[node.binding.id]
+                 for node in entry if isinstance(node, LetIR)}
+        self.assertEqual(homes, {"x": R12, "y": R13, "shifted": R14,
+                                 "diff": R15, "masked": RBX})
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_rr(R14, R12)), image.text)
+        self.assertIn(encoded(lambda a: a.shift_imm(R14, left=False, count=4)), image.text)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["sub"], R15, R13)), image.text)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["and"], RBX, R13)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(RAX, R12)), image.text)
+        self.check(image, b"7\n7\n116\n116\n3\n3\n")
+
+    def test_a_homed_compare_uses_the_leaf_right_in_place(self):
+        source = native_program(
+            '<let name="a" type="u64" value="3"/>'
+            '<let name="b" type="u64" value="9"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<while test="i &lt; b" max="10"><if test="a &lt;= i"><set name="n" value="n + 1"/></if>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="n"/>')
+        image = compile_source(source)
+        # i is the loop counter home R12 and b keeps its slot: the comparison
+        # loads b into RCX and compares R12 in place, never through RAX.
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["cmp"], R12, RCX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(RAX, R12)), image.text)
+        self.check(image, b"6\n")
+
+    def test_print_loads_a_leaf_straight_into_rdi(self):
+        source = native_program(
+            '<let name="x" type="u64" value="42"/><print value="x"/><print value="x"/>'
+            '<print value="7"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_rr(RDI, R12)), image.text)
+        self.assertIn(encoded(lambda a: a.mov_ri(RDI, 7)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(RDI, RAX)), image.text)
+        self.check(image, b"42\n42\n7\n")
+
+    def test_leaf_call_arguments_load_straight_into_argument_registers(self):
+        source = ('<program>'
+                  '<function name="g" params="a:u64,b:u64,c:u64" returns="u64">'
+                  '<let name="t" type="u64" value="a * 100"/>'
+                  '<return value="t + b * 10 + c"/></function>'
+                  '<function name="f" params="x:u64" returns="u64">'
+                  '<let name="a" value="x"/><let name="b" value="3"/>'
+                  '<return value="g(a, b, 7) + g(a, b, 2) + g(x + 1, 2, 3)"/></function>'
+                  '<main><print value="f(4)"/></main></program>')
+        image = compile_source(source)
+        # f keeps x in R12, a in R13 and b in R14; g(a, b, 7) loads them
+        # straight into RDI, RSI and RDX instead of PUSH/POP through RAX.
+        self.assertIn(encoded(lambda a: a.mov_rr(RDI, R13)), image.text)
+        self.assertIn(encoded(lambda a: a.mov_rr(RSI, R14)), image.text)
+        self.assertIn(encoded(lambda a: a.mov_ri(RDX, 7)), image.text)
+        self.check(image, b"1392\n")
+
+    def test_a_forwarded_leaf_keeps_the_accumulator_copy(self):
+        # x is stored and RAX still holds it: printing it copies RAX -> RDI
+        # (3 bytes) instead of reloading the slot (4 bytes).
+        source = native_program(
+            '<let name="x" type="u64" value="9"/><print value="x"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_rr(RDI, RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_load(RDI, -8)), image.text)
+        self.check(image, b"9\n")
+
+
+class CoalescedCopyTests(unittest.TestCase):
+    """N2.19: ``<let name="b" value="a"/>`` shares a's home when a dies there."""
+
+    def test_a_dead_copy_shares_the_source_home_and_emits_nothing(self):
+        source = native_program(
+            '<let name="a" type="u64" value="7"/>'
+            '<repeat times="3"><set name="a" value="(a ^ (a &gt;&gt; 7)) * 3 + 1"/></repeat>'
+            '<let name="b" type="u64" value="a"/>'
+            '<repeat times="4"><set name="b" value="b * 3 + 1"/></repeat>'
+            '<let name="c" type="u64" value="b"/>'
+            '<repeat times="2"><set name="c" value="c + 1"/></repeat>'
+            '<print value="c"/>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        homes = {node.binding.name: frame.registers[node.binding.id]
+                 for node in entry if isinstance(node, LetIR)}
+        self.assertEqual(set(homes.values()), {R12})
+        copies: list[tuple[int, int]] = []
+        original = native_x86._Assembler.mov_rr
+
+        def mov_rr(self, dst, src, **kwargs):
+            if not kwargs.get("bits"):
+                copies.append((dst, src))
+            original(self, dst, src, **kwargs)
+
+        with mock.patch.object(native_x86._Assembler, "mov_rr", mov_rr):
+            image = compile_source(source)
+        locals_set = {R12, R13, R14, R15, RBX}
+        self.assertEqual([pair for pair in copies
+                          if pair[0] in locals_set and pair[1] in locals_set], [])
+        a = 7
+        for _ in range(3):
+            a = ((a ^ (a >> 7)) * 3 + 1) & UINT64_MAX
+        b = a
+        for _ in range(4):
+            b = (b * 3 + 1) & UINT64_MAX
+        c = b + 2
+        if HOST:
+            with tempfile.TemporaryDirectory(prefix="htmlk-n219-copy-") as directory:
+                binary = Path(directory) / "native"
+                image.write(binary)
+                observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                          check=False)
+            self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                             (0, f"{c}\n".encode(), b""))
+
+    def test_a_copy_of_a_still_live_source_keeps_its_own_home(self):
+        source = native_program(
+            '<let name="a" type="u64" value="11"/>'
+            '<let name="b" type="u64" value="a"/>'
+            '<repeat times="4"><set name="b" value="b + 1"/></repeat>'
+            '<print value="a"/><print value="b"/>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        a, b = (node.binding.id for node in entry if isinstance(node, LetIR))
+        self.assertNotEqual(frame.registers[a], frame.registers[b])
+        image = compile_source(source)
+        if HOST:
+            with tempfile.TemporaryDirectory(prefix="htmlk-n219-live-") as directory:
+                binary = Path(directory) / "native"
+                image.write(binary)
+                observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                          check=False)
+            self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                             (0, b"11\n15\n", b""))
+
+
 class TargetGateTests(unittest.TestCase):
     def test_loop_variable_homing_and_byte_rmw_never_run_off_gate(self) -> None:
         user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
@@ -962,6 +1205,40 @@ class TargetGateTests(unittest.TestCase):
             self.assertEqual(compile_user_source(target_source).image, expected_user)
             self.assertEqual(compile_kernel_source(target_source).obj, expected_kernel)
             # Linux does reach the guarded methods when the source qualifies.
+            with self.assertRaises(AssertionError):
+                compile_source(linux_source)
+
+    def test_n219_leaf_destination_rules_never_run_for_ring3_or_kernel(self) -> None:
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
+
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="c" type="u64" value="a"/><let name="d" type="u64" value="b"/>'
+            '<repeat times="3"><set name="c" value="c + d"/></repeat>'
+            '<let name="e" type="u64" value="c - b"/>'
+            '<return value="e + e"/></function>'
+            '<onboot><print value="mix(9, 4)"/><halt/></onboot></kernel>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        linux_source = (
+            '<program><function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="c" type="u64" value="a"/><let name="d" type="u64" value="b"/>'
+            '<repeat times="3"><set name="c" value="c + d"/></repeat>'
+            '<let name="e" type="u64" value="c - b"/>'
+            '<return value="e + e"/></function>'
+            '<main><print value="mix(9, 4)"/></main></program>')
+        expected_user = compile_user_source(user_source).image
+        expected_kernel = compile_kernel_source(kernel_source).obj
+
+        with mock.patch.object(_CodeGen, "_emit_leaf_binary", refuse), \
+                mock.patch.object(_CodeGen, "_emit_leaf", refuse), \
+                mock.patch.object(native_x86, "_register_locals", refuse):
+            self.assertEqual(compile_user_source(user_source).image, expected_user)
+            self.assertEqual(compile_kernel_source(kernel_source).obj, expected_kernel)
+        # The same source on Linux does reach the leaf-binary lowering.
+        with mock.patch.object(_CodeGen, "_emit_leaf_binary", refuse):
             with self.assertRaises(AssertionError):
                 compile_source(linux_source)
 

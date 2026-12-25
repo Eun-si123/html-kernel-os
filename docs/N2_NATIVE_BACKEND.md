@@ -21,7 +21,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 
 **Core (what N2 is):** [§1 What was delivered](#1-what-was-delivered) · [§2 What the backend lowers](#2-what-the-backend-lowers) · [§3 Artifact layout](#3-artifact-layout) · [§4 Evidence obtained, and its class](#4-evidence-obtained-and-its-class) · [§5 Measured artifacts](#5-measured-artifacts-local-x86-64-linux) · [§6 Limits and known deviations](#6-limits-and-known-deviations) · [§7 What N3/N4/N5 still need](#7-what-n3n4n5-still-need) · [§8 Command reference](#8-command-reference)
 
-**Optimization ledger:** [§9 N2.5](#9-n25-register-resident-top-level-scalar-locals) · [§10 N2.6](#10-n26-operand-placement-and-fused-compare-and-branch) · [§11 N2.7](#11-n27-statically-indexed-array-elements-in-registers-and-adjacent-store-to-load-forwarding) · [§12 N2.8](#12-n28-constant-folding-and-strength-reduction-of-constant-operands) · [§13 N2.9](#13-n29-register-direct-operands-register-loop-counters-and-a-wide-literal-pool) · [§14 N2.10](#14-n210-array-indexes-the-ir-proves-in-range-carry-no-runtime-bounds-check) · [§15 N2.11](#15-n211-no-frame-for-a-register-only-leaf-and-a-branchless-single-assignment-if) · [§16 N2.12](#16-n212-caller-saved-homes-for-a-call-free-function-and-destination-directed-lea) · [§17 N2.13](#17-n213-a-branchless-boolean-tree-and-shift-and-xor-into-the-destination) · [§18 N2.14](#18-n214-compact-immediates-and-rel8-branches-2026-12-15) · [§19 N2.15](#19-n215-frame-layout-by-size-class-2026-12-17) · [§20 N2.16](#20-n216-frame-blocks-ordered-by-weighted-access-density-2026-12-17) · [§21 N2.17](#21-n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-merged-2026-12-22) · [§22 N2.18](#22-n218-a-leaf-let-loads-straight-into-its-home-2026-12-24)
+**Optimization ledger:** [§9 N2.5](#9-n25-register-resident-top-level-scalar-locals) · [§10 N2.6](#10-n26-operand-placement-and-fused-compare-and-branch) · [§11 N2.7](#11-n27-statically-indexed-array-elements-in-registers-and-adjacent-store-to-load-forwarding) · [§12 N2.8](#12-n28-constant-folding-and-strength-reduction-of-constant-operands) · [§13 N2.9](#13-n29-register-direct-operands-register-loop-counters-and-a-wide-literal-pool) · [§14 N2.10](#14-n210-array-indexes-the-ir-proves-in-range-carry-no-runtime-bounds-check) · [§15 N2.11](#15-n211-no-frame-for-a-register-only-leaf-and-a-branchless-single-assignment-if) · [§16 N2.12](#16-n212-caller-saved-homes-for-a-call-free-function-and-destination-directed-lea) · [§17 N2.13](#17-n213-a-branchless-boolean-tree-and-shift-and-xor-into-the-destination) · [§18 N2.14](#18-n214-compact-immediates-and-rel8-branches-2026-12-15) · [§19 N2.15](#19-n215-frame-layout-by-size-class-2026-12-17) · [§20 N2.16](#20-n216-frame-blocks-ordered-by-weighted-access-density-2026-12-17) · [§21 N2.17](#21-n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-merged-2026-12-22) · [§22 N2.18](#22-n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [§23 N2.19](#23-n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -2511,3 +2511,171 @@ the `LetIR` branch of `_emit_stmt`).
 - **What is left.** The general accumulator copy (a `RAX` home for a
   loop-carried value) is still a register-allocation decision and remains the
   next slice; this is a peephole for the leaf initialiser shape only.
+
+## 23. N2.19 — leaf values go straight to their destination and dead copies fold (2026-12-25)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow or
+site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py` and updates to encoding expectations that pinned
+superseded bytes. It continues the N2.18 leaf direction and removes part of the
+accumulator-copy class N2.16 counted (`MOV r64,r64`): the generic model computes
+into `RAX` and copies into a home, and here a leaf value (or a two-operand leaf
+operation) names its destination directly instead.
+
+- **Leaf destinations.** A value that is one non-faulting load — a literal, a
+  scalar local, a struct field or a statically proven array element — is loaded
+  straight into its destination instead of through `RAX`:
+  - a `<let>` or `<set>` on a register home: `_emit_leaf_let` now accepts all
+    four leaf kinds and the `SetIR` branch calls it after `_emit_scalar_update`
+    fails (a literal 0 uses the three-byte `XOR r64, r64` zero idiom; a pooled
+    wide literal is copied from its constant home);
+  - a static element's home in `<store name="a" index="i" value="..."/>`
+    (`MOV home, leaf` instead of `MOV RAX, leaf` / `MOV home, RAX`);
+  - `<print value="..."/>` (`MOV RDI, leaf`; the `MOV RDI, RAX` copy is gone);
+  - every argument of a call when every parameter is a scalar type and every
+    argument is a leaf, provided no argument register is a frame home
+    (`MOV rdi, src` instead of `MOV RAX, src` / `PUSH RAX` / `POP rdi`); a
+    nested argument keeps the old path unchanged.
+  A value the adjacent store-to-load fact already holds in `RAX`
+  (`_forwarded_leaf_key`) keeps the accumulator path: `MOV dst, RAX` is one
+  instruction and not larger than reloading the slot. `_emit_leaf` also now
+  prefers the pooled constant home for a literal before emitting `MOV r64,imm`.
+- **Two-operand leaf arithmetic into the destination.** `_emit_leaf_binary`
+  extends `_emit_destination_form` (LEA, shift-and-xor): for a 64-bit
+  `ADD`/`SUB`/`AND`/`OR`/`XOR`/`MUL` or literal-count `SHL`/`SHR` whose operands
+  are both leaves, the destination is the instruction's operand (`MOV dst, left`
+  / `op dst, right`, or `op dst, imm32`). A commutative operator may use the
+  right operand in place when it already lives in `dst` (`a[0] = a[0] ^ a[1]`
+  becomes one `XOR R12, R13`); `-` only does so from the left, because the
+  right value would be destroyed before the subtraction. A fully constant
+  subtree defers to `_constant_value`, constant-strength forms (`x * 0`,
+  `x / 2`, `x % 4`, `x * 2^k`, a shift count >= 64 → zero) are emitted by
+  `_reduced_binary`'s own form directly into `dst`, and a forwarded operand
+  defers to the accumulator path. Only 64-bit types qualify; 32-bit results
+  keep the general path so the width normalisation still runs.
+- **Direct compare.** `_emit_compare_operands` compares a homed left operand in
+  place against any leaf right operand (`CMP left, right` or `CMP left, RCX`),
+  not only against an imm32; a forwarded right operand is named as `RAX`.
+- **Copy folding (`_register_locals`).** A top-level `<let name="b"
+  value="a"/>` whose source `a` is register-homed and has no further read or
+  write after that statement (`ends[a] == starts[b]`) takes `a`'s home; the two
+  intervals meet only at the copy position, where the source value becomes the
+  same value in the same register and `_emit_leaf_let` emits nothing. Every
+  other binding already on that register must still be disjoint from the new
+  interval. The eight `<let v_i = v_{i-1}/>` phases of `phases` now share one
+  home instead of alternating two (7 copies removed), and `let b = a` with a
+  still-read `a` keeps a separate home exactly as before.
+
+### 23.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` + `objdump -D -b binary -m i386:x86-64
+-M intel`, 11 fixed kernels, at `a7fcd8f` (before) and this slice (after).
+Instructions are objdump mnemonics (continuation fragments of long encodings
+are not counted as instructions; counting those lines the way §22's total did
+adds the same 8 fragments on both sides, 279 → 269):
+
+| Kernel | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| `mix` | 22 / 92 | 22 / 92 | 0 |
+| `branch` | 14 / 57 | 14 / 57 | 0 |
+| `array` | 29 / 98 | 27 / 92 | −2 / −6 |
+| `calls` | 34 / 109 | 34 / 109 | 0 |
+| `compound` | 22 / 92 | 22 / 92 | 0 |
+| `phases` | 66 / 236 | 59 / 215 | −7 / −21 |
+| `dead-stores` | 12 / 41 | 11 / 36 | −1 / −5 |
+| `loop-constants` | 21 / 72 | 21 / 72 | 0 |
+| `invariant-prefix` | 20 / 63 | 20 / 63 | 0 |
+| `local-cse` | 21 / 67 | 21 / 67 | 0 |
+| `constant-branch` | 10 / 33 | 10 / 33 | 0 |
+| **total** | **271 / 960** | **261 / 928** | **−10 / −32 (−3.7 % / −3.3 %)** |
+
+The `phases` shrink is copy folding (−7 copies); `dead-stores` is the literal
+`0` into its home (`XOR R9, R9` against `MOV EAX,0` / `MOV R9,RAX`, −5 bytes);
+`array` is the leaf element store `a[0] = x` (`MOV R9, [rbp-8]`) and the
+in-place `a[1] = x ^ C` (`MOV R10, [rbp-8]` / `MOVABS RCX, C` / `XOR R10, RCX`).
+
+`.text` bytes from the image and objdump instructions over the whole `.text`
+of the 14 algorithm programs in `examples/algorithms/`:
+
+| Program | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| fibonacci | 193 / 665 | 189 / 650 | −4 / −15 |
+| rule30 | 433 / 1,588 | 417 / 1,550 | −16 / −38 |
+| xoshiro256 | 590 / 2,225 | 555 / 2,169 | −35 / −56 |
+| monte-carlo-pi | 403 / 1,382 | 377 / 1,349 | −26 / −33 |
+| crc32 | 187 / 630 | 184 / 619 | −3 / −11 |
+| sort-search | 282 / 1,057 | 274 / 1,031 | −8 / −26 |
+| bitset-sieve | 244 / 857 | 238 / 836 | −6 / −21 |
+| rle-roundtrip | 290 / 1,107 | 278 / 1,060 | −12 / −47 |
+| tiny-cpu | 425 / 1,559 | 417 / 1,532 | −8 / −27 |
+| graph-bfs | 254 / 976 | 248 / 955 | −6 / −21 |
+| min-heap | 294 / 1,108 | 288 / 1,086 | −6 / −22 |
+| hash-table | 308 / 1,241 | 302 / 1,219 | −6 / −22 |
+| ring-buffer | 240 / 916 | 232 / 884 | −8 / −32 |
+| memory-pool | 339 / 1,460 | 333 / 1,434 | −6 / −26 |
+| **total** | **4,482 / 16,771** | **4,332 / 16,374** | **−150 / −397 (−3.35 % / −2.37 %)** |
+
+All fourteen programs shrink in both counts and none grows. At the assembler
+(same stream as the image, including the entry code and emitted helpers) the
+classes that moved are `mov_rr` 567 → 474 instructions (1,684 → 1,405 bytes),
+`mov_ri` 588 → 554 (3,151 → 2,991), `alu_rr` 347 → 381 (1,041 → 1,143),
+`push` 213 → 185 and `pop` 151 → 123; the total is 4,468 → 4,318 instructions
+and −397 bytes, which is the whole measured corpus delta.
+
+### 23.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 525 tests OK
+  (7 skipped) with a host GCC 11.2.1 (`-static` wrapper) on `PATH`. Without a
+  C compiler the same 21 environment errors appear as at `a7fcd8f` and no
+  others. New tests: `LeafDestinationTests` (10: literal let zero idiom and
+  value, literal `<set>`, field leaf, element-home leaf store, in-place
+  element XOR and the `a[0] = a[1] - a[0]` non-commutative case, shift/SUB/AND
+  leaf forms with all five homes, homed compare against a slot leaf, `<print>`
+  to `RDI`, all-leaf call arguments, and the forwarded leaf keeping
+  `MOV RDI, RAX`), `CoalescedCopyTests` (2: chain folded onto one home with no
+  home-to-home `mov_rr`, and a still-live source keeping its own home), one
+  `TargetGateTests` case (the leaf rules never run for Ring3 or kernel), and
+  one allocation test in `tests/test_native_lifetime_homes.py`.
+- Encoding expectations updated for intended behaviour changes:
+  `tests/test_native_backend.py` (homed element store/print bytes, the partial
+  slot reload now `MOV RDI, [rbp-8]`, the distant reload likewise, and the
+  spilled-vs-fused difference 8 → 10 bytes), `tests/test_native_literal_array.py`
+  (2), `tests/test_native_x86_n29.py` (1: the print loads the element home into
+  `RDI`, so no `MOV RAX, home` remains), `tests/test_native_lifetime_homes.py`
+  (phases now folds onto one scalar home), and `LeafLetHomeTests.SOURCE` keeps
+  `v0` live with a second print so the non-coalesced leaf-let copy is still
+  exercised.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS (every
+  checked Linux example compiled both ways and compared for stdout, stderr and
+  exit status, plus the fault paths); `python3 scripts/test_native_fuzz.py` —
+  1,200 generated cases, 343 refused by the checker, **857 executed and all
+  matched the C backend** (37 runtime faults agreed), seed `20261214`.
+- Two randomized differential runs against the C backend (GCC `-static`),
+  both executed and all matched: 120 programs mixing leaf lets, literal and
+  element stores, in-place element updates, compares and loops (seed
+  `20261225`; 0 refused, 0 mismatches) and 120 copy-chain programs with loops,
+  branches and prints (seed `77`; 0 mismatches). 26 hand-written cases also
+  matched, covering the non-commutative `a[0] = a[1] - a[0]`, overshift shifts
+  (`>> 64`, `<< 64`, `>> 0`), signed `i64` leaf forms, `u32` staying on the
+  general path, field leaves, wide-literal adds, all-leaf call arguments, and
+  a forwarded print.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example (78 examples × 2 targets: 28 Ring3 images and 23 kernel
+  objects compiled, 105 program/kind pairs refused identically in both trees)
+  are **byte-identical** to `a7fcd8f` by SHA-256, 0 mismatches.
+- Full `python3 -m unittest discover -s tests` in the GCC-less bare container:
+  the failure/error set (82 environment-caused entries, no C compiler/Node) is
+  identical to `a7fcd8f` over 1,726 tests; `python3 -m unittest discover -s
+  scripts -p 'test_*.py'` OK.
+
+### 23.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken for
+this slice. The slice is not a general register allocator: a value still
+computed into `RAX` keeps its `MOV home, RAX` copy, and a loop-carried value in
+`RAX` itself (the remaining accumulator-copy item) is a register-allocation
+decision that this slice does not make. Copy folding only applies to a
+top-level `<let>` whose value is a bare variable whose source dies at that
+statement. Nothing changes which accesses are guarded, how faults are
+reported, or any Ring3/kernel artifact.

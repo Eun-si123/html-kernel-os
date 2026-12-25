@@ -17,7 +17,7 @@ from unittest import mock
 from compiler.ir import lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
-    CALLER_SAVED_HOMES, RAX, RBP, RCX, R12, R13,
+    CALLER_SAVED_HOMES, RAX, RBP, RCX, RDI, R12, R13,
     CALLEE_SAVED_HOMES, _ALU, _Assembler, _CodeGen, _constant_pool_homes,
     _loop_counter_homes, _make_frame, compile_kernel_source, compile_source,
     compile_user_source,
@@ -360,9 +360,11 @@ class RegisterOperandTests(unittest.TestCase):
             return bytes(asm.code)
 
         self.assertIn(lea(destination, home, destination, 1), image.text)
-        # The element's home is copied into RAX once -- for the <print> -- and
-        # no longer for the addition, which LEA now performs in place.
-        self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_rr(RAX, destination))), 1)
+        # The element's home is read once -- for the <print> -- and N2.19
+        # loads it straight into RDI, so the addition's LEA is the only other
+        # use of the home and no accumulator copy names it.
+        self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_rr(RAX, destination))), 0)
+        self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_rr(RDI, destination))), 1)
 
     def test_a_slot_bound_operand_still_goes_through_rcx(self):
         source = program('<let name="a" type="u64" value="7"/>'
