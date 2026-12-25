@@ -275,7 +275,11 @@ class ConstantPoolEncodingTests(unittest.TestCase):
         home = frame.constant(WIDE)
         self.assertIsNotNone(home)
         self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_ri(home, WIDE))), 1)
-        self.assertIn(encoding(lambda asm: asm.imul_rr(RAX, home)), image.text)
+        # N2.22: the xorshift ``v = v ^ (v >> 3)`` stays in v's home, so the
+        # multiply names that home as its destination instead of RAX.
+        v_home = frame.registers[1]
+        self.assertIn(encoding(lambda asm: asm.imul_rr(v_home, home)), image.text)
+        self.assertNotIn(encoding(lambda asm: asm.imul_rr(RAX, home)), image.text)
         # The ten-byte movabs into RCX that every use used to carry is gone.
         self.assertNotIn(encoding(lambda asm: asm.mov_ri(RCX, WIDE)), image.text)
 
