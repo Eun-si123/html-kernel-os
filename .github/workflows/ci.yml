@@ -60,10 +60,44 @@ jobs:
           python3 -m unittest scripts.test_ci_changed_files scripts.test_verify_published_secrets -v
           python3 scripts/verify_published_secrets.py site
 
+  site-static-validation:
+    name: Static site validation
+    needs: change-scope
+    if: needs.change-scope.outputs.lane == 'site-static'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify change classification, publication source and documentation
+        run: |
+          python3 -m unittest scripts.test_ci_changed_files scripts.test_verify_published_secrets -v
+          python3 scripts/verify_published_secrets.py site
+          python3 scripts/agent_feature_map.py validate
+          python3 scripts/roadmap.py --check
+          python3 scripts/check_docs.py
+      - name: Validate site JavaScript syntax and browser contracts
+        run: |
+          node --check site/app.js
+          node --check site/play.js
+          node --check site/live/journal.mjs
+          node --check site/live/live.js
+          node --check site/live/editor.mjs
+          node --check site/live/grammar.mjs
+          node --check site/live/compiler-worker.mjs
+          node --check site/live/compile.mjs
+          node --test scripts/test_live_boot_journal.mjs scripts/test_live_editor.mjs scripts/test_live_grammar.mjs scripts/test_browser_compiler.mjs
+      - name: Static site and browser compiler unit tests
+        run: |
+          python3 -m unittest tests.test_site tests.test_live_pages tests.test_site_discovery tests.test_site_live_hkex -v
+          python3 -m unittest tests.test_public_browser_compiler tests.test_browser_hkex_backend tests.test_target_parity tests.test_vendor_cpu_worker -v
+          python3 -m unittest tests.test_agent_docs_sync tests.test_bool_type tests.test_stdlib tests.test_struct_equality tests.test_struct_value_backends tests.test_dx_wave2 -v
+
   full-validation:
     name: Full compiler, kernel, and site validation
     needs: change-scope
-    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || (needs.change-scope.outputs.lane != 'docs' && needs.change-scope.outputs.lane != 'site-verification')) }}
+    if: ${{ always() && !cancelled() && (needs.change-scope.result != 'success' || (needs.change-scope.outputs.lane != 'docs' && needs.change-scope.outputs.lane != 'site-verification' && needs.change-scope.outputs.lane != 'site-static')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -422,7 +456,7 @@ jobs:
     # Keep the required GitHub check name stable, and never report success
     # for a failed classifier or a selected lane that did not execute.
     name: test
-    needs: [change-scope, docs, site-verification, full-validation]
+    needs: [change-scope, docs, site-verification, site-static-validation, full-validation]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -431,6 +465,7 @@ jobs:
       LANE: ${{ needs.change-scope.outputs.lane }}
       DOCS_RESULT: ${{ needs.docs.result }}
       SITE_RESULT: ${{ needs.site-verification.result }}
+      SITE_STATIC_RESULT: ${{ needs.site-static-validation.result }}
       FULL_RESULT: ${{ needs.full-validation.result }}
     steps:
       - name: Require the selected validation job to succeed
@@ -440,6 +475,7 @@ jobs:
           case "$LANE" in
             docs) test "$DOCS_RESULT" = success ;;
             site-verification) test "$SITE_RESULT" = success ;;
+            site-static) test "$SITE_STATIC_RESULT" = success ;;
             full) test "$FULL_RESULT" = success ;;
             *) echo "Unknown validation route" >&2; exit 1 ;;
           esac
