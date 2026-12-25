@@ -8,7 +8,7 @@ pre-reorganization status table and every chronological milestone record
 limitations) are preserved verbatim in the
 [status history archive](archive/STATUS_HISTORY.md).
 
-**Last curated snapshot:** 2026-12-25 at `main` `d203ab1` (2026-12-25 UTC).
+**Last curated snapshot:** 2026-12-25 at `main` `71ee2ea` (2026-12-25 UTC).
 Later commits can change this; always compare with the current default branch,
 source/tests and exact-head CI. The original baseline was the 2026-11-22 public
 prototype (`42d0a9c`).
@@ -104,6 +104,7 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 
 | Date | Change | Commit | Evidence | Details |
 | --- | --- | --- | --- | --- |
+| 2026-12-25 | PR #339 — N2.20: a 64-bit slot leaf compares against an imm32 literal in place (Linux-only, `_optimize_operands` gate); PR #338 — docs sync for #331–#337 | `71ee2ea`, `075401e` | 11 fixed kernels 261 / 928 unchanged; 14 algorithm programs 16,374→16,261 bytes (−0.69 %); `test_native*` 532 tests OK (1 skipped), `test_native_linux.py` PASS, `test_native_fuzz.py` 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim; PR-head checks 16/16 with 0 failing | [N2 §24](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-25 | PR #337 — N2.19: leaf values go straight to their destination, dead copy folds onto the source home (Linux-only, `_optimize_operands` gate) | `d203ab1` | 11 fixed kernels 271→261 instructions, 960→928 bytes (−3.3 %); 14 algorithm programs 16,771→16,374 bytes; `test_native*` 525 tests OK (7 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim; PR-head `Validate prototype` SUCCESS | [N2 §23](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-25 | PR #336 — M5-E3: poisoned-RSP supervisor-write #PF7 retired instead of fail-stopping the shell; strict #PF error mask limited to 4/5/6/7 | `e3bbaa9` | Native UBSan tests (error matrix 0..255, bounds), ROMFS/serial/HKEX boundary tests, new `bad-pf7-super.hke` no-timer QEMU case; QEMU and UBSan run in CI, not locally | [M5_USER_BAD_PF.md](M5_USER_BAD_PF.md), [M5_USER_POISONED_SP.md](M5_USER_POISONED_SP.md) |
 | 2026-12-25 | PR #335 — `examples/stdlib/math.html` (`gcd_u64`, `lcm_u64`, `isqrt_u64`, `mul_mod_u64`) + `math-app.html` demo | `8a216a2` | `tests/test_stdlib_math.py` 18 tests, module fragment on linux/kernel/user, Python oracles, Ring3 HKEX on Unicorn (1 skip); named in `LANGUAGE_HUMAN_AGENT.md` and the site M2 row | [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md) |
