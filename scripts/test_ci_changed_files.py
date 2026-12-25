@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from scripts.ci_changed_files import main, needs_heavy_validation, site_verification_only
+from scripts.ci_changed_files import (
+    main, needs_heavy_validation, site_static_only, site_verification_only,
+)
 
 
 class ChangeScopeTests(unittest.TestCase):
@@ -220,6 +222,66 @@ class ChangeScopeTests(unittest.TestCase):
         with patch.dict(os.environ, env), patch.object(Path, "cwd", return_value=self.repo):
             main()
         self.assertEqual(out.read_text(), "heavy=true\nvalidation_lane=site-verification\n")
+
+
+    def _static(self, base, head):
+        return site_static_only("pull_request", base, head, "", self.repo)
+
+    def test_site_only_changes_are_static_site(self):
+        base = self._site_base()
+        head = self.commit("site/play.css", ".panel { color: red; }\n")
+        self.assertTrue(self._static(base, head))
+        self.assertTrue(site_static_only("push", "", head, base, self.repo))
+        self.assertTrue(needs_heavy_validation("pull_request", base, head, "", self.repo))
+        self.assertFalse(site_verification_only("pull_request", base, head, "", self.repo))
+        head = self.commit("site/live/extra.mjs", "export const x = 1;\n")
+        self.assertTrue(self._static(base, head))
+
+    def test_site_static_accepts_deletion_and_addition_only_under_site(self):
+        base = self._site_base()
+        self.git("rm", "site/index.html")
+        self.git("commit", "-qm", "remove site index")
+        removed = self.git("rev-parse", "HEAD")
+        self.assertTrue(self._static(base, removed))
+        added = self.commit("site/new/page.html", "<html></html>\n")
+        self.assertTrue(self._static(removed, added))
+
+    def test_site_static_rejects_code_or_mixed_changes(self):
+        base = self._site_base()
+        head = self.commit("sample.py", "print(2)\n")
+        self.assertFalse(self._static(base, head))
+        head = self.commit("site/play.css", ".panel { color: blue; }\n")
+        self.assertFalse(self._static(base, head))
+        head = self.commit("docs/note.md", "note\n")
+        self.assertFalse(self._static(base, head))
+
+    def test_site_static_rejects_mode_or_symlink_change(self):
+        base = self._site_base()
+        self.git("update-index", "--chmod=+x", "site/index.html")
+        self.git("commit", "-qm", "mark executable")
+        self.assertFalse(self._static(base, self.git("rev-parse", "HEAD")))
+        self.git("checkout", "--detach", base)
+        p = self.repo / "site" / "pointer.css"
+        p.symlink_to("../README.md")
+        self.git("add", "site/pointer.css")
+        self.git("commit", "-qm", "add site symlink")
+        self.assertFalse(self._static(base, self.git("rev-parse", "HEAD")))
+
+    def test_site_static_rejects_unproven_or_empty_ranges(self):
+        base = self._site_base()
+        self.assertFalse(site_static_only("pull_request", base, base, "", self.repo))
+        self.assertFalse(site_static_only("pull_request", "not-a-commit", base, "", self.repo))
+        self.assertFalse(site_static_only("workflow_dispatch", base, base, "", self.repo))
+
+    def test_workflow_outputs_select_static_site_lane(self):
+        base = self._site_base()
+        head = self.commit("site/play.css", ".panel { color: red; }\n")
+        out = Path(self.temp.name) / "static-outputs.txt"
+        env = {"GITHUB_OUTPUT": str(out), "GITHUB_EVENT_NAME": "pull_request",
+               "PR_BASE_SHA": base, "PR_HEAD_SHA": head}
+        with patch.dict(os.environ, env), patch.object(Path, "cwd", return_value=self.repo):
+            main()
+        self.assertEqual(out.read_text(), "heavy=true\nvalidation_lane=site-static\n")
 
 
 if __name__ == "__main__":
