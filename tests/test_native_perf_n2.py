@@ -1501,5 +1501,142 @@ class ZeroLiteralGateTests(unittest.TestCase):
         self.assertNotIn(encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX)), kernel)
 
 
+class HomeXorshiftTests(unittest.TestCase):
+    """N2.22: ``v = v ^ (v >> k)`` is folded in v's own home (RCX copy, SHR, XOR)."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n222-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    @staticmethod
+    def sequence(home: int, count: int) -> bytes:
+        return encoded(lambda a: (a.mov_rr(RCX, home),
+                                  a.shift_imm(RCX, left=False, count=count),
+                                  a.alu_rr(_ALU["xor"], home, RCX)))
+
+    def test_a_self_xorshift_is_three_instructions_in_the_home(self):
+        source = native_program(
+            '<let name="v" type="u64" value="5"/>'
+            '<set name="v" value="v ^ (v &gt;&gt; 7)"/><print value="v"/>')
+        image = compile_source(source)
+        self.assertIn(self.sequence(R12, 7), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
+        self.check(image, b"5\n")          # 5 ^ (5 >> 7) == 5
+
+    def test_the_folded_sequence_matches_the_general_result_for_many_shifts(self):
+        cases = [(1, 1), (7, 7), (63, 63), (1, 63), (UINT64_MAX, 1),
+                 (UINT64_MAX, 63), (1 << 63, 1), (1 << 63, 63), (0x123456789ABCDEF0, 17),
+                 (0, 7), (0, 1)]
+        for value, count in cases:
+            expected = value ^ (value >> count)
+            source = native_program(
+                f'<let name="v" type="u64" value="{value}"/>'
+                f'<set name="v" value="v ^ (v &gt;&gt; {count})"/><print value="v"/>')
+            with self.subTest(value=value, count=count):
+                image = compile_source(source)
+                self.assertIn(self.sequence(R12, count), image.text)
+                self.check(image, f"{expected}\n".encode())
+
+    def test_shift_zero_and_overshift_keep_the_general_path(self):
+        # k=0 is the identity (the XOR of two equal values), k=64 and above are
+        # overshifts to zero: none takes the new form, and the value is exact.
+        copy = encoded(lambda a: a.mov_rr(RCX, R12))
+        for count in (0, 64, 65):
+            source = native_program(
+                '<let name="v" type="u64" value="5"/>'
+                f'<set name="v" value="v ^ (v &gt;&gt; {count})"/><print value="v"/>')
+            with self.subTest(count=count):
+                image = compile_source(source)
+                self.assertNotIn(copy, image.text)
+                self.check(image, (b"0\n" if count == 0 else b"5\n"))
+
+    def test_commuted_operands_take_the_same_form(self):
+        source = native_program(
+            '<let name="v" type="u64" value="12"/>'
+            '<set name="v" value="(v &gt;&gt; 3) ^ v"/><print value="v"/>')
+        image = compile_source(source)
+        self.assertIn(self.sequence(R12, 3), image.text)
+        self.check(image, f"{12 ^ (12 >> 3)}\n".encode())
+
+    def test_a_shift_of_another_home_or_a_left_shift_is_not_folded(self):
+        for body in ('<set name="v" value="v ^ (w &gt;&gt; 7)"/>',
+                     '<set name="v" value="v ^ (v &lt;&lt; 7)"/>',
+                     '<set name="v" value="w ^ (w &gt;&gt; 7)"/>'):
+            source = native_program(
+                '<let name="v" type="u64" value="5"/><let name="w" type="u64" value="9"/>'
+                + body + '<print value="v"/>')
+            with self.subTest(body=body):
+                image = compile_source(source)
+                self.assertNotIn(self.sequence(R12, 7), image.text)
+
+    def test_a_loop_carried_xorshift_repeats_exactly(self):
+        source = native_program(
+            '<let name="v" type="u64" value="1"/>'
+            '<repeat times="5"><set name="v" value="v ^ (v &gt;&gt; 13)"/></repeat>'
+            '<print value="v"/>')
+        value = 1
+        for _ in range(5):
+            value ^= value >> 13
+        self.check(compile_source(source), f"{value}\n".encode())
+
+    def test_signed_values_cannot_write_a_bitwise_xorshift(self):
+        # The language only defines bitwise operators for u32/u64, so an i64
+        # ``v ^ (v >> k)`` is refused before it reaches the emitter.
+        from compiler.language import CompileError
+        source = ('<program><function name="f" params="x:i64" returns="i64">'
+                  '<let name="v" type="i64" value="x"/>'
+                  '<set name="v" value="v ^ (v &gt;&gt; 7)"/>'
+                  '<return value="v"/></function>'
+                  '<main><print value="f(-5)"/><halt/></main></program>')
+        with self.assertRaises(CompileError):
+            compile_source(source)
+
+
+class HomeXorshiftGateTests(unittest.TestCase):
+    sequence = staticmethod(HomeXorshiftTests.sequence)
+
+    def test_the_xorshift_fold_never_runs_for_ring3_or_kernel(self) -> None:
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
+
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64" returns="u64">'
+            '<let name="c" type="u64" value="3"/>'
+            '<set name="c" value="c ^ (c &gt;&gt; 7)"/>'
+            '<return value="c + a"/></function>'
+            '<onboot><print value="mix(3)"/><halt/></onboot></kernel>')
+        linux_source = (
+            '<program><function name="mix" params="a:u64" returns="u64">'
+            '<let name="c" type="u64" value="3"/>'
+            '<set name="c" value="c ^ (c &gt;&gt; 7)"/>'
+            '<return value="c + a"/></function>'
+            '<main><print value="mix(3)"/></main></program>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        expected_user = compile_user_source(user_source).image
+        expected_kernel = compile_kernel_source(kernel_source).obj
+
+        # The fold sits inside the gate: with the whole scalar-update pass
+        # switched off the Ring3 and kernel artifacts must be the same bytes,
+        # while the Linux program's bytes must change (the fold ran there).
+        with mock.patch.object(_CodeGen, "_emit_scalar_update",
+                               lambda self, node, frame: False):
+            self.assertEqual(compile_user_source(user_source).image, expected_user)
+            self.assertEqual(compile_kernel_source(kernel_source).obj, expected_kernel)
+            plain_linux = compile_source(linux_source).text
+        self.assertNotEqual(plain_linux, compile_source(linux_source).text)
+        # The Linux program's home is R8 here (the parameter takes RDI).
+        self.assertIn(self.sequence(8, 7), compile_source(linux_source).text)
+        self.assertNotIn(self.sequence(8, 7), expected_kernel)
+
+
 if __name__ == "__main__":
     unittest.main()
