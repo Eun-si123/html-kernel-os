@@ -126,7 +126,10 @@ Several documents are read by tests or scripts:
 Run the checks above before opening a PR that changes documentation. A
 Markdown-only PR enters the cheap "Markdown-only documentation validation" CI
 lane, which runs these exact checks; touching a script or source file triggers
-the full validation suite.
+the full validation suite. A PR that only touches regular files under `site/`
+enters the "Static site validation" lane (these checks plus the site and
+browser-compiler unit tests and `node --test` site contracts); a change that
+mixes `site/` with any other path still runs the full suite.
 
 ## Historical handling and archive procedure
 
