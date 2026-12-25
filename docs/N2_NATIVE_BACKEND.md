@@ -17,6 +17,17 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 > ABI, changed-source output, negative inputs and reproducibility. Never fake
 > native output with an interpreter.
 
+## Reading map
+
+**Core (what N2 is):** [§1 What was delivered](#1-what-was-delivered) · [§2 What the backend lowers](#2-what-the-backend-lowers) · [§3 Artifact layout](#3-artifact-layout) · [§4 Evidence obtained, and its class](#4-evidence-obtained-and-its-class) · [§5 Measured artifacts](#5-measured-artifacts-local-x86-64-linux) · [§6 Limits and known deviations](#6-limits-and-known-deviations) · [§7 What N3/N4/N5 still need](#7-what-n3n4n5-still-need) · [§8 Command reference](#8-command-reference)
+
+**Optimization ledger:** [§9 N2.5](#9-n25-register-resident-top-level-scalar-locals) · [§10 N2.6](#10-n26-operand-placement-and-fused-compare-and-branch) · [§11 N2.7](#11-n27-statically-indexed-array-elements-in-registers-and-adjacent-store-to-load-forwarding) · [§12 N2.8](#12-n28-constant-folding-and-strength-reduction-of-constant-operands) · [§13 N2.9](#13-n29-register-direct-operands-register-loop-counters-and-a-wide-literal-pool) · [§14 N2.10](#14-n210-array-indexes-the-ir-proves-in-range-carry-no-runtime-bounds-check) · [§15 N2.11](#15-n211-no-frame-for-a-register-only-leaf-and-a-branchless-single-assignment-if) · [§16 N2.12](#16-n212-caller-saved-homes-for-a-call-free-function-and-destination-directed-lea) · [§17 N2.13](#17-n213-a-branchless-boolean-tree-and-shift-and-xor-into-the-destination) · [§18 N2.14](#18-n214-compact-immediates-and-rel8-branches-2026-12-15) · [§19 N2.15](#19-n215-frame-layout-by-size-class-2026-12-17) · [§20 N2.16](#20-n216-frame-blocks-ordered-by-weighted-access-density-2026-12-17) · [§21 N2.17](#21-n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-merged-2026-12-22) · [§22 N2.18](#22-n218-a-leaf-let-loads-straight-into-its-home-2026-12-24)
+
+Current status and limits are summarized in [STATUS.md](STATUS.md); measured
+comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
+packaging halves are [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) and
+[N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md).
+
 ## 1. What was delivered
 
 | Path | Role |

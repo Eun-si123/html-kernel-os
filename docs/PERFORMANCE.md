@@ -2,6 +2,16 @@
 
 **Status:** project performance goal plus an exploratory fixed-program build/launch baseline; no CPU throughput, kernel performance, or release claim.
 
+## Reading map
+
+This page is the contract and the measurement ledger; current verified state is
+in [STATUS.md](STATUS.md), and the backend rule-by-rule detail is in
+[N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md).
+
+**Contract:** [Plain-language goal](#plain-language-goal) · [Engineering requirements](#engineering-requirements) · [Evaluation when expressive language constructs exist](#evaluation-when-expressive-language-constructs-exist-m2) · [Reproducible benchmarking procedure](#reproducible-benchmarking-procedure) · [Milestone gates](#milestone-gates-next-steps) · [References](#references)
+
+**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
+
 ## Plain-language goal / 한국어 설명
 
 HTML Kernel 언어는 **Python처럼 배우기 쉽고, C++·Rust에 가까운 네이티브 성능**을 목표로 해. HTML 태그는 소스 문법일 뿐, 실행 때마다 브라우저 또는 인터프리터가 태그를 해석하도록 만들 필요는 없어.

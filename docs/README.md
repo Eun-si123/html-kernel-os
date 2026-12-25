@@ -1,94 +1,205 @@
-# HTML Kernel OS — documentation hub
+# HTML Kernel OS — documentation map
 
-Start with [AGENTS.md](../AGENTS.md) for AI collaborators and [README.md](../README.md) for humans. This small repository borrows **the structure**, not unrelated product-specific rules, from TeamForge and BetterNet-App.
+Use this page to find the **one document that owns the fact you need**.
+Newcomers start with [README.md](../README.md); AI agents start with
+[AGENTS.md](../AGENTS.md) and [CODEMAP.md](../CODEMAP.md). Before editing any
+document, read [DOCUMENTATION_GUIDE.md](DOCUMENTATION_GUIDE.md) and use the
+matching template under [templates/](templates/).
+
+The long feature-by-feature narratives that used to live in `README.md`,
+`docs/STATUS.md` and `docs/ROADMAP.md` are preserved as dated snapshots under
+[archive/](archive/README.md). Archives are evidence, not current truth.
+
+## Questions → canonical owner
 
 | Question | Canonical document |
 | --- | --- |
-| What is actually implemented and tested? | [STATUS.md](STATUS.md) |
-| **What to build next, with clear pass/fail gates?** | [ROADMAP.md](ROADMAP.md) |
-| How can an HTML-based language be easy like Python? | [LANGUAGE_DESIGN.md](LANGUAGE_DESIGN.md) |
-| How can people and coding agents check, build and run native HTMLK programs, with verified ABI? | [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md) |
-| How do IDEs obtain genuine compiler diagnostics and completion via LSP? | [M2_LANGUAGE_LSP.md](M2_LANGUAGE_LSP.md) |
-| Where can people and agents inspect the public canonical supported tags/attributes? | [M2_PUBLIC_LANGUAGE_GRAMMAR.md](M2_PUBLIC_LANGUAGE_GRAMMAR.md) |
-| Can the *real* Python HTMLK compiler generate x86 C inside the browser? | [M2_BROWSER_COMPILER_C.md](M2_BROWSER_COMPILER_C.md) |
-| Can a second native TinyCC backend produce source-proven RX-only HKEX and run it in QEMU? | [M2_TCC_NATIVE_PROOF.md](M2_TCC_NATIVE_PROOF.md) |
-| Can the browser itself emit a real x86-64 HKEX image from the visitor's source? | [M2_BROWSER_HKEX.md](M2_BROWSER_HKEX.md) |
-| How to write an app using `<program><main>` instead of `<kernel><onboot>`? | [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md) |
-| How can I write HTML in the browser, download, compile, and boot a real ISO? | [M2_WEB_EDITOR.md](M2_WEB_EDITOR.md) |
-| How can I view the real BIOS-first boot timeline and replay captured VGA/UART? | [M5_WEB_BOOT_JOURNAL.md](M5_WEB_BOOT_JOURNAL.md) |
-| Which M2 language features are actually implemented and what are the limits? | [M2_LANGUAGE_CONTRACT.md](M2_LANGUAGE_CONTRACT.md) |
-| Where are runnable algorithm examples and independent output checks? | [Algorithm examples](../examples/algorithms/README.md) |
-| Which source forms compile, and which inputs are rejected with what diagnostic? | [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md) |
-| How do I write a flat multi-way branch without nested `<else><if>`? | [M2_BRANCH_CHAINS.md](M2_BRANCH_CHAINS.md) |
-| Which language features work on Linux, kernel, Ring3 and the browser, and what is refused by name? | [TARGET_PARITY.md](TARGET_PARITY.md) |
-| How can we reach C++/Rust-class native speed? | [PERFORMANCE.md](PERFORMANCE.md) |
-| Can HTMLK compile directly to native code without C, and which backend? | [NATIVE_BACKEND.md](NATIVE_BACKEND.md) |
-| Does the direct x86-64 backend actually emit and execute real machine code, and what is still missing? | [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) |
-| Can that same backend package a Ring3 HKEX user program that real CPL3 executes? | [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) |
-| Can that same backend emit a kernel object that a real BIOS QEMU boot executes at ring 0? | [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) |
-| Which assumptions, hazards and unknowns matter? | [PROJECT_RISKS.md](PROJECT_RISKS.md) |
-| Which test/evidence class is required? | [VALIDATION.md](VALIDATION.md) |
-| How do two distinct Ring3 CR3s survive a task CPU fault? | [M4_FAULT_ISOLATION.md](M4_FAULT_ISOLATION.md) |
-| How are bounded variable-size kernel heap blocks served from owned 4KiB frames? | [M3_KERNEL_HEAP.md](M3_KERNEL_HEAP.md) |
-| How do owned frames become kernel virtual addresses, and how is a mapping torn down before the frame is reused? | [M3_KERNEL_HEAP_VM.md](M3_KERNEL_HEAP_VM.md) |
-| How does the opt-in M5-A real embedded read-only filesystem work? | [M5_ROMFS.md](M5_ROMFS.md) |
-| How does real QEMU UART command input read embedded files? | [M5_SERIAL_CONSOLE.md](M5_SERIAL_CONSOLE.md) |
-| How do HTML apps print repeatedly while keeping a kernel-enforced syscall budget? | [M5_HTML_MULTI_REPORT.md](M5_HTML_MULTI_REPORT.md) |
-| How does a Ring3 HTML app safely pass printable text to the UART shell? | [M5_HTML_USER_TEXT.md](M5_HTML_USER_TEXT.md) |
-| Can the same HTML-like language compile into a separate Ring3 user executable? | [M5_HTML_USER_PROGRAM.md](M5_HTML_USER_PROGRAM.md) |
-| How does M5-C1 ROMFS user code run in real CPL3? | [M5_USER_LOADER.md](M5_USER_LOADER.md) |
-| How can a real UART command launch a separate Ring3 program and return to shell? | [M5_INTERACTIVE_RUN.md](M5_INTERACTIVE_RUN.md) |
-| How do actual CPL3 #GP/#PF/#UD exceptions terminate just the task and recover the prompt? | [M5_USER_FAULT_RECOVERY.md](M5_USER_FAULT_RECOVERY.md) |
-| How does compilation work, and what does not work? | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| What has been decided versus proposed? | [DECISIONS.md](DECISIONS.md) |
-| What did the founder answer in interviews 1–20, including deferred choices? | [INTERVIEW_DECISIONS.md](INTERVIEW_DECISIONS.md) |
-| What to implement next across kernel/Linux/browser tracks? | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) |
-| What should agents do before GitHub changes? | [AGENT_GOVERNANCE.md](AGENT_GOVERNANCE.md) |
-| How to avoid duplicate / conflicting agent work? | [AGENT_WORK_QUEUE.md](AGENT_WORK_QUEUE.md) |
+| What is HTML Kernel OS and how do I try it in 60 seconds? | [README.md](../README.md) |
+| What is actually implemented and verified, with which evidence? | [STATUS.md](STATUS.md) (full history: [archive/STATUS_HISTORY.md](archive/STATUS_HISTORY.md)) |
+| What is planned next, with pass/fail gates? | [ROADMAP.md](ROADMAP.md) · [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) |
+| Which language features work on Linux, Kernel, Ring3 and Browser? | [TARGET_PARITY.md](TARGET_PARITY.md) |
+| How do I write, check, format, explain and build a program? | [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md) |
+| Which source forms compile and which are rejected with what code? | [M2_LANGUAGE_CONTRACT.md](M2_LANGUAGE_CONTRACT.md) · [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md) |
+| Why is the language designed this way, and how does it compare with Python? | [LANGUAGE_DESIGN.md](LANGUAGE_DESIGN.md) |
+| What is the architecture, and what are its explicit limits? | [ARCHITECTURE.md](ARCHITECTURE.md) |
+| What has been decided versus only proposed? | [DECISIONS.md](DECISIONS.md) · [INTERVIEW_DECISIONS.md](INTERVIEW_DECISIONS.md) |
+| What counts as source, CI, QEMU, browser or physical evidence? | [VALIDATION.md](VALIDATION.md) |
+| What are the known risks, assumptions and open hazards? | [PROJECT_RISKS.md](PROJECT_RISKS.md) |
+| What performance is the project aiming for and what was measured? | [PERFORMANCE.md](PERFORMANCE.md) |
+| Where does a behavior live in code and tests? | [CODEMAP.md](../CODEMAP.md) |
+| How must an AI agent or contributor behave in this repository? | [AGENTS.md](../AGENTS.md) · [AGENT_GOVERNANCE.md](AGENT_GOVERNANCE.md) · [AGENT_WORK_QUEUE.md](AGENT_WORK_QUEUE.md) |
 | How are AI commits credited safely? | [AGENT_COMMIT_IDENTITY.md](AGENT_COMMIT_IDENTITY.md) |
-| Where are durable lessons kept? | [AGENT_MEMORY.md](AGENT_MEMORY.md) |
-| Which files own which implementation? | [../CODEMAP.md](../CODEMAP.md) |
-| How are regressions routed across agents? | [../agent-evals/README.md](../agent-evals/README.md) |
-| Which external research informed the next improvements, and is the published site really the committed build? | [RESEARCH_IMPROVEMENTS_20261213.md](RESEARCH_IMPROVEMENTS_20261213.md) |
-| What do agent-first languages do for diagnostics, what did HTMLK change because of it, and what did a five-language model pilot measure? | [AGENT_LANGUAGE_COMPARISON.md](AGENT_LANGUAGE_COMPARISON.md) |
+| Where are durable non-secret agent lessons kept? | [AGENT_MEMORY.md](AGENT_MEMORY.md) |
+| Which tests guard which feature? | [agent-evals/README.md](../agent-evals/README.md) |
+| How is this documentation maintained? | [DOCUMENTATION_GUIDE.md](DOCUMENTATION_GUIDE.md) · [templates/](templates/STATUS_CHANGE.md) · [archive/README.md](archive/README.md) |
 
-## One authoritative owner per fact
+## Start here
 
-- Live code and tests define behavior; exact-head CI defines what automation really executed.
-- [STATUS.md](STATUS.md) tracks verified capabilities, not planned milestones.
-- [ARCHITECTURE.md](ARCHITECTURE.md) explains technical design and limitations.
-- [DECISIONS.md](DECISIONS.md) records user decisions and proposals without inventing approval.
-- [VALIDATION.md](VALIDATION.md) defines what proof is required for source, compile, QEMU and physical-machine claims.
-- [AGENT_MEMORY.md](AGENT_MEMORY.md) stores only reusable cross-session lessons not already owned elsewhere.
-- GitHub Issues and PRs own the live work backlog and review discussion.
+- [Project README](../README.md) — what it is, one first program, at-a-glance state, where to go next.
+- [Agent contract](../AGENTS.md) — scope, verified-state rules, safety rules and the intent router for AI agents.
+- [Code map](../CODEMAP.md) — which source files and tests own which question.
+- [Validation and evidence classes](VALIDATION.md) — source tests, object compilation, CI, QEMU boot, browser boot and physical hardware are separate claims.
+- [Documentation guide](DOCUMENTATION_GUIDE.md) — document types, owners, wording rules, archive procedure and contract checks.
+- [Templates](templates/STATUS_CHANGE.md) — status row, delivery record, documentation plan and change plan.
+- [Archive register](archive/README.md) — historical snapshots and their current owners.
 
-When a feature changes, update the **one authoritative** owner, then fix any contradictory status references. Historical snapshots must stay historical. Run `python3 scripts/check_docs.py` and `python3 scripts/roadmap.py --check` after roadmap/documentation edits. `check_docs.py` validates local links and also fails when [README.md](../README.md) or [STATUS.md](STATUS.md) states a public Boot Lab demo count that disagrees with the `#kernel-demo` options in `site/play.html`. Agents can request a read-only plan via `python3 scripts/roadmap.py --json`.
+## Current truth and planning
 
-- [M5-E2 real Ring3 x2APIC timeout and UART shell survival](M5_USER_TIMEOUT.md).
+| Document | What it owns |
+| --- | --- |
+| [STATUS.md](STATUS.md) | Current state dashboard (M0–M6, N2–N4), capability matrix, evidence classes, contract-pinned release headings and latest verified deliveries. |
+| [ROADMAP.md](ROADMAP.md) | M0–M6 definitions and acceptance gates, `— NEXT` marker (M5), always-on workstreams, stopping conditions and agent workflow. |
+| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | The 2026-11-22 Korean execution plan (P0–P5 workstreams) derived from the founder interview. |
+| [TARGET_PARITY.md](TARGET_PARITY.md) | Feature × target matrix (Linux / Kernel / Ring3 / Browser) re-derived by `tests/test_target_parity.py`. |
+| [VALIDATION.md](VALIDATION.md) | Evidence classes, proof commands and what must not be inferred from each class. |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Compiler pipeline, boot chain, memory/task boundaries and limitations. |
+| [DECISIONS.md](DECISIONS.md) | Confirmed decisions and unapproved proposals without inventing approval. |
+| [INTERVIEW_DECISIONS.md](INTERVIEW_DECISIONS.md) | Founder interview Q1–Q20 answers, including deferred choices. |
+| [PROJECT_RISKS.md](PROJECT_RISKS.md) | Assumptions, hazards and unknowns with their prevention and evidence. |
+| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.18. |
 
-- [M5-E3 mixed real QEMU user-process lifecycle and reclamation stress test](M5_PROCESS_LIFECYCLE_STRESS.md).
+## Language, CLI and browser compiler (M2)
 
-- [M5-E3-C guarded malformed Ring3 syscall frame process-only abort](M5_USER_SYSCALL_FRAME.md).
+| Document | What it owns |
+| --- | --- |
+| [LANGUAGE_DESIGN.md](LANGUAGE_DESIGN.md) | Readable-syntax goals, proposed syntax, Python-ease comparison protocol. |
+| [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md) | The main language guide for humans and agents: first program, CLI (`htmlk check/build/run/fmt/explain/starters/new/bundle`), diagnostics, `--native`, modules, stdlib, structs, LSP and limits. |
+| [M2_LANGUAGE_CONTRACT.md](M2_LANGUAGE_CONTRACT.md) | Implemented M2 subset: accepted tags, types, attributes and limits. |
+| [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md) | Which source forms compile and which are rejected with what diagnostic. |
+| [M2_LANGUAGE_ERGONOMICS.md](M2_LANGUAGE_ERGONOMICS.md) | M2-UX11 bounded ergonomics and measured language design. |
+| [M2_LANGUAGE_LSP.md](M2_LANGUAGE_LSP.md) | M2-UX5 bounded stdio Language Server Protocol and canonical diagnostics. |
+| [M2_PUBLIC_LANGUAGE_GRAMMAR.md](M2_PUBLIC_LANGUAGE_GRAMMAR.md) | M2-UX6 compiler-generated public tag/attribute reference. |
+| [M2_LIBRARY_BUNDLE.md](M2_LIBRARY_BUNDLE.md) | M2-UX10-A explicit source-library composition into one document. |
+| [M2_STATIC_BOUNDS.md](M2_STATIC_BOUNDS.md) | M2-UX14/U15 branch-sensitive work bounds and literal index checks. |
+| [M2_BRANCH_CHAINS.md](M2_BRANCH_CHAINS.md) | M2-UX20 flat `<elseif>` / `<elif>` chains. |
+| [M2_SWITCH_STRUCTS.md](M2_SWITCH_STRUCTS.md) | M2-UX21 `<switch>` and struct members. |
+| [M2_NESTED_STRUCTS.md](M2_NESTED_STRUCTS.md) | M2-UX24/U25 nested value structs and whole nested member values. |
+| [M2_STRUCT_EQUALITY.md](M2_STRUCT_EQUALITY.md) | M2-UX26 struct equality and struct values wherever the language takes one. |
+| [M2_FUNCTION_EVAL.md](M2_FUNCTION_EVAL.md) | M2-UX12 executable human/agent comparison foundation. |
+| [M2_MODEL_TRIALS.md](M2_MODEL_TRIALS.md) | M2-UX13 bounded model trial runner. |
+| [M2_BROWSER_COMPILER_C.md](M2_BROWSER_COMPILER_C.md) | M2-UX7-A real Python HTMLK compiler in browser WebAssembly (Pyodide). |
+| [M2_BROWSER_HKEX.md](M2_BROWSER_HKEX.md) | M2-UX7-C/D/E in-browser HTMLK → x86-64 HKEX, verified listing and guest execution. |
+| [M2_TCC_NATIVE_PROOF.md](M2_TCC_NATIVE_PROOF.md) | M2-UX7-B1 experimental TinyCC HKEX backend with byte-exact HTML proof. |
+| [M2_WEB_EDITOR.md](M2_WEB_EDITOR.md) | M2-UX4 local HTMLK source authoring in M5 Live. |
+| [AGENT_LANGUAGE_COMPARISON.md](AGENT_LANGUAGE_COMPARISON.md) | Near-limit diagnostics, `describe --brief` and the five-language model comparison pilot (with all limitations). |
+| [RESEARCH_IMPROVEMENTS_20261213.md](RESEARCH_IMPROVEMENTS_20261213.md) | External research that informed the next improvements and the published-site check. |
 
-- [M5-E3 guarded last-instruction Ring3 INT80 EOF and safe terminal exit](M5_USER_SYSCALL_EOF.md).
-- [M5-E3-D independently owned Ring3 x2APIC malformed user stack IRQ recovery](M5_USER_BAD_IRQ.md).
+## Kernel M3 — memory and interrupts (opt-in bounded slices)
 
-- [M5-F4 HTML Ring3 user program exit status and live UART result](M5_HTML_EXIT_STATUS.md).
+- [M3_MEMORY_BOOTSTRAP.md](M3_MEMORY_BOOTSTRAP.md) — Limine memory map/HHDM and bounded physical-page bootstrap.
+- [M3_FRAMEBUFFER_CONSOLE.md](M3_FRAMEBUFFER_CONSOLE.md) — native framebuffer text console.
+- [M3_EXCEPTION_IDT.md](M3_EXCEPTION_IDT.md) — fail-stop CPU exception IDT prototype.
+- [M3_PRIVATE_PAGING.md](M3_PRIVATE_PAGING.md) — private CR3 4KiB virtual map/unmap proof.
+- [M3_FAULT_RECOVERY.md](M3_FAULT_RECOVERY.md) — owned physical frames and one-shot recoverable page fault.
+- [M3_TSS_IST.md](M3_TSS_IST.md) — TSS and dedicated IST fault stacks for #DF/#PF.
+- [M3_MULTIPAGE.md](M3_MULTIPAGE.md) — bounded multi-page 4KiB mappings and reclaimed frames.
+- [M3_KERNEL_HEAP.md](M3_KERNEL_HEAP.md) — bounded kernel heap over owned 4KiB frames.
+- [M3_KERNEL_HEAP_VM.md](M3_KERNEL_HEAP_VM.md) — kernel heap over a bounded kernel virtual window.
 
-- [M5-F5 full unsigned u64 from HTML user code to native COM1](M5_HTML_U64_OUTPUT.md).
+## Kernel M4 — tasks and privilege separation (bounded single-vCPU QEMU)
 
-- [M5-E3-E actual CPL3 UD2 after corrupted RSP and exact trusted CPU-frame recovery](M5_USER_BAD_UD.md).
+- [M4_TASKS.md](M4_TASKS.md) — cooperative kernel task contexts and checked lifecycle.
+- [M4_PIT_IRQ.md](M4_PIT_IRQ.md) — real legacy 8254 PIT/PIC IRQ0 pacing.
+- [M4_X2APIC_PREEMPT.md](M4_X2APIC_PREEMPT.md) — x2APIC timer preemption of non-yielding ring-0 tasks.
+- [M4_RING3_C1.md](M4_RING3_C1.md) — genuine CPL3 execution and `int 0x80` syscalls.
+- [M4_FAULT_ISOLATION.md](M4_FAULT_ISOLATION.md) — two-CR3 user fault containment.
+- [M4_RING3_PREEMPT.md](M4_RING3_PREEMPT.md) — CPL3 timer preemption and surviving user fault.
 
-- [M5-E3-F actual CPL3 divide by zero with bad RSP, shared exact CPU ownership proof](M5_USER_BAD_DE.md).
+## M5 — minimal operating environment
 
-- [M5 Web Live: dedicated GitHub Pages x86-64 CPU boot of HTML-compiled Ring3 app](M5_WEB_LIVE.md).
+### ROMFS, console and interactive execution
 
-- [M5-E3-G genuine CPU #GP after poisoned user stack and distinct 48-byte error-word proof](M5_USER_BAD_GP.md).
+- [M5_ROMFS.md](M5_ROMFS.md) — bounded read-only embedded filesystem.
+- [M5_SERIAL_CONSOLE.md](M5_SERIAL_CONSOLE.md) — real COM1 UART console and read-only file commands.
+- [M5_INTERACTIVE_RUN.md](M5_INTERACTIVE_RUN.md) — UART `run` command launching ROMFS user code in Ring3.
+- [M5_USER_LOADER.md](M5_USER_LOADER.md) — ROMFS-backed standalone HKEX user executable.
+- [M5_DUAL_HKEX.md](M5_DUAL_HKEX.md) — two independently loaded user programs, process creation, wait/cancel and Ring3 IPC.
+- [M5_PROCESS_LIFECYCLE_STRESS.md](M5_PROCESS_LIFECYCLE_STRESS.md) — interleaved Ring3 lifecycle and reclamation stress regression.
 
-- [M5-E3-H real poisoned Ring3 RSP #PF5/#PF7 IST2 provenance and owner recovery](M5_USER_BAD_PF.md).
+### HTML-authored Ring3 user programs
 
-- [M5-E3-V real poisoned stack pointer #PF4/#PF6 IST2 ownership beyond the guard page](M5_USER_POISONED_SP.md).
+- [M5_HTML_USER_PROGRAM.md](M5_HTML_USER_PROGRAM.md) — HTML source compiles to a separate native Ring3 HKEX.
+- [M5_HTML_USER_TEXT.md](M5_HTML_USER_TEXT.md) — checked read-only ASCII text report.
+- [M5_HTML_MULTI_REPORT.md](M5_HTML_MULTI_REPORT.md) — bounded repeated reports under a syscall budget.
+- [M5_HTML_EXIT_STATUS.md](M5_HTML_EXIT_STATUS.md) — `<halt code="0..255"/>` exit status.
+- [M5_HTML_U64_OUTPUT.md](M5_HTML_U64_OUTPUT.md) — full unsigned 64-bit output.
+- [M5_HTML_I64_OUTPUT.md](M5_HTML_I64_OUTPUT.md) — signed user numeric reports.
 
-- [M5-E3-I actual Ring3 #DB/#BP trap-class CPU frame after corrupted user RSP](M5_USER_BAD_TRAP.md).
+### Faults, timeouts and per-task context
 
-- [M5 Web-Live C locally edited HTML compiled to custom native ISO, imported to browser](M5_WEB_LOCAL_ISO.md).
+- [M5_USER_TIMEOUT.md](M5_USER_TIMEOUT.md) — x2APIC timeout of a non-yielding user program.
+- [M5_USER_FAULT_RECOVERY.md](M5_USER_FAULT_RECOVERY.md) — guarded CPL3 fault recovery to the live UART shell.
+- [M5_USER_SYSCALL_FRAME.md](M5_USER_SYSCALL_FRAME.md) — malformed Ring3 syscall return frames retire only the task.
+- [M5_USER_SYSCALL_EOF.md](M5_USER_SYSCALL_EOF.md) — `INT 0x80` at the final HKEX instruction.
+- [M5_USER_BAD_IRQ.md](M5_USER_BAD_IRQ.md) — timer IRQ with a poisoned user stack.
+- [M5_USER_BAD_UD.md](M5_USER_BAD_UD.md) — #UD with a poisoned user stack.
+- [M5_USER_BAD_DE.md](M5_USER_BAD_DE.md) — divide error with a poisoned user stack.
+- [M5_USER_BAD_GP.md](M5_USER_BAD_GP.md) — #GP with a poisoned user stack.
+- [M5_USER_BAD_PF.md](M5_USER_BAD_PF.md) — page fault on IST2 after poisoning the user RSP.
+- [M5_USER_BAD_TRAP.md](M5_USER_BAD_TRAP.md) — #DB/#BP trap-class frames with a corrupted user RSP.
+- [M5_USER_BAD_MF.md](M5_USER_BAD_MF.md) — x87 error (#MF) retired as an owned task.
+- [M5_USER_IDT_GP.md](M5_USER_IDT_GP.md) — CPL3 `int n` gate fault with the IDT error word.
+- [M5_USER_POISONED_SP.md](M5_USER_POISONED_SP.md) — poisoned stack pointer's own #PF retires only its task.
+- [M5_USER_OFFIMAGE.md](M5_USER_OFFIMAGE.md) — control transfers outside the verified image.
+- [M5_USER_GUARD_PAGE.md](M5_USER_GUARD_PAGE.md) — non-present guard-page faults with bad RSP.
+- [M5_USER_NX_STACK.md](M5_USER_NX_STACK.md) — non-executable private user stack.
+- [M5_USER_ENTRY_CONTEXT.md](M5_USER_ENTRY_CONTEXT.md) — deterministic fresh CPL3 integer register state.
+- [M5_USER_X87_CONTEXT.md](M5_USER_X87_CONTEXT.md) — fresh legacy x87 context and cleanup.
+- [M5_USER_SSE_CONTEXT.md](M5_USER_SSE_CONTEXT.md) — legacy SSE context and fault containment.
+- [M5_USER_SEGMENT_CONTEXT.md](M5_USER_SEGMENT_CONTEXT.md) — fresh FS/GS segment context.
+
+## Browser demo, Boot Lab and website
+
+- [M5_WEB_LIVE.md](M5_WEB_LIVE.md) — dedicated GitHub Pages live page booting HTML-compiled Ring3 code.
+- [M5_WEB_LOCAL_ISO.md](M5_WEB_LOCAL_ISO.md) — boot your own locally built HTMLK ISO in GitHub Pages.
+- [M5_WEB_BOOT_JOURNAL.md](M5_WEB_BOOT_JOURNAL.md) — actual BIOS/VGA and COM1 boot journal with bounded replay.
+- [BOOT_LAB_LIVE_TRACE.md](BOOT_LAB_LIVE_TRACE.md) — Boot Lab live BIOS/COM1 observation and ISO-matched HTML source.
+- [WEBSITE_DESIGN.md](WEBSITE_DESIGN.md) — site design system and page intent.
+- [website-review/README.md](website-review/README.md) — saved before/after site review screenshots.
+
+## Direct x86-64 backend (N2–N4)
+
+- [NATIVE_BACKEND.md](NATIVE_BACKEND.md) — N1 research, N0 typed IR and the N2/N3/N4 overview.
+- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8) and optimization ledger N2.4–N2.18 (§9–§22).
+- [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) — the same emitter packaging a Ring3 HKEX user program.
+- [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) — a relocatable kernel object linked and booted for real.
+
+## Agent and repository governance
+
+- [AGENT_GOVERNANCE.md](AGENT_GOVERNANCE.md) — read-before-write, canonical ownership, mutation scope and post-write verification.
+- [AGENT_WORK_QUEUE.md](AGENT_WORK_QUEUE.md) — lightweight GitHub-native coordination against duplicate/conflicting work.
+- [AGENT_COMMIT_IDENTITY.md](AGENT_COMMIT_IDENTITY.md) — public-safe author and Agent co-author identity rules.
+- [AGENT_MEMORY.md](AGENT_MEMORY.md) — durable, public-safe cross-session lessons only.
+- [agent-evals/README.md](../agent-evals/README.md) — advisory feature-to-regression map and evaluation harness notes.
+- [Roadmap task issue template](../.github/ISSUE_TEMPLATE/roadmap-task.md) · [Pull request template](../.github/pull_request_template.md) · [Security policy](../.github/SECURITY.md).
+
+## Templates, archive and maintenance
+
+- [DOCUMENTATION_GUIDE.md](DOCUMENTATION_GUIDE.md) — document types, owners, volatility budgets, evidence wording, contract checks and archive steps.
+- [templates/DOCUMENTATION_PLAN.md](templates/DOCUMENTATION_PLAN.md) — plan a non-trivial documentation change before writing prose.
+- [templates/STATUS_CHANGE.md](templates/STATUS_CHANGE.md) — one-row status entry and full capability record.
+- [templates/DELIVERY_RECORD.md](templates/DELIVERY_RECORD.md) — short shipped-change record for STATUS/ROADMAP sync.
+- [templates/CHANGE_PLAN.md](templates/CHANGE_PLAN.md) — plan a substantial code/system change with evidence classes.
+- [archive/README.md](archive/README.md) — archive rules and snapshot register.
+- [archive/STATUS_HISTORY.md](archive/STATUS_HISTORY.md) · [archive/ROADMAP_HISTORY.md](archive/ROADMAP_HISTORY.md) · [archive/README_HISTORY.md](archive/README_HISTORY.md) — full pre-2026-12-25 snapshots.
+
+## Maintenance rule
+
+Update the **one authoritative owner**, then fix contradictory references.
+Historical snapshots stay in [archive/](archive/README.md) and are never edited
+into current truth.
+
+Run these after documentation or roadmap edits:
+
+```sh
+python3 scripts/check_docs.py
+python3 scripts/roadmap.py --check
+python3 scripts/agent_feature_map.py validate
+```
+
+`check_docs.py` validates local links in its listed documents and fails when
+[README.md](../README.md) or [STATUS.md](STATUS.md) states a public Boot Lab
+demo count that disagrees with the `#kernel-demo` options in `site/play.html`.
+Agents can request a read-only roadmap plan with `python3 scripts/roadmap.py
+--json`. See [DOCUMENTATION_GUIDE.md](DOCUMENTATION_GUIDE.md) for the full
+procedure.
