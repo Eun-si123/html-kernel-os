@@ -721,8 +721,8 @@ CATALOG: tuple[Entry, ...] = (
             "arithmetic, ordering and numeric conversions are refused by name. "
             "Every refusal names the offending declaration."),
         causes=("type=\"float\" or type=\"string\"",
-                ("a name that starts with a digit, such as name=\"1st\"",
-                 "a bool used where a number belongs, such as <print value=\"flag\"/>")),
+                "a name that starts with a digit, such as name=\"1st\"",
+                "a bool used where a number belongs, such as <print value=\"flag\"/>"),
         fix=("Declare one of the four integer types or bool (type=\"bool\" for a "
              "condition), or omit type on <let> to infer a number from the "
              "initializer, and use a plain ASCII name."),

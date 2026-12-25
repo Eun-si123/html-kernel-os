@@ -78,6 +78,29 @@ class CatalogCoverageTests(unittest.TestCase):
                     path = reference.split("#", 1)[0]
                     self.assertTrue((ROOT / path).is_file(), path)
 
+    def test_every_prose_field_is_a_plain_string(self):
+        # HK202_TYPE once stored one of its causes as a tuple, so the JSON
+        # document serialized it as a list while `explain <code>` crashed on
+        # `"- " + cause`. Keep every prose field a str so both outputs render.
+        for entry in explain.CATALOG:
+            with self.subTest(code=entry.code):
+                for field in ("code", "title", "category", "meaning", "fix"):
+                    self.assertIsInstance(getattr(entry, field), str, field)
+                for field in ("causes", "related", "docs"):
+                    values = getattr(entry, field)
+                    self.assertIsInstance(values, tuple, field)
+                    for value in values:
+                        self.assertIsInstance(value, str, field)
+                for example in (entry.failing, entry.fixed):
+                    self.assertIsInstance(example.description, str)
+                    for field in ("source", "command"):
+                        value = getattr(example, field)
+                        self.assertTrue(value is None or isinstance(value, str), field)
+                    if example.produces is not None:
+                        self.assertIsInstance(example.produces.code, str)
+                        hint = example.produces.hint
+                        self.assertTrue(hint is None or isinstance(hint, str))
+
     def test_documented_doc_anchors_exist(self):
         section = "docs/LANGUAGE_HUMAN_AGENT.md"
         anchors = {slug(line) for line in
@@ -200,6 +223,36 @@ class ExplainCliTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in Path(temp).iterdir()), before)
         self.assertEqual(json.dumps(document, sort_keys=True),
                          json.dumps(explain.catalog_document(), sort_keys=True))
+
+    def test_every_listed_code_renders_in_text_and_json(self):
+        listing = cli("explain", "--list")
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        listed = [line.split()[0] for line in listing.stdout.decode().splitlines()
+                  if line.strip().startswith("HK")]
+        self.assertEqual(listed, [entry.code for entry in explain.CATALOG])
+        by_code = {entry.code: entry for entry in explain.CATALOG}
+        for code in listed:
+            entry = by_code[code]
+            with self.subTest(code=code, mode="text"):
+                text = cli("explain", code)
+                self.assertEqual(text.returncode, 0, text.stderr.decode())
+                body = text.stdout.decode()
+                self.assertIn(code, body)
+                self.assertIn(entry.title, body)
+                self.assertIn("Why it happens:", body)
+                flat = " ".join(body.split())
+                for cause in entry.causes:
+                    self.assertIn(" ".join(cause.split()), flat)
+            with self.subTest(code=code, mode="json"):
+                result = cli("explain", code, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr.decode())
+                document = json.loads(result.stdout)
+                self.assertEqual(document, explain.explain_document(entry))
+                self.assertEqual(document["code"], code)
+                self.assertEqual(document["explain"]["causes"],
+                                 list(entry.causes))
+                for cause in document["explain"]["causes"]:
+                    self.assertIsInstance(cause, str)
 
     def test_human_explanation_shows_both_examples_and_the_real_hint(self):
         result = cli("explain", "HK101_TAG")

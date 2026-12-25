@@ -23,7 +23,7 @@ no file or console input, no timing code, no argument parsing.
 | `memory-pool.cpp` / `.rs` | `examples/algorithms/memory-pool.html` |
 
 `monte-carlo-pi` reuses the existing
-[monte_carlo.cpp](../monte_carlo.cpp) and [monte_carlo.rs](../monte_carlo.rs).
+[monte_carlo.cpp](../../monte_carlo.cpp) and [monte_carlo.rs](../../monte_carlo.rs).
 
 ## Rules these files follow
 
