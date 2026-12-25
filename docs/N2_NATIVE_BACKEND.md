@@ -2964,3 +2964,85 @@ a loop-carried value) is unchanged and still a register-allocation decision.
 Only the single self-xorshift update shape is folded; every other expression
 keeps its existing lowering. Nothing changes which accesses are guarded, how
 faults are reported, or any Ring3/kernel artifact.
+
+
+## 27. N2.23 — a slot leaf operand is named by the instruction (2026-12-25)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. When one side of a 64-bit ALU, multiply or
+compare is a leaf that lives in a frame slot (a scalar slot variable, a struct
+field slot, or a static slot array element), the instruction now names that
+slot as a memory operand instead of loading it into RCX first:
+
+- `ADD/OR/AND/SUB/XOR/CMP r64, [rbp + disp]` (the `r64, r/m64` opcodes 03, 0B,
+  23, 2B, 33, 3B) and `IMUL r64, [rbp + disp]` (REX.W 0F AF /r), through two
+  new assembler forms `_Assembler.alu_r64_rmem` and `imul_r64_rmem` that reuse
+  `_frame_operand` for the displacement choice. `mov rcx, [rbp + disp]` (4 B)
+  + `op rax, rcx` (3 B) becomes one 4-byte instruction.
+- **Where it is accepted.** `_emit_binary` right slot leaf, the commutative
+  swap branch when the left leaf is a slot, `_emit_compare_operands` for a
+  register-homed left side and for the general `cmp rax, [slot]` path. The
+  leaf must be one `_slot_operand` accepts (never a register home, a folded
+  literal, a `.bss` element or a computed expression) and must not be a
+  forwarded leaf (N2.19 keeps that path for its 2-byte gain). Shifts, division
+  and the rest of `_RCX_OPERAND_OPERATORS` are unchanged.
+- **Why it is exact.** The slot leaf is a single non-faulting load in the
+  original path too, and the other side is already in RAX (or in its home for
+  the homed compare), so evaluation order and faults do not change. The
+  `r64, r/m64` ALU and CMP forms set the same flags as the `r64, r64` forms;
+  IMUL sets only CF/OF, which this backend does not read. Slots are always
+  64-bit qwords and the expression type is normalised with the same
+  `_normalize` call after the operation, so 32-bit expressions keep their
+  canonical result. Outside the gate (Ring3, kernel) none of these forms is
+  emitted.
+- **Intended side effect.** Three existing encoding tests asserted the old
+  RCX form and were updated to the new, still-exact form (see 27.2).
+
+### 27.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` + `objdump -D -b binary -m i386:x86-64
+-M intel` (mnemonic lines), 11 fixed kernels, at `7277945` (before) and this
+slice (after): **260 → 258 instructions, 924 → 918 bytes** (−2 / −6 B). The
+change is in two kernels: `calls` 34 → 33 instructions, 109 → 106 bytes and
+`local-cse` 21 → 20 instructions, 67 → 64 bytes; the other nine are unchanged.
+`.text` bytes and objdump instructions over the whole `.text` of the 14
+algorithm programs in `examples/algorithms/`: **4,419 → 4,371 instructions
+(−48), 16,059 → 15,908 bytes (−151 B, −0.94 %)**; every program is the same
+size or smaller and none grows (`xoshiro256` −12 / −36 B, `monte-carlo-pi`
+−8 / −24 B, `rule30` −7 / −21 B, `sort-search` −7 / −21 B, `min-heap` −3 / −9 B,
+`bitset-sieve` −2 / −13 B, and six more). The `mov rcx, [rbp+d]` + `op rax,
+rcx` adjacent pairs fall from 15 to 6.
+
+### 27.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 554 tests OK
+  (1 skipped) with a host GCC on `PATH`. New tests: `SlotMemoryOperandTests`
+  (7: one memory `add` for a right slot leaf and no `mov rcx` load; the
+  commuted left slot leaf; one memory `imul`; `cmp rax, [slot]` and
+  `cmp home, [slot]`; signed/unsigned boundary results; a forwarded leaf keeps
+  the RCX operand) and `SlotMemoryOperandGateTests` (1: with both new
+  assembler forms patched to refuse, Ring3 and kernel artifacts are
+  byte-identical and the Linux program raises).
+- Updated existing tests (intended emission change, same values):
+  `test_native_backend.NativeOperandLoweringEncodingTests.test_a_comparison_test_branches_without_materialising_a_boolean`
+  now expects `cmp rax, [rbp-0x10]` + `jae`; `test_native_perf_n2.LeafDestinationTests.test_a_homed_compare_uses_the_leaf_right_in_place`
+  now expects `cmp r12, [rbp-8]`; `test_native_x86_n29.RegisterOperandTests.test_a_slot_bound_operand_still_goes_through_rcx`
+  is now `test_a_slot_bound_operand_is_named_by_the_multiply` and expects
+  `imul rax, [rbp-8]`.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 1,200 generated cases, 343 refused by
+  the checker, 857 executed and all matched the C backend (37 runtime faults
+  agreed), seed `20261214`.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical to `7277945` by SHA-256 (160
+  program/kind pairs: 51 compiled, 109 refused identically), 0 mismatches.
+
+### 27.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. The
+general accumulator copy and the remaining 6 `mov rcx` pairs are unchanged.
+Only a slot leaf operand is folded; register-homed leaves and forwarded leaves
+keep their existing lowering. Nothing changes which accesses are guarded, how
+faults are reported, or any Ring3/kernel artifact.
