@@ -2772,3 +2772,97 @@ decision. Only 64-bit comparisons with an imm32 literal right operand take the
 new path; a slot-to-slot or slot-to-register compare keeps the existing
 lowering. Nothing changes which accesses are guarded, how faults are reported,
 or any Ring3/kernel artifact.
+
+## 25. N2.21 — a zero literal loads into RAX with the three-byte XOR idiom (2026-12-25)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow or
+site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. It finishes the zero-literal direction the leaf
+paths started: where the general accumulator lowering loaded a literal zero
+into RAX with `MOV EAX, 0` (five bytes), it now emits `XOR RAX, RAX` (three
+bytes), the same 64-bit idiom `_emit_leaf` already used (N2.19).
+
+- **`_emit_zero_accumulator`.** One helper: inside the gate it emits
+  `XOR RAX, RAX`; outside it the original `MOV` stays with the caller's width
+  (`MOV RAX, 0` for a literal load, `MOV EAX, 0` for the array/struct fill),
+  so Ring3 and kernel artifacts keep their exact bytes.
+- **Callers.** The `LiteralIR` branch of `_emit_expr`, the constant-folding
+  branch of `_emit_expr` (`_optimize_constants` reduced a subtree to the value
+  0), the zero fill before `REP STOSQ` in `ArrayDeclIR` and in `StructDeclIR`.
+  Every other zero-producing path (overshift to zero, `x % -1 == 0`, the
+  boolean materialisation in `_emit_bool_op`, the defensive return zero) is
+  left unchanged and keeps its `MOV EAX, 0`.
+- **Why it is exact.** `XOR RAX, RAX` produces the same 64-bit zero as the
+  `MOV` it replaces for every width (zero is zero after normalisation too). It
+  writes ZF=1, CF=OF=0 where the MOV wrote no flags. Every caller loads a
+  value into RAX, not flags: branches and loops re-test after the load
+  (`TEST RAX, RAX` / `_emit_compare_operands`), the select path re-emits its
+  condition after both arms, the short-circuit and condition-branch paths
+  test each operand right after lowering it, and `REP STOSQ` reads no flags.
+  The tests below pin that behaviour on the value paths (prints, compares,
+  selects, `and`/`or`, branches, array and struct zero initialisation).
+
+### 25.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` + `objdump -D -b binary -m i386:x86-64
+-M intel` (mnemonic lines; a wrapped byte column is not an instruction), 11
+fixed kernels, at `feb0001` (before) and this slice (after):
+**unchanged, 261 instructions / 928 bytes** (their zero literals already took
+the leaf or immediate paths).
+
+`.text` bytes from the image and objdump instructions over the whole `.text`
+of the 14 algorithm programs in `examples/algorithms/`:
+
+| Program | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| bitset-sieve | 238 / 836 | 238 / 834 | −2 |
+| crc32 | 184 / 619 | 184 / 617 | −2 |
+| fibonacci | 189 / 650 | 189 / 644 | −6 |
+| graph-bfs | 248 / 955 | 248 / 941 | −14 |
+| hash-table | 296 / 1,197 | 296 / 1,171 | −26 |
+| memory-pool | 326 / 1,413 | 326 / 1,377 | −36 |
+| min-heap | 287 / 1,084 | 287 / 1,076 | −8 |
+| monte-carlo-pi | 377 / 1,349 | 377 / 1,341 | −8 |
+| ring-buffer | 231 / 881 | 231 / 861 | −20 |
+| rle-roundtrip | 278 / 1,060 | 278 / 1,050 | −10 |
+| rule30 | 416 / 1,548 | 416 / 1,516 | −32 |
+| sort-search | 273 / 1,029 | 273 / 1,019 | −10 |
+| tiny-cpu | 397 / 1,471 | 397 / 1,461 | −10 |
+| xoshiro256 | 555 / 2,169 | 555 / 2,151 | −18 |
+| **total** | **4,295 / 16,261** | **4,295 / 16,059** | **−202 B (−1.24 %)** |
+
+Every program shrinks in bytes; the instruction count is unchanged (one
+three-byte `XOR RAX, RAX` replaces one five-byte `MOV EAX, 0`). Ten
+`MOV EAX, 0` remain in the corpus, all on the overshift-to-zero path, which
+this slice deliberately does not touch.
+
+### 25.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 538 tests OK
+  (1 skipped) with a host GCC on `PATH`. New tests: `ZeroLiteralTests` (4: the
+  XOR form and no `MOV EAX, 0` for `<print value="0">`, a zero `<let>` and a
+  zero `<set>`; the same for a folded constant; a value test over prints,
+  compares, a select arm, `and`/`or` conditions, branches and zero arithmetic;
+  array and struct zero initialisation before `REP STOSQ`) and
+  `ZeroLiteralGateTests` (2: Ring3 and kernel keep the plain `MOV RAX, 0`
+  and never emit the XOR, Linux does).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 1,200 generated cases, 343 refused by
+  the checker, **857 executed and all matched the C backend** (37 runtime
+  faults agreed), seed `20261214`.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are **byte-identical** to `feb0001` by SHA-256 (160
+  program/kind pairs: 51 compiled, 109 refused identically), 0 mismatches.
+  One non-gate detail: the array/struct fill keeps `MOV EAX, 0` (32-bit) and a
+  literal load keeps `MOV RAX, 0` (the width the original call site used), so
+  the helper takes a `bits` argument for the non-gate path.
+
+### 25.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. The
+overshift-to-zero, `x % -1` and boolean-materialisation zeros keep their MOV.
+The remaining accumulator copy (a value computed into `RAX`, and `RAX` as a
+home for a loop-carried value) is unchanged and still a register-allocation
+decision. Nothing changes which accesses are guarded, how faults are reported,
+or any Ring3/kernel artifact.

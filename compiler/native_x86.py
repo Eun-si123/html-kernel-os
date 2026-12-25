@@ -4130,7 +4130,7 @@ class _CodeGen:
                 if len(homes) < length:
                     asm.lea(RDI, frame.slot(node.binding.id))
                     asm.mov_ri(RCX, length, bits=32)
-                    asm.mov_ri(RAX, 0, bits=32)
+                    self._emit_zero_accumulator(bits=32)
                     asm.rep_stosq()
                 for home in homes:
                     asm.alu_rr(_ALU["xor"], home, home)
@@ -4150,7 +4150,7 @@ class _CodeGen:
             # initialisation the generated C struct receives.
             asm.lea(RDI, frame.slot(node.binding.id))
             asm.mov_ri(RCX, fields, bits=32)
-            asm.mov_ri(RAX, 0, bits=32)
+            self._emit_zero_accumulator(bits=32)
             asm.rep_stosq()
         elif isinstance(node, SetFieldIR):
             if isinstance(node.value.type, StructType):
@@ -5175,6 +5175,20 @@ class _CodeGen:
         asm.lea_scaled_disp(RAX, RBP, RAX, 8, frame.slot(node.array.id) + offset)
         self._emit_struct_copy(node.value, None, _slot_count(node.value.type), frame)
 
+    def _emit_zero_accumulator(self, bits: int = 64) -> None:
+        """Load zero into RAX: the three-byte XOR idiom inside the gate (N2.21).
+
+        ``XOR RAX, RAX`` is three bytes against the five of ``MOV EAX, 0``
+        and produces the same 64-bit zero. Every caller loads a value into
+        RAX, not flags: no branch, SETcc or CMOV reads flags set before a
+        literal load. Outside the gate (Ring3, kernel) the original MOV stays
+        with the caller's width, so those artifacts are byte-identical.
+        """
+        if self._optimize_operands:
+            self.asm.alu_rr(_ALU["xor"], RAX, RAX)
+        else:
+            self.asm.mov_ri(RAX, 0, bits=bits)
+
     def _emit_expr(self, expr: ExprIR, frame: _Frame) -> None:
         asm = self.asm
         if isinstance(expr.type, StructType):  # pragma: no cover - guarded by IR
@@ -5186,14 +5200,20 @@ class _CodeGen:
                 # The whole subtree is constant: emit its value, not its work.
                 home = frame.constant(value)
                 if home is None:
-                    asm.mov_ri(RAX, value)
+                    if value == 0:
+                        self._emit_zero_accumulator()
+                    else:
+                        asm.mov_ri(RAX, value)
                 else:
                     asm.mov_rr(RAX, home)
                 return
         if isinstance(expr, LiteralIR):
             home = frame.constant(expr.value)
             if home is None:
-                asm.mov_ri(RAX, expr.value)
+                if expr.value == 0:
+                    self._emit_zero_accumulator()
+                else:
+                    asm.mov_ri(RAX, expr.value)
             else:
                 asm.mov_rr(RAX, home)
         elif isinstance(expr, VarIR):
