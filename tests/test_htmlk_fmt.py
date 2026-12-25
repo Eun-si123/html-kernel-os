@@ -125,17 +125,22 @@ def relayout(source: str, seed: int) -> str:
 
 class LayoutTests(unittest.TestCase):
     def test_shipped_examples_are_already_canonical(self):
-        """The repository's own sources are formatted by its own tool."""
+        """The repository's own sources are formatted by its own tool.
+
+        Pass the file path so module imports resolve, and allow fragments:
+        an earlier version skipped any file the bare `parse` rejected, which
+        silently dropped every `<import>` example and every library module.
+        """
+        checked = 0
         for path in EXAMPLES + STARTERS:
             source = Path(path).read_text(encoding="utf-8")
             with self.subTest(example=Path(path).name):
-                try:
-                    parse(source, target="linux")
-                except CompileError:
-                    continue  # examples/libraries/math.html is a bundle fragment
-                result = fmt.format_source(source, require_program=False)
+                result = fmt.format_source(source, path=str(path),
+                                           require_program=False)
                 self.assertFalse(result.changed, path)
                 self.assertEqual(result.text, source)
+                checked += 1
+        self.assertGreaterEqual(checked, 80)
 
     def test_every_example_reparses_to_the_same_tree_ir_and_c(self):
         checked = 0
