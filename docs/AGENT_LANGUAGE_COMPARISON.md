@@ -18,6 +18,13 @@ recorded run has, including the ones that work against HTMLK as well as for it.
 Base revision: `645726e` (`#221` on `main`). The run's manifest records the exact
 harness and task-file hashes.
 
+## Reading map
+
+- **What changed for agents:** [§1 What was left open](#1-what-the-two-previous-notes-left-open) · [§2 Survey of agent-oriented languages](#2-what-other-agent-oriented-languages-do-surveyed-2026-12-13) · [§3 What was reused](#3-what-the-repository-already-had-and-what-was-reused) · [§4 Diagnostics: what changed](#4-diagnostics-what-changed)
+- **The pilot and its limits:** [§5 The comparison pilot](#5-the-comparison-pilot) · [§6 Limitations and threats to validity](#6-limitations-and-threats-to-validity) · [§7 Reproduce](#7-reproduce) · [§8 Follow-up schema 2](#8-follow-up-safer-auditable-comparison-runs-schema-2) · [§9 Grammar-constrained decoding](#9-grammar-constrained-decoding-and-the-token-bug-fixed-at-the-source-2026-12-15)
+
+This is a dated research record, not a language benchmark or usability claim.
+
 ## 1. What the two previous notes left open
 
 [AGENT_MEMORY.md](AGENT_MEMORY.md) (PR #209) recorded one free-tier model's HTMLK

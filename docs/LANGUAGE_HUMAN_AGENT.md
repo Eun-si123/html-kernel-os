@@ -12,6 +12,18 @@ is not enough. This phase adds only a thin development interface around the
 existing checked compiler: no duplicated grammar, no relaxed validation, no
 new unsafe runtime path and no invented "standard HTML execution".
 
+## Reading map
+
+This page is the how-to and reference ledger for people and coding agents;
+verified state lives in [STATUS.md](STATUS.md), the target matrix in
+[TARGET_PARITY.md](TARGET_PARITY.md), and the concise contract in
+[M2_LANGUAGE_CONTRACT.md](M2_LANGUAGE_CONTRACT.md).
+
+- **Start:** [A first program](#a-first-program) · [Human-first validation](#human-first-validation) · [Agent-first, versioned diagnostic format](#agent-first-versioned-diagnostic-format) · [Safety and honest boundaries](#safety-and-honest-boundaries) · [Complete tag/attribute surface](#complete-tagattribute-surface-and-rejection-boundary-issue-11)
+- **CLI and tooling:** [One command for native programs (M2-UX2)](#m2-ux2-one-command-for-real-native-programs-local-not-yet-merged) · [Starters and one failure contract (M2-UX16)](#m2-ux16-first-run-starters-and-one-failure-contract-merged-pr-165) · [Formatter `htmlk fmt` (M2-UX17)](#m2-ux17-canonical-formatter-htmlk-fmt-merged-pr-170) · [Error catalog `htmlk explain` (M2-UX18)](#m2-ux18-error-catalog-htmlk-explain-issue-104) · [Direct native backend `htmlk --native`](#direct-native-backend-in-the-one-cli-htmlk---native-issues-104-118) · [Pre-flight brief and near-limit hints (M2-UX22)](#m2-ux22-pre-flight-brief-and-near-limit-hints-issue-104-209-210) · [Editor LSP (M2-UX5)](#m2-ux5-editor-lsp-integration-merged-pr-109-canonical-fmt-and-explain-wired-in-by-pr-186)
+- **Language features:** [Modules `<import>` and stdlib (M2-UX19)](#m2-ux19-static-file-modules-import-issue-104) · [Flat branch chains (M2-UX20)](#m2-ux20-flat-branch-chains-development-branch) · [`<switch>` and struct members (M2-UX21)](#m2-ux21-expression-power-switch-and-struct-members-merged-pr-216) · [Whole struct values (M2-UX23)](#m2-ux23-whole-struct-values-return-and-copy-development-branch) · [Nested value structs (M2-UX24)](#m2-ux24-nested-value-structs-development-branch) · [Whole nested member values (M2-UX25)](#m2-ux25-a-whole-nested-member-is-one-value-development-branch) · [Real `bool` (M2-UX27)](#m2-ux27-a-real-bool-type-development-branch)
+- **Planned or optional:** [Proposed M2 usability work — not shipped](#future-m2-language-usability-work-proposed-not-shipped) · [Optional local type annotations (M2-UX8)](#m2-ux8-optional-local-integer-type-annotations-development-branch) · [Entrypoint block locals (M2-UX9)](#m2-ux9-entrypoint-block-locals-and-hygienic-c-names-development-branch)
+
 ## A first program
 
 The same [example](../examples/human-agent-hello.html) is accepted by
