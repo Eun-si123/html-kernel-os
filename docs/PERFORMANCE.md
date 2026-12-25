@@ -10,7 +10,7 @@ in [STATUS.md](STATUS.md), and the backend rule-by-rule detail is in
 
 **Contract:** [Plain-language goal](#plain-language-goal) · [Engineering requirements](#engineering-requirements) · [Evaluation when expressive language constructs exist](#evaluation-when-expressive-language-constructs-exist-m2) · [Reproducible benchmarking procedure](#reproducible-benchmarking-procedure) · [Milestone gates](#milestone-gates-next-steps) · [References](#references)
 
-**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
+**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [N2.20](#n220-a-64-bit-slot-leaf-compares-against-an-immediate-in-place-2026-12-25) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
 
 ## Plain-language goal / 한국어 설명
 
@@ -1155,6 +1155,30 @@ algorithm programs' `.text` over `examples/algorithms/` shrinks from 16,771 to
 `mov_rr` falls from 567 to 474 instructions in that corpus. No timing claim.
 The remaining accumulator copy (a value still computed into `RAX`, and `RAX`
 as a home for a loop-carried value) is unchanged.
+
+## N2.20 — a 64-bit slot leaf compares against an immediate in place (2026-12-25)
+
+Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
+11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
+argument and verification: [N2 backend §24](N2_NATIVE_BACKEND.md). Everything is
+inside the `_optimize_operands` gate, so Ring3 and kernel artifacts stay
+byte-identical.
+
+| Kernel | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| 11 fixed kernels | 261 / 928 | 261 / 928 | 0 |
+| **total** | **261 / 928** | **261 / 928** | **0** |
+
+A 64-bit left operand that is a leaf kept in its stack slot (a scalar local, a
+struct field or a statically proven array element) is compared against a signed
+imm32 literal with one `CMP qword [rbp+disp], imm32` instead of a load into
+`RAX` and `CMP RAX, imm32`. The 14 algorithm programs' `.text` over
+`examples/algorithms/` shrinks from 16,374 to 16,261 bytes and from 4,332 to
+4,295 objdump instructions (−113 B, −0.69 %); seven programs shrink (`tiny-cpu`
+−61 B, `hash-table` −22 B, `memory-pool` −21 B, `ring-buffer` −3 B, `rule30`,
+`sort-search`, `min-heap` −2 B each) and none grows. No timing claim. The
+remaining accumulator copy (a value still computed into `RAX`, and `RAX` as a
+home for a loop-carried value) is unchanged.
 
 ## Linux program measurements at `160eb17` (2026-12-20 audit: I/O buffering, large arrays, recursion)
 

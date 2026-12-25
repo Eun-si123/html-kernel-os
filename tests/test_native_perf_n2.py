@@ -1243,5 +1243,155 @@ class TargetGateTests(unittest.TestCase):
                 compile_source(linux_source)
 
 
+class SlotCompareTests(unittest.TestCase):
+    """N2.20: a 64-bit slot leaf compares against an immediate in place."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n220-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def slot_of(self, source: str, name: str) -> int:
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        binding = next(node.binding for node in entry
+                       if getattr(getattr(node, "binding", None), "name", None) == name)
+        return frame.slots[binding.id]
+
+    def test_a_slot_leaf_compare_uses_one_memory_cmp(self):
+        source = native_program(
+            '<input name="k" type="u64"/><let name="x" type="u64" value="k"/>'
+            '<let name="z" type="u64" value="3"/><let name="c" type="u64" value="0"/>'
+            '<if test="x &lt; 7"><set name="c" value="1"/></if>'
+            '<print value="c"/><print value="z"/>')
+        slot = self.slot_of(source, "x")
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mem_cmp_imm(slot, 7)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_load(RAX, slot)), image.text)
+        self.check(image, b"1\n3\n", stdin=b"5\n")
+
+    def test_signed_and_unsigned_boundaries_agree(self):
+        source = (
+            '<program><function name="cmpu" params="a:u64,b:u64,c:u64,d:u64,e:u64,g:u64"'
+            ' returns="u64"><let name="r" type="u64" value="0"/>'
+            '<if test="a &lt; 0"><set name="r" value="r + 1"/></if>'
+            '<if test="b &lt; 1"><set name="r" value="r + 2"/></if>'
+            '<if test="c &lt;= 127"><set name="r" value="r + 4"/></if>'
+            '<if test="d &gt; 2147483647"><set name="r" value="r + 8"/></if>'
+            '<if test="e == 4294967295"><set name="r" value="r + 16"/></if>'
+            '<if test="g &gt;= 18446744073709551615"><set name="r" value="r + 32"/></if>'
+            '<return value="r"/></function>'
+            '<function name="cmpi" params="a:i64,b:i64,c:i64,d:i64" returns="u64">'
+            '<let name="r" type="u64" value="0"/>'
+            '<if test="a &lt; -1"><set name="r" value="r + 1"/></if>'
+            '<if test="b &lt; 0"><set name="r" value="r + 2"/></if>'
+            '<if test="c &gt;= -128"><set name="r" value="r + 4"/></if>'
+            '<if test="d &gt; -2147483648"><set name="r" value="r + 8"/></if>'
+            '<return value="r"/></function>'
+            '<main><print value="cmpu(0, 1, 127, 2147483648, 4294967295, 18446744073709551615)"/>'
+            '<print value="cmpu(5, 0, 128, 2147483647, 4294967294, 1)"/>'
+            '<print value="cmpi(-5, -1, -128, 0)"/><print value="cmpi(0, 0, 7, -2147483648)"/>'
+            '</main></program>')
+        self.check(compile_source(source), b"60\n2\n15\n4\n")
+
+    def test_a_forwarded_leaf_keeps_the_accumulator_compare(self):
+        source = native_program(
+            '<input name="k" type="u64"/><let name="x" type="u64" value="k + 1"/>'
+            '<if test="x &lt; 7"><print value="1"/></if><print value="2"/>')
+        slot = self.slot_of(source, "x")
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.alu_imm(7, RAX, 7)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mem_cmp_imm(slot, 7)), image.text)
+        self.check(image, b"1\n2\n", stdin=b"5\n")
+
+    def test_a_register_homed_left_keeps_the_homed_compare(self):
+        source = native_program(
+            '<let name="v" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 4"><set name="v" value="v + 1"/>'
+            '<set name="i" value="i + 1"/></while><print value="v"/>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        i_id = next(node.binding.id for node in entry
+                    if getattr(getattr(node, "binding", None), "name", None) == "i")
+        home = frame.registers[i_id]
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.alu_imm(7, home, 4)), image.text)
+        self.check(image, b"4\n")
+
+    def test_a_32_bit_slot_compare_keeps_the_general_path(self):
+        source = native_program(
+            '<input name="x" type="u32"/><let name="c" type="u64" value="0"/>'
+            '<if test="x &lt; 7"><set name="c" value="1"/></if><print value="c"/>')
+        slot = self.slot_of(source, "x")
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_load(RAX, slot)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mem_cmp_imm(slot, 7)), image.text)
+        self.check(image, b"1\n", stdin=b"5\n")
+
+    def test_field_and_static_slot_element_compare_in_place(self):
+        field_source = (
+            '<program><struct name="P"><field name="a" type="u64"/><field name="b" type="u64"/>'
+            '</struct><main><input name="k" type="u64"/><let name="p" type="P"/>'
+            '<set name="p.a" value="k"/><set name="p.b" value="3"/>'
+            '<let name="c" type="u64" value="0"/>'
+            '<if test="p.a &lt; 9"><set name="c" value="1"/></if><print value="c"/></main></program>')
+        entry = lower(field_source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        p_id = next(node.binding.id for node in entry
+                    if getattr(getattr(node, "binding", None), "name", None) == "p")
+        image = compile_source(field_source)
+        self.assertIn(encoded(lambda a: a.mem_cmp_imm(frame.field_slot(p_id, 0), 9)), image.text)
+        self.check(image, b"1\n", stdin=b"5\n")
+
+        element_source = native_program(
+            '<array name="a" type="u64" length="2"/>'
+            '<let name="c" type="u64" value="0"/>'
+            '<if test="a[1] &lt; 9"><set name="c" value="1"/></if><print value="c"/>')
+        entry = lower(element_source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        a_id = next(node.binding.id for node in entry
+                    if getattr(getattr(node, "binding", None), "name", None) == "a")
+        image = compile_source(element_source)
+        self.assertIn(encoded(lambda a: a.mem_cmp_imm(frame.slot(a_id) + 8, 9)), image.text)
+        self.check(image, b"1\n", stdin=b"5\n")
+
+
+class SlotCompareGateTests(unittest.TestCase):
+    def test_the_slot_compare_never_runs_for_ring3_or_kernel(self) -> None:
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
+
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="c" type="u64" value="0"/>'
+            '<if test="a &lt; 7"><set name="c" value="1"/></if>'
+            '<return value="c + b"/></function>'
+            '<onboot><print value="mix(3, 9)"/><halt/></onboot></kernel>')
+        linux_source = (
+            '<program><function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="c" type="u64" value="0"/>'
+            '<if test="a &lt; 7"><set name="c" value="1"/></if>'
+            '<return value="c + b"/></function>'
+            '<main><print value="mix(3, 9)"/></main></program>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        expected_user = compile_user_source(user_source).image
+        expected_kernel = compile_kernel_source(kernel_source).obj
+
+        with mock.patch.object(_CodeGen, "_slot_operand", refuse):
+            self.assertEqual(compile_user_source(user_source).image, expected_user)
+            self.assertEqual(compile_kernel_source(kernel_source).obj, expected_kernel)
+            with self.assertRaises(AssertionError):
+                compile_source(linux_source)
+
+
 if __name__ == "__main__":
     unittest.main()
