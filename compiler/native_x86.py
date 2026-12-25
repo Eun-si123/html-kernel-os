@@ -563,6 +563,16 @@ class _Assembler:
         self.code += (self._rex(1, dst, 0, src) + b"\x0F\xAF"
                       + self._modrm(3, dst, src))
 
+    def alu_r64_rmem(self, opcode: int, dst: int, disp: int) -> None:
+        """ALU r64, [rbp + disp] (opcode is the r,r/m form: 03/0B/23/2B/33/3B/85)."""
+        self.code += (self._rex(1, dst, 0, RBP) + bytes([opcode])
+                      + self._frame_operand(dst, disp))
+
+    def imul_r64_rmem(self, dst: int, disp: int) -> None:
+        """IMUL r64, [rbp + disp] (REX.W 0F AF /r)."""
+        self.code += (self._rex(1, dst, 0, RBP) + b"\x0F\xAF"
+                      + self._frame_operand(dst, disp))
+
     def imul_imm(self, dst: int, src: int, value: int) -> None:
         """IMUL r64, r/m64, sign-extended immediate; low 64 bits only."""
         short = -128 <= value <= 127
@@ -1043,6 +1053,10 @@ _UNSIGNED_COMPARE = {CompareOp.EQ: "e", CompareOp.NE: "ne", CompareOp.LT: "b",
 
 _BINARY_ALU = {BinaryOp.ADD: "add", BinaryOp.SUB: "sub", BinaryOp.AND: "and",
                BinaryOp.OR: "or", BinaryOp.XOR: "xor"}
+
+# The r64, r/m64 direction of the same operations (the memory-operand forms).
+_ALU_RM = {"add": 0x03, "or": 0x0B, "and": 0x23, "sub": 0x2B,
+           "xor": 0x33, "cmp": 0x3B, "test": 0x85}
 
 # Scalar binary operators whose result does not depend on operand order, so the
 # emitter may lower the nested side first when the other side is a single load.
@@ -5875,6 +5889,16 @@ class _CodeGen:
             # PUSH/MOV/POP round trip that keeps a left value alive.
             self._emit_expr(expr.right, frame)
             source = self._homed_operand(expr.left, frame)
+            if (source is None
+                    and not self._is_forwarded_leaf(expr.left, frame)):
+                slot = self._slot_operand(expr.left, frame)
+                if slot is not None:
+                    if expr.op is BinaryOp.MUL:
+                        asm.imul_r64_rmem(RAX, slot)
+                    else:
+                        asm.alu_r64_rmem(_ALU_RM[_BINARY_ALU[expr.op]], RAX, slot)
+                    self._normalize(expr.type)
+                    return
             if source is None:
                 if not self._emit_leaf(expr.left, frame, RCX):  # pragma: no cover
                     raise AssertionError("an operand checked as a leaf was not one")
@@ -5907,6 +5931,17 @@ class _CodeGen:
             asm.imul_imm(RAX, RAX, immediate)
             self._normalize(expr.type)
             return
+        if (self._optimize_operands
+                and (expr.op in _BINARY_ALU or expr.op is BinaryOp.MUL)
+                and not self._is_forwarded_leaf(expr.right, frame)):
+            slot = self._slot_operand(expr.right, frame)
+            if slot is not None:
+                if expr.op is BinaryOp.MUL:
+                    asm.imul_r64_rmem(RAX, slot)
+                else:
+                    asm.alu_r64_rmem(_ALU_RM[_BINARY_ALU[expr.op]], RAX, slot)
+                self._normalize(expr.type)
+                return
         # Division, remainder and shifts read their count/divisor from RCX, so
         # only the plain ALU and multiply forms can name a register directly.
         source = (None if expr.op in _RCX_OPERAND_OPERATORS
@@ -6126,6 +6161,11 @@ class _CodeGen:
                 else:
                     source = self._homed_operand(expr.right, frame)
                     if source is None:
+                        slot = self._slot_operand(expr.right, frame)
+                        if slot is not None:
+                            asm.alu_r64_rmem(_ALU_RM["cmp"], left_reg, slot)
+                            return table[expr.op]
+                    if source is None:
                         if not self._emit_leaf(expr.right, frame, RCX):  # pragma: no cover
                             raise AssertionError("an operand checked as a leaf was not one")
                         source = RCX
@@ -6157,6 +6197,12 @@ class _CodeGen:
                 asm.alu_imm(7, RAX, immediate)
         else:
             source = self._homed_operand(expr.right, frame)
+            if source is None and self._optimize_operands \
+                    and not self._is_forwarded_leaf(expr.right, frame):
+                slot = self._slot_operand(expr.right, frame)
+                if slot is not None:
+                    asm.alu_r64_rmem(_ALU_RM["cmp"], RAX, slot)
+                    return table[expr.op]
             if source is None:
                 self._emit_right_operand(expr.right, frame)
                 source = RCX
