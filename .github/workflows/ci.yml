@@ -200,7 +200,7 @@ jobs:
             scripts/test_m5_user_bad_trap_stack.py
             scripts/test_m5_user_segment_context.py
             scripts/test_m5_user_nx_stack.py
-)
+          )
           status=0
           printf '%s\n' "${checks[@]}" | xargs -P 3 -I '{}' bash -c 'python3 "$1" > "$RUNNER_TEMP/htmlk-$(basename "$1").log" 2>&1' _ '{}' || status=$?
           for check in "${checks[@]}"; do
