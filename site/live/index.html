@@ -11,8 +11,8 @@
 <link rel="icon" href="../assets/cpu.svg" type="image/svg+xml">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="../assets/newsreader.woff2">
 <script src="../navigation.js" defer></script>
-<link rel="stylesheet" href="../styles.css?v=20261219-intro1">
-<link rel="stylesheet" href="./live.css?v=20261219-intro1">
+<link rel="stylesheet" href="../styles.css?v=20261225-panels1">
+<link rel="stylesheet" href="./live.css?v=20261225-panels1">
 <script type="module" src="./live.js"></script>
 <script type="module" src="./editor.mjs"></script>
 <script type="module" src="./grammar.mjs"></script>
@@ -33,7 +33,7 @@
     </nav>
     <div class="utilities">
       <a class="github" href="https://github.com/Eun-si123/html-kernel-os" aria-label="GitHub 저장소"><img src="../assets/github.svg" alt="" width="18" height="18"></a>
-      <a class="pill" href="../live/#machine">가상 PC <img src="../assets/arrow-right.svg" alt="" width="18" height="18"></a>
+      <a class="pill" href="../live/#author">시작하기 <img src="../assets/arrow-right.svg" alt="" width="18" height="18"></a>
       <button class="menu" type="button" aria-label="메뉴" aria-controls="site-nav" aria-expanded="false" hidden><img src="../assets/list.svg" alt="" width="18" height="18"><img src="../assets/x.svg" alt="" width="18" height="18"></button>
     </div>
   </header>
@@ -138,14 +138,14 @@
       </section>
       <div class="controls"><button id="start" class="primary" type="button">부팅 시작</button><button id="stop" type="button" disabled>정지</button><button id="fullscreen" type="button">전체 화면</button><a href="../html-kernel-live.iso" download>기본 ISO 내려받기 ↓</a></div>
       <div class="lab-status-bar"><span class="state" id="state">대기 중</span><p class="lab-status" id="message" role="status" aria-labelledby="state">부팅을 시작하면 셸에서 명령을 입력할 수 있습니다.</p></div>
-      <div class="columns">
-        <section class="console" aria-label="VGA 화면 출력">
-          <h3><span class="section-id">01 / VGA</span>가상 PC 화면</h3>
+      <div class="tool-grid">
+        <section class="panel" aria-label="VGA 화면 출력">
+          <h3 class="panel-head"><span class="panel-index">01 / VGA</span>가상 PC 화면</h3>
           <div id="screen_container" class="vga" tabindex="0"><div style="white-space:pre;font:14px monospace;line-height:14px"></div><canvas style="display:none"></canvas></div>
           <p class="console-note">128 MiB RAM · 단일 CPU · CD-ROM · 게스트 네트워크 없음</p>
         </section>
-        <section class="console" aria-label="COM1 UART 출력">
-          <h3><span class="section-id">02 / COM1</span>커널 출력 <small>0x3F8</small></h3>
+        <section class="panel" aria-label="COM1 UART 출력">
+          <h3 class="panel-head"><span class="panel-index">02 / COM1</span>커널 출력 <small>0x3F8</small></h3>
           <pre id="terminal" tabindex="0" class="terminal" role="log" aria-live="off">COM1 출력 대기 중</pre>
           <form id="command-form" class="command-form" autocomplete="off">
             <label for="command">$</label><input id="command" maxlength="88" disabled placeholder="명령 입력 (예: help)" aria-label="가상 COM1에 전송할 명령" spellcheck="false" autocapitalize="off" autocomplete="off">
