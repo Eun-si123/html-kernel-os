@@ -98,7 +98,7 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 | QEMU BIOS boot proofs | PASS in CI `test` job and recorded local runs | `scripts/test_*.py`; each feature page names its script and negatives |
 | Browser (Chromium/Playwright) | PASS for Boot Lab and M5 Live in one Chromium environment | No browser is installed in CI; mobile/other engines NOT TESTED |
 | Physical hardware | NOT RUN | No claim |
-| Documentation checks | `python3 scripts/check_docs.py`, `python3 scripts/roadmap.py --check`, `python3 scripts/agent_feature_map.py validate` | Run on every PR; Markdown-only PRs run these in the cheap docs lane |
+| Documentation checks | `python3 scripts/check_docs.py`, `python3 scripts/roadmap.py --check`, `python3 scripts/agent_feature_map.py validate` | Run on every PR; Markdown-only PRs run these in the cheap docs lane, `site/`-only PRs in the static site lane |
 
 ## Latest verified deliveries (newest first)
 
