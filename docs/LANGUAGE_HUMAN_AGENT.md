@@ -816,7 +816,16 @@ single-file program, a diagnostic inside a module, and every refusal above.
 `log2_u`, `sat_add_u`, `sat_sub_u`) and `examples/stdlib/bits64.html` (pure
 scalar u64/bool helpers on every target: `is_pow2_u64`, `popcount_u64`,
 `ctz_u64`, `clz_u64`, `rotl_u64`, `rotr_u64`, `next_pow2_u64`) are ordinary
-modules, not a second language. `bits64.html` lives in its own file because
+modules, not a second language. `examples/stdlib/math.html` is a third pure
+scalar u64 module every target accepts: `gcd_u64` (Euclidean steps, two per
+loop pass so the 64-pass cap covers the u64 worst case of 91 steps),
+`lcm_u64` (0 when either operand is 0 or the true lcm exceeds u64, after
+dividing by the gcd before multiplying), `isqrt_u64` (floor square root,
+built one root bit at a time from a candidate at most 2^32 - 1) and
+`mul_mod_u64` ((a * b) mod m by doubling, never forming the product, so
+nothing wraps; m must not be 0). Modular exponentiation is not included: a
+u64 exponent loop over a u64 multiply loop exceeds the non-Linux 20,000-step
+work estimate. `bits64.html` lives in its own file because
 `bits.html` is at the Ring3 4 KiB code-page cap (`prime-flags.html` uses 4038 of
 4064 bytes), so extra exports there would push existing Ring3 programs over it.
 They name once what the language forces on every caller instead of repeating it:
@@ -843,10 +852,13 @@ with `HK211_TARGET`:
   `parse_u64` over `bytes` slices.
 
 Each module has a runnable stdin driver beside it (`array-app.html`,
-`text-app.html`, `bits64-app.html`), and `tests/test_stdlib_array.py`,
-`tests/test_stdlib_text.py` and `tests/test_stdlib_bits.py` compare every export
+`text-app.html`, `bits64-app.html`, `math-app.html`), and
+`tests/test_stdlib_array.py`, `tests/test_stdlib_text.py`,
+`tests/test_stdlib_bits.py` and `tests/test_stdlib_math.py` compare every export
 and demo with an independent Python oracle and the direct Linux ELF against
-host-gcc generated C.
+host-gcc generated C. `tests/test_stdlib_math.py` also runs its exports as
+Ring3 HKEX under Unicorn and checks the generated C for Linux and Ring3 plus
+the direct kernel object.
 
 ```sh
 python3 scripts/htmlk.py run   examples/stdlib/prime-flags.html --native  # 31 1 2 10 15 128 "stdlib ok"

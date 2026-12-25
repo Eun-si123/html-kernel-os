@@ -1,0 +1,25 @@
+<!-- The math helpers in use: read x, a, b and m (whitespace-separated u64
+     tokens) from stdin, then print the integer square root, gcd, lcm and
+     modular product for them.
+       printf '18446744073709551615 12345678901234567890 9876543210987654321 1000000007\n' | python3 scripts/htmlk.py run examples/stdlib/math-app.html --native
+     prints isqrt: 4294967295, gcd: 90000000009, lcm: 0 (the true lcm does not
+     fit u64) and mul_mod: 77470638 (a * b wraps, the modular product does
+     not). m must not be 0 (a zero modulus traps the division). -->
+<program>
+  <import path="./math.html"/>
+  <main>
+    <input name="x" type="u64"/>
+    <input name="a" type="u64"/>
+    <input name="b" type="u64"/>
+    <input name="m" type="u64"/>
+    <print newline="false">isqrt: </print>
+    <print value="isqrt_u64(x)"/>
+    <print newline="false">gcd: </print>
+    <print value="gcd_u64(a, b)"/>
+    <print newline="false">lcm: </print>
+    <print value="lcm_u64(a, b)"/>
+    <print newline="false">mul_mod: </print>
+    <print value="mul_mod_u64(a, b, m)"/>
+    <halt/>
+  </main>
+</program>
