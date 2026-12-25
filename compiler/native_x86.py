@@ -5375,6 +5375,35 @@ class _CodeGen:
             return None
         return register
 
+    def _slot_operand(self, expr: ExprIR, frame: _Frame) -> int | None:
+        """Displacement of a leaf operand kept in its stack slot, else None (N2.20).
+
+        The mirror of ``_homed_operand``: a scalar local without a register
+        home, a struct field (a struct binding always keeps its slot block) or
+        a statically proven array element that kept its slot. Each is one
+        non-faulting ``MOV reg, [rbp+disp]`` on the general path, so an
+        instruction that can name the memory operand directly reads exactly the
+        same word with the same fault behaviour. A register home, a pooled
+        literal, a ``.bss`` array element or any computed expression returns
+        None and keeps the general path.
+        """
+        if not self._optimize_operands:
+            return None
+        if isinstance(expr, VarIR):
+            if not isinstance(expr.binding.type, Type):
+                return None
+            if frame.registers is not None and expr.binding.id in frame.registers:
+                return None
+            return frame.slots.get(expr.binding.id)
+        if isinstance(expr, FieldIR):
+            base = frame.slots.get(expr.binding.id)
+            return None if base is None else base + 8 * expr.index
+        if isinstance(expr, ArrayLoadIR):
+            location = self._static_element(expr.array, expr.index, expr.bounds, frame)
+            if location is not None and location[0] == "slot":
+                return location[1]
+        return None
+
     def _emit_right_operand(self, expr: ExprIR, frame: _Frame) -> None:
         """Keep the left in RAX for a non-faulting scalar RHS.
 
@@ -6064,6 +6093,20 @@ class _CodeGen:
                         source = RCX
                 asm.alu_rr(_ALU["cmp"], left_reg, source)
                 return table[expr.op]
+            if (immediate is not None and left_reg is None
+                    and expr.operand_type.width == 64):
+                # A 64-bit leaf left operand that lives in its stack slot is
+                # compared in place against the immediate, one instruction
+                # instead of a load into RAX and a register compare (N2.20).
+                # The left is a non-faulting leaf and the right is a literal,
+                # so evaluation order is unchanged; CMP r/m64, imm32 sets the
+                # same flags as CMP r64, imm32. 32-bit comparisons keep the
+                # general path so their width normalisation still runs.
+                slot = self._slot_operand(expr.left, frame)
+                if slot is not None and not self._is_forwarded_leaf(expr.left, frame):
+                    asm.mem_cmp_imm(slot, immediate)
+                    self._forward = None
+                    return table[expr.op]
         self._emit_expr(expr.left, frame)
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
         if immediate is not None:
