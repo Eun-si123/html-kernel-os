@@ -41,17 +41,31 @@ def loops(nodes):
 
 
 class AllocationTests(unittest.TestCase):
-    def test_eight_phases_reuse_two_scalar_homes_and_one_counter(self):
+    def test_eight_phases_fold_their_copies_onto_one_scalar_home_and_one_counter(self):
         fn = lower(program('<print value="mix(1)"/>', phases()), target="linux").functions[0]
         frame = _make_frame(fn.body, fn.params, register_locals=True)
         bindings = [n.binding.id for n in fn.body if isinstance(n, LetIR)]
         homes = [frame.registers[k] for k in bindings]
-        self.assertEqual(len(set(homes)), 2)
-        self.assertTrue(all(a != b for a, b in zip(homes, homes[1:])))
+        # N2.19 folds each phase's leading <let v_i = v_{i-1}/> copy: the
+        # source's interval ends at the copy statement, so all eight bindings
+        # take the first home and the copy emits nothing (N2.18 needed two
+        # alternating homes for the same source).
+        self.assertEqual(len(set(homes)), 1)
         self.assertEqual(len(frame.counters), 8)
         self.assertEqual(len(set(frame.counters.values())), 1)
         self.assertFalse(frame.temps)
         self.assertTrue(set(homes).isdisjoint(frame.counters.values()))
+
+    def test_a_copy_keeps_a_separate_home_while_its_source_is_still_read(self):
+        # ``v0`` is read again after the copy, so its interval extends past the
+        # <let> and the copy cannot fold onto the source's home (N2.19).
+        body = ('<let name="v0" value="1"/><let name="v1" value="v0"/>'
+                '<repeat times="4"><set name="v1" value="v1 + 1"/></repeat>'
+                '<print value="v0"/><print value="v1"/>')
+        entry = lower(program(body), target="linux").entry
+        frame = _make_frame(entry, register_locals=True)
+        v0, v1 = (n.binding.id for n in entry if isinstance(n, LetIR))
+        self.assertNotEqual(frame.registers[v0], frame.registers[v1])
 
     def test_loop_reads_and_late_writes_extend_intervals(self):
         body = ('<let name="a" value="2"/><print value="a"/><print value="a"/>'

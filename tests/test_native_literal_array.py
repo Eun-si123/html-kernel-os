@@ -25,19 +25,22 @@ class ArrayAddressTests(unittest.TestCase):
     def test_fixed_offset_load_and_store(self):
         # One access per element does not earn a register home (N2.7), so each
         # element is still reached through its own fixed slot displacement.
+        # N2.19 loads the printed element straight into RDI.
         source=program('<array name="a" type="u64" length="4"/><store name="a" index="3" value="123"/><print value="a[2]"/>')
         image=compile_source(source)
         self.assertIn(bytes.fromhex('48 89 45 f8'),image.text)      # a[3] at rbp-8
-        self.assertIn(bytes.fromhex('48 8b 45 f0'),image.text)      # a[2] at rbp-16
+        self.assertIn(bytes.fromhex('48 8b 7d f0'),image.text)      # a[2] at rbp-16 into RDI
         self.assertEqual(image.elf,compile_source(source).elf)
 
     def test_a_stored_and_read_element_is_homed_in_a_register(self):
         # Storing an element and reading it back is exactly the round trip
         # N2.7 removes: one fixed home instead of a slot store and reload, and
-        # the reload is forwarded because nothing ran in between.
+        # the reload is never emitted. N2.19 writes the literal straight into
+        # the home and prints from the home into RDI.
         source=program('<array name="a" type="u64" length="4"/><store name="a" index="3" value="123"/><print value="a[3]"/>')
         image=compile_source(source)
-        self.assertIn(bytes.fromhex('49 89 c4'),image.text)          # MOV R12, RAX (store)
+        self.assertIn(bytes.fromhex('41 bc 7b 00 00 00'),image.text)  # MOV R12D, 123 (store)
+        self.assertIn(bytes.fromhex('4c 89 e7'),image.text)          # MOV RDI, R12 (print)
         self.assertNotIn(bytes.fromhex('4c 89 e0'),image.text)       # reload forwarded away
         self.assertNotIn(bytes.fromhex('48 89 45 f8'),image.text)
         self.assertEqual(image.elf,compile_source(source).elf)

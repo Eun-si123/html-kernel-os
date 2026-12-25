@@ -10,7 +10,7 @@ in [STATUS.md](STATUS.md), and the backend rule-by-rule detail is in
 
 **Contract:** [Plain-language goal](#plain-language-goal) · [Engineering requirements](#engineering-requirements) · [Evaluation when expressive language constructs exist](#evaluation-when-expressive-language-constructs-exist-m2) · [Reproducible benchmarking procedure](#reproducible-benchmarking-procedure) · [Milestone gates](#milestone-gates-next-steps) · [References](#references)
 
-**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
+**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
 
 ## Plain-language goal / 한국어 설명
 
@@ -463,18 +463,23 @@ ordered by measured headroom; no target percentage is set in advance.
    none. The ordering problem is exhausted there: the far accesses that remain
    belong to frames whose window is already full, or to blocks larger than the
    window. [N2 §20](N2_NATIVE_BACKEND.md).
-7. **Destination-directed lowering of the accumulator copy — open, and the quoted
-   count corrected.** The figure given here when N2.15 opened the item
-   (`MOV r64,r64`, 912 instructions, 3,490 bytes of 14,247) is not what a count of
-   the emitted stream reproduces: at the assembler on N2.16's tree, `mov_rr` is
-   483 instructions / 1,432 bytes of 14,190, next to `mov_ri` 613 / 3,207 and the
-   frame traffic (`mov_load`, `mov_store`, both indexed forms) 775 / 3,716. The
-   912/3,490 figure came from a disassembler pass whose selection this count
-   cannot reproduce, so it is restated rather than repeated. The item itself
-   stands: the model computes into `RAX` and copies the result into a register
-   home, and reads a home back into `RAX`; N2.12/N2.13 removed this for address
-   forms and shift-and-xor chains, and the general case needs `RAX` itself to be a
-   home for a loop-carried value — a register-allocation decision with its own
+7. **Destination-directed lowering of the accumulator copy — partially delivered
+   by N2.19; the quoted count corrected.** The figure given here when N2.15
+   opened the item (`MOV r64,r64`, 912 instructions, 3,490 bytes of 14,247) is
+   not what a count of the emitted stream reproduces: at the assembler on
+   N2.16's tree, `mov_rr` is 483 instructions / 1,432 bytes of 14,190, next to
+   `mov_ri` 613 / 3,207 and the frame traffic (`mov_load`, `mov_store`, both
+   indexed forms) 775 / 3,716. The 912/3,490 figure came from a disassembler
+   pass whose selection this count cannot reproduce, so it is restated rather
+   than repeated. N2.19 delivered the leaf half of the item: a leaf value (a
+   literal, local, field or statically proven array element) or a two-operand
+   leaf operation now names its destination directly for let/set, static
+   element homes, `<print>`, all-leaf call arguments and homed compares, and a
+   dead top-level copy folds onto its source's home (14-program `.text`
+   16,771 → 16,374 bytes; `mov_rr` at the assembler 567 → 474 instructions in
+   that corpus). What remains is the general case: a value computed into `RAX`
+   still gets its `MOV dst, RAX` copy, and that needs `RAX` itself as a home
+   for a loop-carried value — a register-allocation decision with its own
    correctness argument and its own slice.
 
 Limitations: one shared guest, no frequency or scheduler control, no code
@@ -1122,6 +1127,34 @@ so the `MOV dst, RAX` copy and the `MOV RAX, src` reload both go away. No
 timing claim — on this host the change is inside the ±1 % noise. What is left is
 unchanged: the general accumulator copy (`RAX` as a home for a loop-carried
 value) is still a register-allocation decision and the next slice.
+
+## N2.19 — leaf values go straight to their destination and dead copies fold (2026-12-25)
+
+Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
+11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
+argument and verification: [N2 backend §23](N2_NATIVE_BACKEND.md). Everything is
+inside the `_optimize_operands` gate, so Ring3 and kernel artifacts stay
+byte-identical.
+
+| Kernel | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| `phases` | 66 / 236 | 59 / 215 | −7 / −21 |
+| `array` | 29 / 98 | 27 / 92 | −2 / −6 |
+| `dead-stores` | 12 / 41 | 11 / 36 | −1 / −5 |
+| other 8 kernels | unchanged | unchanged | 0 |
+| **total** | **271 / 960** | **261 / 928** | **−10 / −32 (−3.7 % / −3.3 %)** |
+
+A leaf value is loaded straight into its destination (let/set home, static
+element home, `RDI` for `<print>`, argument registers for an all-leaf call) and
+a two-operand 64-bit leaf operation computes directly into its home, as does a
+homed compare against a leaf. A top-level `<let name="b" value="a"/>` whose
+source dies at that statement shares `a`'s home and emits nothing. The 14
+algorithm programs' `.text` over `examples/algorithms/` shrinks from 16,771 to
+16,374 bytes and from 4,482 to 4,332 objdump instructions (−150 / −397 B,
+−3.35 % / −2.37 %), every program smaller and none larger; at the assembler
+`mov_rr` falls from 567 to 474 instructions in that corpus. No timing claim.
+The remaining accumulator copy (a value still computed into `RAX`, and `RAX`
+as a home for a loop-carried value) is unchanged.
 
 ## Linux program measurements at `160eb17` (2026-12-20 audit: I/O buffering, large arrays, recursion)
 

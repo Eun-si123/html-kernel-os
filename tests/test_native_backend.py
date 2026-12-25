@@ -973,8 +973,10 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
             with mock.patch.object(_CodeGen, "_is_leaf", return_value=False):
                 spilled = compile_source(program(
                     '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
-            # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 8 bytes longer.
-            self.assertEqual(len(spilled.text) - len(fused.text), 8)
+            # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 8 bytes longer,
+            # plus the two bytes N2.19 saves loading the literal <let> directly
+            # into its home (MOV R12D,7 against MOV EAX,7 / MOV R12,RAX).
+            self.assertEqual(len(spilled.text) - len(fused.text), 10)
             self.assertEqual(fused.elf, compile_source(program(
                 '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>')).elf)
 
@@ -1308,7 +1310,10 @@ class NativeArrayElementEncodingTests(unittest.TestCase):
         image = compile_source(array_program(
             '<array name="a" type="u64" length="4"/>'
             '<store name="a" index="3" value="123"/><print value="a[3]"/>'))
-        self.assertIn(bytes.fromhex("49 89 c4"), image.text)          # MOV R12, RAX
+        # N2.19 loads the literal straight into the element home and the print
+        # straight into RDI: still no slot store and no RAX round trip.
+        self.assertIn(bytes.fromhex("41 bc 7b 00 00 00"), image.text)  # MOV R12D, 123
+        self.assertIn(bytes.fromhex("4c 89 e7"), image.text)           # MOV RDI, R12
         self.assertNotIn(bytes.fromhex("48 89 45 f8"), image.text)    # no slot store
         # The reload right after the store is forwarded, not re-emitted.
         self.assertNotIn(bytes.fromhex("4c 89 e0"), image.text)
@@ -1326,7 +1331,7 @@ class NativeArrayElementEncodingTests(unittest.TestCase):
             '<print value="a[1]"/>'))
         # a[1] is read once and keeps its slot, so the block is still zeroed.
         self.assertIn(bytes.fromhex("f3 48 ab"), partial.text)
-        self.assertIn(bytes.fromhex("48 8b 45 f8"), partial.text)     # MOV RAX, [rbp-8]
+        self.assertIn(bytes.fromhex("48 8b 7d f8"), partial.text)     # MOV RDI, [rbp-8]
 
     def test_an_adjacent_store_to_load_is_dropped_and_a_distant_one_is_not(self):
         adjacent = compile_source(array_program(
@@ -1337,11 +1342,12 @@ class NativeArrayElementEncodingTests(unittest.TestCase):
             '<let name="x" type="u64" value="7"/><let name="y" type="u64" value="x"/>'
             '<print value="x"/><print value="y"/>'))
         self.assertIn(bytes.fromhex("4c 89 e0"), distant.text)       # MOV RAX, R12
-        # A store of a different location between them also ends it.
+        # A store of a different location between them also ends it. N2.19
+        # loads the reload straight into RDI (the print's argument register).
         other = compile_source(array_program(
             '<let name="x" type="u64" value="7"/><let name="y" type="u64" value="9"/>'
             '<print value="y"/><print value="x"/>'))
-        self.assertIn(bytes.fromhex("48 8b 45 f8"), other.text)      # MOV RAX, [rbp-8]
+        self.assertIn(bytes.fromhex("48 8b 7d f8"), other.text)      # MOV RDI, [rbp-8]
 
     def test_ring3_and_kernel_emission_never_runs_these_passes(self):
         user_source = (EXAMPLES / "user-programs" / "html-hello.html").read_text(encoding="utf-8")
