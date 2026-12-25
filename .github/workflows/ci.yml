@@ -140,134 +140,113 @@ jobs:
           python scripts/test_native_linux.py
           python scripts/test_native_kernel.py
           python scripts/test_native_ring3.py
-      - name: Verify M2 variables and control flow boot
-        run: python scripts/test_language_boot.py
-      - name: Verify M2 user-defined functions in Linux and native QEMU
-        run: python scripts/test_functions.py
-      - name: Verify scoped functions in Linux and native QEMU
-        run: python scripts/test_scoped_functions.py
-      - name: Verify M2 if/else branches in Linux and native QEMU
-        run: python scripts/test_else.py
-      - name: Verify typed u32/u64 semantics in Linux and native QEMU
-        run: python scripts/test_u32.py
-      - name: Verify signed integers, safe bitwise and break/continue in Linux and native QEMU
-        run: python scripts/test_signed_bits.py
-      - name: Verify bounded condition-driven loops in Linux and real QEMU
-        run: python scripts/test_while.py
-      - name: Verify safe integer division, overflow and zero-fault in Linux and QEMU
-        run: python scripts/test_division.py
-      - name: Verify checked arrays in Linux and actual BIOS QEMU, including OOB failures
-        run: python scripts/test_arrays.py
-      - name: Verify M2 five representative beginner tasks in Linux and QEMU
-        run: python scripts/test_m2_gate.py
-      - name: Verify M3 Limine memory-map, 16 physical page readbacks and malformed map in real QEMU
-        run: python scripts/test_m3_memory.py
-      - name: Verify bounded M3 kernel heap allocation, coalescing, corruption rejection and OOM drain in real QEMU
-        run: python scripts/test_m3_heap.py
-      - name: Verify real CPU IDT exceptions in BIOS QEMU, normal HTML and map/video composition
-        run: python scripts/test_exception_idt.py
-      - name: Verify private CR3 4KiB virtual map/unmap and actual post-unmap #PF in QEMU
-        run: python scripts/test_paging_probe.py
-      - name: Verify frame ownership and real one-shot page fault recovery in BIOS QEMU
-        run: python scripts/test_paging_recovery.py
-      - name: Verify genuine TSS/IST1 #DF, IST2 #PF and combined recovery boot in QEMU
-        run: python scripts/test_tss_ist.py
-      - name: Verify bounded 4KiB multi-page aliasing, repeated owner reuse and true revoked-page #PF in QEMU
-        run: python scripts/test_multimap.py
-      - name: Verify M4 real cooperative kernel tasks and rejected state transitions in QEMU
-        run: python scripts/test_m4_tasks.py
+      - name: Native QEMU boot checks (parallel, P=3)
+        shell: bash
+        run: |
+          # Earlier boot checks initialize the shared pinned Limine cache and each
+          # script uses its own TemporaryDirectory, so these independent boots can
+          # run together. Keep the timing-sensitive masked-timer tests as their own
+          # steps; do not add a script that writes a fixed build/ path here.
+          checks=(
+            scripts/test_language_boot.py
+            scripts/test_functions.py
+            scripts/test_scoped_functions.py
+            scripts/test_else.py
+            scripts/test_u32.py
+            scripts/test_signed_bits.py
+            scripts/test_while.py
+            scripts/test_division.py
+            scripts/test_arrays.py
+            scripts/test_m2_gate.py
+            scripts/test_m3_memory.py
+            scripts/test_m3_heap.py
+            scripts/test_exception_idt.py
+            scripts/test_paging_probe.py
+            scripts/test_paging_recovery.py
+            scripts/test_tss_ist.py
+            scripts/test_multimap.py
+            scripts/test_m4_tasks.py
+            scripts/test_m4_user.py
+            scripts/test_m4_isolation.py
+            scripts/test_m4_user_fault_preempt.py
+            scripts/test_m5_romfs.py
+            scripts/test_m5_console.py
+            scripts/test_m5_user_loader.py
+            scripts/test_m5_interactive_run.py
+            scripts/test_m5_user_fault_recovery.py
+            scripts/test_m5_process_lifecycle_stress.py
+            scripts/test_m5_user_trap_containment.py
+            scripts/test_htmlk_human_agent_boot.py
+            scripts/test_htmlk_cli_qemu.py
+            scripts/test_htmlk_bundle_qemu.py
+            scripts/test_htmlk_program_main_qemu.py
+            scripts/test_inferred_let_qemu.py
+            scripts/test_entry_block_qemu.py
+            scripts/test_ergonomic_qemu.py
+            scripts/test_branch_bounds_qemu.py
+            scripts/test_m5_html_user.py
+            scripts/test_m5_user_syscall_frame.py
+            scripts/test_m5_html_user_text.py
+            scripts/test_m5_html_multi_report.py
+            scripts/test_m5_user_syscall_eof.py
+            scripts/test_m5_user_bad_irq.py
+            scripts/test_m5_html_exit_status.py
+            scripts/test_m5_html_u64_output.py
+            scripts/test_m5_html_i64_output.py
+            scripts/test_m5_user_guard_page.py
+            scripts/test_m5_user_entry_context.py
+            scripts/test_m5_user_x87_context.py
+            scripts/test_m5_user_sse_context.py
+            scripts/test_m5_user_bad_trap_stack.py
+            scripts/test_m5_user_segment_context.py
+            scripts/test_m5_user_nx_stack.py
+)
+          status=0
+          printf '%s\n' "${checks[@]}" | xargs -P 3 -I '{}' bash -c 'python3 "$1" > "$RUNNER_TEMP/htmlk-$(basename "$1").log" 2>&1' _ '{}' || status=$?
+          for check in "${checks[@]}"; do
+            echo "::group::$check"
+            cat "$RUNNER_TEMP/htmlk-$(basename "$check").log"
+            echo "::endgroup::"
+          done
+          exit "$status"
       - name: Verify real M4 PIT/PIC IRQ0 pacing, APIC rejection and masked IRQ timeout
         run: python scripts/test_m4_timer.py
       - name: Verify real x2APIC timer preemption of never-yielding ring-0 tasks in QEMU
         run: python scripts/test_m4_preempt.py
-      - name: Verify real M4 Ring 3 user-mode syscalls and forbidden CPU memory/IO access in QEMU
-        run: python scripts/test_m4_user.py
-      - name: Verify M4-C2 actual Ring 3 fault containment across distinct CR3 tasks in QEMU
-        run: python scripts/test_m4_isolation.py
       - name: Verify M4-D1 real never-yielding CPL3 x2APIC preemption
         run: python scripts/test_m4_user_preempt.py
-      - name: Verify M4-D2 preempted CPL3 fault containment and survivor
-        run: python scripts/test_m4_user_fault_preempt.py
       - name: Validate M5-A ROMFS bounds under native UBSan O0/O3
         run: |
           for opt in 0 3; do
             gcc -std=c11 -O${opt} -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I boot boot/romfs.c tests/native/test_romfs.c -o build/romfs-test-${opt}
             build/romfs-test-${opt}
           done
-      - name: Boot M5-A opt-in immutable filesystem with source mutation and denial oracles
-        run: python scripts/test_m5_romfs.py
       - name: Validate bounded M5-B serial command parser under UBSan O0/O3
         run: |
           for opt in 0 3; do
             gcc -std=c11 -O${opt} -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I boot boot/serial_command.c boot/romfs.c tests/native/test_serial_command.c -o build/serial-test-${opt}
             build/serial-test-${opt}
           done
-      - name: Verify real M5-B QEMU UART RX, ROMFS commands, rejection and source provenance
-        run: python scripts/test_m5_console.py
       - name: Validate M5-C1 user executable format under UBSan O0/O3
         run: |
           for opt in 0 3; do
             gcc -std=c11 -O${opt} -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I boot boot/user_image.c tests/native/test_user_image.c -o build/user-image-test-${opt}
             build/user-image-test-${opt}
           done
-      - name: Boot ROMFS-backed independent Ring 3 user executable and reject bad code/syscalls in real QEMU
-        run: python scripts/test_m5_user_loader.py
       - name: Validate M5-D1 interactive UART run parser with UBSan O0/O3
         run: |
           for opt in 0 3; do
             gcc -std=c11 -O${opt} -DHTMLK_M5_INTERACTIVE_RUN -fsanitize=undefined -fno-sanitize-recover=all -Wall -Wextra -Werror -I boot boot/serial_command.c boot/romfs.c tests/native/test_m5_run_command.c -o build/m5-run-test-${opt}
             build/m5-run-test-${opt}
           done
-      - name: Verify actual M5-D1 UART run HKEX Ring3 twice, invalid paths, code mutations and shell recovery in QEMU
-        run: python scripts/test_m5_interactive_run.py
       - name: Validate M5-E1 real user #GP/#PF/#UD frame policy under native UBSan O0/O3
         run: python -m unittest tests.test_user_fault_policy tests.test_console_runner -v
-      - name: Run M5-E1 genuine CPL3 exceptions, reclaim, shell continuation and negative syscalls in QEMU
-        run: python scripts/test_m5_user_fault_recovery.py
       - name: Guard M5-E2 actual Ring3 x2APIC timer frames with UBSan O0/O3
         run: python -m unittest tests.test_user_timeout_frame tests.test_console_runner -v
       - name: Native QEMU M5-E2 nonyielding CPL3 timeout, surviving UART shell and masked timer negatives
         run: python scripts/test_m5_user_timeout.py
-      - name: M5-E3 mixed Ring3 process lifecycle and owner reuse under real QEMU x2APIC
-        run: python scripts/test_m5_process_lifecycle_stress.py
-      - name: M5-E3-B actual CPL3 DIV0 DEBUG INT3 recovery, one-byte trap RIP and legacy fail-stop QEMU
-        run: python scripts/test_m5_user_trap_containment.py
-      - name: M2-UX same beginner HTML source runs in actual native Ring3 QEMU and source mutation changes CPU output
-        run: python scripts/test_htmlk_human_agent_boot.py
-      - name: M2-UX2 one-command native Linux build/run, exact-source HKEX proof and genuine QEMU CPL3 execution
-        run: python scripts/test_htmlk_cli_qemu.py
-      - name: Explicit library bundles execute in native kernel and Ring3 QEMU
-        run: python scripts/test_htmlk_bundle_qemu.py
-      - name: M2-UX3 app-friendly program/main aliases execute in genuine Ring3 QEMU and source mutation alters CPU output
-        run: python scripts/test_htmlk_program_main_qemu.py
-      - name: Inferred local types execute on native kernel and Ring3 with source mutation
-        run: python scripts/test_inferred_let_qemu.py
-      - name: Entry block scopes and hygienic identifiers execute on native kernel and Ring3
-        run: python scripts/test_entry_block_qemu.py
-      - name: Bounded for, array values and implicit main execute on native kernel and Ring3
-        run: python scripts/test_ergonomic_qemu.py
-      - name: Branch-sensitive work bounds and converted array indices execute on native kernel and Ring3
-        run: python scripts/test_branch_bounds_qemu.py
-      - name: M5-F1 native HTML-derived HKEX from shared compiler, real CPL3 UART run and source provenance
-        run: python scripts/test_m5_html_user.py
       - name: M5-E3-C syscall origin/owner frame guard UBSan O0 O3
         run: python -m unittest tests.test_user_syscall_policy -v
-      - name: M5-E3-C genuine CPL3 malformed stack INT80 recovery and HTML user reruns in QEMU
-        run: python scripts/test_m5_user_syscall_frame.py
-      - name: M5-F2 Ring3 native user text copyin, invalid pointers and real UART recovery in QEMU
-        run: python scripts/test_m5_html_user_text.py
-      - name: M5-F3 bounded mixed Ring3 reports, overbudget syscall rejection and x2APIC QEMU recovery
-        run: python scripts/test_m5_html_multi_report.py
-      - name: M5-E3 guarded terminal INT80 user code-end exit and bad syscall, real QEMU
-        run: python scripts/test_m5_user_syscall_eof.py
-      - name: M5-E3-D real x2APIC ISR with poisoned Ring3 RSP, safe process reclaim and live HTML UART
-        run: python scripts/test_m5_user_bad_irq.py
-      - name: M5-F4 real QEMU HTML user exit 0/7/255, invalid exit, EOF and timer recovery
-        run: python scripts/test_m5_html_exit_status.py
-      - name: M5-F5 native QEMU full uint64 HTML user output, report budget and legacy rejection
-        run: python scripts/test_m5_html_u64_output.py
-      - name: M5-F6 signed native Ring3 reports and shared syscall budget
-        run: python scripts/test_m5_html_i64_output.py
       - name: M5-E3-E/F genuine CPL3 UD2 and divide-error bad RSP recovery (two independent checks)
         shell: bash
         run: |
@@ -301,20 +280,6 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
-      - name: M5-E3-J genuine unmapped user guard-page fault and bad RSP isolation
-        run: python scripts/test_m5_user_guard_page.py
-      - name: M5-E3-K fresh CPL3 integer context after exit, fault and timeout
-        run: python scripts/test_m5_user_entry_context.py
-      - name: M5-E3-L fresh legacy x87 context and cleanup
-        run: python scripts/test_m5_user_x87_context.py
-      - name: M5-E3-O real SSE context and legacy CPU fallback
-        run: python scripts/test_m5_user_sse_context.py
-      - name: M5-E3-I genuine CPL3 debug and breakpoint traps with poisoned user RSP and survivor
-        run: python scripts/test_m5_user_bad_trap_stack.py
-      - name: M5-E3-M fresh FS and GS selectors and bases
-        run: python scripts/test_m5_user_segment_context.py
-      - name: M5-E3-N actual NX stack execution denial and unsupported CPU control
-        run: python scripts/test_m5_user_nx_stack.py
       - name: M5-Web-D actual early BIOS VGA and live COM1 journal, bounded replay
         run: |
           node --check site/live/journal.mjs
