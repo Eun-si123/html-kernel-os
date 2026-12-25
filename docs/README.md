@@ -56,7 +56,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 | [DECISIONS.md](DECISIONS.md) | Confirmed decisions and unapproved proposals without inventing approval. |
 | [INTERVIEW_DECISIONS.md](INTERVIEW_DECISIONS.md) | Founder interview Q1–Q20 answers, including deferred choices. |
 | [PROJECT_RISKS.md](PROJECT_RISKS.md) | Assumptions, hazards and unknowns with their prevention and evidence. |
-| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.21. |
+| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.22. |
 
 ## Language, CLI and browser compiler (M2)
 
@@ -160,7 +160,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 ## Direct x86-64 backend (N2–N4)
 
 - [NATIVE_BACKEND.md](NATIVE_BACKEND.md) — N1 research, N0 typed IR and the N2/N3/N4 overview.
-- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8) and optimization ledger N2.4–N2.21 (§9–§25).
+- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8) and optimization ledger N2.4–N2.22 (§9–§26).
 - [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) — the same emitter packaging a Ring3 HKEX user program.
 - [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) — a relocatable kernel object linked and booted for real.
 
