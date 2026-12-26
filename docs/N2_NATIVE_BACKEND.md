@@ -3370,3 +3370,53 @@ No timing is claimed: the instruction counts and byte sizes are exact static
 properties of the emitted code, and no wall-clock measurement was taken. The
 branch covers only a right operand that is the same forwarded leaf as the
 left; a different right operand keeps the N2.23 memory operand.
+
+## 33. N2.29 — ADD/SUB by one use the one-byte shorter INC/DEC form (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. A 64-bit `ADD r, 1` and `SUB r, 1` are three
+bytes (`REX.W 83 /0 ib` / `83 /5 ib`); `INC r64` (`FF /0`) and `DEC r64`
+(`FF /1`) are two. Every immediate-ALU site — `_emit_binary`, `_apply_leaf_op`
+(leaf-destination forms) and the `_emit_scalar_update` chain — now goes through
+one helper `_emit_alu_imm`, which picks INC/DEC when the immediate is 1:
+
+- **Why it is exact.** INC/DEC set ZF/SF/OF/PF exactly as ADD/SUB do and write
+  the same wrapped 64-bit result. They leave CF alone; nothing in this backend
+  reads CF except a comparison branch, and every comparison emits its own CMP
+  (which sets CF) before the branch — a scan of the corpus found no INC/DEC
+  followed directly by a carry-dependent branch, SETcc or CMOV. Evaluation
+  order, faults and width normalisation (`_normalize`) are unchanged.
+- **What moves.** Only the encoding width of the instruction: 1 byte per site.
+  Ring3 and kernel images, where `_optimize_operands` is off, keep every byte
+  exactly.
+
+### 33.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` over the 11 fixed kernels and `.text` bytes
+over the 14 algorithm programs in `examples/algorithms/`, at `8369eea`
+(before) and this slice (after): the fixed kernels go **258 instructions /
+917 → 916 bytes**, and the 14 algorithm programs keep **4,092 instructions**
+and go **15,440 → 15,377 bytes (−63 B, −0.41 %)**. `memory-pool` −8 B,
+`bitset-sieve` −1 B, `crc32` −1 B, `fibonacci` −3 B, `graph-bfs` −4 B,
+`hash-table` −3 B, `min-heap` −8 B, `monte-carlo-pi` −3 B, `ring-buffer` −7 B,
+`rle-roundtrip` −8 B, `rule30` −4 B, `sort-search` −7 B, `tiny-cpu` −2 B,
+`xoshiro256` −4 B; no program grows. No instruction is added or removed.
+
+### 33.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 587 tests OK
+  (1 skipped), including the new `IncrementDecrementTests` (5: `x + 1` emits
+  `INC RAX` and not `ADD RAX, 1` and prints 6; a loop counter update emits INC
+  on its home; `x - 1` emits `DEC RAX`; other immediates keep the ALU form;
+  Ring3 and kernel images never contain the INC form).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (160 program/kind pairs), 0 mismatches.
+
+### 33.3 Not claimed
+
+No timing is claimed: the byte counts are exact static properties of the
+emitted code and no wall-clock measurement was taken. Only an immediate of 1
+takes the short form; other immediates stay on `ADD/SUB r64, imm8/imm32`.
