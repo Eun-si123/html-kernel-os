@@ -2178,6 +2178,71 @@ class ForwardedLeafSelfOperandTests(unittest.TestCase):
         self.assertNotIn(encoded(lambda a: a.imul_rr(RAX, RAX)), user)
 
 
+class IncrementDecrementTests(unittest.TestCase):
+    """N2.29: ADD/SUB by one uses the one-byte shorter INC/DEC form."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n229-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_add_one_to_rax_uses_inc(self):
+        source = native_program(
+            '<let name="x" type="u64" value="5"/><print value="x + 1"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.inc_rr(RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.alu_imm(0, RAX, 1)), image.text)
+        self.check(image, b"6\n")
+
+    def test_increment_by_one_into_a_home_uses_inc(self):
+        source = native_program(
+            '<let name="x" type="u64" value="5"/>'
+            '<for name="i" from="0" to="3"><set name="x" value="x + 1"/></for>'
+            '<print value="x"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.inc_rr(R12)), image.text)
+        self.check(image, b"9\n")
+
+    def test_subtract_one_uses_dec(self):
+        source = native_program(
+            '<let name="x" type="u64" value="5"/><print value="x - 1"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.dec_rr(RAX)), image.text)
+        self.check(image, b"4\n")
+
+    def test_other_immediates_keep_the_alu_form(self):
+        source = native_program(
+            '<let name="x" type="u64" value="5"/>'
+            '<print value="x + 2"/><print value="x - 3"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.alu_imm(0, RAX, 2)), image.text)
+        self.assertIn(encoded(lambda a: a.alu_imm(5, RAX, 3)), image.text)
+        self.check(image, b"7\n2\n")
+
+    def test_the_inc_form_never_runs_for_ring3_or_kernel(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="f" params="a:u64" returns="u64">'
+            '<let name="c" type="u64" value="a"/>'
+            '<return value="c + 1"/></function>'
+            '<onboot><print value="f(3)"/><halt/></onboot></kernel>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        kernel = compile_kernel_source(kernel_source).obj
+        user = compile_user_source(user_source).image
+        self.assertNotIn(encoded(lambda a: a.inc_rr(RAX)), kernel)
+        self.assertNotIn(encoded(lambda a: a.inc_rr(RAX)), user)
+        linux = compile_source(native_program(
+            '<let name="x" type="u64" value="1"/><print value="x + 1"/>')).text
+        self.assertIn(encoded(lambda a: a.inc_rr(RAX)), linux)
+
+
 class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
     def test_the_two_byte_zero_xor_never_runs_for_ring3_or_kernel(self) -> None:
         short = encoded(lambda a: a.zero_r32(RAX))
