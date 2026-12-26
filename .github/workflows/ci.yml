@@ -104,8 +104,32 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Python unit and static-site tests
-        run: python -m unittest discover -s tests -v
+      - name: Python unit and static-site tests (2 shards, P=2)
+        shell: bash
+        run: |
+          # Each test module uses its own TemporaryDirectory and the suite writes no
+          # shared build/ path (only the QEMU-only ring3 test reads build/.cache), so
+          # two shards can run at once. -B keeps __pycache__ out of the race.
+          mapfile -t mods < <(ls tests/test_*.py | sed 's#/#.#; s#\.py$##')
+          shards=("" "")
+          for i in "${!mods[@]}"; do
+            shards[$((i % 2))]+="${mods[$i]} "
+          done
+          pids=()
+          for shard in 0 1; do
+            python3 -B -m unittest ${shards[$shard]} -v > "$RUNNER_TEMP/py-shard-$shard.log" 2>&1 &
+            pids+=($!)
+          done
+          status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || status=1
+          done
+          for shard in 0 1; do
+            echo "::group::python unit tests shard $shard"
+            cat "$RUNNER_TEMP/py-shard-$shard.log"
+            echo "::endgroup::"
+          done
+          exit "$status"
       - name: Agent and documentation checks
         run: |
           python -m unittest discover -s scripts -p 'test_*.py' -v
