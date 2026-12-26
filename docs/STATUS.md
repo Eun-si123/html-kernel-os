@@ -8,7 +8,7 @@ pre-reorganization status table and every chronological milestone record
 limitations) are preserved verbatim in the
 [status history archive](archive/STATUS_HISTORY.md).
 
-**Last curated snapshot:** 2026-12-26 at `main` `b2b61cc` (2026-12-26 UTC).
+**Last curated snapshot:** 2026-12-26 at `main` `8ee6eb2` (2026-12-26 UTC).
 Later commits can change this; always compare with the current default branch,
 source/tests and exact-head CI. The original baseline was the 2026-11-22 public
 prototype (`42d0a9c`).
@@ -104,7 +104,7 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 
 | Date | Change | Commit | Evidence | Details |
 | --- | --- | --- | --- | --- |
-| 2026-12-26 | PR (N2.29): a 64-bit `ADD/SUB r, 1` uses the one-byte shorter `INC/DEC r64` (Linux-only, `_optimize_operands` gate) | pending | 11 fixed kernels 258 / 917 → 258 / 916; 14 algorithm programs 4,092 / 15,440 → 4,092 / 15,377 bytes (−63 B, −0.41 %), instruction count unchanged; `test_native*` 587 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §33](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
+| 2026-12-26 | PR #359 — N2.29: a 64-bit `ADD/SUB r, 1` uses the one-byte shorter `INC/DEC r64` (Linux-only, `_optimize_operands` gate) | `8ee6eb2` | 11 fixed kernels 258 / 917 → 258 / 916; 14 algorithm programs 4,092 / 15,440 → 4,092 / 15,377 bytes (−63 B, −0.41 %), instruction count unchanged; `test_native*` 587 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §33](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #357 — N2.28: a forwarded leaf right operand (`x * x`, `x + x`, `x - x`) operates on itself in RAX (Linux-only, `_optimize_operands` gate) | `b2b61cc` | 11 fixed kernels 266 / 917 unchanged; 14 algorithm programs 4,353 → 4,347 instructions and 15,464 → 15,440 bytes (−6 insn, −24 B, −0.16 %); `test_native*` 582 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §32](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #355 — N2.27: a `JMP` whose target is the very next byte (a trailing `<halt/>`'s exit jump, relaxed to `EB 00`) is dropped (Linux-only, `_optimize_operands` gate) | `bbe07da` | 11 fixed kernels 266 / 917 unchanged; 14 algorithm programs 4,367 → 4,353 instructions and 15,492 → 15,464 bytes (−28 B, −0.18 %); `test_native*` 577 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §31](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #353 — N2.26: the RAX zero accumulator, the literal-zero leaf and the helper zero sites use the 2-byte `XOR r32, r32` (Linux-only, `_optimize_operands` gate) | `a31423d` | 11 fixed kernels 266 / 918 → 266 / 917; 14 algorithm programs 15,610→15,492 bytes (−118 B, −0.76 %), instruction count unchanged; `test_native*` 573 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §30](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
