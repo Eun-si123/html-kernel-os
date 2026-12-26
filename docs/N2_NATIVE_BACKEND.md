@@ -3121,3 +3121,74 @@ a literal stored into a slot is folded; a register-home literal, a zero
 literal, a non-literal value and a literal wider than imm32 keep their existing
 lowering. Nothing changes which accesses are guarded, how faults are reported,
 or any Ring3/kernel artifact.
+
+## 29. N2.25 — zero a register with the 32-bit XOR idiom (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. When a register is initialised to zero, the
+emitter writes `XOR r32, r32` (2 bytes, 3 with a REX prefix) instead of
+`MOV r32, 0` (5 or 6 bytes). A 32-bit write zero-extends, so the 64-bit value
+is the same zero:
+
+- `_Assembler.zero_r32(reg)` is `_rex(0, reg, 0, reg) + 0x31 + modrm(3, reg, reg)`
+  (`31 C0` for EAX, `45 31 E4` for R12D). Registers below 8 take this form;
+  a home at R12 or above keeps the existing 64-bit `XOR r64, r64` (3 bytes),
+  so the old encoding and its tests stay as they were.
+- `_CodeGen._emit_zero_register(reg)` is the gate: inside the gate it emits the
+  short form for `reg < 8`, else the existing 64-bit XOR; outside the gate it
+  keeps `mov_ri(reg, 0, bits=32)`. Every call site is already inside the gate.
+- **Where it is accepted.** The loop-counter home zeroing in `_emit_repeat`
+  and `_emit_while`; the `form == "zero"` and overshift-to-zero cases of
+  `_emit_scalar_update`; the overshift of `_emit_shift_immediate`; the
+  `_FORM_ZERO` constant fold of `_emit_constant_binary`; the `x % -1 == 0`
+  result of `_emit_divmod`; the unsigned dividend high half (`RDX`) of
+  `_emit_divmod`; and the dynamic overshift-to-zero block of `_emit_shift`.
+- **Why it is exact.** The instruction writes the same 64-bit zero: a 32-bit
+  register write clears the upper half. It does set flags (ZF=1, CF=OF=0, PF=1)
+  where `MOV` leaves them alone, and each site is followed by an instruction
+  that defines the flags before any read (a loop-head `CMP`, the `DIV` itself,
+  or the normalisation and the next test). Evaluation order, addressing and
+  faults do not change.
+- **Not changed here.** `_emit_zero_accumulator` (RAX zero literal, the
+  3-byte `XOR RAX, RAX` of N2.21) and the literal-zero leaf in `_emit_leaf`
+  keep their existing encodings; `ZeroLiteralTests` and the leaf tests assert
+  those bytes. That variant (2-byte `XOR EAX, EAX`) is a later slice.
+
+### 29.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` over the 11 fixed kernels and `.text` bytes
+over the 14 algorithm programs in `examples/algorithms/`, at `1f41001` (before)
+and this slice (after): **266 → 266 instructions, 918 → 918 bytes** for the
+fixed kernels (no fixed kernel zeroes a register this way) and **15,751 →
+15,610 bytes (−141 B, −0.90 %)** over the 14 algorithm programs with the
+instruction count unchanged (the same instruction at every site, 5/6 B → 2/3
+B). 47 sites in total; no program grows: `bitset-sieve` −21 B, `rule30` −21 B,
+`graph-bfs` −15 B, `sort-search` −15 B, `memory-pool` −9 B, `min-heap` −9 B,
+`monte-carlo-pi` −9 B, `rle-roundtrip` −9 B, `xoshiro256` −9 B, `fibonacci`
+−6 B, `ring-buffer` −6 B, `tiny-cpu` −6 B, `crc32` −3 B, `hash-table` −3 B.
+
+### 29.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 568 tests OK
+  (1 skipped) with a host GCC on `PATH`. New tests: `ZeroRegisterTests`
+  (6: a loop-counter home is zeroed with the short XOR; an overshift zeroes
+  RAX with it; an unsigned divide zeroes RDX with it; a signed `x % -1`
+  zeroes RAX with it; the zeroed value is exact after compare, select and
+  loop; a home at R12 keeps the 64-bit XOR) and `ZeroRegisterGateTests`
+  (1: the short XOR is absent from the Ring3 and kernel images and present in
+  the Linux program).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 857 compared cases, 343 refused by
+  the checker, 37 runtime faults agreed, seed `20261214`, PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (160 program/kind pairs), 0 mismatches.
+
+### 29.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. Only
+the zero-register sites listed above are folded; the RAX zero literal of
+N2.21, the literal-zero leaf, and every non-zero register initialisation keep
+their existing lowering. Nothing changes which accesses are guarded, how
+faults are reported, or any Ring3/kernel artifact.
