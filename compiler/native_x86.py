@@ -1462,6 +1462,44 @@ class _Frame:
         return self.constants.get(value)
 
 
+def _expr_reads_binding(expr: ExprIR, binding_id: int) -> bool:
+    if isinstance(expr, VarIR):
+        return expr.binding.id == binding_id
+    return any(_expr_reads_binding(child, binding_id) for child in expr.children())
+
+
+def _statement_reads(node, binding_id: int) -> bool:
+    """True when ``node`` (and anything nested in it) reads ``binding_id``."""
+    if isinstance(node, PrintValueIR):
+        return _expr_reads_binding(node.value, binding_id)
+    if isinstance(node, LetIR):
+        return _expr_reads_binding(node.value, binding_id)
+    if isinstance(node, SetIR):
+        return _expr_reads_binding(node.value, binding_id)
+    if isinstance(node, PrintBytesIR):
+        return _expr_reads_binding(node.length, binding_id)
+    if isinstance(node, (StoreIR, ArraySetFieldIR)):
+        return _expr_reads_binding(node.index, binding_id) or _expr_reads_binding(node.value, binding_id)
+    if isinstance(node, SetFieldIR):
+        return _expr_reads_binding(node.value, binding_id)
+    if isinstance(node, IfIR):
+        return (_expr_reads_binding(node.test, binding_id)
+                or any(_statement_reads(n, binding_id) for n in node.body)
+                or any(_statement_reads(n, binding_id) for n in node.alternative))
+    if isinstance(node, (RepeatIR, WhileIR)):
+        if isinstance(node, WhileIR) and _expr_reads_binding(node.test, binding_id):
+            return True
+        return any(_statement_reads(n, binding_id) for n in node.body)
+    if isinstance(node, ReturnIR):
+        return node.value is not None and _expr_reads_binding(node.value, binding_id)
+    if isinstance(node, CallStmtIR):
+        return _expr_reads_binding(node.value, binding_id)
+    if isinstance(node, (BreakIR, ContinueIR, HaltIR, PrintTextIR, ArrayDeclIR, StructDeclIR)):
+        return False
+    # Unknown shape: assume it reads (keep the old path).
+    return True
+
+
 def _variable_reads(statements: tuple) -> dict[int, int]:
     """Count every ``VarIR`` read of every binding in this body.
 
@@ -3663,6 +3701,7 @@ class _CodeGen:
         # Last location whose value RAX was just shown to hold, together with
         # the assembler position at that moment (see ``_forwarded_load``).
         self._forward: tuple[tuple, tuple[int, int]] | None = None
+        self._literal_forward_lets: set[int] = set()
         # Caller-saved registers a surrounding lowering is holding a value in
         # while a nested expression is emitted (see ``_reserve_scratch``).
         self._scratch_busy: set[int] = set()
@@ -3747,6 +3786,7 @@ class _CodeGen:
             # The C kernel's kernel_main() opens with serial_init() before any
             # source statement, so the UART is ready exactly as it is there.
             self._emit_serial_init()
+        self._literal_forward_lets = self._literal_forward_skips(self.program.entry)
         for statement in self.program.entry:
             self._emit_stmt(statement, frame)
         # Falling off the checked program is a normal exit; a leading <halt/>
@@ -3981,8 +4021,14 @@ class _CodeGen:
                 and self._optimize_operands
                 and (body[-1].value is None
                      or not isinstance(body[-1].value.type, StructType)))
-        for statement in (body[:-1] if tail else body):
-            self._emit_stmt(statement, frame)
+        body_statements = body[:-1] if tail else body
+        previous = self._literal_forward_lets
+        self._literal_forward_lets = self._literal_forward_skips(body_statements)
+        try:
+            for statement in body_statements:
+                self._emit_stmt(statement, frame)
+        finally:
+            self._literal_forward_lets = previous
         if tail:
             if body[-1].value is not None:
                 self._emit_expr(body[-1].value, frame)
@@ -4019,8 +4065,28 @@ class _CodeGen:
             self.asm.mov_ri(reg, value)
 
     def _emit_stmts(self, statements, frame: _Frame) -> None:
-        for statement in statements:
-            self._emit_stmt(statement, frame)
+        # A slot literal store (N2.24) leaves RAX without the value, so the
+        # forwarding copy that the next statement would have used disappears.
+        # When the very next statement reads that binding, keep the old path.
+        previous = self._literal_forward_lets
+        self._literal_forward_lets = self._literal_forward_skips(statements)
+        try:
+            for statement in statements:
+                self._emit_stmt(statement, frame)
+        finally:
+            self._literal_forward_lets = previous
+
+    def _literal_forward_skips(self, statements) -> set[int]:
+        """Slot-literal lets whose value the very next statement reads (N2.24)."""
+        skipped: set[int] = set()
+        if not self._optimize_operands:
+            return skipped
+        for index, statement in enumerate(statements[:-1]):
+            if (isinstance(statement, LetIR)
+                    and isinstance(statement.value, LiteralIR)
+                    and _statement_reads(statements[index + 1], statement.binding.id)):
+                skipped.add(id(statement))
+        return skipped
 
     def _emit_stmt(self, node, frame: _Frame) -> None:
         if self._optimize_operands and id(node) in self._dead_stores:
@@ -4094,6 +4160,9 @@ class _CodeGen:
                 return
             if home is not None and self._emit_leaf_let(home, node.value, frame):
                 return
+            if (home is None and id(node) not in self._literal_forward_lets
+                    and self._emit_slot_literal(frame.slot(node.binding.id), node.value, frame)):
+                return
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
@@ -4105,6 +4174,8 @@ class _CodeGen:
             if not self._emit_scalar_update(node, frame):
                 home = (frame.registers or {}).get(node.binding.id)
                 if home is not None and self._emit_leaf_let(home, node.value, frame):
+                    return
+                if home is None and self._emit_slot_literal(frame.slot(node.binding.id), node.value, frame):
                     return
                 self._emit_expr(node.value, frame)
                 frame.store(asm, node.binding.id)
@@ -4567,6 +4638,8 @@ class _CodeGen:
                 # A leaf value loads straight into the element's home: no
                 # accumulator round trip and no MOV home, RAX copy (N2.19).
                 self._forward = None
+                return
+            if (kind == "slot" and self._emit_slot_literal(value, node.value, frame)):
                 return
             self._emit_expr(node.value, frame)
             if kind == "home":
@@ -5349,6 +5422,25 @@ class _CodeGen:
             return False
         if not self._emit_leaf(expr, frame, dst):
             return False
+        self._forward = None
+        return True
+
+    def _emit_slot_literal(self, slot: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Store a literal straight into a frame slot as an immediate (N2.24).
+
+        A slot write of a literal is ``MOV eax, imm`` plus ``MOV [slot], rax``;
+        when the value fits a sign-extended imm32 the instruction can name the
+        slot itself (``MOV qword [rbp+disp], imm32``). The literal cannot fault
+        and nothing reads RAX afterwards, so evaluation order is unchanged; the
+        forwarding fact is cleared because RAX no longer holds the value.
+        """
+        if not self._optimize_operands:
+            return False
+        immediate = self._signed_imm32(expr)
+        if immediate is None or immediate == 0:
+            # Zero already has a shorter idiom (XOR reg,reg + store).
+            return False
+        self.asm.mov_store_imm32(slot, immediate)
         self._forward = None
         return True
 
