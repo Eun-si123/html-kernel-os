@@ -123,6 +123,33 @@ def site_verification_only(
                 previous[1] != proposed[1] and previous[0] == proposed[0])
 
 
+def site_static_only(
+    event: str, base: str, head: str, before: str, root: Path,
+) -> bool:
+    """True when a verifiable diff only touches regular files under site/."""
+    start = _verified_start(event, base, head, before, root)
+    if start is None:
+        return False
+    diff = _git(root, "diff", "--raw", "--no-renames", "-z", start, head)
+    if diff.returncode or not diff.stdout.endswith(b"\0"):
+        return False
+    fields = diff.stdout[:-1].split(b"\0")
+    if not fields or len(fields) % 2:
+        return False
+    for meta, path in zip(fields[::2], fields[1::2]):
+        parts = meta.split()
+        if len(parts) != 5 or not parts[0].startswith(b":"):
+            return False
+        old_mode, new_mode, status = parts[0][1:], parts[1], parts[4]
+        if status not in (b"A", b"M", b"D"):
+            return False
+        if old_mode not in (b"000000", b"100644") or new_mode not in (b"000000", b"100644"):
+            return False
+        if not path.startswith(b"site/") or len(path) == len(b"site/"):
+            return False
+    return True
+
+
 def needs_heavy_validation(
     event: str, base: str, head: str, before: str, root: Path,
 ) -> bool:
@@ -169,7 +196,9 @@ def main() -> None:
     heavy = needs_heavy_validation(*args)
     choice = "true" if heavy else "false"
     lane = "docs" if not heavy else (
-        "site-verification" if site_verification_only(*args) else "full"
+        "site-verification" if site_verification_only(*args) else (
+            "site-static" if site_static_only(*args) else "full"
+        )
     )
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
