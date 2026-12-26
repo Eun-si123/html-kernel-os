@@ -3262,3 +3262,59 @@ properties of the emitted code, and no wall-clock measurement was taken. Only
 the zero writes listed above are folded; a register at R8 or above, and every
 Ring3/kernel artifact, keep their existing encodings. Nothing changes which
 accesses are guarded, how faults are reported, or any Ring3/kernel artifact.
+
+## 31. N2.27 — a JMP to the very next byte is not emitted (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate (which is also where branch
+relaxation is on); no IR, ABI, budget, workflow or site change. The work is in
+`compiler/native_x86.py` with new tests in `tests/test_native_perf_n2.py`. A
+`<halt/>` at the end of the entry body emits `JMP` to the exit label, and the
+exit label is bound on the very next byte, so the jump only falls through. The
+long form was then shrunk to `EB 00` by the rel8 relaxation of N2.14. A new
+`_Assembler._drop_fallthrough_jumps` runs at the head of `relax_branches()`
+and deletes every `JMP` (`E9`) whose bound target is already at the byte right
+after the jump:
+
+- **Why it is exact.** The jump writes no register, flag or memory and control
+  reaches the same byte, so removing it changes nothing observable. Only the
+  long `JMP` form is eligible: a conditional branch is still left to the rel8
+  relaxation, and a `JMP` whose target is anywhere else keeps its bytes.
+- **What moves.** Offsets after a dropped jump shift by its 5 bytes; labels,
+  the remaining branches, the `rel32` fixups, the relocations and the recorded
+  branch list are all remapped, and the recorded branch list no longer carries
+  the dropped site. Nothing is dropped outside the gate: Ring3 and kernel
+  images, where relaxation is off, keep every byte exactly.
+
+### 31.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` over the 11 fixed kernels and `.text` bytes
+over the 14 algorithm programs in `examples/algorithms/`, at `3574bf4` (before)
+and this slice (after): the fixed kernels are in fact **unchanged** at **266
+instructions / 917 bytes** (no fixed kernel ends in a sitting `<halt/>`), and
+the 14 algorithm programs go **4,367 → 4,353 instructions / 15,492 → 15,464
+bytes (−14 instructions, −28 B, −0.18 %)**. Every one of the 14 loses exactly
+one instruction and two bytes (the `EB 00` that was a pure fallthrough), and no
+program grows.
+
+### 31.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 577 tests OK
+  (1 skipped), including the new `FallthroughJumpTests` (4: a trailing
+  `<halt/>` emits no `EB 00` and the program still prints 1; the exit block is
+  still reached and the program ends with status 0; a conditional branch around
+  the dropped site still reaches the exit; Ring3 and kernel images keep the
+  long `E9 00 00 00 00` and the Linux image no longer has it).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 857 compared cases, 343 refused by
+  the checker, 37 runtime faults agreed, seed `20261214`, PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (160 program/kind pairs), 0 mismatches.
+
+### 31.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. This
+is not a jump-threading pass: only a `JMP` whose target is the immediately
+following byte is dropped, and only inside the Linux gate. Nothing changes
+which accesses are guarded, how faults are reported, or any Ring3/kernel
+artifact.
