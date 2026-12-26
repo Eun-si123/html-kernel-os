@@ -2103,6 +2103,81 @@ class FallthroughJumpTests(unittest.TestCase):
         self.assertNotIn(b"\xeb\x00", linux)
 
 
+class ForwardedLeafSelfOperandTests(unittest.TestCase):
+    """N2.28: a forwarded leaf operand operates on itself in RAX."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n228-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_a_squared_forwarded_leaf_multiplies_rax_by_itself(self):
+        # x * x: the left load leaves x forwarded in RAX, so the right operand
+        # is already there and the product is IMUL RAX, RAX (4 B) instead of
+        # MOV RCX, RAX + IMUL RAX, RCX.
+        source = native_program(
+            '<let name="x" type="u64" value="7"/>'
+            '<let name="y" type="u64" value="x * x"/><print value="y"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.imul_rr(RAX, RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.imul_rr(RAX, RCX)), image.text)
+        self.check(image, b"49\n")
+
+    def test_add_and_sub_forwarded_leaf_operate_on_rax(self):
+        source = native_program(
+            '<let name="x" type="u64" value="9"/>'
+            '<print value="x + x"/><print value="x - x"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["add"], RAX, RAX)), image.text)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["sub"], RAX, RAX)), image.text)
+        self.check(image, b"18\n0\n")
+
+    def test_the_self_operand_values_stay_exact_for_wide_and_signed_types(self):
+        source = native_program(
+            '<let name="a" type="u64" value="18446744073709551615"/>'
+            '<print value="a * a"/><print value="a + a"/>'
+            '<let name="b" type="i64" value="-3"/><print value="b * b"/>'
+            '<let name="c" type="u32" value="4000000000"/>'
+            '<print value="c + c"/>')
+        mask = (1 << 64) - 1
+        a = mask
+        expected = [
+            (a * a) & mask, (a + a) & mask, 9, (8000000000) & 0xFFFFFFFF,
+        ]
+        self.check(compile_source(source),
+                   ("\n".join(str(v) for v in expected) + "\n").encode())
+
+    def test_a_forwarded_leaf_is_not_used_when_the_right_side_differs(self):
+        # x + y with y a different slot leaf keeps the slot memory operand.
+        source = native_program(
+            '<let name="x" type="u64" value="4"/>'
+            '<let name="y" type="u64" value="5"/>'
+            '<print value="x + y"/>')
+        image = compile_source(source)
+        self.assertNotIn(encoded(lambda a: a.alu_rr(_ALU["add"], RAX, RAX)), image.text)
+        self.check(image, b"9\n")
+
+    def test_the_self_operand_never_runs_for_ring3_or_kernel(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="sq" params="a:u64" returns="u64">'
+            '<let name="b" type="u64" value="a"/>'
+            '<return value="b * b"/></function>'
+            '<onboot><print value="sq(7)"/><halt/></onboot></kernel>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        kernel = compile_kernel_source(kernel_source).obj
+        user = compile_user_source(user_source).image
+        self.assertNotIn(encoded(lambda a: a.imul_rr(RAX, RAX)), kernel)
+        self.assertNotIn(encoded(lambda a: a.imul_rr(RAX, RAX)), user)
+
+
 class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
     def test_the_two_byte_zero_xor_never_runs_for_ring3_or_kernel(self) -> None:
         short = encoded(lambda a: a.zero_r32(RAX))
