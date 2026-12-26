@@ -5189,6 +5189,24 @@ class _CodeGen:
         asm.bind(end)
 
     # -- expressions -----------------------------------------------------
+    def _emit_alu_imm(self, digit: int, dst: int, value: int) -> None:
+        """Group-1 ALU immediate, with INC/DEC for ADD/SUB by one (N2.29).
+
+        ``INC r64`` and ``DEC r64`` are one byte shorter than ``ADD/SUB r64,
+        imm8``. They set ZF/SF/OF/PF like the arithmetic and leave CF alone;
+        nothing in this backend reads CF without a preceding CMP, and the
+        statement's own comparison always sets it, so the value and every
+        branch condition are unchanged.
+        """
+        if self._optimize_operands and value == 1:
+            if digit == 0:
+                self.asm.inc_rr(dst)
+                return
+            if digit == 5:
+                self.asm.dec_rr(dst)
+                return
+        self.asm.alu_imm(digit, dst, value)
+
     def _normalize(self, type_: Type | StructType) -> None:
         """Force the canonical 64-bit form of a 32-bit result into RAX."""
         if isinstance(type_, StructType) or type_ in (Type.BOOL, Type.VOID):
@@ -5839,7 +5857,7 @@ class _CodeGen:
             else:
                 digits = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
                           BinaryOp.SUB: 5, BinaryOp.XOR: 6}
-                asm.alu_imm(digits[op], dst, immediate)
+                self._emit_alu_imm(digits[op], dst, immediate)
         elif op is BinaryOp.MUL:
             asm.imul_rr(dst, source)
         else:
@@ -6047,7 +6065,7 @@ class _CodeGen:
                 if op is BinaryOp.MUL:
                     asm.imul_imm(dst, dst, value)
                 else:
-                    asm.alu_imm(digits[op], dst, value)
+                    self._emit_alu_imm(digits[op], dst, value)
             else:
                 if form == "literal":
                     asm.mov_ri(RCX, value)
@@ -6120,7 +6138,7 @@ class _CodeGen:
         if immediate is not None and expr.op in _BINARY_ALU:
             digit = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
                      BinaryOp.SUB: 5, BinaryOp.XOR: 6}[expr.op]
-            asm.alu_imm(digit, RAX, immediate)
+            self._emit_alu_imm(digit, RAX, immediate)
             self._normalize(expr.type)
             return
         if immediate is not None and expr.op is BinaryOp.MUL:
