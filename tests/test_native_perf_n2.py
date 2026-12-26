@@ -2053,6 +2053,56 @@ class ZeroAccumulatorShortXorTests(unittest.TestCase):
         self.check(compile_source(source), b"0\n2\n1\n0\n1\n3\n")
 
 
+class FallthroughJumpTests(unittest.TestCase):
+    """N2.27: a JMP to the very next byte is not emitted inside the gate."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n227-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_a_trailing_halt_emits_no_fallthrough_jump(self):
+        # <halt/> at the end of the entry body used to emit JMP rel32 to the
+        # exit label bound on the next byte, which branch relaxation then
+        # turned into EB 00. The jump is dropped instead.
+        image = compile_source(native_program('<print value="1"/><halt/>'))
+        self.assertNotIn(b"\xeb\x00", image.text)
+        self.check(image, b"1\n")
+
+    def test_the_exit_label_stays_reachable_after_the_dropped_jump(self):
+        # The exit block (the syscall that sets the status) is still the code
+        # the trailing <halt/> falls into, and the program ends normally.
+        image = compile_source(native_program('<print value="4"/><halt/>'))
+        self.assertIn(b"\x0f\x05", image.text)          # SYSCALL of the exit
+        self.check(image, b"4\n")
+
+    def test_the_dropped_jump_leaves_the_exit_path_working(self):
+        # Conditional branches around the dropped site still reach the exit
+        # and the helper calls that follow it.
+        source = native_program(
+            '<if test="1 == 1"><print value="2"/></if><halt/>')
+        self.check(compile_source(source), b"2\n")
+
+    def test_ring3_and_kernel_keep_the_long_jump(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<onboot><print value="1"/><halt/></onboot></kernel>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        kernel = compile_kernel_source(kernel_source).obj
+        user = compile_user_source(user_source).image
+        self.assertIn(b"\xe9\x00\x00\x00\x00", kernel)
+        self.assertIn(b"\xe9\x00\x00\x00\x00", user)
+        linux = compile_source(native_program('<print value="1"/><halt/>')).text
+        self.assertNotIn(b"\xeb\x00", linux)
+
+
 class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
     def test_the_two_byte_zero_xor_never_runs_for_ring3_or_kernel(self) -> None:
         short = encoded(lambda a: a.zero_r32(RAX))
