@@ -5762,6 +5762,20 @@ class _CodeGen:
                     return False
                 ops.append(("lea", expr.left.right.value - 1, immediate))
                 return True
+            if expr.op is BinaryOp.XOR:
+                # ``v = v ^ (v >> k)``: the shift needs a copy of the old
+                # value, so it goes through RCX (never a home) and the XOR
+                # lands back in the home. RCX is the only scratch register.
+                for shifted, other in ((expr.right, expr.left), (expr.left, expr.right)):
+                    if (isinstance(other, VarIR) and other.binding.id == node.binding.id
+                            and isinstance(shifted, BinaryIR) and shifted.op is BinaryOp.SHR
+                            and shifted.type == node.binding.type
+                            and isinstance(shifted.left, VarIR)
+                            and shifted.left.binding.id == node.binding.id
+                            and isinstance(shifted.right, LiteralIR)
+                            and 1 <= shifted.right.value < 64):
+                        ops.append(("xorshift", shifted.right.value, 0))
+                        return True
             if not plan(expr.left):
                 return False
             if expr.op in (BinaryOp.SHL, BinaryOp.SHR) and isinstance(rhs, LiteralIR):
@@ -5815,6 +5829,10 @@ class _CodeGen:
                     asm.mov_ri(dst, 0, bits=32)
                 elif value:
                     asm.shift_imm(dst, left=op, count=value)
+            elif form == "xorshift":
+                asm.mov_rr(RCX, dst)
+                asm.shift_imm(RCX, left=False, count=op)
+                asm.alu_rr(_ALU["xor"], dst, RCX)
             elif form == "imm":
                 if op is BinaryOp.MUL:
                     asm.imul_imm(dst, dst, value)

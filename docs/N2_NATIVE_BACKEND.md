@@ -2866,3 +2866,101 @@ The remaining accumulator copy (a value computed into `RAX`, and `RAX` as a
 home for a loop-carried value) is unchanged and still a register-allocation
 decision. Nothing changes which accesses are guarded, how faults are reported,
 or any Ring3/kernel artifact.
+
+## 26. N2.22 — a self xorshift `v = v ^ (v >> k)` is folded in v's own home (2026-12-25)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow or
+site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. `_emit_scalar_update` already planned a left
+chain of 64-bit updates straight into a register home (``v = v * 3 + 1``,
+``v = (v ^ (v >> 7)) * 3 + 1``). One more shape is now planned there: when a
+`<set>` is `XOR` with one side `v` itself and the other side `v >> k` for a
+literal `k` in `1..63` (either operand order), the whole update becomes three
+instructions in the home:
+
+- `MOV RCX, dst` — a copy of the old value, because the shift reads it and the
+  XOR then overwrites it; RCX is the only scratch register and never a home;
+- `SHR RCX, k` — a logical 64-bit shift by a literal count;
+- `XOR dst, RCX` — 64-bit wrapping XOR, no width normalisation needed.
+
+- **Where it is accepted.** Only inside `_emit_scalar_update`, only when the
+  destination is a register home of a `u64`/`i64` binding and only when the
+  shift is a literal in `1..63`. `k = 0` (identity) and `k >= 64` (the
+  language's overshift to zero) stay on the general path. A shift of another
+  variable, a left shift, or any other operand shape is unchanged. The shape is
+  matched before the generic left-chain plan, so it also fires inside chains
+  the pass already accepted, and the pass's own `_forward = None` clears the
+  RAX forwarding fact as for every other store to the home.
+- **Why it is exact.** For a 64-bit value `v` the language defines `>>` with a
+  literal count below the width as the logical shift of the two's-complement
+  bit pattern and `^` as the bitwise XOR of that pattern; `SHR` and `XOR` on
+  the same 64-bit register are exactly those operations, and the value in RCX
+  is the old `v` read before the XOR writes. The three instructions touch only
+  `dst`, RCX and flags; nothing between them reads flags. Outside the gate
+  (Ring3, kernel) `_emit_scalar_update` returns False before the plan runs, so
+  those artifacts keep their exact bytes.
+- **Intended side effect.** The pass absorbs the shape, so a chain like
+  ``(v ^ (v >> 7)) * 3 + 1`` no longer leaves the xorshift result in RAX for
+  the multiply; the multiply names the home instead (`IMUL R8, r10` rather
+  than `IMUL RAX, r10`). Three existing encoding tests asserted the old
+  register and were updated to the new, still-exact form (see 26.2).
+
+### 26.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` + `objdump -D -b binary -m i386:x86-64
+-M intel` (mnemonic lines), 11 fixed kernels, at `90709aa` (before) and this
+slice (after): **261 → 260 instructions, 928 → 924 bytes** (−1 / −4 B). The
+change is in two kernels: `mix` 22 → 21 instructions, 92 → 89 bytes (the three
+xorshift updates in the loop now stay in the home, so the `MOV home, RAX`
+copy after the multiply and after the add disappears: `MOV RAX, home` /
+`SHR RAX, k` / `XOR RAX, home` / `IMUL RAX, r10` / `MOV home, RAX` becomes
+`MOV RCX, home` / `SHR RCX, k` / `XOR home, RCX` / `IMUL home, r10`); and
+`invariant-prefix` 20 → 20 instructions, 63 → 62 bytes (its `v ^ (v >> 7) + bias`
+update becomes the same sequence and its `LEA home, [bias + RAX]` becomes
+`ADD home, bias`, one byte shorter). The other nine kernels are unchanged.
+
+`.text` bytes and objdump instructions over the whole `.text` of the 14
+algorithm programs in `examples/algorithms/`: **4,295 instructions / 16,059
+bytes before and after** (no program in that corpus contains the shape).
+
+### 26.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 546 tests OK
+  (1 skipped) with a host GCC on `PATH`. New tests: `HomeXorshiftTests` (7:
+  the three-instruction sequence in the home and no `MOV home, RAX`; the
+  folded result equals `v ^ (v >> k)` for k = 1, 7, 17, 63 and boundary values
+  including `UINT64_MAX` and `1 << 63`; k = 0 and k = 64/65 keep the general
+  path and stay exact; commuted `(v >> k) ^ v`; a shift of another home, a
+  left shift and a non-self xorshift are not folded; a loop-carried
+  `v ^= v >> 13` over 5 iterations; an i64 bitwise xorshift is refused by the
+  front end) and `HomeXorshiftGateTests` (1: with `_emit_scalar_update`
+  patched off, Ring3 and kernel artifacts are byte-identical and the Linux
+  program differs, with the new sequence present and absent from the kernel).
+- Updated existing tests (intended emission change, same values): 
+  `test_native_caller_saved_lea.DefectInjectionTests.test_a_wrong_self_scale_changes_the_answer`
+  and `test_a_wrong_index_scale_changes_the_answer` now store the address form
+  into a second home so it still goes through the LEA pass; the injected wrong
+  scale still changes the answer (610 → 4491, 217 → 2355).
+  `test_native_x86_n29.ConstantPoolEncodingTests.test_the_literal_is_loaded_once_and_named_as_the_operand`
+  now expects `IMUL v_home, home` (and asserts `IMUL RAX, home` is gone).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 1,200 generated cases, 343 refused by
+  the checker, **857 executed and all matched the C backend** (37 runtime
+  faults agreed), seed `20261214`.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are **byte-identical** to `90709aa` by SHA-256 (160
+  program/kind pairs: 51 compiled, 109 refused identically), 0 mismatches.
+- Docs checks: `python3 scripts/check_docs.py`, `python3 scripts/roadmap.py
+  --check`, `python3 scripts/agent_feature_map.py validate` — OK; `python3 -m
+  unittest tests.test_m2_release_status tests.test_agent_docs_sync
+  tests.test_htmlk_explain` — 37 tests OK.
+
+### 26.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. The
+general accumulator copy (a value computed into `RAX`, and `RAX` as a home for
+a loop-carried value) is unchanged and still a register-allocation decision.
+Only the single self-xorshift update shape is folded; every other expression
+keeps its existing lowering. Nothing changes which accesses are guarded, how
+faults are reported, or any Ring3/kernel artifact.

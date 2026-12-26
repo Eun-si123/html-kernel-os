@@ -521,9 +521,12 @@ class DefectInjectionTests(unittest.TestCase):
         self.assertNotEqual(injected, correct)
 
     def test_a_wrong_self_scale_changes_the_answer(self):
+        # The address form is stored into a second home, so it still goes
+        # through the LEA pass (N2.22 folds a self update like this one).
         source = ('<program><function name="f" params="x:u64" returns="u64">'
-                  '<let name="v" value="x"/>'
-                  '<repeat times="4"><set name="v" value="(v ^ (v &gt;&gt; 7)) * 3 + 1"/></repeat>'
+                  '<let name="v" value="x"/><let name="w" value="1"/>'
+                  '<repeat times="4"><set name="w" value="(v ^ (v &gt;&gt; 7)) * 3 + 1"/>'
+                  '<set name="v" value="w"/></repeat>'
                   '<return value="v"/></function>'
                   '<main><print value="f(7)"/><halt/></main></program>')
         correct = self.execute(source)
@@ -533,8 +536,9 @@ class DefectInjectionTests(unittest.TestCase):
 
     def test_a_wrong_index_scale_changes_the_answer(self):
         source = ('<program><function name="f" params="x:u64" returns="u64">'
-                  '<let name="v" value="x"/>'
-                  '<repeat times="4"><set name="v" value="(v ^ (v &gt;&gt; 7)) * 2 + x"/></repeat>'
+                  '<let name="v" value="x"/><let name="w" value="1"/>'
+                  '<repeat times="4"><set name="w" value="(v ^ (v &gt;&gt; 7)) * 2 + x"/>'
+                  '<set name="v" value="w"/></repeat>'
                   '<return value="v"/></function>'
                   '<main><print value="f(7)"/><halt/></main></program>')
         correct = self.execute(source)
