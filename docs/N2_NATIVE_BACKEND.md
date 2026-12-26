@@ -3192,3 +3192,73 @@ the zero-register sites listed above are folded; the RAX zero literal of
 N2.21, the literal-zero leaf, and every non-zero register initialisation keep
 their existing lowering. Nothing changes which accesses are guarded, how
 faults are reported, or any Ring3/kernel artifact.
+
+## 30. N2.26 — zero registers and the accumulator with the 2-byte 32-bit XOR (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. N2.25 gave the zero-register sites the 32-bit
+XOR idiom, but left three families of zero writes on the 3-byte `XOR r64, r64`
+(`48 31 C0`) of N2.21: the RAX zero accumulator (`_emit_zero_accumulator`), the
+literal-zero leaf load in `_emit_leaf`, and the helper bodies that zero a
+register with a hand-written `alu_rr("xor", reg, reg)`. Each of those now takes
+the 2-byte `XOR r32, r32` (`31 C0`) when the register is below R8:
+
+- `_emit_zero_accumulator` emits `asm.zero_r32(RAX)` inside the gate (2 B
+  instead of 3 B); outside the gate the original `mov_ri(RAX, 0, bits=bits)`
+  stays.
+- The literal-zero leaf in `_emit_leaf` calls `zero_r32(reg)` for `reg < 8` and
+  keeps the 64-bit XOR for a REX register (R8 and above).
+- The **17 helper-body sites** that zero a register by hand (`_emit_flush_stdout`
+  RAX, `_emit_out_bytes` R8, `_emit_stdin_getc` RAX and RDI, the `input`/`read`
+  parsers' RAX/RDX/R8/R9/R10 zeroes, and so on) go through a new
+  `_zero_reg_gated(reg)`: inside the gate and `reg < 8` it uses `zero_r32`,
+  otherwise (a REX register such as R8 or R10, or any Ring3/kernel artifact)
+  the original 64-bit XOR is emitted byte for byte.
+- The three `_emit_leaf_binary` zero sites (overshift, `_FORM_ZERO`, the
+  strength-reduced shift) now call `_emit_zero_register(dst)` instead of the
+  inline 64-bit XOR, and the `ArrayDeclIR` element-home zero loop does too.
+- **Why it is exact.** Same argument as N2.25: a 32-bit register write clears
+  the upper half, so the 64-bit value is the same zero. Every one of these
+  sites is followed by an instruction that defines the flags before any read
+  (a `CMP`, a `DIV`, a `TEST`, or the next operation), as in N2.25/N2.21. No
+  register other than the zeroed one is written; evaluation order, addressing
+  and faults do not change.
+
+### 30.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` over the 11 fixed kernels and `.text` bytes
+over the 14 algorithm programs in `examples/algorithms/`, at `19a32db` (before)
+and this slice (after): **266 → 266 instructions, 918 → 917 bytes** for the
+fixed kernels (`array` 92 → 91 B, no other kernel contains the shape) and
+**4,367 instructions / 15,610 → 15,492 bytes (−118 B, −0.76 %)** over the 14
+algorithm programs with the instruction count unchanged (the same instruction
+at every site, 3 B → 2 B). 118 sites in total; no program grows:
+`memory-pool` −21 B, `rule30` −17 B, `hash-table` −14 B, `ring-buffer` −11 B,
+`xoshiro256` −10 B, `graph-bfs` −8 B, `monte-carlo-pi` −6 B, `rle-roundtrip`
+−6 B, `sort-search` −6 B, `tiny-cpu` −6 B, `min-heap` −5 B, `fibonacci` −4 B,
+`bitset-sieve` −2 B, `crc32` −2 B.
+
+### 30.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 568 tests OK
+  (1 skipped) — plus the new tests: `ZeroAccumulatorShortXorTests` (4: a zero
+  literal uses the 2-byte XOR and not the 64-bit one; the helper zero sites
+  use the 2-byte XOR; a register at R8 keeps the 64-bit XOR; the short-zero
+  values stay exact after compare, select, loop and divide) and
+  `ZeroAccumulatorShortXorGateTests` (1: the 2-byte XOR is absent from the
+  Ring3 and kernel images and present in the Linux program). Existing
+  `ZeroLiteralTests` / `ZeroLiteralGateTests` now expect `zero_r32(RAX)`.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 857 compared cases, 343 refused by
+  the checker, 37 runtime faults agreed, seed `20261214`, PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (160 program/kind pairs), 0 mismatches.
+
+### 30.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. Only
+the zero writes listed above are folded; a register at R8 or above, and every
+Ring3/kernel artifact, keep their existing encodings. Nothing changes which
+accesses are guarded, how faults are reported, or any Ring3/kernel artifact.
