@@ -549,6 +549,10 @@ class _Assembler:
         self.code += (self._rex(1, 0, 0, reg) + b"\xF7"
                       + self._modrm(3, 0, reg) + self._i32(value))
 
+    def zero_r32(self, reg: int) -> None:
+        """XOR r32, r32 — the short zero idiom; zero-extends to the full 64-bit register."""
+        self.code += self._rex(0, reg, 0, reg) + b"\x31" + self._modrm(3, reg, reg)
+
     def alu_imm(self, digit: int, dst: int, value: int) -> None:
         """Group-1 64-bit ALU with a sign-extended imm8 or imm32."""
         if digit not in (0, 1, 4, 5, 6, 7):
@@ -5022,7 +5026,7 @@ class _CodeGen:
         if home is None:
             asm.mov_store_imm32(counter, 0)
         else:
-            asm.mov_ri(home, 0, bits=32)
+            self._emit_zero_register(home)
         first = node.first or 0
         asm.bind(head)
         if home is None:
@@ -5098,7 +5102,7 @@ class _CodeGen:
         if home is None:
             asm.mov_store_imm32(counter, 0)
         else:
-            asm.mov_ri(home, 0, bits=32)
+            self._emit_zero_register(home)
         asm.bind(head)
         if home is None:
             asm.mem_cmp_imm(counter, node.max_iterations)
@@ -5275,6 +5279,25 @@ class _CodeGen:
             self.asm.alu_rr(_ALU["xor"], RAX, RAX)
         else:
             self.asm.mov_ri(RAX, 0, bits=bits)
+
+    def _emit_zero_register(self, reg: int) -> None:
+        """Zero any register: the 32-bit XOR idiom inside the gate (N2.25).
+
+        ``XOR r32, r32`` is two bytes (three with REX) against the five or six
+        of ``MOV r32, 0`` and writes the same 64-bit zero because a 32-bit
+        write zero-extends. Every caller here wants a zero value, not flags:
+        each is followed by an instruction that defines the flags before any
+        read (a loop-head CMP, DIV, or the normalisation and the next test).
+        Outside the gate (Ring3, kernel) the original ``MOV r32, 0`` stays, so
+        those artifacts are byte-identical.
+        """
+        if self._optimize_operands:
+            if reg < 8:
+                self.asm.zero_r32(reg)
+            else:
+                self.asm.alu_rr(_ALU["xor"], reg, reg)
+        else:
+            self.asm.mov_ri(reg, 0, bits=32)
 
     def _emit_expr(self, expr: ExprIR, frame: _Frame) -> None:
         asm = self.asm
@@ -5929,10 +5952,10 @@ class _CodeGen:
             if form == "lea":
                 asm.lea_scaled_disp(dst, dst, dst, op, value)
             elif form == "zero":
-                asm.mov_ri(dst, 0, bits=32)
+                self._emit_zero_register(dst)
             elif form == "shift":
                 if value >= 64:
-                    asm.mov_ri(dst, 0, bits=32)
+                    self._emit_zero_register(dst)
                 elif value:
                     asm.shift_imm(dst, left=op, count=value)
             elif form == "xorshift":
@@ -6056,7 +6079,7 @@ class _CodeGen:
     def _emit_shift_immediate(self, left: bool, count: int, width: int) -> None:
         """Shift RAX by a literal count with the language's overshift rule."""
         if count >= width:
-            self.asm.mov_ri(RAX, 0, bits=32)
+            self._emit_zero_register(RAX)
         elif count:
             self.asm.shift_imm(RAX, left=left, count=count)
 
@@ -6089,7 +6112,7 @@ class _CodeGen:
             # The left value is already canonical for this expression's type.
             return True
         if kind == _FORM_ZERO:
-            asm.mov_ri(RAX, 0, bits=32)
+            self._emit_zero_register(RAX)
         elif kind == _FORM_NEG:
             asm.unary_group3(3, RAX)                  # NEG wraps INT_MIN back
         elif kind == _FORM_SHL:
@@ -6194,13 +6217,13 @@ class _CodeGen:
             if expr.op is BinaryOp.DIV:
                 asm.unary_group3(3, RAX)          # -x, wraps to INT_MIN for INT_MIN
             else:
-                asm.mov_ri(RAX, 0, bits=32)       # x % -1 == 0
+                self._emit_zero_register(RAX)     # x % -1 == 0
             asm.jmp(done)
             asm.bind(general)
             asm.cqo()
             asm.unary_group3(7, RCX)             # idiv rcx
         else:
-            asm.mov_ri(RDX, 0, bits=32)          # zero the high half of the dividend
+            self._emit_zero_register(RDX)        # zero the high half of the dividend
             asm.unary_group3(6, RCX)             # div rcx
         if expr.op is BinaryOp.MOD:
             asm.code += _MOV_RAX_RDX             # MOV RAX, RDX
@@ -6215,7 +6238,7 @@ class _CodeGen:
         asm.shift_cl(RAX, left=expr.op is BinaryOp.SHL)
         asm.jmp(done)
         asm.bind(zero)
-        asm.mov_ri(RAX, 0, bits=32)
+        self._emit_zero_register(RAX)
         asm.bind(done)
 
     def _emit_compare(self, expr: CompareIR, frame: _Frame) -> None:
