@@ -59,7 +59,7 @@ That program prints `3` three times, then `4294967296`. See the
 | M4 — cooperative tasks, x2APIC preemption, CPL3 and fault isolation | ✅ Bounded single-vCPU QEMU proofs | [M4 docs](docs/README.md) · [M4_RING3_PREEMPT](docs/M4_RING3_PREEMPT.md) |
 | M5 — ROMFS, COM1 console, Ring 3 `run`, guarded faults/timeouts, HTML user apps, dual-HKEX | 🟡 In progress — bounded runtime hardening, opt-in experiments | [M5 docs](docs/README.md) · [ROADMAP](docs/ROADMAP.md) |
 | M6 — real-hardware compatibility | ⏳ NOT RUN | [ROADMAP](docs/ROADMAP.md) |
-| Direct x86-64 backend N2 (Linux), N3 (Ring 3), N4 (kernel) | ✅ N2 local + CI; N3/N4 local QEMU PASS; optimizations through N2.28 | [N2](docs/N2_NATIVE_BACKEND.md), [N3](docs/N3_NATIVE_BACKEND.md), [N4](docs/N4_NATIVE_BACKEND.md) |
+| Direct x86-64 backend N2 (Linux), N3 (Ring 3), N4 (kernel) | ✅ N2 local + CI; N3/N4 local QEMU PASS; optimizations through N2.29 | [N2](docs/N2_NATIVE_BACKEND.md), [N3](docs/N3_NATIVE_BACKEND.md), [N4](docs/N4_NATIVE_BACKEND.md) |
 | Public browser Boot Lab and M5 Live | ✅ Boot Lab has 8 demo images; M5 Live boots HTML-compiled Ring3 code (one Chromium/Playwright environment) | [M5_WEB_LIVE](docs/M5_WEB_LIVE.md), [BOOT_LAB_LIVE_TRACE](docs/BOOT_LAB_LIVE_TRACE.md) |
 | Performance | 🎯 Goal + exploratory measurements only; no CPU-throughput or release claim | [PERFORMANCE](docs/PERFORMANCE.md) |
 
