@@ -4222,7 +4222,7 @@ class _CodeGen:
                     self._emit_zero_accumulator(bits=32)
                     asm.rep_stosq()
                 for home in homes:
-                    asm.alu_rr(_ALU["xor"], home, home)
+                    self._emit_zero_register(home)
                 if node.initial:
                     base = frame.slot(node.binding.id)
                     for index, byte in enumerate(node.initial):
@@ -5267,18 +5267,31 @@ class _CodeGen:
         self._emit_struct_copy(node.value, None, _slot_count(node.value.type), frame)
 
     def _emit_zero_accumulator(self, bits: int = 64) -> None:
-        """Load zero into RAX: the three-byte XOR idiom inside the gate (N2.21).
+        """Load zero into RAX: the two-byte XOR idiom inside the gate (N2.21/N2.26).
 
-        ``XOR RAX, RAX`` is three bytes against the five of ``MOV EAX, 0``
-        and produces the same 64-bit zero. Every caller loads a value into
-        RAX, not flags: no branch, SETcc or CMOV reads flags set before a
-        literal load. Outside the gate (Ring3, kernel) the original MOV stays
-        with the caller's width, so those artifacts are byte-identical.
+        ``XOR EAX, EAX`` (``31 C0``, two bytes) is one byte shorter than
+        ``XOR RAX, RAX`` (``48 31 C0``) and writes the same 64-bit zero because
+        a 32-bit write zero-extends. Every caller loads a value into RAX, not
+        flags: no branch, SETcc or CMOV reads flags set before a literal load.
+        Outside the gate (Ring3, kernel) the original MOV stays with the
+        caller's width, so those artifacts are byte-identical.
         """
         if self._optimize_operands:
-            self.asm.alu_rr(_ALU["xor"], RAX, RAX)
+            self.asm.zero_r32(RAX)
         else:
             self.asm.mov_ri(RAX, 0, bits=bits)
+
+    def _zero_reg_gated(self, reg: int) -> None:
+        """Zero ``reg`` with the shortest idiom this target allows (N2.26).
+
+        Inside the Linux gate a register below R8 zeroes with the two-byte
+        32-bit XOR (``31 C0``); a REX register and every Ring3/kernel artifact
+        keep the 64-bit XOR byte for byte.
+        """
+        if self._optimize_operands and reg < 8:
+            self.asm.zero_r32(reg)
+        else:
+            self.asm.alu_rr(_ALU["xor"], reg, reg)
 
     def _emit_zero_register(self, reg: int) -> None:
         """Zero any register: the 32-bit XOR idiom inside the gate (N2.25).
@@ -5476,9 +5489,13 @@ class _CodeGen:
                 if reg != home:
                     asm.mov_rr(reg, home)
             elif expr.value == 0 and self._optimize_operands:
-                # A 64-bit XOR of a register with itself is the three-byte zero
-                # idiom; every caller only reads flags set after this load.
-                asm.alu_rr(_ALU["xor"], reg, reg)
+                # The 32-bit XOR zero idiom (2 B, 3 B with REX) is one byte
+                # shorter than the 64-bit form and zero-extends to the same
+                # 64-bit zero; every caller only reads flags set after this load.
+                if reg < 8:
+                    asm.zero_r32(reg)
+                else:
+                    asm.alu_rr(_ALU["xor"], reg, reg)
             else:
                 asm.mov_ri(reg, expr.value)
             return True
@@ -5801,7 +5818,7 @@ class _CodeGen:
                 return False
             count = right.value
             if count >= expr.type.width:
-                asm.alu_rr(_ALU["xor"], dst, dst)
+                self._emit_zero_register(dst)
             else:
                 if not self._emit_leaf(left, frame, dst):  # pragma: no cover
                     raise AssertionError("an operand checked as a leaf was not one")
@@ -5821,10 +5838,10 @@ class _CodeGen:
                 if not self._emit_leaf(left, frame, dst):  # pragma: no cover
                     raise AssertionError("an operand checked as a leaf was not one")
             elif kind is _FORM_ZERO:
-                asm.alu_rr(_ALU["xor"], dst, dst)
+                self._emit_zero_register(dst)
             elif kind in (_FORM_SHL, _FORM_SHR):
                 if argument >= expr.type.width:
-                    asm.alu_rr(_ALU["xor"], dst, dst)
+                    self._emit_zero_register(dst)
                 else:
                     if not self._emit_leaf(left, frame, dst):  # pragma: no cover
                         raise AssertionError("an operand checked as a leaf was not one")
@@ -6642,7 +6659,7 @@ class _CodeGen:
         asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
         asm.mov_ri(RDX, 1, bits=32)          # stdout
         asm.call(self._helper("write_fd"))
-        asm.alu_rr(_ALU["xor"], RAX, RAX)
+        self._zero_reg_gated(RAX)
         asm.mov_store_rip_bss(RAX, BSS_STDOUT_COUNT)
         asm.pop(R10)
         asm.pop(R9)
@@ -6674,7 +6691,7 @@ class _CodeGen:
         asm.pop(RDI)
         asm.cmp_ri32(RSI, IO_BUFFER_BYTES)
         asm.jcc(CONDITIONS["ae"], direct)
-        asm.alu_rr(_ALU["xor"], R8, R8)     # buffer is empty after the flush
+        self._zero_reg_gated(R8)     # buffer is empty after the flush
         asm.bind(append)
         asm.mov_rr(RDX, RSI)                 # length, preserved across REP MOVSB
         asm.mov_rr(RSI, RDI)                 # source pointer
@@ -6710,8 +6727,8 @@ class _CodeGen:
         asm.jcc(CONDITIONS["b"], have)
         asm.call(self._helper("flush_stdout"))
         asm.bind(retry)
-        asm.alu_rr(_ALU["xor"], RAX, RAX)    # SYS_read = 0
-        asm.alu_rr(_ALU["xor"], RDI, RDI)    # fd 0
+        self._zero_reg_gated(RAX)    # SYS_read = 0
+        self._zero_reg_gated(RDI)    # fd 0
         asm.lea_rip_bss(RSI, BSS_STDIN_BUFFER)
         asm.mov_ri(RDX, IO_BUFFER_BYTES, bits=32)
         asm.syscall()
@@ -7073,8 +7090,8 @@ class _CodeGen:
             asm.mov_load(RAX, -24)               # nonfatal
             asm.alu_rr(_ALU["test"], RAX, RAX)
             asm.jcc(CONDITIONS["e"], fatal)
-            asm.alu_rr(_ALU["xor"], RAX, RAX)     # value = 0
-            asm.alu_rr(_ALU["xor"], RDX, RDX)     # ok = false
+            self._zero_reg_gated(RAX)     # value = 0
+            self._zero_reg_gated(RDX)     # ok = false
             asm.leave()
             asm.ret()
             asm.bind(fatal)
@@ -7101,8 +7118,8 @@ class _CodeGen:
             asm.mov_store(-8, RDI)               # kind
             asm.mov_store(-24, RSI)              # nonfatal
         asm.mov_load(R10, -8)
-        asm.alu_rr(_ALU["xor"], R8, R8)          # magnitude = 0
-        asm.alu_rr(_ALU["xor"], R9, R9)          # flags = 0
+        self._zero_reg_gated(R8)          # magnitude = 0
+        self._zero_reg_gated(R9)          # flags = 0
 
         def next_char(eof_label: int) -> None:
             if arg_mode:
@@ -7303,8 +7320,8 @@ class _CodeGen:
         asm.mov_store(-8, RDI)
         asm.mov_store(-16, RSI)
         asm.mov_store(-24, RDX)
-        asm.alu_rr(_ALU["xor"], R8, R8)       # n = 0
-        asm.alu_rr(_ALU["xor"], R10, R10)     # no pending byte
+        self._zero_reg_gated(R8)       # n = 0
+        self._zero_reg_gated(R10)     # no pending byte
         asm.bind(loop)
         asm.alu_rr(_ALU["test"], R10, R10)
         asm.jcc(CONDITIONS["ne"], have_pending)
@@ -7312,7 +7329,7 @@ class _CodeGen:
         asm.jmp(have_char)
         asm.bind(have_pending)
         asm.mov_rr(RAX, R9)
-        asm.alu_rr(_ALU["xor"], R10, R10)
+        self._zero_reg_gated(R10)
         asm.bind(have_char)
         asm.cmp_ri32(RAX, -1)                  # EOF
         asm.jcc(CONDITIONS["e"], at_eof)
@@ -7349,13 +7366,13 @@ class _CodeGen:
         asm.mov_load(RAX, -24)                 # allow_eof
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["e"], fault_eof)
-        asm.alu_rr(_ALU["xor"], RAX, RAX)     # count = 0
+        self._zero_reg_gated(RAX)     # count = 0
         asm.mov_ri(RDX, 1, bits=32)            # done = true
         asm.leave()
         asm.ret()
         asm.bind(finish)
         asm.mov_rr(RAX, R8)
-        asm.alu_rr(_ALU["xor"], RDX, RDX)     # done = false
+        self._zero_reg_gated(RDX)     # done = false
         asm.leave()
         asm.ret()
         asm.bind(fault_eof)
@@ -7389,7 +7406,7 @@ class _CodeGen:
         asm.mov_store(-8, RDI)
         asm.mov_store(-16, RSI)
         asm.mov_store(-24, RDX)
-        asm.alu_rr(_ALU["xor"], R8, R8)       # n = 0
+        self._zero_reg_gated(R8)       # n = 0
         asm.bind(skip)
         asm.call(getc)
         asm.cmp_ri32(RAX, -1)
@@ -7424,13 +7441,13 @@ class _CodeGen:
         asm.mov_load(RAX, -24)                 # allow_eof
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["e"], fault_eof)
-        asm.alu_rr(_ALU["xor"], RAX, RAX)     # count = 0
+        self._zero_reg_gated(RAX)     # count = 0
         asm.mov_ri(RDX, 1, bits=32)            # done = true
         asm.leave()
         asm.ret()
         asm.bind(finish)
         asm.mov_rr(RAX, R8)
-        asm.alu_rr(_ALU["xor"], RDX, RDX)     # done = false
+        self._zero_reg_gated(RDX)     # done = false
         asm.leave()
         asm.ret()
         asm.bind(fault_eof)
@@ -7477,7 +7494,7 @@ class _CodeGen:
         asm.alu_rr(_ALU["add"], RSI, RCX)
         asm.mov_load_base(RSI, RSI, 0)       # argv[k]
         asm.mov_store(-32, RSI)
-        asm.alu_rr(_ALU["xor"], R8, R8)      # length = 0
+        self._zero_reg_gated(R8)      # length = 0
         asm.mov_rr(R9, RSI)                  # p = argv[k]
         asm.bind(scan)
         asm.movzx_load_base(RAX, R9)
