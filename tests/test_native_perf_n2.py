@@ -1899,5 +1899,103 @@ class SlotLiteralStoreGateTests(unittest.TestCase):
             self.assertTrue(any(fired))
 
 
+
+class ZeroRegisterTests(unittest.TestCase):
+    """N2.25: a register zeroed inside the gate uses the 32-bit XOR idiom."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n225-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_a_loop_counter_home_is_zeroed_with_the_short_xor(self):
+        source = native_program(
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="s &lt; 3" max="10"><set name="s" value="s + 1"/></while>'
+            '<print value="s"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.zero_r32(RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, 0, bits=32)), image.text)
+        self.check(image, b"3\n")
+
+    def test_an_overshift_zeroes_rax_with_the_short_xor(self):
+        source = native_program(
+            '<let name="v" type="u64" value="5"/><print value="v &gt;&gt; 64"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.zero_r32(RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, 0, bits=32)), image.text)
+        self.check(image, b"0\n")
+
+    def test_an_unsigned_divide_zeroes_rdx_with_the_short_xor(self):
+        source = native_program(
+            '<let name="a" type="u64" value="7"/><let name="b" type="u64" value="3"/>'
+            '<print value="a / b"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.zero_r32(RDX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_ri(RDX, 0, bits=32)), image.text)
+        self.check(image, b"2\n")
+
+    def test_a_signed_remainder_of_minus_one_zeroes_rax_with_the_short_xor(self):
+        source = native_program(
+            '<let name="a" type="i64" value="-7"/><let name="b" type="i64" value="-1"/>'
+            '<print value="a % b"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.zero_r32(RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, 0, bits=32)), image.text)
+        self.check(image, b"0\n")
+
+    def test_the_zeroed_value_is_exact_after_compare_select_and_loop(self):
+        source = native_program(
+            '<let name="z" type="u64" value="0"/>'
+            '<let name="v" type="u64" value="5"/>'
+            '<print value="v &gt;&gt; 64"/>'
+            '<if test="z == 0"><print value="1"/></if>'
+            '<if test="(v &gt;&gt; 64) == 0"><print value="2"/></if>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="s &lt; 3" max="10"><set name="s" value="s + 1"/></while>'
+            '<print value="s"/>'
+            '<let name="q" type="u64" value="7"/><let name="r" type="u64" value="3"/>'
+            '<print value="q / r"/><print value="q % r"/>')
+        self.check(compile_source(source), b"0\n1\n2\n3\n2\n1\n")
+
+    def test_a_home_at_or_above_eight_keeps_the_64bit_xor(self):
+        source = native_program(
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="s &lt; 3" max="10"><set name="s" value="s + 1"/></while>'
+            '<print value="s"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], R12, R12)), image.text)
+
+
+class ZeroRegisterGateTests(unittest.TestCase):
+    def test_the_short_zero_xor_never_runs_for_ring3_or_kernel(self) -> None:
+        short = encoded(lambda a: a.zero_r32(RAX))
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64" returns="u64">'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="s &lt; 3" max="10"><set name="s" value="s + 1"/></while>'
+            '<return value="s + a"/></function>'
+            '<onboot><print value="mix(3)"/><halt/></onboot></kernel>')
+        linux_source = (
+            '<program><main>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="s &lt; 3" max="10"><set name="s" value="s + 1"/></while>'
+            '<print value="s"/></main></program>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        expected_user = compile_user_source(user_source).image
+        expected_kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(short, expected_kernel)
+        self.assertNotIn(short, expected_user)
+        self.assertIn(short, compile_source(linux_source).text)
+
+
 if __name__ == "__main__":
     unittest.main()
