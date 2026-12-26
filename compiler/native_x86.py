@@ -600,6 +600,10 @@ class _Assembler:
         """SHL/SHR r/m64, imm8; callers handle zero and overshifts."""
         if not 1 <= count < 64:
             raise NativeBackendError("native backend: invalid immediate shift count")
+        if count == 1:
+            self.code += (self._rex(1, 0, 0, reg) + b"\xD1"
+                          + self._modrm(3, 4 if left else 5, reg))
+            return
         self.code += (self._rex(1, 0, 0, reg) + b"\xC1"
                       + self._modrm(3, 4 if left else 5, reg) + bytes([count]))
 
@@ -607,6 +611,10 @@ class _Assembler:
         """SAR r/m64, imm8 — arithmetic (sign-propagating) right shift."""
         if not 1 <= count < 64:
             raise NativeBackendError("native backend: invalid immediate shift count")
+        if count == 1:
+            self.code += (self._rex(1, 0, 0, reg) + b"\xD1"
+                          + self._modrm(3, 7, reg))
+            return
         self.code += (self._rex(1, 0, 0, reg) + b"\xC1"
                       + self._modrm(3, 7, reg) + bytes([count]))
 

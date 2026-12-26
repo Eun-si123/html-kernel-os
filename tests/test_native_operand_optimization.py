@@ -22,7 +22,7 @@ class OperandEncodingTests(unittest.TestCase):
         asm.shift_imm(RAX, True, 31)
         asm.shift_imm(RAX, False, 63)
         asm.shift_imm(R8, False, 1)
-        self.assertEqual(bytes(asm.code), bytes.fromhex('48 c1 e0 1f 48 c1 e8 3f 49 c1 e8 01'))
+        self.assertEqual(bytes(asm.code), bytes.fromhex('48 c1 e0 1f 48 c1 e8 3f 49 d1 e8'))
         for invalid in (-1, 0, 64, 255):
             with self.subTest(invalid=invalid), self.assertRaises(NativeBackendError):
                 asm.shift_imm(RAX, True, invalid)

@@ -202,7 +202,7 @@ class EncodingTests(unittest.TestCase):
         # shift-and-xor arm in place in the other parked register (RDX), so
         # neither arm needs the copy into RAX; both are still computed, which
         # is what this test is about.
-        self.assertIn(bytes([0x48, 0xC1, 0xEA, 0x01]), code)          # SHR RDX, 1
+        self.assertIn(bytes([0x48, 0xD1, 0xEA]), code)                # SHR RDX, 1
         self.assertIn(bytes([0x4F, 0x8D, 0x44, 0x49, 0x01]), code)    # LEA 1(r9,r9,2),r8
         self.assertNotIn(bytes([0x48, 0x83, 0xC0, 0x01]), code)       # ADD RAX, 1
 

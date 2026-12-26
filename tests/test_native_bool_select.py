@@ -339,8 +339,8 @@ class EncodingTests(unittest.TestCase):
     def test_the_shift_and_xor_arm_is_written_into_the_parked_register(self):
         code = emitted(select_source("(v &amp; 1) == 0",
                                      arms=("(v &gt;&gt; 1) ^ 7", "v * 3 + 1")))
-        self.assertIn(bytes([0x48, 0xC1, 0xEA, 0x01]), code)      # SHR RDX, 1
-        self.assertNotIn(bytes([0x48, 0xC1, 0xE8, 0x01]), code)   # no SHR RAX, 1
+        self.assertIn(bytes([0x48, 0xD1, 0xEA]), code)            # SHR RDX, 1
+        self.assertNotIn(bytes([0x48, 0xD1, 0xE8]), code)         # no SHR RAX, 1
 
     def test_an_element_update_shifts_in_place(self):
         source = ('<program><function name="mix" params="x:u64" returns="u64">'

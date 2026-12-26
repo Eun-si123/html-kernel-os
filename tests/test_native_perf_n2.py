@@ -2243,6 +2243,68 @@ class IncrementDecrementTests(unittest.TestCase):
         self.assertIn(encoded(lambda a: a.inc_rr(RAX)), linux)
 
 
+class SingleBitShiftTests(unittest.TestCase):
+    """N2.30: a shift by one uses the two-byte D1 form instead of C1 /4 ib."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n230-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_shift_right_by_one_uses_the_d1_form(self):
+        source = native_program(
+            '<let name="x" type="u64" value="16"/><print value="x >> 1"/>')
+        image = compile_source(source)
+        self.assertIn(bytes([0x48, 0xD1, 0xE8]), image.text)       # SHR RAX, 1
+        self.assertNotIn(bytes([0x48, 0xC1, 0xE8, 0x01]), image.text)
+        self.check(image, b"8\n")
+
+    def test_shift_left_by_one_uses_the_d1_form(self):
+        source = native_program(
+            '<let name="x" type="u64" value="5"/><print value="x << 1"/>')
+        image = compile_source(source)
+        self.assertIn(bytes([0x48, 0xD1, 0xE0]), image.text)       # SHL RAX, 1
+        self.assertNotIn(bytes([0x48, 0xC1, 0xE0, 0x01]), image.text)
+        self.check(image, b"10\n")
+
+    def test_other_shift_counts_keep_the_c1_form(self):
+        source = native_program(
+            '<let name="x" type="u64" value="64"/><print value="x >> 2"/>'
+            '<print value="x >> 7"/>')
+        image = compile_source(source)
+        self.assertIn(bytes([0x48, 0xC1, 0xE8, 0x02]), image.text)
+        self.assertIn(bytes([0x48, 0xC1, 0xE8, 0x07]), image.text)
+        self.check(image, b"16\n0\n")
+
+    def test_sar_by_one_uses_the_d1_form(self):
+        asm = _Assembler()
+        asm.sar_imm(RAX, 1)
+        asm.sar_imm(RAX, 3)
+        self.assertEqual(bytes(asm.code), bytes([0x48, 0xD1, 0xF8, 0x48, 0xC1, 0xF8, 0x03]))
+
+    def test_the_d1_shift_form_never_runs_for_ring3_or_kernel(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="f" params="a:u64" returns="u64">'
+            '<return value="a >> 1"/></function>'
+            '<onboot><print value="f(8)"/><halt/></onboot></kernel>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        kernel = compile_kernel_source(kernel_source).obj
+        user = compile_user_source(user_source).image
+        self.assertNotIn(bytes([0x48, 0xD1, 0xE8]), kernel)
+        self.assertNotIn(bytes([0x48, 0xD1, 0xE8]), user)
+        linux = compile_source(native_program(
+            '<let name="x" type="u64" value="2"/><print value="x >> 1"/>')).text
+        self.assertIn(bytes([0x48, 0xD1, 0xE8]), linux)
+
+
 class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
     def test_the_two_byte_zero_xor_never_runs_for_ring3_or_kernel(self) -> None:
         short = encoded(lambda a: a.zero_r32(RAX))
