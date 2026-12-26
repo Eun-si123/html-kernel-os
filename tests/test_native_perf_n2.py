@@ -2305,6 +2305,85 @@ class SingleBitShiftTests(unittest.TestCase):
         self.assertIn(bytes([0x48, 0xD1, 0xE8]), linux)
 
 
+class LoopIndexStoreForwardTests(unittest.TestCase):
+    """N2.31: a <for> index stored just before the body is not reloaded for the
+    body's first read of that index."""
+
+    STORE = bytes.fromhex("48 89 45 f8")    # MOV [rbp-8], RAX
+    RELOAD = bytes.fromhex("48 8b 45 f8")   # MOV RAX, [rbp-8]
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n231-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_first_read_of_the_for_index_is_not_reloaded(self):
+        source = native_program(
+            '<let name="x" type="u64" value="0"/>'
+            '<for name="i" from="0" to="3">'
+            '<set name="x" value="x + i"/>'
+            '</for><print value="x"/>')
+        image = compile_source(source)
+        self.assertEqual(image.text.count(self.STORE), 1)
+        self.assertEqual(image.text.count(self.RELOAD), 0)
+        self.check(image, b"6\n")
+
+    def test_the_stored_index_is_still_read_when_something_runs_first(self):
+        source = native_program(
+            '<for name="i" from="0" to="3">'
+            '<print value="7"/><print value="i"/>'
+            '</for>')
+        image = compile_source(source)
+        self.assertEqual(image.text.count(self.STORE), 1)
+        self.check(image, b"7\n0\n7\n1\n7\n2\n7\n3\n")
+
+    def test_a_reassigned_index_is_used_with_its_new_value(self):
+        source = native_program(
+            '<let name="x" type="u64" value="0"/>'
+            '<for name="i" from="0" to="3">'
+            '<set name="i" value="i + 10"/>'
+            '<set name="x" value="x + i"/>'
+            '</for><print value="x"/>')
+        image = compile_source(source)
+        self.check(image, b"46\n")
+
+    def test_an_array_store_by_index_still_bounds_checks(self):
+        source = native_program(
+            '<array name="a" type="u64" length="4"/>'
+            '<for name="i" from="0" to="3">'
+            '<store name="a" index="i" value="i + 1"/>'
+            '</for>'
+            '<for name="j" from="0" to="3"><print value="a[j]"/></for>')
+        image = compile_source(source)
+        self.check(image, b"1\n2\n3\n4\n")
+
+    def test_the_gate_off_compilation_keeps_the_reload(self):
+        # The Ring3 and kernel compilations turn the operand gate off; their
+        # bytes are untouched by N2.31. A Linux compile with the gate on drops
+        # the reload, and the same program compiled for the kernel keeps it.
+        source = ('<program><main><let name="x" type="u64" value="0"/>'
+                  '<for name="i" from="0" to="3"><set name="x" value="x + i"/></for>'
+                  '<print value="x"/><halt/></main></program>')
+        linux = compile_source(source).text
+        self.assertEqual(linux.count(self.RELOAD), 0)
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="f" params="a:u64" returns="u64">'
+            '<let name="x" type="u64" value="0"/>'
+            '<for name="i" from="0" to="3"><set name="x" value="x + i"/></for>'
+            '<return value="x"/></function>'
+            '<onboot><print value="f(1)"/><halt/></onboot></kernel>')
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertGreater(len(kernel), 0)
+        self.assertNotIn(self.RELOAD, kernel)
+
+
 class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
     def test_the_two_byte_zero_xor_never_runs_for_ring3_or_kernel(self) -> None:
         short = encoded(lambda a: a.zero_r32(RAX))

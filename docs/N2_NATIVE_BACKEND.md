@@ -3467,3 +3467,56 @@ instruction is added or removed.
 No timing is claimed: the byte counts are exact static properties of the
 emitted code and no wall-clock measurement was taken. Only count 1 takes the
 short form; other counts stay on `C1 /digit ib`.
+
+## 35. N2.31 — a `<for>` index stored before the body is not reloaded (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. A `<for>` loop writes its index into the
+variable's frame slot with `MOV [rbp+disp], RAX` and then runs the body. When
+the body starts by reading that index, the emitter used to emit
+`MOV RAX, [rbp+disp]` immediately after the store although RAX still holds
+the index. The store site now records the forwarding fact
+`self._note_forward(("scalar", node.index.id))` — the same adjacency record
+the emitter already keeps after a load (N2.7) — so that first read is skipped.
+
+- **Why it is exact.** `_note_forward` stores the assembler position; any
+  following instruction or newly bound label changes that position and makes
+  `_forwarded_load` false, so only the instruction directly after the store
+  can be dropped, and only when it reads the same binding into RAX. A branch
+  can reach a label without running the store, and binding that label has
+  already invalidated the fact. The store itself is kept, so every later read
+  still loads the slot.
+- **What moves.** One `MOV RAX, [rbp+disp]` (4 bytes with a disp8 slot) per
+  forwarded read: 11 instructions and 50 bytes over the 14-program corpus.
+  Ring3 and kernel images keep the operand gate off and are byte-identical.
+
+### 35.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` over the 11 fixed kernels and `.text` bytes
+over the 14 algorithm programs in `examples/algorithms/`, at `0191e97`
+(before) and this slice (after): the fixed kernels stay **258 instructions /
+914 bytes**, and the 14 algorithm programs go **4,092 instructions /
+15,370 bytes → 4,081 instructions / 15,320 bytes (−11 insns, −50 B, −0.33 %)**.
+`bitset-sieve` −4 B, `graph-bfs` −4 B, `memory-pool` −8 B, `rule30` −12 B,
+`tiny-cpu` −8 B, `xoshiro256` −14 B; no program grows.
+
+### 35.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 597 tests OK
+  (1 skipped), including the new `LoopIndexStoreForwardTests` (5: the first
+  read of a `<for>` index is not reloaded and the loop still prints the right
+  sum; a body that prints before reading the index still reads it; a
+  reassigned index uses its new value; an array store by index keeps its
+  bounds check; a gate-off kernel compilation still contains the reload).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (80 example pairs), 0 mismatches.
+
+### 35.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. Only
+a `<for>` index is forwarded; a general store-to-load elimination across
+statements is not part of this slice.
