@@ -370,7 +370,7 @@ class RegisterOperandTests(unittest.TestCase):
         self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_rr(RAX, destination))), 0)
         self.assertEqual(image.text.count(encoding(lambda asm: asm.mov_rr(RDI, destination))), 1)
 
-    def test_a_slot_bound_operand_still_goes_through_rcx(self):
+    def test_a_slot_bound_operand_is_named_by_the_multiply(self):
         source = program('<let name="a" type="u64" value="7"/>'
                          '<let name="b" type="u64" value="9"/>'
                          '<let name="c" type="u64" value="a * b"/>'
@@ -378,9 +378,9 @@ class RegisterOperandTests(unittest.TestCase):
                          '<print value="d"/>')
         image = compile_source(source)
         # ``b`` and ``c`` are read once each, so they keep their slots and the
-        # multiply still needs its RCX operand.
-        self.assertIn(encoding(lambda asm: asm.imul_rr(RAX, RCX)), image.text)
-        self.assertIn(encoding(lambda asm: asm.mov_load(RCX, -8), compact=True), image.text)
+        # multiply names the slot directly instead of loading RCX first (N2.23).
+        self.assertIn(encoding(lambda asm: asm.imul_r64_rmem(RAX, -8), compact=True), image.text)
+        self.assertNotIn(encoding(lambda asm: asm.imul_rr(RAX, RCX)), image.text)
 
     def test_shift_and_division_counts_keep_rcx(self):
         source = program('<let name="x" type="u64" value="80"/>'

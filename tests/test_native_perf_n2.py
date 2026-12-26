@@ -27,7 +27,7 @@ from compiler import native_x86  # noqa: E402
 from compiler.ir import LetIR, lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
     BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R12, R13, R14, R15,
-    U64_DIV10_MAGIC, U64_DIV10_SHIFT, _ALU, _Assembler, _CodeGen,
+    U64_DIV10_MAGIC, U64_DIV10_SHIFT, _ALU, _ALU_RM, _Assembler, _CodeGen,
     _loop_variable_homes, _make_frame, _register_locals,
     _unsigned_magic_divisor, compile_kernel_source, compile_source,
     compile_user_source,
@@ -1053,8 +1053,8 @@ class LeafDestinationTests(unittest.TestCase):
             '<print value="n"/>')
         image = compile_source(source)
         # i is the loop counter home R12 and b keeps its slot: the comparison
-        # loads b into RCX and compares R12 in place, never through RAX.
-        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["cmp"], R12, RCX)), image.text)
+        # names the slot directly and compares R12 in place, never through RAX.
+        self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["cmp"], R12, -8)), image.text)
         self.assertNotIn(encoded(lambda a: a.mov_rr(RAX, R12)), image.text)
         self.check(image, b"6\n")
 
