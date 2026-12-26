@@ -5117,6 +5117,7 @@ class _CodeGen:
                 asm.mov_ri(RCX, first)
                 asm.alu_rr(_ALU["add"], RAX, RCX)
             asm.mov_store(frame.slot(node.index.id), RAX)
+            self._note_forward(("scalar", node.index.id))
         self._loops.append((advance, end))
         self._emit_stmts(node.body, frame)
         self._loops.pop()
