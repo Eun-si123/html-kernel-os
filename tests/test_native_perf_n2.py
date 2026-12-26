@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
 from compiler import native_x86  # noqa: E402
 from compiler.ir import LetIR, lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
-    BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R12, R13, R14, R15,
+    BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R8, R12, R13, R14, R15,
     U64_DIV10_MAGIC, U64_DIV10_SHIFT, _ALU, _ALU_RM, _Assembler, _CodeGen,
     _loop_variable_homes, _make_frame, _register_locals,
     _unsigned_magic_divisor, compile_kernel_source, compile_source,
@@ -1415,14 +1415,14 @@ class ZeroLiteralTests(unittest.TestCase):
                 '<if test="v &gt; 3"><set name="v" value="0"/></if><print value="v"/>'):
             with self.subTest(body=body):
                 image = compile_source(native_program(body))
-                self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX)), image.text)
+                self.assertIn(encoded(lambda a: a.zero_r32(RAX)), image.text)
                 self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, 0, bits=32)), image.text)
 
     def test_a_folded_zero_constant_uses_the_same_xor(self):
         source = native_program(
             '<let name="x" type="u64" value="5"/><print value="x - 5"/>')
         image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX)), image.text)
+        self.assertIn(encoded(lambda a: a.zero_r32(RAX)), image.text)
         self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, 0, bits=32)), image.text)
         self.check(image, b"0\n")
 
@@ -1454,7 +1454,7 @@ class ZeroLiteralTests(unittest.TestCase):
             '<store name="a" index="0" value="11"/><store name="a" index="2" value="13"/>'
             '<print value="a[0]"/><print value="a[1]"/><print value="a[2]"/>')
         array_image = compile_source(array_source)
-        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX)), array_image.text)
+        self.assertIn(encoded(lambda a: a.zero_r32(RAX)), array_image.text)
         self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, 0, bits=32)), array_image.text)
         self.assertIn(b"\xf3\x48\xab", array_image.text)   # REP STOSQ follows
         self.check(array_image, b"11\n0\n13\n")
@@ -1464,14 +1464,14 @@ class ZeroLiteralTests(unittest.TestCase):
                          '<main><let name="p" type="P"/><set name="p.a" value="7"/>'
                          '<print value="p.a"/><print value="p.b"/></main></program>')
         struct_image = compile_source(struct_source)
-        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX)), struct_image.text)
+        self.assertIn(encoded(lambda a: a.zero_r32(RAX)), struct_image.text)
         self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, 0, bits=32)), struct_image.text)
         self.check(struct_image, b"7\n0\n")
 
 
 class ZeroLiteralGateTests(unittest.TestCase):
     def test_zero_literal_xor_never_runs_for_ring3_or_kernel(self) -> None:
-        xor = encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX))
+        xor = encoded(lambda a: a.zero_r32(RAX))
         plain = _Assembler()
         plain.mov_ri(RAX, 0)
         mov = bytes(plain.code)                      # MOV RAX, 0 (7 bytes)
@@ -1498,7 +1498,7 @@ class ZeroLiteralGateTests(unittest.TestCase):
         plain = _Assembler()
         plain.mov_ri(RAX, 0)
         self.assertIn(bytes(plain.code), kernel)
-        self.assertNotIn(encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX)), kernel)
+        self.assertNotIn(encoded(lambda a: a.zero_r32(RAX)), kernel)
 
 
 class HomeXorshiftTests(unittest.TestCase):
@@ -1995,6 +1995,82 @@ class ZeroRegisterGateTests(unittest.TestCase):
         self.assertNotIn(short, expected_kernel)
         self.assertNotIn(short, expected_user)
         self.assertIn(short, compile_source(linux_source).text)
+
+
+
+class ZeroAccumulatorShortXorTests(unittest.TestCase):
+    """N2.26: zeroing inside the gate uses the two-byte 32-bit XOR where it fits."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n226-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_a_zero_literal_uses_the_two_byte_xor_not_the_64bit_one(self):
+        source = native_program('<print value="0"/>')
+        image = compile_source(source)
+        short = encoded(lambda a: a.zero_r32(RAX))
+        long = encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RAX))
+        self.assertIn(short, image.text)
+        self.assertNotIn(long, image.text)
+        self.check(image, b"0\n")
+
+    def test_the_helper_zero_sites_use_the_two_byte_xor(self):
+        # A program that prints runs flush_stdout, which zeroes RAX before the
+        # stdout byte count is stored; read_word zeroes RAX and RDI on entry.
+        source = native_program(
+            '<let name="v" type="u64" value="0"/><print value="v"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.zero_r32(RAX)), image.text)
+        self.check(image, b"0\n")
+
+    def test_a_register_at_or_above_eight_keeps_the_64bit_xor(self):
+        # A helper zeroes R8 (above R7): it has no 2-byte form, so the 64-bit
+        # XOR stays (4d 31 c0), the same bytes as before this slice.
+        source = native_program('<print value="0"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], R8, R8)), image.text)
+        self.assertNotIn(encoded(lambda a: a.zero_r32(R8)), image.text)
+
+    def test_the_short_zero_values_stay_exact_after_select_loop_and_divide(self):
+        source = native_program(
+            '<let name="z" type="u64" value="0"/>'
+            '<let name="a" type="u64" value="7"/>'
+            '<let name="b" type="u64" value="3"/>'
+            '<print value="z"/>'
+            '<print value="a / b"/><print value="a % b"/>'
+            '<print value="a &gt;&gt; 64"/>'
+            '<if test="z == 0"><print value="1"/></if>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="s &lt; 3" max="10"><set name="s" value="s + 1"/></while>'
+            '<print value="s"/>')
+        self.check(compile_source(source), b"0\n2\n1\n0\n1\n3\n")
+
+
+class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
+    def test_the_two_byte_zero_xor_never_runs_for_ring3_or_kernel(self) -> None:
+        short = encoded(lambda a: a.zero_r32(RAX))
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64" returns="u64">'
+            '<let name="c" type="u64" value="0"/>'
+            '<if test="a &lt; 7"><set name="c" value="1"/></if>'
+            '<return value="c + a"/></function>'
+            '<onboot><print value="mix(3)"/><halt/></onboot></kernel>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        kernel = compile_kernel_source(kernel_source).obj
+        user = compile_user_source(user_source).image
+        self.assertNotIn(short, kernel)
+        self.assertNotIn(short, user)
+        linux = compile_source(native_program('<print value="0"/>')).text
+        self.assertIn(short, linux)
 
 
 if __name__ == "__main__":
