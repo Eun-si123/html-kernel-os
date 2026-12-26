@@ -1742,6 +1742,85 @@ class SlotMemoryOperandTests(unittest.TestCase):
         self.check(image, b"8\n", stdin=b"5\n")
 
 
+class SlotLiteralStoreTests(unittest.TestCase):
+    """N2.24: a literal slot write is one MOV [slot], imm32."""
+
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n224-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_a_slot_literal_let_is_one_immediate_store(self):
+        source = native_program(
+            '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
+            '<let name="c" type="u64" value="3"/><let name="d" type="u64" value="4"/>'
+            '<let name="e" type="u64" value="5"/><let name="f" type="u64" value="6"/>'
+            '<print value="a"/><print value="b"/><print value="c"/><print value="d"/>'
+            '<print value="e"/><print value="f"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_store_imm32(-8, 1)), image.text)
+        self.assertNotIn(bytes.fromhex("b8 01 00 00 00 48 89 45 f8"), image.text)
+        self.check(image, b"1\n2\n3\n4\n5\n6\n")
+
+    def test_a_negative_literal_stores_as_a_sign_extended_immediate(self):
+        source = native_program(
+            '<let name="a" type="i64" value="-3"/><let name="b" type="i64" value="-4"/>'
+            '<let name="c" type="i64" value="-5"/><let name="d" type="i64" value="-6"/>'
+            '<let name="e" type="i64" value="-7"/><let name="f" type="i64" value="-8"/>'
+            '<print value="a"/><print value="b"/><print value="c"/><print value="d"/>'
+            '<print value="e"/><print value="f"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_store_imm32(-8, -3)), image.text)
+        self.check(image, b"-3\n-4\n-5\n-6\n-7\n-8\n")
+
+    def test_a_literal_that_does_not_fit_imm32_keeps_the_general_path(self):
+        source = native_program(
+            '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
+            '<let name="c" type="u64" value="3"/><let name="d" type="u64" value="4"/>'
+            '<let name="e" type="u64" value="5"/><let name="f" type="u64" value="5000000000"/>'
+            '<print value="a"/><print value="b"/><print value="c"/><print value="d"/>'
+            '<print value="e"/><print value="f"/>')
+        image = compile_source(source)
+        self.assertIn(bytes.fromhex("48 b8"), image.text)  # MOVABS keeps the wide literal
+        self.check(image, b"1\n2\n3\n4\n5\n5000000000\n")
+
+    def test_a_static_array_element_literal_store_is_an_immediate(self):
+        source = native_program(
+            '<array name="a" type="u64" length="4"/>'
+            '<store name="a" index="3" value="123"/><print value="a[2]"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_store_imm32(-8, 123)), image.text)
+        self.check(image, b"0\n")
+
+    def test_a_literal_whose_next_statement_reads_it_keeps_the_forwarding_copy(self):
+        source = native_program(
+            '<let name="x" type="u64" value="9"/><print value="x"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_rr(RDI, RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_store_imm32(-8, 9)), image.text)
+        self.check(image, b"9\n")
+
+    def test_a_slot_literal_set_inside_a_loop_is_an_immediate(self):
+        source = native_program(
+            '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
+            '<let name="c" type="u64" value="3"/><let name="d" type="u64" value="4"/>'
+            '<let name="e" type="u64" value="5"/><let name="x" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 3" max="10"><set name="x" value="7"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="a"/><print value="b"/><print value="c"/><print value="d"/>'
+            '<print value="e"/><print value="x"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_store_imm32(-48, 7)), image.text)
+        self.check(image, b"1\n2\n3\n4\n5\n7\n")
+
+
 class SlotMemoryOperandGateTests(unittest.TestCase):
     def test_the_memory_operand_forms_never_run_for_ring3_or_kernel(self) -> None:
         def refuse(*_arguments, **_keywords):
@@ -1771,6 +1850,53 @@ class SlotMemoryOperandGateTests(unittest.TestCase):
             self.assertEqual(compile_kernel_source(kernel_source).obj, expected_kernel)
             with self.assertRaises(AssertionError):
                 compile_source(linux_source)
+
+
+class SlotLiteralStoreGateTests(unittest.TestCase):
+    def test_the_immediate_slot_store_never_runs_for_ring3_or_kernel(self) -> None:
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2 lowering ran on a non-Linux target")
+
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" type="u64" value="a"/>'
+            '<let name="w" type="u64" value="b + 7"/>'
+            '<let name="k" type="u64" value="5"/>'
+            '<let name="j" type="u64" value="6"/>'
+            '<return value="x + w + k + j"/></function>'
+            '<onboot><print value="mix(3, 9)"/><halt/></onboot></kernel>')
+        linux_source = (
+            '<program><function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" type="u64" value="a"/>'
+            '<let name="w" type="u64" value="b + 7"/>'
+            '<let name="k" type="u64" value="5"/>'
+            '<let name="j" type="u64" value="6"/>'
+            '<return value="x + w + k + j"/></function>'
+            '<main><print value="mix(3, 9)"/></main></program>')
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        expected_user = compile_user_source(user_source).image
+        expected_kernel = compile_kernel_source(kernel_source).obj
+
+        original = _CodeGen._emit_slot_literal
+        fired = []
+
+        def spy(self, *arguments, **keywords):
+            result = original(self, *arguments, **keywords)
+            fired.append(result)
+            return result
+
+        with mock.patch.object(_CodeGen, "_emit_slot_literal", spy):
+            fired.clear()
+            self.assertEqual(compile_user_source(user_source).image, expected_user)
+            self.assertFalse(any(fired))
+            fired.clear()
+            self.assertEqual(compile_kernel_source(kernel_source).obj, expected_kernel)
+            self.assertFalse(any(fired))
+            fired.clear()
+            compile_source(linux_source)
+            self.assertTrue(any(fired))
 
 
 if __name__ == "__main__":
