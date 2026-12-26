@@ -3046,3 +3046,78 @@ general accumulator copy and the remaining 6 `mov rcx` pairs are unchanged.
 Only a slot leaf operand is folded; register-homed leaves and forwarded leaves
 keep their existing lowering. Nothing changes which accesses are guarded, how
 faults are reported, or any Ring3/kernel artifact.
+
+## 28. N2.24 — a literal slot write is one immediate store (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. When a statement stores a literal into a frame
+slot, the instruction names that slot as the destination and carries the
+value as an immediate instead of loading it into RAX first:
+
+- `MOV qword [rbp + disp], imm32` (`C7 /0`, sign-extended), through the
+  existing `_Assembler.mov_store_imm32`. `MOV eax, imm` (5 B) + `MOV [slot],
+  rax` (4 B) becomes one instruction (8 B with a disp8, 11 B with a disp32).
+  The value must fit a sign-extended imm32: a literal outside
+  `-2**31 .. 2**31-1` keeps the `MOVABS` path.
+- **Where it is accepted.** A `<let>` of a literal into a slot-home scalar
+  (not a register home, not a coalesced copy), a `<set>` of a literal into a
+  slot-home scalar whose left chain does not apply, and a static element store
+  of a literal into a slot element. A zero literal keeps the existing
+  `XOR reg, reg` + store idiom, which is shorter than the 8-byte immediate
+  store.
+- **Forwarding is preserved.** A slot literal store clears the `RAX` forwarding
+  fact, so when the very next statement in the same body reads that binding
+  the old `MOV eax, imm` + `MOV [slot], rax` + copy path is kept instead (the
+  copy is 3 bytes against a 4-byte reload). `_literal_forward_skips` makes that
+  decision once per statement list, and the same walk is used for a function
+  body and the program entry.
+- **Why it is exact.** The literal cannot fault, and the store writes the same
+  sign-extended 64-bit value the two-instruction path wrote. No register other
+  than the slot is written; evaluation order and faults do not change. Outside
+  the gate (Ring3, kernel) the path is never taken.
+
+### 28.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` + `objdump -D -b binary -m i386:x86-64
+-M intel` (mnemonic lines), 11 fixed kernels, at `8ce29e2` (before) and this
+slice (after): **266 → 266 instructions, 918 → 918 bytes** (unchanged; no
+fixed kernel stores a literal into a slot on this corpus). `.text` bytes and
+objdump instructions over the whole `.text` of the 14 algorithm programs in
+`examples/algorithms/`: **4,247 → 4,112 instructions (−135), 15,908 → 15,751
+bytes (−157 B, −0.99 %)**; every program is the same size or smaller and none
+grows (`memory-pool` −25 / −25 B, `hash-table` −22 / −22 B, `tiny-cpu` −16 /
+−16 B, `graph-bfs` −14 / −14 B, `ring-buffer` −14 / −14 B, `sort-search` −11 /
+−21 B, `crc32` −10 / −10 B, `rle-roundtrip` −9 / −9 B, `min-heap` −8 / −13 B,
+`rule30` −3 / −5 B, `xoshiro256` −1 / −6 B, `bitset-sieve` −1 / −1 B,
+`fibonacci` −1 / −1 B, `monte-carlo-pi` unchanged).
+
+### 28.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 561 tests OK
+  (1 skipped) with a host GCC on `PATH`. New tests: `SlotLiteralStoreTests`
+  (6: one immediate store for a slot literal `<let>`; a negative literal as a
+  sign-extended immediate; a value outside imm32 keeps the `MOVABS` path; a
+  static array element literal store is an immediate; a literal whose next
+  statement reads it keeps the forwarding copy; a slot literal `<set>` inside
+  a loop is an immediate) and `SlotLiteralStoreGateTests` (1: with
+  `_emit_slot_literal` spied, Ring3 and kernel artifacts are byte-identical and
+  the Linux program fires the rule).
+- Updated existing test (intended emission change, same values):
+  `test_native_literal_array.ArrayAddressTests.test_fixed_offset_load_and_store`
+  now expects `mov qword [rbp-8], 123` instead of `mov [rbp-8], rax`.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 857 compared cases, 343 refused by
+  the checker, 37 runtime faults agreed, seed `20261214`, PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical to `8ce29e2` by SHA-256 (160
+  program/kind pairs: 28 compiled, 132 refused identically), 0 mismatches.
+
+### 28.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. Only
+a literal stored into a slot is folded; a register-home literal, a zero
+literal, a non-literal value and a literal wider than imm32 keep their existing
+lowering. Nothing changes which accesses are guarded, how faults are reported,
+or any Ring3/kernel artifact.
