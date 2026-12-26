@@ -103,7 +103,7 @@ class SiteTests(unittest.TestCase):
 
     def test_assets_exist_and_js_syntax_can_be_checked(self):
         self.assertIn("./app.js", self.parser.scripts)
-        self.assertIn("./styles.css?v=20261219-intro1", self.parser.stylesheets)
+        self.assertIn("./styles.css?v=20261225-panels1", self.parser.stylesheets)
         for asset in self.parser.scripts + self.parser.stylesheets:
             asset_path = asset.split("?", 1)[0]
             self.assertTrue((SITE / asset_path).is_file(), asset)
@@ -222,16 +222,23 @@ class SiteTests(unittest.TestCase):
             self.assertIn(f'value="{key}"', lab)
         for text in ("--paper:", "--ink:", "focus-visible", "prefers-reduced-motion:reduce"):
             self.assertIn(text, css)
-        self.assertIn('href="./styles.css?v=20261219-intro1"', home)
-        self.assertIn('href="./styles.css?v=20261219-intro1"', lab)
-        self.assertIn('href="./play.css?v=20261219-intro1"', lab)
+        self.assertIn('href="./styles.css?v=20261225-panels1"', home)
+        self.assertIn('href="./styles.css?v=20261225-panels1"', lab)
+        self.assertIn('href="./play.css?v=20261225-panels1"', lab)
         self.assertIn("@media(max-width:480px)", lab_css)
         self.assertIn("aspect-ratio: 4/3", lab_css)
         self.assertIn("object-fit: contain", lab_css)
         self.assertIn("grid-template-columns: minmax(0,1fr)", lab_css)
-        self.assertIn(".trace-grid", lab_css)
+        self.assertIn(".split-evidence", lab_css)
         self.assertIn(".boot-events", lab_css)
         self.assertIn(".source-view", lab_css)
+        # The instrument panels are one shared component in styles.css; the
+        # page stylesheets only set their column split and inner content.
+        self.assertIn(".tool-grid", css)
+        self.assertIn(".panel-head", css)
+        self.assertIn(".panel-index", css)
+        for local in (".lab-pane", ".trace-panel", ".lab-grid", ".trace-grid"):
+            self.assertNotIn(local, lab_css)
         self.assertNotIn("@import", css)
         self.assertNotIn("linear-gradient(", css)
         self.assertNotIn("radial-gradient(", css)
@@ -255,7 +262,7 @@ class SiteTests(unittest.TestCase):
         # reintroduce a hard-coded light surface that would beat the tokens.
         self.assertNotIn('background:#efede5', boot_css)
         self.assertIn('var(--sunken)', boot_css)
-        self.assertIn('play.css?v=20261219-intro1', lab)
+        self.assertIn('play.css?v=20261225-panels1', lab)
 
     def test_cover_uses_the_compiler_starter_and_recorded_boot_output(self):
         starter = (ROOT / "examples/starters/hello.html").read_text(encoding="utf-8")

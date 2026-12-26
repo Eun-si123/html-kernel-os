@@ -279,23 +279,9 @@
 
 /* --- emulated machine: dark console panels ------------------------------- */
 
-.columns { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 1px; background: var(--code-rule); border: 1px solid var(--code-rule); }
-.console { min-width: 0; background: var(--code-deep); color: var(--code-ink); }
-.console h3 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  margin: 0;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--code-rule);
-  font-size: 13px;
-  font-weight: 650;
-}
-.console h3 small { margin-left: auto; font: 10px var(--mono); color: var(--code-muted); }
-.console .section-id { color: var(--code-muted); text-transform: uppercase; }
-.console .section-id span { color: var(--code-muted); }
+/* The console panels use the shared .tool-grid / .panel component from
+   styles.css; only the VGA screen and terminal inside them are page-local. */
+
 .console-note { padding: 10px 14px; border-top: 1px solid var(--code-rule); font: 12px/1.6 var(--mono); color: var(--code-muted); }
 
 .vga { display: flex; align-items: center; justify-content: center; min-height: 340px; overflow: hidden; background: var(--code-deep); }
@@ -357,7 +343,7 @@
 /* --- responsive ---------------------------------------------------------- */
 
 @media(max-width:940px) {
-  .columns, .details, .editor-grid, .compiler-results { grid-template-columns: minmax(0,1fr); }
+  .tool-grid, .details, .editor-grid, .compiler-results { grid-template-columns: minmax(0,1fr); }
   .vga { min-height: 280px; }
   .guest-run { padding-right: 0; }
   .machine-listing { border-left: none; padding-left: 0; border-top: 1px solid var(--rule); }
@@ -376,7 +362,7 @@
   .journal-panel { padding: 10px; }
   .journal-controls { gap: 6px; }
   .journal-controls input[type=range] { max-width: 135px; }
-  .console h3 small { margin-left: 0; }
+  .panel-head small { margin-left: 0; }
   .details > section { padding: 12px; }
 }
 
@@ -385,7 +371,7 @@
 @media(prefers-color-scheme:dark) {
   .controls .primary { background: var(--ink); color: var(--paper); }
   .controls .primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--paper); }
-  .console, .vga, .terminal, .journal-output { border-color: var(--code-rule); }
+  .panel, .vga, .terminal, .journal-output { border-color: var(--code-rule); }
 }
 
 .compile-link, #browser-compile, #browser-run-guest:enabled {
@@ -411,7 +397,7 @@
 
 .editor-guide code, .fold-body code, .diagnostic-list li, .details code { overflow-wrap: anywhere; }
 .editor-guide, .fold-body, .details, .local-import { overflow-wrap: anywhere; }
-.console { --accent: white; }
+.panel { --accent: white; }
 @media (max-width: 600px) {
   #html-editor { white-space: pre-wrap; overflow-wrap: anywhere; }
   .compile-link { width: 100%; text-align: center; }

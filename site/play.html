@@ -11,8 +11,8 @@
 <link rel="icon" href="./assets/cpu.svg" type="image/svg+xml">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/newsreader.woff2">
 <script src="./navigation.js" defer></script>
-<link rel="stylesheet" href="./styles.css?v=20261219-intro1">
-<link rel="stylesheet" href="./play.css?v=20261219-intro1">
+<link rel="stylesheet" href="./styles.css?v=20261225-panels1">
+<link rel="stylesheet" href="./play.css?v=20261225-panels1">
 <script type="module" src="./play.js?v=20261212-workbench1"></script>
 </head>
 <body id="top">
@@ -51,7 +51,7 @@
 
     <section class="section" id="session" aria-labelledby="workbench-title">
       <div class="section-head">
-        <p class="section-id">01 / <span>Session</span></p>
+        <p class="section-id">01 / <span>Boot</span></p>
         <h2 id="workbench-title">부팅 세션</h2>
         <p class="lede">이미지를 선택하면 아래에서 원본 소스를 확인할 수 있습니다. 부팅 후에는 COM1 출력과 예제의 예상 결과를 비교합니다.</p>
       </div>
@@ -99,24 +99,24 @@
           <p id="boot-status" class="lab-status" role="status" aria-live="polite">이미지를 선택하고 부팅을 시작하세요.</p>
           <output id="boot-latest" class="boot-latest" aria-label="최근 부팅 이벤트">이벤트 대기 중</output>
         </div>
-        <div class="lab-grid">
-          <section class="lab-pane" aria-label="가상 PC 화면">
-            <h3><span class="lab-pane-index">01 / VGA</span>가상 PC 화면<small>4:3</small><button type="button" class="display-fullscreen" id="display-fullscreen">전체 화면</button></h3>
+        <div class="tool-grid split-screen">
+          <section class="panel" aria-label="가상 PC 화면">
+            <h3 class="panel-head"><span class="panel-index">01 / VGA</span>가상 PC 화면<small>4:3</small><button type="button" class="display-fullscreen" id="display-fullscreen">전체 화면</button></h3>
             <div id="screen_container" class="emulator-screen" role="region" aria-label="가상 PC VGA 화면"><div style="white-space:pre;font:14px monospace;line-height:14px"></div><canvas style="display:none"></canvas></div>
           </section>
-          <section class="lab-pane" aria-label="커널 시리얼 출력">
-            <h3><span class="lab-pane-index">02 / COM1</span>커널 출력<small>0x3F8 · <span id="live-tag">대기 중</span></small></h3>
+          <section class="panel" aria-label="커널 시리얼 출력">
+            <h3 class="panel-head"><span class="panel-index">02 / COM1</span>커널 출력<small>0x3F8 · <span id="live-tag">대기 중</span></small></h3>
             <pre id="boot-output" tabindex="0" class="boot-output" role="log" aria-live="off" aria-label="COM1 출력">COM1 출력 대기 중</pre>
           </section>
         </div>
-        <div class="trace-grid">
-          <section class="trace-panel" aria-label="부팅 기록">
-            <h3><span class="lab-pane-index">03 / BIOS</span>부팅 기록<small>v86 · VGA</small></h3>
+        <div class="tool-grid split-evidence">
+          <section class="panel" aria-label="부팅 기록">
+            <h3 class="panel-head"><span class="panel-index">03 / BIOS</span>부팅 기록<small>v86 · VGA</small></h3>
             <ol id="boot-events" tabindex="0" class="boot-events" aria-label="가상 PC 이벤트와 BIOS 화면 기록"></ol>
             <p class="trace-explainer">가상 PC의 상태 변화와 BIOS가 VGA에 표시한 문자를 수신 순서대로 기록합니다.</p>
           </section>
-          <section class="trace-panel" aria-label="선택한 커널의 HTMLK 소스">
-            <h3><span class="lab-pane-index">04 / HTMLK</span>커널 소스<small id="boot-source-path">examples/</small></h3>
+          <section class="panel" aria-label="선택한 커널의 HTMLK 소스">
+            <h3 class="panel-head"><span class="panel-index">04 / HTMLK</span>커널 소스<small id="boot-source-path">examples/</small></h3>
             <p id="boot-source-note" class="source-note">소스 불러오는 중…</p>
             <div id="boot-source" class="source-view" tabindex="0" aria-label="HTMLK 소스와 줄 번호"></div>
           </section>

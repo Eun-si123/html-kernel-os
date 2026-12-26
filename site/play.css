@@ -85,25 +85,9 @@
 .replay-controls .btn { min-height: 34px; padding: 6px 11px; font-size: 12px; }
 #vm-pause { min-width: 92px; }
 
-/* --- panes: VGA screen and COM1 ------------------------------------------ */
+/* --- panes: VGA screen and COM1 (shared .panel/.tool-grid in styles.css) - */
 
-.lab-grid { display: grid; grid-template-columns: minmax(0,1.1fr) minmax(0,.9fr); gap: 1px; background: var(--code-rule); border-top: 1px solid var(--code-rule); }
-.lab-pane { min-width: 0; background: var(--code-deep); color: var(--code-ink); }
-.lab-pane h3 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  min-height: 60px;
-  margin: 0;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--code-rule);
-  font-size: 13px;
-  font-weight: 650;
-  line-height: 1.5;
-}
-.lab-pane-index { font: 10px/1.5 var(--mono); color: var(--code-muted); }
-.lab-pane h3 small { margin-left: auto; font: 10px/1.5 var(--mono); color: var(--code-muted); }
+.split-screen { grid-template-columns: minmax(0,1.1fr) minmax(0,.9fr); }
 
 .display-fullscreen {
   margin-left: 10px;
@@ -153,27 +137,7 @@
 
 /* --- boot evidence grid -------------------------------------------------- */
 
-.trace-grid {
-  display: grid;
-  grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr);
-  gap: 1px;
-  background: var(--code-rule);
-  border-top: 1px solid var(--code-rule);
-}
-.trace-panel { min-width: 0; background: var(--code-deep); color: var(--code-ink); }
-.trace-panel h3 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  min-height: 60px;
-  margin: 0;
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--code-rule);
-  font-size: 13px;
-  font-weight: 650;
-}
-.trace-panel h3 small { min-width: 0; margin-left: auto; font: 10px/1.5 var(--mono); color: var(--code-muted); overflow-wrap: anywhere; }
+.split-evidence { grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr); }
 
 .boot-events { height: 250px; margin: 0; padding: 6px 14px; overflow: auto; list-style: none; background: var(--code-deep); }
 .boot-events li {
@@ -267,10 +231,10 @@
   .replay-controls select { min-width: 0; }
 }
 @media(max-width:800px) {
-  .lab-grid, .trace-grid { grid-template-columns: minmax(0,1fr); }
+  .tool-grid { grid-template-columns: minmax(0,1fr); }
   .boot-events { height: 176px; }
   .source-view { height: 210px; }
-  .lab-pane:not(:last-child) { border-bottom: 1px solid var(--code-rule); }
+  .panel:not(:last-child) { border-bottom: 1px solid var(--code-rule); }
   .emulator-screen { max-height: 46vh; }
 }
 
@@ -283,13 +247,13 @@
   #boot-start { grid-column: 1 / -1; }
   .replay-controls { padding: 12px; gap: 8px; }
   .lab-status-bar { padding: 12px; }
-  .lab-pane h3 { padding: 10px 12px; }
-  .lab-pane h3 small { margin-left: auto; }
-  .lab-pane:first-child h3 small { display: none; }
+  .panel-head { padding: 10px 12px; }
+  .panel-head small { margin-left: auto; }
+  .panel:first-child .panel-head small { display: none; }
   .display-fullscreen { margin-left: auto; }
   .boot-output { height: 170px; padding: 14px; font-size: 12px; }
-  .trace-panel h3 { padding: 10px 12px; }
-  .trace-panel h3 small { width: 100%; margin-left: 0; }
+  .panel-head { padding: 10px 12px; }
+  .panel-head small { width: 100%; margin-left: 0; }
   .boot-events { padding: 6px 10px; }
   .boot-events li { grid-template-columns: 44px 74px minmax(0,1fr); gap: 6px; font-size: 10px; }
   .source-row { grid-template-columns: 36px minmax(0,1fr); }
