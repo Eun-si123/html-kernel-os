@@ -6138,6 +6138,16 @@ class _CodeGen:
                     asm.alu_r64_rmem(_ALU_RM[_BINARY_ALU[expr.op]], RAX, slot)
                 self._normalize(expr.type)
                 return
+        if (self._optimize_operands and self._is_forwarded_leaf(expr.right, frame)
+                and (expr.op in _BINARY_ALU or expr.op is BinaryOp.MUL)):
+            # RAX already holds the right operand (it was just loaded from the
+            # same place as the left), so the operation is v op v.
+            if expr.op is BinaryOp.MUL:
+                asm.imul_rr(RAX, RAX)
+            else:
+                asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, RAX)
+            self._normalize(expr.type)
+            return
         # Division, remainder and shifts read their count/divisor from RCX, so
         # only the plain ALU and multiply forms can name a register directly.
         source = (None if expr.op in _RCX_OPERAND_OPERATORS
