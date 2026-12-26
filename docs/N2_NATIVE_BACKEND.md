@@ -3318,3 +3318,55 @@ is not a jump-threading pass: only a `JMP` whose target is the immediately
 following byte is dropped, and only inside the Linux gate. Nothing changes
 which accesses are guarded, how faults are reported, or any Ring3/kernel
 artifact.
+
+## 32. N2.28 — a forwarded leaf operand operates on itself in RAX (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. When both sides of a 64-bit ALU or multiply
+are the same forwarded leaf (`x * x`, `x + x`, `x - x`), the left load has
+already put the leaf value into RAX, so the right operand is already in RAX.
+The new branch in `_emit_binary` emits a single register-to-register
+operation on RAX (`IMUL RAX, RAX` or `op RAX, RAX`) instead of reloading or
+copying the value into RCX:
+
+- **Why it is exact.** `_is_forwarded_leaf` means the leaf's value is the
+  accumulator copy just produced for the left operand, so `v op v` is the
+  same value the slot holds. The branch runs only when the right operand is
+  that same forwarded leaf and the operator is a plain ALU op or multiply
+  (division, remainder and shifts still read RCX, so they are excluded).
+- **What moves.** For `x * x` the old path copied RAX to RCX and multiplied
+  by RCX; now it is one `IMUL RAX, RAX`. Ring3 and kernel images, where
+  `_optimize_operands` is off, keep every byte exactly.
+
+### 32.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` over the 11 fixed kernels and `.text` bytes
+over the 14 algorithm programs in `examples/algorithms/`, at `3a58c77`
+(before) and this slice (after): the fixed kernels are **unchanged** at
+**266 instructions / 917 bytes**, and the 14 algorithm programs go
+**4,353 → 4,347 instructions / 15,464 → 15,440 bytes (−6 instructions,
+−24 B, −0.16 %)**. Three programs lose 2 instructions / 8 bytes each
+(`bitset-sieve`, `monte-carlo-pi`, `xoshiro256`), the other 11 are unchanged,
+and no program grows.
+
+### 32.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 582 tests OK
+  (1 skipped), including the new `ForwardedLeafSelfOperandTests` (5: `x * x`
+  emits `IMUL RAX, RAX` and not `IMUL RAX, RCX` and prints 49; `x + x` /
+  `x - x` emit `add rax, rax` / `sub rax, rax`; wide and signed values stay
+  exact; a different right leaf keeps the memory operand; Ring3 and kernel
+  images never contain the self-operand form).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — 857 compared cases, 343 refused by
+  the checker, 37 runtime faults agreed, PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (160 program/kind pairs), 0 mismatches.
+
+### 32.3 Not claimed
+
+No timing is claimed: the instruction counts and byte sizes are exact static
+properties of the emitted code, and no wall-clock measurement was taken. The
+branch covers only a right operand that is the same forwarded leaf as the
+left; a different right operand keeps the N2.23 memory operand.
