@@ -873,6 +873,67 @@ class _Assembler:
     def call(self, label: int) -> None:
         self._rel32(b"\xE8", label)
 
+    def _drop_fallthrough_jumps(self, sites: list[_Branch]) -> list[_Branch]:
+        """Delete a ``JMP`` whose target is the byte right after it (N2.27).
+
+        A ``<halt/>`` at the end of the entry body, and a loop whose back edge
+        is the last thing in its body, emit ``JMP rel32`` with the label bound
+        on the very next byte. The jump can only fall through, so dropping it
+        changes nothing observable: it writes no register, flag or memory and
+        control reaches the same byte. Only the four-byte-displacement ``JMP``
+        is eligible; a conditional branch is left to the rel8 relaxation below.
+        This runs only when branch relaxation is on -- the Linux gate -- so the
+        Ring3 and kernel images keep every byte exactly.
+        """
+        drops = [index for index, site in enumerate(sites)
+                 if site.long_opcode == b"\xE9"
+                 and self._labels[site.label] == site.offset + 5]
+        if not drops:
+            return sites
+        removed: list[tuple[int, int]] = []
+        total = 0
+        for index in sorted(drops, key=lambda position: sites[position].offset):
+            total += 5
+            removed.append((sites[index].offset + 5, total))
+
+        def shifted(offset: int) -> int:
+            gone = 0
+            for end, delta in removed:
+                if end <= offset:
+                    gone = delta
+                else:
+                    break
+            return offset - gone
+
+        drop_fixups = {sites[index].fixup for index in drops}
+        drop_offsets = {sites[index].offset for index in drops}
+        compact = bytearray()
+        cursor = 0
+        for index in sorted(drops, key=lambda position: sites[position].offset):
+            site = sites[index]
+            compact += self.code[cursor:site.offset]
+            cursor = site.offset + 5
+        compact += self.code[cursor:]
+        self.code = compact
+        self._labels = {label: shifted(offset)
+                        for label, offset in self._labels.items()}
+        self.branches = [(shifted(offset), kind) for offset, kind in self.branches
+                         if offset not in drop_offsets]
+        kept = []
+        renumbered: dict[int, int] = {}
+        for index, fixup in enumerate(self._fixups):
+            if index in drop_fixups:
+                continue
+            fixup.offset = shifted(fixup.offset)
+            renumbered[index] = len(kept)
+            kept.append(fixup)
+        self._fixups = kept
+        self.relocations = [_BlobRelocation(shifted(item.offset), item.addend, item.blob)
+                            for item in self.relocations]
+        return [_Branch(shifted(site.offset), site.long_opcode, site.short_opcode,
+                        site.label, renumbered[site.fixup])
+                for index, site in enumerate(sites) if index not in set(drops)]
+
     def relax_branches(self) -> None:
         """Rewrite every reachable jump as rel8, to a fixpoint (N2.14).
 
@@ -907,6 +968,9 @@ class _Assembler:
         for site in sites:
             if site.label not in self._labels:  # pragma: no cover - invariant
                 raise AssertionError(f"label {site.label} never bound")
+        sites = self._drop_fallthrough_jumps(sites)
+        if not sites:
+            return
 
         def layout(chosen) -> list[tuple[int, int]]:
             """(old end, cumulative shrink) for every shrunk branch, in order."""
