@@ -3420,3 +3420,50 @@ and go **15,440 → 15,377 bytes (−63 B, −0.41 %)**. `memory-pool` −8 B,
 No timing is claimed: the byte counts are exact static properties of the
 emitted code and no wall-clock measurement was taken. Only an immediate of 1
 takes the short form; other immediates stay on `ADD/SUB r64, imm8/imm32`.
+
+## 34. N2.30 — a shift by one uses the two-byte D1 form (2026-12-26)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. A shift by a literal count is
+`C1 /4 ib` (SHL), `C1 /5 ib` (SHR) or `C1 /7 ib` (SAR) — four bytes with REX.W.
+When the count is 1 the encoding has a short form with no immediate byte:
+`D1 /4` (SHL), `D1 /5` (SHR), `D1 /7` (SAR) — three bytes. `shift_imm` and
+`sar_imm` now emit that form for count 1.
+
+- **Why it is exact.** `D1 /4`, `D1 /5` and `D1 /7` are the same instructions
+  as `C1 /4 ib`, `C1 /5 ib`, `C1 /7 ib` with an implicit count of 1, and set the
+  same flags. Count 0 and overshifts are still handled by the callers before
+  the encoder, and every other count keeps the C1 form.
+- **What moves.** Only the encoding width: 1 byte per shift-by-one site.
+  Ring3 and kernel images, where `_optimize_operands` is off, keep every byte
+  exactly. Three tests that pinned the old four-byte encoding now expect the
+  D1 form.
+
+### 34.1 Size (fixed kernels and the 14-program corpus)
+
+`benchmark_compute.function_bytes` over the 11 fixed kernels and `.text` bytes
+over the 14 algorithm programs in `examples/algorithms/`, at `30dafd5`
+(before) and this slice (after): the fixed kernels go **258 instructions /
+916 → 914 bytes**, and the 14 algorithm programs keep **4,092 instructions**
+and go **15,377 → 15,370 bytes (−7 B, −0.05 %)**. `crc32` −2 B, `min-heap` −2 B,
+`rule30` −1 B, `sort-search` −1 B, `xoshiro256` −1 B; no program grows and no
+instruction is added or removed.
+
+### 34.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 592 tests OK
+  (1 skipped), including the new `SingleBitShiftTests` (5: `x >> 1` emits
+  `SHR RAX, 1` in the D1 form and not C1; `x << 1` emits `SHL RAX, 1`; other
+  counts keep C1; `sar_imm` by one is D1; Ring3 and kernel images never contain
+  the D1 shift form).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (160 program/kind pairs), 0 mismatches.
+
+### 34.3 Not claimed
+
+No timing is claimed: the byte counts are exact static properties of the
+emitted code and no wall-clock measurement was taken. Only count 1 takes the
+short form; other counts stay on `C1 /digit ib`.
