@@ -8,7 +8,7 @@ pre-reorganization status table and every chronological milestone record
 limitations) are preserved verbatim in the
 [status history archive](archive/STATUS_HISTORY.md).
 
-**Last curated snapshot:** 2026-12-26 at `main` `a31423d` (2026-12-26 UTC).
+**Last curated snapshot:** 2026-12-26 at `main` `bbe07da` (2026-12-26 UTC).
 Later commits can change this; always compare with the current default branch,
 source/tests and exact-head CI. The original baseline was the 2026-11-22 public
 prototype (`42d0a9c`).
@@ -104,6 +104,7 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 
 | Date | Change | Commit | Evidence | Details |
 | --- | --- | --- | --- | --- |
+| 2026-12-26 | PR #355 — N2.27: a `JMP` whose target is the very next byte (a trailing `<halt/>`'s exit jump, relaxed to `EB 00`) is dropped (Linux-only, `_optimize_operands` gate) | `bbe07da` | 11 fixed kernels 266 / 917 unchanged; 14 algorithm programs 4,367 → 4,353 instructions and 15,492 → 15,464 bytes (−28 B, −0.18 %); `test_native*` 577 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §31](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #353 — N2.26: the RAX zero accumulator, the literal-zero leaf and the helper zero sites use the 2-byte `XOR r32, r32` (Linux-only, `_optimize_operands` gate) | `a31423d` | 11 fixed kernels 266 / 918 → 266 / 917; 14 algorithm programs 15,610→15,492 bytes (−118 B, −0.76 %), instruction count unchanged; `test_native*` 573 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §30](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #351 — N2.25: a zero register is `XOR r32, r32` instead of `MOV r32, 0` (Linux-only, `_optimize_operands` gate) | `053680d` | 11 fixed kernels 266 / 918 unchanged; 14 algorithm programs 15,751→15,610 bytes (−141 B, −0.90 %), instruction count unchanged; `test_native*` 568 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §29](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #349 — N2.24: a literal slot write is one immediate store (Linux-only, `_optimize_operands` gate) | `8a1c70e` | 11 fixed kernels 266 / 918 unchanged; 14 algorithm programs 4,247→4,112 instructions, 15,908→15,751 bytes (−157 B, −0.99 %); `test_native*` 561 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §28](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
