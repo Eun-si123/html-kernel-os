@@ -8,7 +8,7 @@ pre-reorganization status table and every chronological milestone record
 limitations) are preserved verbatim in the
 [status history archive](archive/STATUS_HISTORY.md).
 
-**Last curated snapshot:** 2026-12-26 at `main` `053680d` (2026-12-26 UTC).
+**Last curated snapshot:** 2026-12-26 at `main` `a31423d` (2026-12-26 UTC).
 Later commits can change this; always compare with the current default branch,
 source/tests and exact-head CI. The original baseline was the 2026-11-22 public
 prototype (`42d0a9c`).
@@ -24,7 +24,7 @@ prototype (`42d0a9c`).
 | **M4** — scheduling and privilege separation | 🟡 PASS, bounded single-vCPU QEMU | Cooperative kernel tasks, PIT/PIC IRQ pacing, x2APIC preemption, CPL3 + `int 0x80`, two-CR3 fault containment, CPL3 timer preemption and surviving user fault; no SMP, no production process API | [M4_TASKS.md](M4_TASKS.md), [M4_RING3_C1.md](M4_RING3_C1.md), [M4_RING3_PREEMPT.md](M4_RING3_PREEMPT.md) |
 | **M5** — minimally useful operating environment | 🟡 In progress — bounded runtime hardening | Read-only ROMFS, real COM1 console, `run` of an independent Ring3 HKEX, dual-HKEX process creation/wait/cancel and Ring3 IPC, guarded CPU fault/timeout recovery, HTML-authored Ring3 user programs (text/u64/i64/exit status), per-task x87/SSE/segment context; all opt-in experiments | [M5_ROMFS.md](M5_ROMFS.md), [M5_SERIAL_CONSOLE.md](M5_SERIAL_CONSOLE.md), [M5_INTERACTIVE_RUN.md](M5_INTERACTIVE_RUN.md), [M5_DUAL_HKEX.md](M5_DUAL_HKEX.md) |
 | **M6** — carefully scoped physical compatibility | ⏳ NOT RUN | No physical PC, firmware or UEFI evidence; QEMU and browser emulation do not establish hardware compatibility | [ROADMAP.md](ROADMAP.md) |
-| **N2** — direct x86-64 backend for Linux | ✅ LOCAL + CI PASS | Real machine-code ELF without a C compiler in the path (PR #163); optimization ledger through N2.25; no throughput claim for N2.25 | [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md), [PERFORMANCE.md](PERFORMANCE.md) |
+| **N2** — direct x86-64 backend for Linux | ✅ LOCAL + CI PASS | Real machine-code ELF without a C compiler in the path (PR #163); optimization ledger through N2.26; no throughput claim for N2.26 | [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md), [PERFORMANCE.md](PERFORMANCE.md) |
 | **N3** — direct x86-64 Ring3 HKEX | ✅ LOCAL PASS | Real CPL3 execution in BIOS QEMU with events identical to the generated-C/HKEX path | [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) |
 | **N4** — direct x86-64 kernel ELF object | ✅ LOCAL PASS | Directly emitted kernel object linked with the boot runtime and booted in real BIOS QEMU; traces identical to the C kernel | [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) |
 | **Linux userspace target** | ✅ LOCAL + CI PASS | Same parser/language compiled to native Linux ELF (generated C and N2); stdin/stdout/args, `<input>`, `<read>`, `<halt code>`, stderr stream, stdlib modules | [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md), [TARGET_PARITY.md](TARGET_PARITY.md) |
@@ -104,6 +104,7 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 
 | Date | Change | Commit | Evidence | Details |
 | --- | --- | --- | --- | --- |
+| 2026-12-26 | PR #353 — N2.26: the RAX zero accumulator, the literal-zero leaf and the helper zero sites use the 2-byte `XOR r32, r32` (Linux-only, `_optimize_operands` gate) | `a31423d` | 11 fixed kernels 266 / 918 → 266 / 917; 14 algorithm programs 15,610→15,492 bytes (−118 B, −0.76 %), instruction count unchanged; `test_native*` 573 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §30](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #351 — N2.25: a zero register is `XOR r32, r32` instead of `MOV r32, 0` (Linux-only, `_optimize_operands` gate) | `053680d` | 11 fixed kernels 266 / 918 unchanged; 14 algorithm programs 15,751→15,610 bytes (−141 B, −0.90 %), instruction count unchanged; `test_native*` 568 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §29](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #349 — N2.24: a literal slot write is one immediate store (Linux-only, `_optimize_operands` gate) | `8a1c70e` | 11 fixed kernels 266 / 918 unchanged; 14 algorithm programs 4,247→4,112 instructions, 15,908→15,751 bytes (−157 B, −0.99 %); `test_native*` 561 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §28](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-26 | PR #348 — N2.23: a slot leaf operand is named by the instruction (Linux-only, `_optimize_operands` gate) | `1c57cc2` | 11 fixed kernels 260→258 instructions, 924→918 bytes; 14 algorithm programs 4,419→4,371 instructions, 16,059→15,908 bytes (−151 B, −0.94 %); `test_native*` 554 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz 857 compared match; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §27](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
