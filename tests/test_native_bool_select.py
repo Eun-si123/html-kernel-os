@@ -38,10 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOUND = "((v &amp; 1) == 0 and (v &amp; 6) != 0) or (v &amp; 8) == 0"
 
 
-def loop_function(body):
-    return ('<program><function name="mix" params="x:u64" returns="u64">'
-            f'{body}<return value="v"/></function>'
-            '<main><print value="mix(20261212)"/><halt/></main></program>')
+from tests.test_native_select import loop_function  # noqa: E402  (shared helper)
 
 
 def select_source(test, *, arms=('v + 1', 'v - 1'), times=8):
