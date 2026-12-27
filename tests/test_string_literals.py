@@ -73,10 +73,7 @@ def run_c(source: str, work: Path, stdin: bytes = b"") -> subprocess.CompletedPr
                           timeout=20, check=False)
 
 
-def same(test: unittest.TestCase, observed: subprocess.CompletedProcess,
-         expected_code: int, expected_stdout: bytes, expected_stderr: bytes) -> None:
-    test.assertEqual((observed.returncode, observed.stdout, observed.stderr),
-                     (expected_code, expected_stdout, expected_stderr))
+from tests.test_bytes_type import same  # noqa: E402  (shared helper)
 
 
 def refusal(test: unittest.TestCase, source: str, target: str,
