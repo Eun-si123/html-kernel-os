@@ -94,14 +94,7 @@ def exports(text: str) -> list[str]:
     return re.findall(r'<function name="([A-Za-z_][A-Za-z_0-9]*)"', text)
 
 
-def bool_lines(expr: str) -> str:
-    """Print 1 when expr (a bool function call) is true, else 0."""
-    return (f'    <if test="{expr}">\n'
-            '      <print value="1"/>\n'
-            '      <else>\n'
-            '        <print value="0"/>\n'
-            '      </else>\n'
-            '    </if>')
+from tests.test_stdlib_array import bool_lines  # noqa: E402  (shared helper)
 
 
 # --- independent Python oracles derived from the library's stated contract ---
