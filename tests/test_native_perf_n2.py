@@ -2727,5 +2727,53 @@ class IndexedElementUpdateTests(unittest.TestCase):
         self.assertNotIn(encoded(lambda a: a.mem_inc_dec_indexed(RAX, -48, True)), kernel)
 
 
+class ZeroRaxReuseTests(unittest.TestCase):
+    """N2.39: a literal-zero store reuses an RAX that is already zero."""
+
+    XOR = encoded(lambda a: a.zero_r32(RAX))
+
+    def program(self) -> str:
+        return ("<program><main>"
+                '<let name="a" type="u64" value="0"/>'
+                '<let name="b" type="u64" value="0"/>'
+                '<let name="c" type="u64" value="0"/>'
+                '<print value="a"/><print value="b"/><print value="c"/>'
+                "</main></program>")
+
+    def test_consecutive_zero_stores_share_one_zeroing(self):
+        image = compile_source(self.program())
+        self.assertIn(self.XOR + encoded(lambda a: a.mov_store(-8, RAX)), image.text)
+        self.assertNotIn(self.XOR + encoded(lambda a: a.mov_store(-16, RAX)), image.text)
+        self.assertNotIn(self.XOR + encoded(lambda a: a.mov_store(-24, RAX)), image.text)
+        self.assertIn(encoded(lambda a: a.mov_store(-24, RAX)), image.text)
+
+    def test_the_reused_zero_still_computes_the_right_value(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n239-") as directory:
+            observed = run_native(self.program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n0\n0\n", b""))
+
+    def test_a_clobbered_rax_zeroes_again(self):
+        source = ("<program><main>"
+                  '<let name="a" type="u64" value="0"/>'
+                  '<print value="a"/>'
+                  '<let name="b" type="u64" value="0"/>'
+                  '<print value="b"/>'
+                  "</main></program>")
+        image = compile_source(source)
+        self.assertIn(self.XOR + encoded(lambda a: a.mov_store(-16, RAX)), image.text)
+
+    def test_the_gate_off_kernel_keeps_each_zeroing(self):
+        kernel_source = ('<kernel arch="x86_64"><onboot>'
+                         '<let name="a" type="u64" value="0"/>'
+                         '<let name="b" type="u64" value="0"/>'
+                         '<print value="a"/><print value="b"/><halt/>'
+                         "</onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertEqual(kernel.count(bytes.fromhex("48c7c000000000")), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
