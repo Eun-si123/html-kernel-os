@@ -5,11 +5,11 @@ description: Implement, debug, refactor or improve a codebase with evidence and 
 
 # owner-implement
 
-Inspect actual branch, source, callers and tests; check overlapping work. Reproduce defects or identify a falsifiable hypothesis. Prefer existing capabilities, deep modules with simple interfaces and the smallest coherent solution; avoid speculative abstractions. Test normal, negative and boundary behavior as risk warrants, preserving existing protections. Compare performance under equivalent conditions. Never weaken assertions or hide failures to pass a gate. Distinguish code written from behavior verified.
+Inspect branch, source, callers, tests and overlapping work. Honor explicit constraints. For a symptom or example, identify the intended rule and a nearby outcome to preserve. Clarify material choices only if the evidence leaves them open. Reproduce defects or state a falsifiable hypothesis. Prefer a small coherent fix behind a simple existing interface. Avoid speculative layers. For hot paths, trace how scans, writes and fan-out grow with input. Compare the same work and required results under equivalent conditions. Test normal, negative and boundary behavior as risk warrants. Never weaken protections or assertions, hide failures or equate code written with behavior verified.
 
 For version-sensitive behavior, identify actual dependency/version and consult the relevant official documentation, installed API or authoritative source/test. Resolve source/runtime disagreement before making strong claims. For multi-step work, implement a thin observable slice, test, verify, checkpoint and move to the next ready slice; use existing roadmap and owner-milestone for larger work.
 
-For a difficult or repeated failure route to owner-diagnose; for a material testing gap route to owner-testing; for uncertain external API or architecture evidence route to owner-research. Do not require these for routine changes.
+Use owner-diagnose for difficult or repeated failures and owner-research for uncertain API or architecture evidence. Use owner-testing for material gaps, especially silent skips or writes with uncertain outcomes. Skip extra routing for routine work.
 
 Treat your own and other agents' diagnoses, edits and test oracles as fallible. If evidence contradicts a conclusion, stop compounding it, identify the smallest affected surface, correct the cause, recover and revalidate. Turn recurring failures into focused regressions or mechanical guards when the benefit justifies the maintenance cost. For substantial work use owner-review's bounded adjacent-risk pass without turning routine work into an open-ended audit.
 
