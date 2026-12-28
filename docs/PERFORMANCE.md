@@ -1285,21 +1285,25 @@ half. Registers at R12 and above keep the 64-bit XOR. `bitset-sieve` and
 no program grows. No timing claim.
 
 ## N2.33 — an inlined call's result is computed straight into its destination home (2026-12-28)
+
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
 11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
 argument and verification: [N2 backend §37](N2_NATIVE_BACKEND.md). Everything is
 inside the `_optimize_operands` gate, so Ring3 and kernel artifacts stay
 byte-identical.
+
 | Corpus | Before (insns / bytes) | After | Delta |
 | --- | ---: | ---: | ---: |
 | 11 fixed kernels | 258 / 914 | 258 / 914 | 0 / 0 |
 | 14 algorithm programs | 4,327 / 15,302 | 4,311 / 15,254 | −16 / −48 (−0.31 %) |
+
 A small call-free function inlined into the caller has its parameters homed in
 the caller's own registers, so the body's result used to land in RAX and be
 copied to the destination home (`MOV dst, RAX`). `_emit_destination_form()` now
 also accepts a `CallIR`: the existing two-operand leaf, shift-and-xor and LEA
 destination forms compute the result in `dst` itself. 8 sites drop the copy
 (`monte-carlo-pi`, `xoshiro256`); no program grows. No timing claim.
+
 
 ## N2.32 — a u32 XOR, OR, AND or right shift skips the trailing MOV EAX,EAX (2026-12-28)
 
