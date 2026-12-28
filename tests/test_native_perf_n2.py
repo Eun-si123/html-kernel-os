@@ -2955,9 +2955,9 @@ class HelperSizeTrimTests(unittest.TestCase):
     def test_write_fd_keeps_its_loop_state_in_the_syscall_registers(self):
         image = compile_source(self.program())
         # write_fd reorders into rdi/rsi/rdx once and loops there, so it no
-        # longer copies through R8/R9 or pushes a frame; flush_stdout then
-        # saves only R10.
-        self.assertIn(encoded(lambda a: a.mov_rr(R10, RDX)), image.text)
+        # longer copies through R8/R9 or pushes a frame. N2.44 swaps the two
+        # argument pairs with XCHG, so it clobbers no other register at all.
+        self.assertIn(encoded(lambda a: a.xchg_rr(RDI, RDX)), image.text)
         self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RDI)), image.text)
         self.assertNotIn(encoded(lambda a: a.push(R8))
                          + encoded(lambda a: a.push(R9))
@@ -2970,9 +2970,10 @@ class HelperSizeTrimTests(unittest.TestCase):
 
     def test_print_u64_counts_the_newline_without_an_add(self):
         image = compile_source(self.program())
-        # R8 points one past the newline byte (RBP), so the span already
-        # includes it and no ADD RSI, 1 is emitted.
-        self.assertIn(encoded(lambda a: a.mov_rr(R8, RBP)), image.text)
+        # RBP is one past the newline byte, so the span already includes it
+        # and no ADD RSI, 1 is emitted. N2.44 reads RBP directly instead of
+        # copying it into R8.
+        self.assertIn(encoded(lambda a: a.mov_rr(RSI, RBP)), image.text)
         self.assertNotIn(encoded(lambda a: a.add_ri32(RSI, 1)), image.text)
 
     def test_the_trimmed_helpers_still_print_the_right_values(self):
@@ -2999,6 +3000,68 @@ class HelperSizeTrimTests(unittest.TestCase):
         self.assertEqual(observed.stderr, b"7\n")
         self.assertEqual(observed.stdout,
                          b"12345678901234567890\n" * 20000 + b"9\n")
+
+
+class HelperRegisterTrimTests(unittest.TestCase):
+    """N2.44: the Linux runtime helpers swap arguments without a temporary and
+    keep their span pointers in RBP."""
+
+    def program(self) -> str:
+        return native_program(
+            '<print value="0"/><print value="12345"/>')
+
+    def test_write_fd_swaps_its_arguments_with_xchg(self):
+        image = compile_source(self.program())
+        # xchg rdi,rdx then xchg rsi,rdx turns (bytes,len,fd) into the
+        # syscall order (fd,buf,count) without the R10 temporary, so the
+        # failed-write check names rdi (which the syscall leaves alone).
+        self.assertIn(encoded(lambda a: a.xchg_rr(RDI, RDX))
+                      + encoded(lambda a: a.xchg_rr(RSI, RDX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R10, RDX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.cmp_ri32(R10, 1)), image.text)
+        self.assertIn(encoded(lambda a: a.cmp_ri32(RDI, 1)), image.text)
+
+    def test_flush_stdout_no_longer_saves_r10(self):
+        image = compile_source(self.program())
+        # write_fd clobbers no register the caller keeps, so flush_stdout
+        # drops its push/pop R10 pair around the call.
+        self.assertNotIn(encoded(lambda a: a.push(R10)), image.text)
+        self.assertNotIn(encoded(lambda a: a.pop(R10)), image.text)
+
+    def test_print_u64_measures_the_span_from_rbp(self):
+        image = compile_source(self.program())
+        # The saved end pointer is RBP itself, not a copy in R8.
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RBP)), image.text)
+        self.assertIn(encoded(lambda a: a.mov_rr(RSI, RBP)), image.text)
+
+    def test_the_trimmed_helpers_still_print_the_right_values(self):
+        if not HOST:
+            return
+        source = native_program(
+            '<print value="0"/><print value="9"/><print value="10"/>'
+            '<print value="18446744073709551615"/>'
+            '<print value="7" stream="stderr"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 20000">'
+            '<print value="12345678901234567890"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="9"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-n244-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual(observed.returncode, 0)
+        self.assertEqual(observed.stderr, b"7\n")
+        self.assertEqual(observed.stdout,
+                         b"0\n9\n10\n18446744073709551615\n"
+                         + b"12345678901234567890\n" * 20000 + b"9\n")
+
+    def test_the_gate_off_kernel_keeps_the_old_helpers(self):
+        # The kernel and Ring3 targets do not emit the Linux write helpers, so
+        # the xchg pair never appears in their images.
+        kernel_source = ('<kernel arch="x86_64"><onboot>'
+                         '<print value="0"/><print value="12345"/><halt/>'
+                         "</onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(encoded(lambda a: a.xchg_rr(RDI, RDX)), kernel)
 
 
 if __name__ == "__main__":

@@ -4167,3 +4167,58 @@ No timing is claimed. The write_fd loop still issues one write syscall per
 short write and stops on the first error as before; only its argument moves
 and dead frame were removed. The helper change is a static code-size trim,
 not a throughput change.
+
+## 48. N2.44 — the Linux helpers swap their arguments with XCHG and keep the span in RBP (2026-12-28)
+
+Three more register moves inside the Linux runtime helpers are paid once per
+program, because every image carries one copy of each helper it uses:
+
+- **`write_fd` (`_emit_write_fd`)**: it reordered `(bytes, length, fd)` into
+  the syscall's `(fd, buf, count)` through `R10`, so it clobbered R10 and
+  `flush_stdout` had to save and restore it around every call. Two `XCHG`
+  instructions now do the same swap in place (`xchg rdi, rdx` then `xchg
+  rsi, rdx`) and the failed-write check `cmp r10, 1` becomes `cmp rdi, 1`,
+  because the syscall leaves RDI equal to the file descriptor. write_fd
+  clobbers no register but its own loop state, so `flush_stdout` drops its
+  `push r10` / `pop r10` pair.
+- **`print_u64` / `eprint_u64` (`_emit_print_u64`, `_emit_eprint_u64`)**: the
+  saved end pointer was a copy of RBP in R8 (`mov r8, rbp`) that only ever
+  reached `mov rsi, r8`. The span now reads RBP directly (`mov rsi, rbp`), so
+  the copy disappears.
+
+These helper bodies are emitted only for the optimized Linux target (Ring3
+reports and kernel printing use their own helpers), so Ring3 and kernel
+artifacts are untouched.
+
+### 48.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,989 instructions / 14,392 bytes → 3,919 instructions / 14,210 bytes
+(−70 insns, −182 B, −1.26 %)**; every one of the 14 programs shrinks by
+exactly 5 instructions / 13 bytes (write_fd −2 insns: four movs to two XCHG,
+−6 B; flush_stdout −2 insns: push/pop R10, −4 B; print_u64 −1 insn: the R8
+copy, −3 B; and cmp rdi,1 is one byte shorter than cmp r10,1), and no program
+grows. The 11 fixed kernels stay 258 instructions / 914 bytes (they extract
+the function body only and carry no helpers).
+
+### 48.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 649 tests OK
+  (1 skipped), including the new `HelperRegisterTrimTests` (5: write_fd's
+  xchg pair and rdi compare with no R10; flush_stdout's push/pop R10 gone;
+  print_u64's R8 copy gone; a run over 0, 9, 10, 2^64−1, stderr and a >64 KiB
+  buffered flush; the kernel image never carries the xchg pair) and the
+  updated `HelperSizeTrimTests` assertions.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` (28) and
+  `compile_kernel_source` (23) over every example are byte-identical to
+  N2.43 — 51 images, 0 mismatches.
+
+### 48.3 Not claimed
+
+No timing is claimed: the instruction and byte counts are exact static
+properties of the emitted code and no wall-clock measurement was taken.
+write_fd still issues one write syscall per short write and stops on the first
+error as before; the change only removes the temporary register and the
+caller-side save.
