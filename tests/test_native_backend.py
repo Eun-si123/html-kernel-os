@@ -1341,7 +1341,8 @@ class NativeArrayElementEncodingTests(unittest.TestCase):
         distant = compile_source(array_program(
             '<let name="x" type="u64" value="7"/><let name="y" type="u64" value="x"/>'
             '<print value="x"/><print value="y"/>'))
-        self.assertIn(bytes.fromhex("4c 89 e0"), distant.text)       # MOV RAX, R12
+        # N2.37 stores y from R12 directly, so the distant reload is a load.
+        self.assertIn(bytes.fromhex("48 8b 7d f8"), distant.text)    # MOV RDI, [rbp-8]
         # A store of a different location between them also ends it. N2.19
         # loads the reload straight into RDI (the print's argument register).
         other = compile_source(array_program(
