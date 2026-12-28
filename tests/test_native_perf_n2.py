@@ -2404,5 +2404,51 @@ class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
         self.assertIn(short, linux)
 
 
+class U32CanonicalResultTests(unittest.TestCase):
+    """N2.32: a u32 XOR, OR, AND or right shift already stays in 32 bits, so
+    the trailing MOV EAX,EAX zero-extend (89 C0) is not emitted."""
+
+    CLEAR = bytes.fromhex("89 c0")            # MOV EAX, EAX
+    PRELUDE = ('<let name="a" type="u32" value="7"/>'
+               '<let name="b" type="u32" value="3"/>')
+
+    def body(self, expr: str) -> bytes:
+        source = native_program(self.PRELUDE +
+                                f'<let name="c" type="u32" value="{expr}"/>'
+                                '<print value="c"/>')
+        return compile_source(source).text
+
+    def test_xor_or_and_and_shift_right_skip_the_clear(self):
+        for expr in ("a ^ b", "a | b", "a &amp; b", "a &gt;&gt; 1"):
+            self.assertEqual(self.body(expr).count(self.CLEAR), 0, expr)
+
+    def test_add_shift_left_and_multiply_keep_the_clear(self):
+        for expr in ("a + b", "a &lt;&lt; 1", "a * b"):
+            self.assertEqual(self.body(expr).count(self.CLEAR), 1, expr)
+
+    def test_the_skipped_clear_still_prints_the_u32_result(self):
+        if not HOST:
+            return
+        source = native_program(self.PRELUDE +
+                                '<let name="c" type="u32" value="a ^ b"/>'
+                                '<print value="c"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-n232-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(source).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"4\n", b""))
+
+    def test_the_gate_off_kernel_keeps_the_clear(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="f" params="a:u32,b:u32" returns="u32">'
+            '<return value="a ^ b"/></function>'
+            '<onboot><print value="f(7,3)"/><halt/></onboot></kernel>')
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertIn(self.CLEAR, kernel)
+
+
 if __name__ == "__main__":
     unittest.main()
