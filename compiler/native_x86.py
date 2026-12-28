@@ -7162,23 +7162,24 @@ class _CodeGen:
         """write_fd(rdi=bytes, rsi=length, rdx=fd): retry short writes."""
         asm = self.asm
         loop, done, failed = asm.label(), asm.label(), asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.mov_rr(R8, RDI)          # remaining message pointer
-        asm.mov_rr(R9, RSI)          # remaining byte count
+        # Reorder the arguments once into the syscall's own registers
+        # (write: rdi=fd, rsi=buf, rdx=count) and keep the loop state there;
+        # the kernel leaves rsi and rdx intact across a syscall. Only r10 is
+        # clobbered, so flush_stdout saves r10 alone and no stack frame is
+        # needed.
         asm.mov_rr(R10, RDX)         # file descriptor
-        asm.bind(loop)
-        asm.alu_rr(_ALU["test"], R9, R9)
-        asm.jcc(CONDITIONS["e"], done)
+        asm.mov_rr(RDX, RSI)         # remaining byte count
+        asm.mov_rr(RSI, RDI)         # remaining message pointer
         asm.mov_rr(RDI, R10, bits=32)
-        asm.mov_rr(RSI, R8)
-        asm.mov_rr(RDX, R9)
+        asm.bind(loop)
+        asm.alu_rr(_ALU["test"], RDX, RDX)
+        asm.jcc(CONDITIONS["e"], done)
         asm.mov_ri(RAX, 1, bits=32)  # write
         asm.syscall()
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["le"], failed)   # error: stop, never spin
-        asm.alu_rr(_ALU["add"], R8, RAX)
-        asm.alu_rr(_ALU["sub"], R9, RAX)
+        asm.alu_rr(_ALU["add"], RSI, RAX)
+        asm.alu_rr(_ALU["sub"], RDX, RAX)
         asm.jmp(loop)
         asm.bind(failed)
         # A failed stdout write is remembered, exactly like C's ferror(stdout);
@@ -7188,7 +7189,6 @@ class _CodeGen:
         asm.mov_ri(RAX, 1, bits=32)
         asm.mov_store_rip_bss(RAX, BSS_STDOUT_ERROR)
         asm.bind(done)
-        asm.leave()
         asm.ret()
 
     # -- Linux buffered I/O helpers (PR1) --------------------------------
@@ -7205,8 +7205,6 @@ class _CodeGen:
         asm.mov_load_rip_bss(RSI, BSS_STDOUT_COUNT)
         asm.alu_rr(_ALU["test"], RSI, RSI)
         asm.jcc(CONDITIONS["e"], done)
-        asm.push(R8)
-        asm.push(R9)
         asm.push(R10)
         asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
         asm.mov_ri(RDX, 1, bits=32)          # stdout
@@ -7214,8 +7212,6 @@ class _CodeGen:
         self._zero_reg_gated(RAX)
         asm.mov_store_rip_bss(RAX, BSS_STDOUT_COUNT)
         asm.pop(R10)
-        asm.pop(R9)
-        asm.pop(R8)
         asm.bind(done)
         asm.ret()
 
@@ -7245,13 +7241,12 @@ class _CodeGen:
         asm.jcc(CONDITIONS["ae"], direct)
         self._zero_reg_gated(R8)     # buffer is empty after the flush
         asm.bind(append)
-        asm.mov_rr(RDX, RSI)                 # length, preserved across REP MOVSB
+        asm.mov_rr(RCX, RSI)                 # length, added to R8 before REP MOVSB
         asm.mov_rr(RSI, RDI)                 # source pointer
         asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
         asm.alu_rr(_ALU["add"], RDI, R8)
-        asm.mov_rr(RCX, RDX)
+        asm.alu_rr(_ALU["add"], R8, RCX)
         asm.rep_movsb()
-        asm.alu_rr(_ALU["add"], R8, RDX)
         asm.mov_store_rip_bss(R8, BSS_STDOUT_COUNT)
         asm.bind(done)
         asm.ret()
@@ -7352,7 +7347,7 @@ class _CodeGen:
         asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
-        asm.mov_rr(R8, RSI)          # last byte position (newline)
+        asm.mov_rr(R8, RBP)          # one past the newline byte
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             asm.mov_ri(RCX, U64_DIV10_MAGIC)
@@ -7380,8 +7375,7 @@ class _CodeGen:
         asm.jcc(CONDITIONS["ne"], digits)
         asm.mov_rr(RDI, RSI)         # start of digits (newline is at R8)
         asm.mov_rr(RSI, R8)
-        asm.alu_rr(_ALU["sub"], RSI, RDI)
-        asm.add_ri32(RSI, 1)         # include the newline byte
+        asm.alu_rr(_ALU["sub"], RSI, RDI)   # the newline byte is in the span
         asm.call(self._helper("out_bytes"))
         asm.leave()
         asm.ret()
@@ -7481,7 +7475,7 @@ class _CodeGen:
         asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
-        asm.mov_rr(R8, RSI)          # last byte position (newline)
+        asm.mov_rr(R8, RBP)          # one past the newline byte
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             asm.mov_ri(RCX, U64_DIV10_MAGIC)
@@ -7509,8 +7503,7 @@ class _CodeGen:
         asm.jcc(CONDITIONS["ne"], digits)
         asm.mov_rr(RDI, RSI)         # start of digits (newline is at R8)
         asm.mov_rr(RSI, R8)
-        asm.alu_rr(_ALU["sub"], RSI, RDI)
-        asm.add_ri32(RSI, 1)         # include the newline byte
+        asm.alu_rr(_ALU["sub"], RSI, RDI)   # the newline byte is in the span
         asm.mov_ri(RDX, 2, bits=32)  # stderr
         asm.call(self._helper("write_fd"))
         asm.leave()
