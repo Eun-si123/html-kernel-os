@@ -3827,3 +3827,58 @@ kernels stay 258 instructions / 914 bytes.
 No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. A
 leaf still in memory is not part of this slice.
+
+
+## 42. N2.38 — a computed-index array element updates in place (2026-12-28)
+
+N2.36 did `a[i] = a[i] op k` in place when the index was a statically proven
+literal. The same shape appears with a variable index: `<store name="a"
+index="i" value="a[i] + k"/>` lowers as a guarded load, the literal ALU and a
+store through the same index.
+
+- **The rule** (`_emit_indexed_element_update`, called from `_emit_store`
+  after the static-element branch): when the index is a `VarIR` binding and
+  the stored value is that same binding's element (`ArrayLoadIR` with the same
+  array and the same index binding) combined with a sign-extended imm32
+  literal (ADD/OR/AND/SUB/XOR; SUB only with the load on the left), one guard
+  and `INC/DEC [rbp + index*8 + disp]` or `op [rbp + index*8 + disp], imm32`
+  replace the load / apply / store round trip. A register-homed index names
+  that register directly; otherwise the index is evaluated into RAX as usual.
+- **Why it is exact.** The store and the load check the same binding against
+  the same length at the same point, the literal cannot fault, and the element
+  is a 64-bit word, so one guard where the load's guard was taken preserves
+  the fault order. The index binding is not written between them. The
+  forwarding fact is cleared because RAX no longer holds the result.
+  Everything stays inside the `_optimize_operands` gate; Ring3 and kernel
+  images keep the gate off and are byte-identical.
+- **What moves.** 3 sites over the 14-program corpus (−25 insns, −84 B):
+  `xoshiro256` `bins[bin_idx] += 1`, `rle-roundtrip` `counts[last] += 1`, and
+  `memory-pool` `generation[i] += 1`.
+
+### 42.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**4,287 instructions / 15,175 bytes → 4,262 instructions / 15,091 bytes
+(−25 insns, −84 B)**; `xoshiro256` 551 → 541 insns (2,023 → 1,993 B),
+`rle-roundtrip` 288 → 278 insns (1,010 → 977 B), `memory-pool` 337 → 332 insns
+(1,298 → 1,277 B); no program grows. The 11 fixed kernels stay 258
+instructions / 914 bytes.
+
+### 42.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 622 tests OK
+  (1 skipped), including the new `IndexedElementUpdateTests` (4: the memory
+  destination form is used; the value is still right; a different index
+  binding keeps the general store; a gate-off kernel keeps the load / apply /
+  store).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (80 example pairs), 0 mismatches.
+
+### 42.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. A
+literal index stays with N2.36; a non-literal operand or a byte element is not
+part of this slice.
