@@ -56,7 +56,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 | [DECISIONS.md](DECISIONS.md) | Confirmed decisions and unapproved proposals without inventing approval. |
 | [INTERVIEW_DECISIONS.md](INTERVIEW_DECISIONS.md) | Founder interview Q1–Q20 answers, including deferred choices. |
 | [PROJECT_RISKS.md](PROJECT_RISKS.md) | Assumptions, hazards and unknowns with their prevention and evidence. |
-| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.33. |
+| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.34. |
 
 ## Language, CLI and browser compiler (M2)
 
