@@ -160,7 +160,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 ## Direct x86-64 backend (N2–N4)
 
 - [NATIVE_BACKEND.md](NATIVE_BACKEND.md) — N1 research, N0 typed IR and the N2/N3/N4 overview.
-- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8) and optimization ledger N2.4–N2.33 (§9–§37).
+- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8) and optimization ledger N2.4–N2.34 (§9–§38).
 - [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) — the same emitter packaging a Ring3 HKEX user program.
 - [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) — a relocatable kernel object linked and booted for real.
 
