@@ -2674,5 +2674,58 @@ class SlotLeafStoreTests(unittest.TestCase):
         kernel = compile_kernel_source(kernel_source).obj
         self.assertNotIn(encoded(lambda a: a.mov_store(-56, R12)), kernel)
 
+class IndexedElementUpdateTests(unittest.TestCase):
+    """N2.38: an array element addressed by a computed index updates in place
+    through a memory-destination instruction instead of load / apply / store."""
+
+    def program(self) -> str:
+        values = ", ".join(["0"] * 6)
+        return ("<program><main>"
+                f'<array name="a" values="{values}"/>'
+                '<for name="k" from="0" to="5">'
+                '<store name="a" index="k" value="a[k] + 1"/>'
+                '<store name="a" index="k" value="a[k] + 5"/>'
+                '</for>'
+                '<print value="a[0]"/><print value="a[5]"/>'
+                "</main></program>")
+
+    def test_the_indexed_element_update_uses_the_memory_destination_form(self):
+        image = compile_source(self.program())
+        self.assertIn(encoded(lambda a: a.mem_inc_dec_indexed(RAX, -48, True)), image.text)
+        self.assertIn(encoded(lambda a: a.mem_alu_imm_indexed(0, RAX, -48, 5)), image.text)
+
+    def test_the_indexed_element_update_still_computes_the_right_value(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n238-") as directory:
+            observed = run_native(self.program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"6\n6\n", b""))
+
+    def test_a_different_index_binding_keeps_the_general_store(self):
+        source = ("<program><main>"
+                  '<array name="a" values="0, 0, 0, 0"/>'
+                  '<let name="i" type="u64" value="1"/>'
+                  '<let name="j" type="u64" value="2"/>'
+                  '<store name="a" index="i" value="a[j] + 1"/>'
+                  '<print value="a[1]"/><print value="a[2]"/>'
+                  "</main></program>")
+        image = compile_source(source)
+        self.assertNotIn(encoded(lambda a: a.mem_inc_dec_indexed(RAX, -32, True)), image.text)
+
+    def test_the_gate_off_kernel_keeps_the_load_apply_store(self):
+        values = ", ".join(["0"] * 6)
+        kernel_source = (
+            '<kernel arch="x86_64"><onboot>'
+            f'<array name="a" values="{values}"/>'
+            '<for name="k" from="0" to="5">'
+            '<store name="a" index="k" value="a[k] + 1"/>'
+            '</for>'
+            '<print value="a[0]"/><print value="a[5]"/><halt/>'
+            "</onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(encoded(lambda a: a.mem_inc_dec_indexed(RAX, -48, True)), kernel)
+
+
 if __name__ == "__main__":
     unittest.main()

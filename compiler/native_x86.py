@@ -703,6 +703,18 @@ class _Assembler:
         self.code += (self._rex(1, src, 0, RBP) + bytes([opcode])
                       + self._frame_operand(src, disp))
 
+    def mem_alu_imm_indexed(self, digit: int, index: int, disp: int, value: int) -> None:
+        """Group-1 64-bit ALU with a sign-extended immediate into [rbp + index*8 + disp]."""
+        short = -128 <= value <= 127
+        self.code += (self._rex(1, 0, index, RBP) + (b"\x83" if short else b"\x81")
+                      + self._frame_operand(digit, disp, index=index)
+                      + (struct.pack("<b", value) if short else self._i32(value)))
+
+    def mem_inc_dec_indexed(self, index: int, disp: int, inc: bool) -> None:
+        """INC/DEC qword [rbp + index*8 + disp] (FF /0 or FF /1)."""
+        self.code += (self._rex(1, 0, index, RBP) + b"\xFF"
+                      + self._frame_operand(0 if inc else 1, disp, index=index))
+
     def mem_inc_dec(self, disp: int, inc: bool) -> None:
         """INC/DEC qword [rbp + disp] (FF /0 or FF /1)."""
         self.code += (self._rex(1, 0, 0, RBP) + b"\xFF"
@@ -4821,6 +4833,8 @@ class _CodeGen:
                 asm.mov_store(value, RAX)
             self._note_forward(("element", node.array.id, node.index.value))
             return
+        if isinstance(node, StoreIR) and self._emit_indexed_element_update(node, frame):
+            return
         if isinstance(node, StoreIR) and (
                 node.array.id in self._static_arrays
                 or (isinstance(node.array.type, ArrayType) and node.array.type.length is None)):
@@ -5709,6 +5723,70 @@ class _CodeGen:
                 self.asm.mem_inc_dec(slot, expr.op is BinaryOp.ADD)
             else:
                 self.asm.mem_alu_imm(digit, slot, immediate)
+            self._forward = None
+            return True
+        return False
+
+    def _emit_indexed_element_update(self, node: StoreIR, frame: _Frame) -> bool:
+        """Emit ``a[i] = a[i] op k`` for a computed index straight in memory (N2.38).
+
+        N2.36 did this for a statically proven literal index whose home is a
+        stack slot. The same shape appears with a variable index: the load and
+        the store name the same array binding and the same index binding, both
+        are runtime-checked against the same length, and the stored value is
+        that element combined with a literal operand. One guard and
+        ``INC/DEC [rbp + index*8 + disp]`` or ``op [rbp + index*8 + disp], imm32``
+        replace the load / apply / store round trip. The guard checks the same
+        binding against the same length at the position the load's guard took,
+        the literal cannot fault, and the element is a 64-bit word, so
+        evaluation order and faults are unchanged. The index is named by the
+        instruction (its register home, or RAX after its own load); the
+        forwarding fact is cleared because RAX no longer holds the result.
+        """
+        if not self._optimize_operands:
+            return False
+        if not isinstance(node.index, VarIR) or node.bounds is not BoundsRule.RUNTIME_CHECKED:
+            return False
+        array_type = node.array.type
+        if (not isinstance(array_type, ArrayType) or array_type.length is None
+                or node.array.id in self._static_arrays):
+            return False
+        expr = node.value
+        if not isinstance(expr, BinaryIR) or expr.type not in (Type.U64, Type.I64):
+            return False
+        digits = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
+                  BinaryOp.SUB: 5, BinaryOp.XOR: 6}
+        digit = digits.get(expr.op)
+        if digit is None:
+            return False
+        for load, other, is_left in ((expr.left, expr.right, True),
+                                     (expr.right, expr.left, False)):
+            if not isinstance(load, ArrayLoadIR) or not isinstance(other, LiteralIR):
+                continue
+            if expr.op is BinaryOp.SUB and not is_left:
+                continue
+            if load.array.id != node.array.id or load.bounds is not BoundsRule.RUNTIME_CHECKED:
+                continue
+            if not (isinstance(load.index, VarIR)
+                    and load.index.binding.id == node.index.binding.id):
+                continue
+            immediate = self._signed_imm32(other)
+            if immediate is None:
+                continue
+            asm = self.asm
+            disp = frame.slot(node.array.id)
+            index = self._homed_operand(node.index, frame)
+            if index is not None and index not in frame.homes():
+                index = None
+            if index is None:
+                self._emit_expr(node.index, frame)
+                index = RAX
+            if id(node) not in self._unguarded:
+                self._guard_index(array_type.length, reg=index)
+            if immediate == 1 and expr.op in (BinaryOp.ADD, BinaryOp.SUB):
+                asm.mem_inc_dec_indexed(index, disp, expr.op is BinaryOp.ADD)
+            else:
+                asm.mem_alu_imm_indexed(digit, index, disp, immediate)
             self._forward = None
             return True
         return False
