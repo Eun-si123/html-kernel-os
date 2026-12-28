@@ -2450,5 +2450,48 @@ class U32CanonicalResultTests(unittest.TestCase):
         self.assertIn(self.CLEAR, kernel)
 
 
+class InlineCallDestinationTests(unittest.TestCase):
+    """N2.33: an inlined call's result is computed straight into the
+    destination home instead of the accumulator and a trailing copy."""
+
+    FUNCTIONS = ('<function name="inc" params="x:u64" returns="u64">'
+                 '<return value="x + 1"/></function>')
+
+    def program(self) -> str:
+        return ('<program>' + self.FUNCTIONS +
+                '<main><let name="s" type="u64" value="0"/>'
+                '<for name="i" from="0" to="3">'
+                '<set name="s" value="inc(s)"/></for>'
+                '<print value="s"/></main></program>')
+
+    def test_the_inline_result_lands_in_the_home_without_the_rax_copy(self):
+        image = compile_source(self.program())
+        # The loop-carried home is updated in place: INC r12, not the
+        # MOV rax,r12 / INC rax / MOV r12,rax round trip.
+        self.assertIn(encoded(lambda a: a.inc_rr(R12)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
+
+    def test_the_inline_call_still_computes_the_right_value(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n233-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(self.program()).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"4\n", b""))
+
+    def test_the_gate_off_kernel_keeps_the_accumulator_copy(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="inc" params="x:u64" returns="u64">'
+            '<return value="x + 1"/></function>'
+            '<onboot><let name="s" type="u64" value="0"/>'
+            '<set name="s" value="inc(s)"/><print value="s"/><halt/></onboot></kernel>')
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(encoded(lambda a: a.inc_rr(R12)), kernel)
+
+
 if __name__ == "__main__":
     unittest.main()

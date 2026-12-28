@@ -3568,3 +3568,54 @@ No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. Only
 the four op shapes above are covered; a general "RAX already canonical" dataflow
 (loads, calls, ADD/SUB without overflow proof) is not part of this slice.
+
+## 37. N2.33 — an inlined call's result is computed straight into its destination home (2026-12-28)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. A small call-free function (`_small_inline_expression`)
+is evaluated in the caller's frame, with its parameters homed in the caller's
+registers, and the body's result normally lands in RAX and is then copied to
+the destination home. `_emit_destination_form()` now also accepts a `CallIR`:
+`_emit_inline_call_destination()` builds the same inline frame (argument setup
+is shared with `_emit_call` through `_inline_call_frame()`) and lets the
+existing destination forms — the two-operand leaf form, the shift-and-xor form
+and the LEA address form — compute the result in `dst` itself. When none of
+them applies the general lowering runs and the copy is emitted as before.
+
+- **Why it is exact.** The inline frame and argument evaluation are the ones
+  `_emit_call` already used (call-free arguments only, same parameter homes);
+  only the place the body's result is computed changes, and each destination
+  form is the same transformation N2.13/N2.19 already apply to a plain
+  expression with the same operands. If the destination form does not match,
+  the old path runs unchanged.
+- **What moves.** 8 sites: `mov rax, rbx` / `add rax, rcx` / `mov rbx, rax`
+  collapses to `add rbx, rcx` where the inline body is `x + const`, and the
+  same for the other leaf shapes. Ring3 and kernel images keep the operand gate
+  off and are byte-identical.
+
+### 37.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/` at
+`e6bd27f` (before) and this slice (after): **4,327 instructions / 15,302 bytes
+→ 4,311 instructions / 15,254 bytes (−16 insns, −48 B, −0.31 %)**;
+`monte-carlo-pi` and `xoshiro256` are where the sites are; no program grows.
+The 11 fixed kernels stay 258 instructions / 914 bytes.
+
+### 37.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 604 tests OK
+  (1 skipped), including the new `InlineCallDestinationTests` (3: the inline
+  result lands in the home without the RAX copy; the value is still right; a
+  gate-off kernel compilation keeps the accumulator copy).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (80 example pairs), 0 mismatches.
+
+### 37.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. Only
+inlined (small return-only) calls are covered; a general call-return
+destination form is not part of this slice.
