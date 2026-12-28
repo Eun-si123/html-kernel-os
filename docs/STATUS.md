@@ -8,7 +8,7 @@ pre-reorganization status table and every chronological milestone record
 limitations) are preserved verbatim in the
 [status history archive](archive/STATUS_HISTORY.md).
 
-**Last curated snapshot:** 2026-12-28 at `main` `50d55a5` (2026-12-28 UTC).
+**Last curated snapshot:** 2026-12-28 at `main` `3ca957b` (2026-12-28 UTC).
 Later commits can change this; always compare with the current default branch,
 source/tests and exact-head CI. The original baseline was the 2026-11-22 public
 prototype (`42d0a9c`).
@@ -24,7 +24,7 @@ prototype (`42d0a9c`).
 | **M4** — scheduling and privilege separation | 🟡 PASS, bounded single-vCPU QEMU | Cooperative kernel tasks, PIT/PIC IRQ pacing, x2APIC preemption, CPL3 + `int 0x80`, two-CR3 fault containment, CPL3 timer preemption and surviving user fault; no SMP, no production process API | [M4_TASKS.md](M4_TASKS.md), [M4_RING3_C1.md](M4_RING3_C1.md), [M4_RING3_PREEMPT.md](M4_RING3_PREEMPT.md) |
 | **M5** — minimally useful operating environment | 🟡 In progress — bounded runtime hardening | Read-only ROMFS, real COM1 console, `run` of an independent Ring3 HKEX, dual-HKEX process creation/wait/cancel and Ring3 IPC, guarded CPU fault/timeout recovery, HTML-authored Ring3 user programs (text/u64/i64/exit status), per-task x87/SSE/segment context; all opt-in experiments | [M5_ROMFS.md](M5_ROMFS.md), [M5_SERIAL_CONSOLE.md](M5_SERIAL_CONSOLE.md), [M5_INTERACTIVE_RUN.md](M5_INTERACTIVE_RUN.md), [M5_DUAL_HKEX.md](M5_DUAL_HKEX.md) |
 | **M6** — carefully scoped physical compatibility | ⏳ NOT RUN | No physical PC, firmware or UEFI evidence; QEMU and browser emulation do not establish hardware compatibility | [ROADMAP.md](ROADMAP.md) |
-| **N2** — direct x86-64 backend for Linux | ✅ LOCAL + CI PASS | Real machine-code ELF without a C compiler in the path (PR #163); optimization ledger through N2.35; no throughput claim for N2.35 | [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md), [PERFORMANCE.md](PERFORMANCE.md) |
+| **N2** — direct x86-64 backend for Linux | ✅ LOCAL + CI PASS | Real machine-code ELF without a C compiler in the path (PR #163); optimization ledger through N2.36; no throughput claim for N2.36 | [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md), [PERFORMANCE.md](PERFORMANCE.md) |
 | **N3** — direct x86-64 Ring3 HKEX | ✅ LOCAL PASS | Real CPL3 execution in BIOS QEMU with events identical to the generated-C/HKEX path | [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) |
 | **N4** — direct x86-64 kernel ELF object | ✅ LOCAL PASS | Directly emitted kernel object linked with the boot runtime and booted in real BIOS QEMU; traces identical to the C kernel | [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) |
 | **Linux userspace target** | ✅ LOCAL + CI PASS | Same parser/language compiled to native Linux ELF (generated C and N2); stdin/stdout/args, `<input>`, `<read>`, `<halt code>`, stderr stream, stdlib modules | [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md), [TARGET_PARITY.md](TARGET_PARITY.md) |
@@ -104,6 +104,7 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 
 | Date | Change | Commit | Evidence | Details |
 | --- | --- | --- | --- | --- |
+| 2026-12-28 | PR #379 — N2.36: a slot-homed array element updates in place (Linux-only, `_optimize_operands` gate) | `3ca957b` | 11 fixed kernels 258 / 914 → 258 / 914; 14 algorithm programs 4,299 / 15,215 → 4,291 / 15,187 bytes (−8 insns, −28 B, −0.18 %); `test_native*` 615 tests OK (1 skipped), `test_native_linux.py` PASS; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §40](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-28 | PR #376 — N2.35: three more u32 results skip the trailing `MOV EAX,EAX` (Linux-only, `_optimize_operands` gate) | `50d55a5` | 11 fixed kernels 258 / 914 → 258 / 914; 14 algorithm programs 4,303 / 15,223 → 4,299 / 15,215 bytes (−4 insns, −8 B, −0.05 %); `test_native*` 612 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz PASS; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §39](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-28 | PR #374 — N2.34: a slot-homed scalar updates in place through a memory destination (Linux-only, `_optimize_operands` gate) | `efd170d` | 11 fixed kernels 258 / 914 → 258 / 914; 14 algorithm programs 4,311 / 15,254 → 4,303 / 15,223 bytes (−8 insns, −31 B, −0.20 %); `test_native*` 607 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz PASS; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §38](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
 | 2026-12-28 | PR #372 — N2.33: an inlined call's result is computed straight into its destination home (Linux-only, `_optimize_operands` gate) | `db082da` | 11 fixed kernels 258 / 914 → 258 / 914; 14 algorithm programs 4,327 / 15,302 → 4,311 / 15,254 bytes (−16 insns, −48 B, −0.31 %); `test_native*` 604 tests OK (1 skipped), `test_native_linux.py` PASS, fuzz PASS; Ring3/kernel artifacts byte-identical; no timing claim | [N2 §37](N2_NATIVE_BACKEND.md), [PERFORMANCE](PERFORMANCE.md) |
