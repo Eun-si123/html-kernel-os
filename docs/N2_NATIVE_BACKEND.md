@@ -3777,3 +3777,52 @@ no program grows. The 11 fixed kernels stay 258 instructions / 914 bytes.
 No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. A
 computed index and a non-literal operand are not part of this slice.
+
+
+## 41. N2.37 — a slot-homed local stores a leaf register directly (2026-12-28)
+
+`_emit_slot_literal` (N2.24) stores a literal straight into a slot. The same
+shape appears when a slot-homed local is bound from a leaf value that already
+lives in a register — a register home, a pooled wide literal or a statically
+proven element home: `<let>`/`<set>` lowered it as `MOV RAX, reg` plus
+`MOV [slot], RAX`.
+
+- **The rule** (`_emit_slot_leaf`, called from the `<let>` and `<set>` slot
+  branches after `_emit_slot_literal`): when the bound value has a register
+  home (`_homed_operand`) and is not already forwarded in RAX, store that
+  register straight into the slot (`MOV [rbp+disp], reg` via `mov_store`).
+  A leaf still in memory (a slot local, a struct field) keeps the general
+  path, which would only trade one load for the other.
+- **Why it is exact.** The register already holds the value with the same
+  fault behaviour as the general load, and nothing reads RAX afterwards, so
+  evaluation order is unchanged. The forwarding fact is cleared because RAX
+  no longer holds the result. Everything stays inside the
+  `_optimize_operands` gate; Ring3 and kernel images keep the gate off and
+  are byte-identical.
+- **What moves.** 4 sites over the 14-program corpus (−4 insns, −12 B): a
+  slot-homed local bound from a register-resident leaf no longer emits the
+  `MOV RAX, reg` copy.
+
+### 41.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**4,291 instructions / 15,187 bytes → 4,287 instructions / 15,175 bytes
+(−4 insns, −12 B)**; no program grows. The 11 fixed kernels stay
+258 instructions / 914 bytes.
+
+### 41.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 618 tests OK
+  (1 skipped), including the new `SlotLeafStoreTests` (3: the direct store
+  is used; the value is still right; a gate-off kernel keeps the accumulator
+  store).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (160 example pairs), 0 mismatches.
+
+### 41.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. A
+leaf still in memory is not part of this slice.
