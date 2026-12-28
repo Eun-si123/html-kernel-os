@@ -691,6 +691,35 @@ class _Assembler:
         self.code += (self._rex(1, 0, 0, RBP) + b"\x83"
                       + self._frame_operand(0, disp) + bytes([value]))
 
+    def mem_alu_imm(self, digit: int, disp: int, value: int) -> None:
+        """Group-1 64-bit ALU with a sign-extended immediate into [rbp + disp]."""
+        short = -128 <= value <= 127
+        self.code += (self._rex(1, 0, 0, RBP) + (b"\x83" if short else b"\x81")
+                      + self._frame_operand(digit, disp)
+                      + (struct.pack("<b", value) if short else self._i32(value)))
+
+    def mem_alu_rr(self, opcode: int, disp: int, src: int) -> None:
+        """ALU [rbp + disp], r64 (opcode from _ALU: the r/m, r form)."""
+        self.code += (self._rex(1, src, 0, RBP) + bytes([opcode])
+                      + self._frame_operand(src, disp))
+
+    def mem_inc_dec(self, disp: int, inc: bool) -> None:
+        """INC/DEC qword [rbp + disp] (FF /0 or FF /1)."""
+        self.code += (self._rex(1, 0, 0, RBP) + b"\xFF"
+                      + self._frame_operand(0 if inc else 1, disp))
+
+    def mem_shift_imm(self, disp: int, left: bool, count: int) -> None:
+        """SHL/SHR qword [rbp + disp], imm8; callers handle zero and overshifts."""
+        if not 1 <= count < 64:
+            raise NativeBackendError("native backend: invalid immediate shift count")
+        digit = 4 if left else 5
+        if count == 1:
+            self.code += (self._rex(1, 0, 0, RBP) + b"\xD1"
+                          + self._frame_operand(digit, disp))
+            return
+        self.code += (self._rex(1, 0, 0, RBP) + b"\xC1"
+                      + self._frame_operand(digit, disp) + bytes([count]))
+
     def setcc(self, condition: int) -> None:
         """SETcc AL (condition is the low nibble of the opcode)."""
         self.code += b"\x0F" + bytes([0x90 | condition]) + self._modrm(3, 0, RAX)
@@ -6019,7 +6048,10 @@ class _CodeGen:
         if not self._optimize_operands or node.binding.type not in (Type.U64, Type.I64):
             return False
         dst = (frame.registers or {}).get(node.binding.id)
-        if dst is None or dst not in frame.homes():
+        slot = None
+        if dst is None:
+            slot = frame.slot(node.binding.id)
+        elif dst not in frame.homes():
             return False
         ops = []
 
@@ -6083,19 +6115,49 @@ class _CodeGen:
             if isinstance(rhs, LiteralIR):
                 ops.append(("literal", expr.op, rhs.value))
                 return True
+            if slot is not None:
+                other = self._slot_operand(rhs, frame)
+                if other is not None:
+                    ops.append(("slot", expr.op, other))
+                    return True
             return False
 
         if not plan(node.value) or not ops:
+            if slot is not None:
+                return False
             # A single-shot address form (``x*3 + 1``) is still one LEA into
             # the home, which the general lowering would need two or three
             # instructions -- plus a copy into the home -- to produce.
             return self._emit_destination_form(dst, node.value, frame)
+        if slot is not None and any(
+                form not in ("imm", "reg", "shift", "zero", "slot") or op is BinaryOp.MUL
+                or (form == "shift" and value >= 64)
+                for form, op, value in ops):
+            # The slot keeps the general load / apply / store lowering for
+            # every step that has no exact memory-destination form.
+            return False
         asm = self.asm
         # No RAX forwarding fact survives a store to this home.
         self._forward = None
         digits = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
                   BinaryOp.SUB: 5, BinaryOp.XOR: 6}
         for form, op, value in ops:
+            if slot is not None:
+                if form == "zero":
+                    asm.mov_store_imm32(slot, 0)
+                elif form == "shift":
+                    asm.mem_shift_imm(slot, op, value)
+                elif form == "imm":
+                    if value == 1 and digits[op] in (0, 5):
+                        asm.mem_inc_dec(slot, digits[op] == 0)
+                    else:
+                        asm.mem_alu_imm(digits[op], slot, value)
+                elif form == "slot":
+                    asm.mov_load(RAX, value)
+                    asm.mem_alu_rr(_ALU[_BINARY_ALU[op]], slot, RAX)
+                else:  # "reg"
+                    asm.mem_alu_rr(_ALU[_BINARY_ALU[op]], slot, value)
+                continue
             if form == "lea":
                 asm.lea_scaled_disp(dst, dst, dst, op, value)
             elif form == "zero":

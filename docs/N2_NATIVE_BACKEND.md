@@ -3619,3 +3619,57 @@ No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. Only
 inlined (small return-only) calls are covered; a general call-return
 destination form is not part of this slice.
+
+## 38. N2.34 — a slot-homed scalar updates in place through a memory destination (2026-12-28)
+
+`_emit_scalar_update()` used to apply its left-chain plan (N2.19/N2.22/N2.24)
+only when the updated scalar had a register home. A scalar whose home is a
+stack slot — every local past the callee-saved register pool — still emitted
+`mov rax, [slot]` / `op rax, …` / `mov [slot], rax`. The plan now also accepts
+a slot home: `_emit_scalar_update()` takes `frame.slot(id)` when
+`frame.registers` has no register for the binding, and each step of the plan
+is emitted as a memory-destination instruction.
+
+- **What is emitted.** New `_Assembler` forms `mem_alu_imm` (group-1 `83`/`81`
+  with sign-extended imm8/imm32), `mem_alu_rr` (the r/m, r ALU opcodes),
+  `mem_inc_dec` (`FF /0`·`FF /1`) and `mem_shift_imm` (`D1`/`C1`), all on
+  `[rbp + disp]`. A slot-to-slot step (`v = v op w`) loads `w` into RAX once
+  and applies `op [slot], rax`. A step with no exact memory form (multiply, a
+  shift count ≥ 64, an address-form RHS) leaves the whole update on the
+  general load / apply / store path, so the plan is applied all-or-nothing.
+- **Why it is exact.** Each memory form performs the same 64-bit operation as
+  the register form it replaces, on the same operands in the same order; the
+  plan's existing rules (a single left chain, non-faulting leaf operands,
+  `self._forward = None` after the store) are unchanged. INC/DEC leave CF as
+  the register form did; the other flags match the ALU form. Ring3 and kernel
+  images keep the operand gate off and are byte-identical.
+- **What moves.** 5 sites over the 14-program corpus: `bitset-sieve`
+  (`m += p`), `hash-table` (`i = (i + 1) & 7`), `min-heap` (`i++`),
+  `rule30` (`row_hash ^= shifted`), `sort-search` (`n--`).
+
+### 38.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/` at
+`a62c689` (before) and this slice (after): **4,311 instructions / 15,254 bytes
+→ 4,303 instructions / 15,223 bytes (−8 insns, −31 B, −0.20 %)**;
+`bitset-sieve` 782→778 B, `hash-table` 1121→1112 B, `min-heap` 1028→1021 B,
+`rule30` 1427→1423 B, `sort-search` 946→939 B; no program grows. The 11 fixed
+kernels stay 258 instructions / 914 bytes.
+
+### 38.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 607 tests OK
+  (1 skipped), including the new `SlotDestinationUpdateTests` (3: a slot
+  update uses the memory-destination form; the value is still right; a
+  gate-off kernel compilation keeps the load / apply / store path).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (80 example pairs), 0 mismatches.
+
+### 38.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. Array
+element stores (`a[i] = a[i] + 1`) and the `mov eax,imm32; mov [slot],rax`
+constant store are not part of this slice.
