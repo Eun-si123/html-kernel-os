@@ -2811,8 +2811,7 @@ class RepStosZeroRaxReuseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="htmlk-n240-") as directory:
             observed = run_native(self.array_then_zero(), Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
-                         (0, b"0
-0\n", b""))
+                         (0, b"0\n0\n", b""))
 
     def test_the_gate_off_kernel_keeps_each_zeroing(self):
         kernel_source = ('<kernel arch="x86_64"><onboot>'
