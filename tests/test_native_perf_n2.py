@@ -2493,5 +2493,48 @@ class InlineCallDestinationTests(unittest.TestCase):
         self.assertNotIn(encoded(lambda a: a.inc_rr(R12)), kernel)
 
 
+class SlotDestinationUpdateTests(unittest.TestCase):
+    """N2.34: a scalar whose home is a stack slot updates in place through a
+    memory-destination instruction instead of load / apply / store."""
+
+    def program(self) -> str:
+        # Fourteen live locals: five get callee-saved register homes and the
+        # rest fall to stack slots, so the slot path is exercised.
+        lets = "".join(f'<let name="v{i}" type="u64" value="{i}"/>'
+                       for i in range(14))
+        sets = "".join(f'<set name="v{i}" value="v{i} + 1"/>' for i in range(14))
+        uses = "".join(f'<print value="v{i}"/>' for i in range(14))
+        return ("<program><main>" + lets
+                + '<for name="k" from="0" to="2">' + sets + "</for>"
+                + uses + "</main></program>")
+
+    def test_the_slot_update_uses_the_memory_destination_form(self):
+        image = compile_source(self.program())
+        self.assertIn(encoded(lambda a: a.mem_inc_dec(-8, True)), image.text)
+
+    def test_the_slot_update_still_computes_the_right_value(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n234-") as directory:
+            binary = Path(directory) / "native"
+            compile_source(self.program()).write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True,
+                                      timeout=20, check=False)
+        expected = b"".join(f"{i + 3}\n".encode() for i in range(14))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_the_gate_off_kernel_keeps_the_load_apply_store(self):
+        lets = "".join(f'<let name="v{i}" type="u64" value="{i}"/>'
+                       for i in range(14))
+        sets = "".join(f'<set name="v{i}" value="v{i} + 1"/>' for i in range(14))
+        uses = "".join(f'<print value="v{i}"/>' for i in range(14))
+        kernel_source = ("<kernel arch=\"x86_64\"><onboot>" + lets
+                         + '<for name="k" from="0" to="2">' + sets + "</for>"
+                         + uses + "<halt/></onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(encoded(lambda a: a.mem_inc_dec(-8, True)), kernel)
+
+
 if __name__ == "__main__":
     unittest.main()
