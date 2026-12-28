@@ -3520,3 +3520,51 @@ No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. Only
 a `<for>` index is forwarded; a general store-to-load elimination across
 statements is not part of this slice.
+
+## 36. N2.32 — a u32 XOR, OR, AND or right shift skips the trailing MOV EAX,EAX (2026-12-28)
+
+Linux only, inside the `_optimize_operands` gate; no IR, ABI, budget, workflow
+or site change. The work is in `compiler/native_x86.py` with new tests in
+`tests/test_native_perf_n2.py`. A 32-bit unsigned result is kept canonical by
+`_normalize()`, which emits `MOV EAX,EAX` (89 C0) so the upper half is cleared.
+But XOR and OR of two canonical u32 operands, AND with a u32 side, and a right
+shift of a u32 left value cannot set a bit above bit 31: the 64-bit
+instruction already leaves RAX canonical and the clear would change nothing.
+`_normalize_binary(expr)` now asks `_keeps_u32_canonical(expr)` — the result
+type is unsigned 32-bit, and the op is XOR/OR with both operands u32, AND with
+either side u32, or SHR with a u32 left — and skips the clear when it is true.
+ADD, SUB, MUL and SHL still normalize.
+
+- **Why it is exact.** The operand types say the value in RAX is already a
+  canonical u32 (0 .. 2**32-1): every u32 producer normalizes, and a u32
+  load/store cannot write a bit above bit 31. XOR and OR of two such values,
+  AND with one of them, and SHR by any count each stay below 2**32, so the
+  omitted `MOV EAX,EAX` only rewrote the same bits.
+- **What moves.** 9 x `MOV EAX,EAX` (2 bytes each): `crc32` 6, `rule30` 3.
+  Ring3 and kernel images keep the operand gate off and are byte-identical.
+
+### 36.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/` at
+`94da102` (before) and this slice (after): **4,336 instructions / 15,320 bytes
+→ 4,327 instructions / 15,302 bytes (−9 insns, −18 B, −0.12 %)**; `crc32`
+−12 B, `rule30` −6 B; no program grows. The 11 fixed kernels stay 258
+instructions / 914 bytes.
+
+### 36.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 601 tests OK
+  (1 skipped), including the new `U32CanonicalResultTests` (4: XOR, OR, AND and
+  SHR skip the clear; ADD, SHL and MUL keep it; the skipped clear still prints
+  the right u32 result; a gate-off kernel compilation keeps the clear).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (80 example pairs), 0 mismatches.
+
+### 36.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. Only
+the four op shapes above are covered; a general "RAX already canonical" dataflow
+(loads, calls, ADD/SUB without overflow proof) is not part of this slice.

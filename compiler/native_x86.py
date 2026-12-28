@@ -1240,6 +1240,32 @@ def _constant_value(expr: ExprIR) -> int | None:
     return None
 
 
+def _keeps_u32_canonical(expr: BinaryIR) -> bool:
+    """True when a u32 binary op cannot set any bit above bit 31.
+
+    Every operand that is itself an unsigned 32-bit value is already canonical
+    in RAX, so XOR and OR of two of them stay in 32 bits, AND with either side
+    u32 stays a subset of that side's bits, and shifting a u32 right leaves a
+    value below 2**31. The 64-bit instruction is then exact and the trailing
+    MOV EAX,EAX would change nothing.
+    """
+    type_ = expr.type
+    if not isinstance(type_, Type) or type_.width != 32 or type_.signed:
+        return False
+
+    def canonical(operand: ExprIR) -> bool:
+        other = operand.type
+        return isinstance(other, Type) and other.width == 32 and not other.signed
+
+    if expr.op in (BinaryOp.OR, BinaryOp.XOR):
+        return canonical(expr.left) and canonical(expr.right)
+    if expr.op is BinaryOp.AND:
+        return canonical(expr.left) or canonical(expr.right)
+    if expr.op is BinaryOp.SHR:
+        return canonical(expr.left)
+    return False
+
+
 def _constant_operand(expr: ExprIR) -> LiteralIR | None:
     """A literal node holding ``expr``'s compile-time value, else None.
 
@@ -5216,6 +5242,18 @@ class _CodeGen:
                 return
         self.asm.alu_imm(digit, dst, value)
 
+    def _normalize_binary(self, expr: BinaryIR) -> None:
+        """Normalize a binary result, skipping a provably redundant MOV EAX,EAX.
+
+        A 32-bit unsigned result is stored in canonical form with the upper
+        half cleared (``MOV EAX, EAX``). XOR, OR, AND and a right shift of
+        canonical u32 operands cannot set a bit above bit 31, so the 64-bit
+        instruction already leaves RAX canonical and the clear is skipped.
+        """
+        if self._optimize_operands and _keeps_u32_canonical(expr):
+            return
+        self._normalize(expr.type)
+
     def _normalize(self, type_: Type | StructType) -> None:
         """Force the canonical 64-bit form of a 32-bit result into RAX."""
         if isinstance(type_, StructType) or type_ in (Type.BOOL, Type.VOID):
@@ -6120,7 +6158,7 @@ class _CodeGen:
                         asm.imul_r64_rmem(RAX, slot)
                     else:
                         asm.alu_r64_rmem(_ALU_RM[_BINARY_ALU[expr.op]], RAX, slot)
-                    self._normalize(expr.type)
+                    self._normalize_binary(expr)
                     return
             if source is None:
                 if not self._emit_leaf(expr.left, frame, RCX):  # pragma: no cover
@@ -6130,7 +6168,7 @@ class _CodeGen:
                 asm.imul_rr(RAX, source)
             else:
                 asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, source)
-            self._normalize(expr.type)
+            self._normalize_binary(expr)
             return
         self._emit_expr(expr.left, frame)
         # A literal cannot fault. Evaluate the left even for zero/overshift,
@@ -6139,7 +6177,7 @@ class _CodeGen:
                 and isinstance(expr.right, LiteralIR)):
             self._emit_shift_immediate(expr.op is BinaryOp.SHL,
                                        expr.right.value, expr.type.width)
-            self._normalize(expr.type)
+            self._normalize_binary(expr)
             return
         if self._optimize_constants and self._emit_constant_binary(expr, frame):
             return
@@ -6148,11 +6186,11 @@ class _CodeGen:
             digit = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
                      BinaryOp.SUB: 5, BinaryOp.XOR: 6}[expr.op]
             self._emit_alu_imm(digit, RAX, immediate)
-            self._normalize(expr.type)
+            self._normalize_binary(expr)
             return
         if immediate is not None and expr.op is BinaryOp.MUL:
             asm.imul_imm(RAX, RAX, immediate)
-            self._normalize(expr.type)
+            self._normalize_binary(expr)
             return
         if (self._optimize_operands
                 and (expr.op in _BINARY_ALU or expr.op is BinaryOp.MUL)
@@ -6163,7 +6201,7 @@ class _CodeGen:
                     asm.imul_r64_rmem(RAX, slot)
                 else:
                     asm.alu_r64_rmem(_ALU_RM[_BINARY_ALU[expr.op]], RAX, slot)
-                self._normalize(expr.type)
+                self._normalize_binary(expr)
                 return
         if (self._optimize_operands and self._is_forwarded_leaf(expr.right, frame)
                 and (expr.op in _BINARY_ALU or expr.op is BinaryOp.MUL)):
@@ -6173,7 +6211,7 @@ class _CodeGen:
                 asm.imul_rr(RAX, RAX)
             else:
                 asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, RAX)
-            self._normalize(expr.type)
+            self._normalize_binary(expr)
             return
         # Division, remainder and shifts read their count/divisor from RCX, so
         # only the plain ALU and multiply forms can name a register directly.
@@ -6192,7 +6230,7 @@ class _CodeGen:
             self._emit_shift(expr)
         else:  # pragma: no cover
             raise NativeBackendError(f"native backend: unknown binary op {expr.op}")
-        self._normalize(expr.type)
+        self._normalize_binary(expr)
 
     def _emit_shift_immediate(self, left: bool, count: int, width: int) -> None:
         """Shift RAX by a literal count with the language's overshift rule."""
