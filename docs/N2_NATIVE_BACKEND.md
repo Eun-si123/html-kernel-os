@@ -3673,3 +3673,57 @@ No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. Array
 element stores (`a[i] = a[i] + 1`) and the `mov eax,imm32; mov [slot],rax`
 constant store are not part of this slice.
+
+## 39. N2.35 — three more u32 results skip the trailing MOV EAX,EAX (2026-12-28)
+
+N2.32 skipped the u32 normalizing clear for u32 XOR/OR/AND/SHR binary results.
+Three more producers of an unsigned 32-bit value cannot leave a bit above bit
+31 set, so the trailing `MOV EAX,EAX` would rewrite the same bits:
+
+- **Constant-strength forms** (`_keeps_constant_form_u32`): an unsigned 32-bit
+  `_FORM_ZERO` (0), `_FORM_SHR` (a logical right shift) or `_FORM_AND` (a
+  low-bit mask) — e.g. `shift % 64`, which `_reduced_binary` turns into an AND
+  mask — stays below 2**32. SHL, LEA and the signed forms can leave the range
+  and keep the clear.
+- **A u32 conversion of a wide logical right shift** (`_keeps_u32_after_convert`):
+  `u32(x >> k)` for a u64 `x` and a literal `k` with 32 ≤ k < 64 is below
+  2**32, so the u32 truncation yields the same value.
+- **A call returning u32** (`_normalize_call_result`): the callee's own u32
+  `<return>` expression is already canonical in RAX (the same invariant
+  N2.32's binary rule rests on) and the epilogue does not touch RAX, so the
+  clear at the call site is redundant. A boolean or non-u32 return keeps the
+  clear.
+
+- **Why it is exact.** Each rule names a value range the language semantics
+  already guarantee (a logical shift right or a low-bit mask of an unsigned
+  32-bit value, a shift right by ≥ 32 of a u64, the u32 return invariant) and
+  only the redundant clear is dropped; everything else in the lowering is
+  unchanged. Ring3 and kernel images keep the operand gate off and are
+  byte-identical.
+- **What moves.** 4 sites over the 14-program corpus: `crc32` (a u32 function
+  call result) and `rule30` (`shift % 64`, `u32(seed >> 63)`, a u32 function
+  call result). SHL, SUB and a genuine u64-to-u32 truncation keep their clear.
+
+### 39.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/` at
+`4378f65` (before) and this slice (after): **4,303 instructions / 15,223 bytes
+→ 4,299 instructions / 15,215 bytes (−4 insns, −8 B)**; `crc32` 579→577 B
+(176→175 insns) and `rule30` 1,423→1,417 B (414→411 insns); no program grows.
+The 11 fixed kernels stay 258 instructions / 914 bytes.
+
+### 39.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 612 tests OK
+  (1 skipped), including the new `U32NormalizeResidualTests` (5: each of the
+  three shapes skips the clear; the values stay exact; a gate-off kernel keeps
+  the clears).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (80 example pairs), 0 mismatches.
+
+### 39.3 Not claimed
+
+No timing is claimed. A u32 SHL or SUB result, and a genuine u64-to-u32
+truncation of a variable, keep their clear.
