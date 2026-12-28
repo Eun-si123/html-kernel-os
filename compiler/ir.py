@@ -62,8 +62,9 @@ if __package__:
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
-        described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
-        print_stream, print_text_payload, set_target,
+        described_kind, estimate_bounds, fail, literal_constant_u64, parse,
+        parse_expression_ast, print_newline, print_stream, print_text_payload,
+        report_budget, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -84,8 +85,9 @@ else:
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
-        described_kind, estimate_bounds, fail, literal_constant_u64, parse, print_newline,
-        print_stream, print_text_payload, set_target,
+        described_kind, estimate_bounds, fail, literal_constant_u64, parse,
+        parse_expression_ast, print_newline, print_stream, print_text_payload,
+        report_budget, set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -1579,24 +1581,8 @@ class _Lowerer:
     def _lower_expr(self, source: str, node: Node, *, boolean: bool = False,
                     expected: str | Type | None = None,
                     byte_store: bool = False, statement_call: bool = False) -> ExprIR:
-        if not source or len(source.encode("utf-8")) > 256:
-            fail(node, "expression must contain 1..256 UTF-8 bytes")
-        try:
-            tree = ast.parse(source, mode="eval")
-        except SyntaxError as exc:
-            fail(node, f"invalid expression {source!r}: {exc.msg}")
-        if sum(1 for _ in ast.walk(tree)) > 64:
-            fail(node, "expression too complex (over 64 AST nodes)")
-        if statement_call and not (isinstance(tree.body, ast.Call)
-                                   and isinstance(tree.body.func, ast.Name)
-                                   and not tree.body.keywords):
-            fail(node, CALL_STATEMENT_ERROR)
-        if byte_store:
-            # A literal stored into a bytes buffer must be 0..255; only a
-            # runtime value keeps the low-8-bit truncation (v mod 256).
-            constant = literal_constant_u64(tree.body)
-            if constant is not None and not 0 <= constant <= 255:
-                fail(node, BYTES_STORE_LITERAL_ERROR.format(value=constant))
+        tree = parse_expression_ast(node, source, statement_call=statement_call,
+                                    byte_store=byte_store)
         expected_type = expected if isinstance(expected, Type) else (
             Type(expected) if expected is not None else None)
         if (expected_type is not None and expected_type is not Type.BOOL
@@ -2342,26 +2328,6 @@ def _check_target(program: Program, target: str) -> Target:
                 ensure_bounded_reports(node.children)
 
         ensure_bounded_reports(statements)
-
-        def report_budget(nodes: list[Node]) -> int:
-            total = 0
-            for node in nodes:
-                if node.tag == "print":
-                    total += 1
-                elif node.tag == "if":
-                    alternate = (node.children[-1] if node.children and
-                                 node.children[-1].tag == "else" else None)
-                    positive = node.children[:-1] if alternate else node.children
-                    total += max(report_budget(positive),
-                                 report_budget(alternate.children) if alternate else 0)
-                elif node.tag in {"repeat", "while"}:
-                    count = int(node.attrs["times" if node.tag == "repeat" else "max"])
-                    total += count * report_budget(node.children)
-                elif node.children:
-                    total += report_budget(node.children)
-                if total > 8:
-                    fail(node, "user output budget exceeds 8 syscall reports")
-            return total
 
         if len(statements) < 2 or statements[-1].tag != "halt" or \
                 statements[-2].tag != "print":
