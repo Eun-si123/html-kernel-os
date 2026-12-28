@@ -2635,5 +2635,44 @@ class SlotElementUpdateTests(unittest.TestCase):
         self.assertNotIn(encoded(lambda a: a.mem_inc_dec(-8, True)), kernel)
 
 
+class SlotLeafStoreTests(unittest.TestCase):
+    """N2.37: a slot-homed local bound from a register-resident leaf stores
+    that register straight into its slot instead of MOV RAX, reg plus
+    MOV [slot], RAX."""
+
+    def program(self) -> str:
+        # Six live locals take the callee-saved homes; the seventh falls
+        # to a stack slot, so a direct slot store is exercised.
+        lets = "".join(f'<let name="v{i}" type="u64" value="{i + 1}"/>'
+                       for i in range(7))
+        return ("<program><main>" + lets
+                + '<let name="copy" type="u64" value="v0"/>'
+                + '<print value="v0"/><print value="copy"/><print value="v6"/>'
+                + "</main></program>")
+
+    def test_the_slot_leaf_store_uses_the_direct_store(self):
+        image = compile_source(self.program())
+        self.assertIn(encoded(lambda a: a.mov_store(-56, R12)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(RAX, R12)), image.text)
+
+    def test_the_slot_leaf_store_still_computes_the_right_value(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n237-") as directory:
+            observed = run_native(self.program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"1\n1\n7\n", b""))
+
+    def test_the_gate_off_kernel_keeps_the_accumulator_store(self):
+        lets = "".join(f'<let name="v{i}" type="u64" value="{i + 1}"/>'
+                       for i in range(7))
+        kernel_source = (
+            '<kernel arch="x86_64"><onboot>' + lets
+            + '<let name="copy" type="u64" value="v0"/>'
+            + '<print value="v0"/><print value="copy"/><print value="v6"/><halt/>'
+            + "</onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(encoded(lambda a: a.mov_store(-56, R12)), kernel)
+
 if __name__ == "__main__":
     unittest.main()
