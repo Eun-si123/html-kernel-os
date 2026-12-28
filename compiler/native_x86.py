@@ -706,13 +706,13 @@ class _Assembler:
     def mem_alu_imm_indexed(self, digit: int, index: int, disp: int, value: int) -> None:
         """Group-1 64-bit ALU with a sign-extended immediate into [rbp + index*8 + disp]."""
         short = -128 <= value <= 127
-        self.code += (self._rex(1, 0, index, RBP) + (b"" if short else b"")
+        self.code += (self._rex(1, 0, index, RBP) + (b"\x83" if short else b"\x81")
                       + self._frame_operand(digit, disp, index=index)
                       + (struct.pack("<b", value) if short else self._i32(value)))
 
     def mem_inc_dec_indexed(self, index: int, disp: int, inc: bool) -> None:
         """INC/DEC qword [rbp + index*8 + disp] (FF /0 or FF /1)."""
-        self.code += (self._rex(1, 0, index, RBP) + b"ÿ"
+        self.code += (self._rex(1, 0, index, RBP) + b"\xFF"
                       + self._frame_operand(0 if inc else 1, disp, index=index))
 
     def mem_inc_dec(self, disp: int, inc: bool) -> None:
