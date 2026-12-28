@@ -5837,7 +5837,8 @@ class _CodeGen:
         """
         return (self._emit_lea(dst, expr, frame)
                 or self._emit_shift_xor(dst, expr, frame)
-                or self._emit_leaf_binary(dst, expr, frame))
+                or self._emit_leaf_binary(dst, expr, frame)
+                or self._emit_inline_call_destination(dst, expr, frame))
 
     def _emit_shift_xor(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Emit ``dst = X ^ (Y >> k)`` in place, or nothing when not exact.
@@ -6560,6 +6561,64 @@ class _CodeGen:
         asm.mov_ri(RAX, 0 if expr.op.value == "and" else 1, bits=32)
         asm.bind(end)
 
+    def _inline_call_frame(self, expr: CallIR, frame: _Frame):
+        """Emit the arguments of an inlined call and return (frame, body).
+
+        Returns None when the call is not inlined or an argument is itself a
+        call (the inline form is only used for call-free arguments).
+        """
+        inline = self._inline_functions.get(expr.name)
+        if inline is None or len(self._parameters[expr.name]) != len(expr.args):
+            return None
+
+        def call_free(argument: ExprIR) -> bool:
+            return not isinstance(argument, CallIR) and all(call_free(c) for c in argument.children())
+
+        if not all(call_free(arg) for arg in expr.args):
+            return None
+        asm = self.asm
+        params, value = inline
+        regs = (R8, R9, R10, R11)
+        homes = {}
+        loaded: set[int] = set()
+        for param, arg, reg in zip(params, expr.args, regs):
+            # An immutable argument value already in a stable caller
+            # home cannot be changed by these call-free arguments.
+            home = self._homed_operand(arg, frame)
+            if home in CALLEE_SAVED_HOMES:
+                homes[param.id] = home
+                continue
+            with self._reserve_scratch(*loaded):
+                if not self._emit_leaf(arg, frame, reg):
+                    self._emit_expr(arg, frame)
+                    asm.mov_rr(reg, RAX)
+            homes[param.id] = reg
+            loaded.add(reg)
+        return _Frame({}, {}, 0, homes, constants=frame.constants), value
+
+    def _emit_inline_call_destination(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Emit an inlined call whose result is computed straight into ``dst`` (N2.33).
+
+        The inline body of a call such as ``f(x) = x + k`` is evaluated in a
+        frame whose parameter homes are the caller's own registers, so the
+        two-operand leaf form can compute the result in ``dst`` itself instead
+        of the accumulator and a trailing copy.
+        """
+        if not self._optimize_operands or not isinstance(expr, CallIR):
+            return False
+        prepared = self._inline_call_frame(expr, frame)
+        if prepared is None:
+            return False
+        inline_frame, value = prepared
+        if self._emit_destination_form(dst, value, inline_frame):
+            self._normalize(expr.type)
+            return True
+        self._emit_expr(value, inline_frame)
+        self._normalize(expr.type)
+        if dst != RAX:
+            self.asm.mov_rr(dst, RAX)
+        return True
+
     def _emit_call(self, expr: CallIR, frame: _Frame,
                    struct_return: int | None = None) -> None:
         asm = self.asm
@@ -6575,25 +6634,9 @@ class _CodeGen:
         def call_free(argument: ExprIR) -> bool:
             return not isinstance(argument, CallIR) and all(call_free(c) for c in argument.children())
 
-        if inline is not None and all(call_free(arg) for arg in expr.args):
-            params, value = inline
-            regs = (R8, R9, R10, R11)
-            homes = {}
-            loaded: set[int] = set()
-            for param, arg, reg in zip(params, expr.args, regs):
-                # An immutable argument value already in a stable caller
-                # home cannot be changed by these call-free arguments.
-                home = self._homed_operand(arg, frame)
-                if home in CALLEE_SAVED_HOMES:
-                    homes[param.id] = home
-                    continue
-                with self._reserve_scratch(*loaded):
-                    if not self._emit_leaf(arg, frame, reg):
-                        self._emit_expr(arg, frame)
-                        asm.mov_rr(reg, RAX)
-                homes[param.id] = reg
-                loaded.add(reg)
-            inline_frame = _Frame({}, {}, 0, homes, constants=frame.constants)
+        prepared = self._inline_call_frame(expr, frame)
+        if prepared is not None:
+            inline_frame, value = prepared
             self._emit_expr(value, inline_frame)
             self._normalize(expr.type)
             return
