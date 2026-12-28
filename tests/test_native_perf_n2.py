@@ -2592,5 +2592,48 @@ class U32NormalizeResidualTests(unittest.TestCase):
         self.assertGreaterEqual(kernel.count(self.CLEAR), 2)
 
 
+class SlotElementUpdateTests(unittest.TestCase):
+    """N2.36: a static-index array element whose home is a stack slot updates
+    in place through a memory-destination instruction instead of load / apply /
+    store."""
+
+    def program(self) -> str:
+        # Six elements: the first few take callee-saved registers and the rest
+        # keep their stack slots, so the slot element path is exercised.
+        values = ", ".join(["0"] * 6)
+        stores = "".join(
+            f'<store name="a" index="{i}" value="a[{i}] + 1"/>' for i in range(6))
+        prints = "".join(f'<print value="a[{i}]"/>' for i in range(6))
+        return ("<program><main>"
+                f'<array name="a" values="{values}"/>'
+                f'<for name="k" from="0" to="2">{stores}</for>'
+                + prints + "</main></program>")
+
+    def test_the_slot_element_update_uses_the_memory_destination_form(self):
+        image = compile_source(self.program())
+        self.assertIn(encoded(lambda a: a.mem_inc_dec(-8, True)), image.text)
+
+    def test_the_slot_element_update_still_computes_the_right_value(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n236-") as directory:
+            observed = run_native(self.program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"3\n" * 6, b""))
+
+    def test_the_gate_off_kernel_keeps_the_load_apply_store(self):
+        values = ", ".join(["0"] * 6)
+        stores = "".join(
+            f'<store name="a" index="{i}" value="a[{i}] + 1"/>' for i in range(6))
+        prints = "".join(f'<print value="a[{i}]"/>' for i in range(6))
+        kernel_source = (
+            '<kernel arch="x86_64"><onboot>'
+            f'<array name="a" values="{values}"/>'
+            f'<for name="k" from="0" to="2">{stores}</for>'
+            + prints + "<halt/></onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(encoded(lambda a: a.mem_inc_dec(-8, True)), kernel)
+
+
 if __name__ == "__main__":
     unittest.main()

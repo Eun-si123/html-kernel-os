@@ -4805,6 +4805,8 @@ class _CodeGen:
                 return
             if (kind == "slot" and self._emit_slot_literal(value, node.value, frame)):
                 return
+            if (kind == "slot" and self._emit_slot_element_update(value, node, frame)):
+                return
             self._emit_expr(node.value, frame)
             if kind == "home":
                 if value != RAX:
@@ -5665,6 +5667,47 @@ class _CodeGen:
             return False
         self._forward = None
         return True
+
+    def _emit_slot_element_update(self, slot: int, node: StoreIR, frame: _Frame) -> bool:
+        """Emit ``a[i] = a[i] op k`` straight into the element's slot (N2.36).
+
+        The element is a statically proven literal index whose home is a stack
+        slot and the stored value is that same element combined with a literal
+        operand: ``INC/DEC [slot]`` or ``op [slot], imm32`` replaces the load /
+        apply / store round trip. A literal cannot fault and the load is a
+        fixed in-range element, so the evaluation order is unchanged.
+        """
+        if not self._optimize_operands:
+            return False
+        expr = node.value
+        if not isinstance(expr, BinaryIR) or expr.type not in (Type.U64, Type.I64):
+            return False
+        digits = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
+                  BinaryOp.SUB: 5, BinaryOp.XOR: 6}
+        digit = digits.get(expr.op)
+        if digit is None or not isinstance(node.index, LiteralIR):
+            return False
+        for load, other, is_left in ((expr.left, expr.right, True),
+                                     (expr.right, expr.left, False)):
+            if not isinstance(load, ArrayLoadIR) or not isinstance(other, LiteralIR):
+                continue
+            if expr.op is BinaryOp.SUB and not is_left:
+                continue
+            if load.array.id != node.array.id or load.bounds is not BoundsRule.STATIC_IN_RANGE:
+                continue
+            if not (isinstance(load.index, LiteralIR)
+                    and load.index.value == node.index.value):
+                continue
+            immediate = self._signed_imm32(other)
+            if immediate is None:
+                continue
+            if immediate == 1 and expr.op in (BinaryOp.ADD, BinaryOp.SUB):
+                self.asm.mem_inc_dec(slot, expr.op is BinaryOp.ADD)
+            else:
+                self.asm.mem_alu_imm(digit, slot, immediate)
+            self._forward = None
+            return True
+        return False
 
     def _emit_slot_literal(self, slot: int, expr: ExprIR, frame: _Frame) -> bool:
         """Store a literal straight into a frame slot as an immediate (N2.24).
