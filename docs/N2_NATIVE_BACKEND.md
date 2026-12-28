@@ -4110,3 +4110,60 @@ properties of the emitted code and no wall-clock measurement was taken. A
 `<for>` with a non-zero `first`, a reassigned index binding, or no register
 counter home still keeps the index slot and its store; the N2.31 index-store
 forwarding rule (§35) still applies to those loops.
+
+## 47. N2.43 — the Linux runtime helpers drop a dead frame and redundant moves (2026-12-28)
+
+Every Linux image carries the buffered-stdout helpers it uses, so a wasted
+instruction in a helper is paid once per program. Three helper bodies had one:
+
+- **`write_fd` (`_emit_write_fd`)**: it pushed a stack frame it never used and
+  copied its arguments into R8/R9/R10 so the write loop could rebuild the
+  syscall's rdi/rsi/rdx every iteration. The loop instead reorders its
+  arguments once into the syscall registers themselves (rdi=fd, rsi=buf,
+  rdx=count) and keeps the remaining pointer/count there; the kernel leaves
+  rsi and rdx intact across a syscall. Only R10 (the saved fd) is still
+  clobbered, so `flush_stdout` saves R10 alone instead of R8-R10, and the
+  frame push/pop/leave disappears.
+- **`out_bytes` (`_emit_out_bytes`)**: the append path copied the length into
+  RDX so it survived `REP MOVSB`, then copied RDX to RCX. It now moves the
+  length straight to RCX, adds RCX to the buffered count before `REP MOVSB`
+  consumes RCX, and keeps the pointer move as before.
+- **`print_u64` / `eprint_u64` (`_emit_print_u64`, `_emit_eprint_u64`)**: the
+  digit span was measured as `end - start` and then incremented with
+  `ADD RSI, 1` to include the trailing newline. The saved end pointer R8 is
+  now RBP, one byte past the newline at `[rbp-1]`, so the subtraction already
+  includes it and the ADD disappears.
+
+These helper bodies are emitted only for the optimized Linux target (Ring3
+reports and kernel printing use their own helpers), so Ring3 and kernel
+artifacts are untouched.
+
+### 47.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**4,143 instructions / 14,756 bytes → 3,989 instructions / 14,392 bytes
+(−154 insns, −364 B, −2.47 %)**; every one of the 14 programs shrinks by
+exactly 11 instructions / 26 bytes (one copy of each helper per program), and
+no program grows. The 11 fixed kernels stay 258 instructions / 914 bytes
+(they extract the function body only and carry no helpers).
+
+### 47.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 644 tests OK
+  (1 skipped), including the new `HelperSizeTrimTests` (5: write_fd uses the
+  syscall registers with no frame and flush_stdout saves only R10; out_bytes
+  adds the length before REP MOVSB; print_u64 measures the newline span
+  without an ADD; two runs check stdout/stderr including a >64 KiB buffered
+  flush through write_fd).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` (28) and
+  `compile_kernel_source` (23) over every example are byte-identical to
+  N2.42 — 51 images, 0 mismatches.
+
+### 47.3 Not claimed
+
+No timing is claimed. The write_fd loop still issues one write syscall per
+short write and stops on the first error as before; only its argument moves
+and dead frame were removed. The helper change is a static code-size trim,
+not a throughput change.

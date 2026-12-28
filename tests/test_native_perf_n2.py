@@ -26,7 +26,8 @@ if str(ROOT) not in sys.path:
 from compiler import native_x86  # noqa: E402
 from compiler.ir import LetIR, lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
-    BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R8, R12, R13, R14, R15,
+    BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R8, R9, R10, R12, R13, R14,
+    R15, RBP,
     U64_DIV10_MAGIC, U64_DIV10_SHIFT, _ALU, _ALU_RM, _Assembler, _CodeGen,
     _loop_variable_homes, _make_frame, _register_locals,
     _unsigned_magic_divisor, compile_kernel_source, compile_source,
@@ -2942,6 +2943,62 @@ class ScratchSpillTests(unittest.TestCase):
         kernel = compile_kernel_source(kernel_source).obj
         self.assertIn(encoded(lambda a: a.mov_rr(RCX, RAX)) + bytes.fromhex("58"), kernel)
         self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RAX)), kernel)
+
+
+class HelperSizeTrimTests(unittest.TestCase):
+    """N2.43: the Linux runtime helpers drop a dead frame and redundant moves."""
+
+    def program(self) -> str:
+        return native_program(
+            '<print value="0"/><print value="12345"/>')
+
+    def test_write_fd_keeps_its_loop_state_in_the_syscall_registers(self):
+        image = compile_source(self.program())
+        # write_fd reorders into rdi/rsi/rdx once and loops there, so it no
+        # longer copies through R8/R9 or pushes a frame; flush_stdout then
+        # saves only R10.
+        self.assertIn(encoded(lambda a: a.mov_rr(R10, RDX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RDI)), image.text)
+        self.assertNotIn(encoded(lambda a: a.push(R8))
+                         + encoded(lambda a: a.push(R9))
+                         + encoded(lambda a: a.push(R10)), image.text)
+
+    def test_out_bytes_adds_the_length_before_rep_movsb(self):
+        image = compile_source(self.program())
+        self.assertIn(encoded(lambda a: a.mov_rr(RCX, RSI)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(RCX, RDX)), image.text)
+
+    def test_print_u64_counts_the_newline_without_an_add(self):
+        image = compile_source(self.program())
+        # R8 points one past the newline byte (RBP), so the span already
+        # includes it and no ADD RSI, 1 is emitted.
+        self.assertIn(encoded(lambda a: a.mov_rr(R8, RBP)), image.text)
+        self.assertNotIn(encoded(lambda a: a.add_ri32(RSI, 1)), image.text)
+
+    def test_the_trimmed_helpers_still_print_the_right_values(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n243-") as directory:
+            observed = run_native(self.program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n12345\n", b""))
+
+    def test_stderr_and_a_buffered_flush_still_match(self):
+        if not HOST:
+            return
+        source = native_program(
+            '<print value="7" stream="stderr"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 20000">'
+            '<print value="12345678901234567890"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="9"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-n243-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual(observed.returncode, 0)
+        self.assertEqual(observed.stderr, b"7\n")
+        self.assertEqual(observed.stdout,
+                         b"12345678901234567890\n" * 20000 + b"9\n")
 
 
 if __name__ == "__main__":
