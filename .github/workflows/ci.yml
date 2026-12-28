@@ -300,7 +300,7 @@ jobs:
       - name: Validate M5-E1 real user #GP/#PF/#UD frame policy under native UBSan O0/O3
         run: python -m unittest tests.test_user_fault_policy tests.test_console_runner -v
       - name: Guard M5-E2 actual Ring3 x2APIC timer frames with UBSan O0/O3
-        run: python -m unittest tests.test_user_timeout_frame tests.test_console_runner -v
+        run: python -m unittest tests.test_user_timeout_frame -v
       - name: Native QEMU M5-E2 nonyielding CPL3 timeout, surviving UART shell and masked timer negatives
         run: python scripts/test_m5_user_timeout.py
       - name: M5-E3-C syscall origin/owner frame guard UBSan O0 O3
