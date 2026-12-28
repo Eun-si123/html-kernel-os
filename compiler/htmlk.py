@@ -16,7 +16,7 @@ if __package__:
                            element_code, expression, fail,
                            HALT_CODE_TARGET_ERROR,
                            nested_member_helpers, parse, print_newline, print_stream,
-                           print_text_payload,
+                           print_text_payload, report_budget,
                            scatter_name, set_target, struct_code, struct_details,
                            struct_equality_helpers, struct_member, struct_store,
                            struct_target_type, validate_name)
@@ -33,7 +33,7 @@ else:
                           element_code, expression, fail,
                           HALT_CODE_TARGET_ERROR,
                           nested_member_helpers, parse, print_newline, print_stream,
-                          print_text_payload,
+                          print_text_payload, report_budget,
                           scatter_name, set_target, struct_code, struct_details,
                           struct_equality_helpers, struct_member, struct_store,
                           struct_target_type, validate_name)
@@ -94,25 +94,6 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         # Bound *dynamic* user reports without inventing a second language:
         # count worst-case loop iterations and the largest possible if branch.
         # Final unconditional top-level print guarantees an exit-ready report.
-        def report_budget(nodes: list[Node]) -> int:
-            total = 0
-            for node in nodes:
-                if node.tag == "print":
-                    total += 1
-                elif node.tag == "if":
-                    alternate = (node.children[-1] if node.children and
-                                 node.children[-1].tag == "else" else None)
-                    positive = node.children[:-1] if alternate else node.children
-                    total += max(report_budget(positive),
-                                 report_budget(alternate.children) if alternate else 0)
-                elif node.tag in {"repeat", "while"}:
-                    count = int(node.attrs["times" if node.tag == "repeat" else "max"])
-                    total += count * report_budget(node.children)
-                elif node.children:
-                    total += report_budget(node.children)
-                if total > 8:
-                    fail(node, "user output budget exceeds 8 syscall reports")
-            return total
         if len(program) < 2 or program[-1].tag != "halt" or program[-2].tag != "print":
             raise CompileError("user target requires a final unconditional top-level <print> before <halt/>")
         if not 1 <= report_budget(program) <= 8:

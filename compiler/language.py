@@ -1378,6 +1378,53 @@ def parse(source: str, *, target: str = "kernel") -> Program:
     return parser.finish()
 
 
+def parse_expression_ast(node: Node, source: str, *,
+                         statement_call: bool = False,
+                         byte_store: bool = False) -> ast.Expression:
+    """Parse one expression source under the shared size and AST limits."""
+    if not source or len(source.encode("utf-8")) > 256:
+        fail(node, "expression must contain 1..256 UTF-8 bytes")
+    try:
+        tree = ast.parse(source, mode="eval")
+    except SyntaxError as exc:
+        fail(node, f"invalid expression {source!r}: {exc.msg}")
+    if sum(1 for _ in ast.walk(tree)) > 64:
+        fail(node, "expression too complex (over 64 AST nodes)")
+    if statement_call and not (isinstance(tree.body, ast.Call)
+                               and isinstance(tree.body.func, ast.Name)
+                               and not tree.body.keywords):
+        fail(node, CALL_STATEMENT_ERROR)
+    if byte_store:
+        # A bytes <store> literal must be 0..255; only a runtime value keeps
+        # the low-8-bit truncation (v mod 256).
+        constant = literal_constant_u64(tree.body)
+        if constant is not None and not 0 <= constant <= 255:
+            fail(node, BYTES_STORE_LITERAL_ERROR.format(value=constant))
+    return tree
+
+
+def report_budget(nodes: list[Node]) -> int:
+    """Worst-case count of user report events a statement list can emit."""
+    total = 0
+    for node in nodes:
+        if node.tag == "print":
+            total += 1
+        elif node.tag == "if":
+            alternate = (node.children[-1] if node.children and
+                         node.children[-1].tag == "else" else None)
+            positive = node.children[:-1] if alternate else node.children
+            total += max(report_budget(positive),
+                         report_budget(alternate.children) if alternate else 0)
+        elif node.tag in {"repeat", "while"}:
+            count = int(node.attrs["times" if node.tag == "repeat" else "max"])
+            total += count * report_budget(node.children)
+        elif node.children:
+            total += report_budget(node.children)
+        if total > 8:
+            fail(node, "user output budget exceeds 8 syscall reports")
+    return total
+
+
 def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                *, boolean: bool = False,
                functions: dict[str, FunctionDef] | None = None,
@@ -1394,24 +1441,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                sequence: bool = False,
                statement_call: bool = False) -> str:
     """Typecheck/emit one expression as C11 with explicit wrap and conversions."""
-    if not source or len(source.encode("utf-8")) > 256:
-        fail(node, "expression must contain 1..256 UTF-8 bytes")
-    try:
-        tree = ast.parse(source, mode="eval")
-    except SyntaxError as exc:
-        fail(node, f"invalid expression {source!r}: {exc.msg}")
-    if sum(1 for _ in ast.walk(tree)) > 64:
-        fail(node, "expression too complex (over 64 AST nodes)")
-    if statement_call and not (isinstance(tree.body, ast.Call)
-                               and isinstance(tree.body.func, ast.Name)
-                               and not tree.body.keywords):
-        fail(node, CALL_STATEMENT_ERROR)
-    if byte_store:
-        # A bytes <store> literal is checked before code generation: only a
-        # runtime value keeps the low-8-bit truncation (v mod 256).
-        constant = literal_constant_u64(tree.body)
-        if constant is not None and not 0 <= constant <= 255:
-            fail(node, BYTES_STORE_LITERAL_ERROR.format(value=constant))
+    tree = parse_expression_ast(node, source, statement_call=statement_call,
+                               byte_store=byte_store)
     if expected_type is not None and expected_type not in SCALAR_TYPES:
         fail(node, f"unsupported expression type {expected_type!r}")
     types = variable_types or {}
