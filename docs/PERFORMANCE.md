@@ -1326,7 +1326,7 @@ the zero-RAX fact forward after it, so the next zero store emits nothing.
 `hash-table`, `memory-pool` and `sort-search` each save 2 instructions, and
 `fibonacci`, `graph-bfs`, `min-heap`, `monte-carlo-pi`, `ring-buffer`,
 `rle-roundtrip`, `rule30`, `tiny-cpu` and `xoshiro256` save 1 each;
-`bitset-sieve` and `crc32` are unchanged; no program grows. No timing claim.
+`bitset-sieve` and `crc32` are unchanged; no program grows. No timing claim
 
 array element updates in place (2026-12-28)
 
