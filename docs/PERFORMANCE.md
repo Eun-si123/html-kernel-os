@@ -1305,7 +1305,30 @@ position emits nothing. `rule30` and `memory-pool` each save 7 instructions,
 claim.
 
 
-## N2.38 — a computed-index array element updates in place (2026-12-28)
+## N2.40 — a zero store after the array zeroing reuses its zero RAX (2026-12-28)
+
+Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
+11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
+argument and verification: [N2 backend §44](N2_NATIVE_BACKEND.md). Everything is
+inside the `_optimize_operands` gate, so Ring3 and kernel artifacts stay
+byte-identical.
+
+| Corpus | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| 11 fixed kernels | 258 / 914 | 258 / 914 | 0 / 0 |
+| 14 algorithm programs | 4,234 / 15,035 | 4,219 / 15,005 | −15 / −30 (−0.20 %) |
+
+The array and struct zero-initialiser zeroes RAX with `XOR EAX, EAX`, clears
+the storage with `REP STOSQ` and the next literal-zero store emitted another
+`XOR EAX, EAX` although `REP STOSQ` never writes RAX. Both zero-initialiser
+sites record the assembler position just before `asm.rep_stosq()` and carry
+the zero-RAX fact forward after it, so the next zero store emits nothing.
+`hash-table`, `memory-pool` and `sort-search` each save 2 instructions, and
+`fibonacci`, `graph-bfs`, `min-heap`, `monte-carlo-pi`, `ring-buffer`,
+`rle-roundtrip`, `rule30`, `tiny-cpu` and `xoshiro256` save 1 each;
+`bitset-sieve` and `crc32` are unchanged; no program grows. No timing claim.
+
+array element updates in place (2026-12-28)
 
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
 11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
