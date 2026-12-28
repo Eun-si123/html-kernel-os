@@ -2826,5 +2826,70 @@ class RepStosZeroRaxReuseTests(unittest.TestCase):
         self.assertEqual(kernel.count(self.XOR), 0)
 
 
+class ScratchSpillTests(unittest.TestCase):
+    """N2.41: a nested commutative operand spills the left to a scratch register."""
+
+    def program(self) -> str:
+        return native_program(
+            '<let name="x" type="u64" value="7"/>'
+            '<let name="y" type="u64" value="5"/>'
+            '<print value="(x + y) ^ (x &gt;&gt; 3)"/>')
+
+    def test_a_nested_commutative_rhs_spills_the_left_to_a_scratch_register(self):
+        image = compile_source(self.program())
+        self.assertIn(encoded(lambda a: a.mov_rr(R8, RAX)), image.text)
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, R8)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(RCX, RAX)) + bytes.fromhex("58")
+                         + encoded(lambda a: a.alu_rr(_ALU["xor"], RAX, RCX)), image.text)
+
+    def test_the_spilled_value_still_computes_the_right_result(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n241-") as directory:
+            observed = run_native(self.program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stderr), (0, b""))
+        self.assertEqual(observed.stdout.splitlines(), [b"12"])
+
+    def test_a_comparison_compares_the_scratch_against_the_right_operand(self):
+        source = native_program(
+            '<let name="x" type="u64" value="7"/>'
+            '<let name="y" type="u64" value="5"/>'
+            '<if test="(x + y) &lt; (x &gt;&gt; 3)"><print value="1"/></if>'
+            '<print value="2"/>')
+        with mock.patch("compiler.native_x86._prune_constant_branches",
+                        side_effect=lambda nodes: nodes):
+            image = compile_source(source)
+        # CMP scratch,RAX keeps left-minus-right: 12 < 0 is false.
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["cmp"], R8, RAX)), image.text)
+        self.assertNotIn(encoded(lambda a: a.alu_rr(_ALU["cmp"], RAX, RCX)), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n241-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stderr), (0, b""))
+        self.assertEqual(observed.stdout.splitlines(), [b"2"])
+
+    def test_a_rhs_with_a_call_keeps_the_push_pop_spill(self):
+        source = native_program(
+            '<let name="x" type="u64" value="7"/>'
+            '<let name="y" type="u64" value="5"/>'
+            '<print value="(x + y) ^ f(x)"/>',
+            functions=('<function name="f" params="x:u64" returns="u64">'
+                       '<return value="x + 1"/></function>'))
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_rr(RCX, RAX)) + bytes.fromhex("58"), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RAX)), image.text)
+
+    def test_the_gate_off_kernel_keeps_the_push_pop_spill(self):
+        kernel_source = ('<kernel arch="x86_64"><onboot>'
+                         '<let name="x" type="u64" value="7"/>'
+                         '<let name="y" type="u64" value="5"/>'
+                         '<print value="(x + y) ^ (x &gt;&gt; 3)"/><halt/>'
+                         "</onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertIn(encoded(lambda a: a.mov_rr(RCX, RAX)) + bytes.fromhex("58"), kernel)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RAX)), kernel)
+
+
 if __name__ == "__main__":
     unittest.main()
