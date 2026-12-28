@@ -3727,3 +3727,53 @@ The 11 fixed kernels stay 258 instructions / 914 bytes.
 
 No timing is claimed. A u32 SHL or SUB result, and a genuine u64-to-u32
 truncation of a variable, keep their clear.
+
+## 40. N2.36 — a slot-homed array element updates in place (2026-12-28)
+
+N2.34 let a scalar whose home is a stack slot update through a
+memory-destination instruction. The same shape appears for a statically
+indexed array element that kept its stack slot: `a[i] = a[i] + 1` was lowered
+as load / apply / store on the element slot.
+
+- **The rule** (`_emit_slot_element_update`, called from `_emit_store`'s
+  `kind == "slot"` branch after `_emit_slot_literal`): the stored value is a
+  u64/i64 `BinaryIR` whose one side is an `ArrayLoadIR` of the **same array**
+  at the **same literal index** with `BoundsRule.STATIC_IN_RANGE`, and whose
+  other side is a `LiteralIR` that fits a sign-extended imm32. `+1` / `-1`
+  become `INC` / `DEC QWORD PTR [rbp+disp]` (`mem_inc_dec`); other constants
+  become `ADD/OR/AND/SUB/XOR QWORD PTR [rbp+disp], imm32` (`mem_alu_imm`). SUB
+  only when the load is the left operand.
+- **Why it is exact.** A literal index in range is a fixed slot with no bounds
+  check and no fault, and the literal operand has no side effect, so the
+  evaluation order of the original load / apply / store is unchanged. The
+  array id and index literal must match, so only the same element is updated.
+  Everything stays inside the `_optimize_operands` gate; Ring3 and kernel
+  images keep the gate off and are byte-identical.
+- **What moves.** 4 sites over the 14-program corpus: `monte-carlo-pi`
+  (`mc_counts[0/1]`, 2 sites) and `xoshiro256` (2 sites). A computed index
+  (`bins[bin_idx]`) or a slot operand (`a[i] = a[i] + v`) stays on the general
+  path.
+
+### 40.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/` at
+`bd93d1d` (before) and this slice (after): **4,299 instructions / 15,215 bytes
+→ 4,291 instructions / 15,187 bytes (−8 insns, −28 B)**; `monte-carlo-pi`
+368→364 insns (1,265→1,251 B) and `xoshiro256` 555→551 insns (2,037→2,023 B);
+no program grows. The 11 fixed kernels stay 258 instructions / 914 bytes.
+
+### 40.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 615 tests OK
+  (1 skipped), including the new `SlotElementUpdateTests` (3: the slot element
+  update uses the memory-destination form; the values stay exact; a gate-off
+  kernel keeps the load / apply / store).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (80 example pairs), 0 mismatches.
+
+### 40.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. A
+computed index and a non-literal operand are not part of this slice.
