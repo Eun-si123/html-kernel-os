@@ -2607,6 +2607,51 @@ def _weighted_block_order(blocks: list, weights: dict[int, int]) -> list:
     return near + far
 
 
+def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
+                            registers: dict[int, int] | None) -> dict[int, int]:
+    """Loop index bindings that are exactly their loop counter register.
+
+    A ``<for name="i" from="0" to="N">`` loop already keeps its counter in a
+    register (``counters``); the index binding is a separate stack slot that
+    the body copies the counter into at the top of every iteration. When the
+    loop starts at zero and the body never writes the index binding, the
+    binding's value is the counter register itself for the whole body, so the
+    binding can name that register instead of owning a slot.
+    """
+    if not counters or registers is None:
+        return {}
+    aliases: dict[int, int] = {}
+
+    def writes(nodes, binding_id: int) -> bool:
+        for node in nodes:
+            if isinstance(node, SetIR) and node.binding.id == binding_id:
+                return True
+            if isinstance(node, IfIR):
+                if writes(node.body, binding_id) or writes(node.alternative, binding_id):
+                    return True
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if writes(node.body, binding_id):
+                    return True
+        return False
+
+    def walk(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, RepeatIR):
+                if (node.index is not None and node.first in (None, 0)
+                        and id(node) in counters
+                        and not writes(node.body, node.index.id)):
+                    aliases[node.index.id] = counters[id(node)]
+                walk(node.body)
+            elif isinstance(node, IfIR):
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, WhileIR):
+                walk(node.body)
+
+    walk(statements)
+    return aliases
+
+
 def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False,
                 inline_functions: dict | None = None,
@@ -2724,6 +2769,11 @@ def _make_frame(statements: tuple, params: tuple = (),
                     counters = _loop_counter_homes(statements, taken, whole_pool)
                     break
     taken.update((counters or {}).values())
+    if register_locals and registers is not None:
+        aliases = _loop_index_alias_homes(statements, counters, registers)
+        if aliases:
+            registers = dict(registers)
+            registers.update(aliases)
     constants = (_constant_pool_homes(statements, taken, inline_functions, whole_pool)
                  if register_locals else None)
     slots: dict[int, int] = {}
@@ -2772,7 +2822,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                 if not homed:
                     place(8 * _slot_count(node.binding.type), "slot",
                           node.binding.id)
-            elif isinstance(node, RepeatIR) and node.index is not None:
+            elif (isinstance(node, RepeatIR) and node.index is not None
+                  and not (registers is not None and node.index.id in registers)):
                 place(8, "slot", node.index.id)
             if isinstance(node, IfIR):
                 walk(node.body)
@@ -5240,7 +5291,9 @@ class _CodeGen:
         else:
             asm.cmp_ri32(home, node.count)
         asm.jcc(CONDITIONS["ae"], end)
-        if node.index is not None:
+        if (node.index is not None
+                and not (frame.registers is not None
+                         and node.index.id in frame.registers)):
             if home is None:
                 asm.mov_load(RAX, counter)
             else:
