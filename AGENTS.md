@@ -112,9 +112,10 @@ Specify changed files, intended effect, exact tests/CI that ran, evidence that w
 
 <!-- standards:begin -->
 When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
-If `.agents/check_standards.py` fails, do not edit `.agents/standards-lock.json` or managed standards files to make it pass. Restore them by re-syncing the pinned central revision or reverting the change, then report what failed and how it was recovered.
+If `.agents/check_standards.py` fails, never edit `.agents/standards-lock.json` or managed files to pass. Re-sync the pin or revert. Report failure and recovery.
+For substantial work, read `.agents/skills/<name>/SKILL.md` if present. Use `owner-implement` before edits or `owner-review` for review.
 
-LLMs, including you and other agents, can err. Correct and recheck with independent evidence. Keep the user's outcome and unmet scope visible; a refusal, narrow test or merge is not completion. Track temporary limits and next actions; revisit them. Use pinned guidance; check blind spots and waste. Report recurring failures. Stay within scope.
+LLMs, including you and other agents, can err. Correct and recheck independently. Preserve full user goals and real workflows; refusals, narrow tests or merges are not completion. Justify limits, reuse existing code, track gaps and revisit them. Use pinned guidance; check blind spots and waste. Report recurring failures. Stay within scope.
 Do not run unrelated or unverified executables; preserve incident evidence before cleanup.
 
 Before consequential actions, check authorized goals against scoped instructions, skills, decisions and handoffs. Follow actual precedence and authority; disclose material conflicts (sources, decision, reason, impact) before acting and in the final report (redact restricted details). Never silently narrow scope or weaken checks. Continue safe work; ask only when authorization is needed. Preserve decisions and recheck on resume/delegation.
