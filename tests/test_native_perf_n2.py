@@ -2536,5 +2536,61 @@ class SlotDestinationUpdateTests(unittest.TestCase):
         self.assertNotIn(encoded(lambda a: a.mem_inc_dec(-8, True)), kernel)
 
 
+class U32NormalizeResidualTests(unittest.TestCase):
+    """N2.35: three more u32 results skip the trailing MOV EAX,EAX: a constant
+    strength mask/shift form, a u64 logical right shift converted to u32, and
+    a call returning u32."""
+
+    CLEAR = bytes.fromhex("89 c0")            # MOV EAX, EAX
+    CALL = ('<function name="f" params="a:u32" returns="u32">'
+            '<let name="t" type="u32" value="a ^ 1"/>'
+            '<return value="t"/></function>')
+
+    def body(self, extra: str, functions: str = "") -> bytes:
+        return compile_source(native_program(extra, functions)).text
+
+    def test_the_constant_form_skips_the_clear(self):
+        image = self.body('<let name="a" type="u32" value="37"/>'
+                          '<let name="c" type="u32" value="a % 64"/>'
+                          '<print value="c"/>')
+        self.assertEqual(image.count(self.CLEAR), 0)
+
+    def test_the_wide_right_shift_conversion_skips_the_clear(self):
+        image = self.body('<let name="x" type="u64" value="1234567890123456789"/>'
+                          '<let name="c" type="u32" value="u32(x &gt;&gt; 63)"/>'
+                          '<print value="c"/>')
+        self.assertEqual(image.count(self.CLEAR), 0)
+
+    def test_a_u32_call_result_skips_the_clear(self):
+        image = self.body('<let name="c" type="u32" value="f(7)"/>'
+                          '<print value="c"/>', self.CALL)
+        self.assertEqual(image.count(self.CLEAR), 0)
+
+    def test_the_results_stay_exact(self):
+        if not HOST:
+            return
+        source = native_program(
+            '<let name="a" type="u32" value="37"/>'
+            '<let name="c" type="u32" value="a % 64"/><print value="c"/>'
+            '<let name="x" type="u64" value="1234567890123456789"/>'
+            '<let name="d" type="u32" value="u32(x &gt;&gt; 63)"/><print value="d"/>'
+            '<let name="e" type="u32" value="f(7)"/><print value="e"/>', self.CALL)
+        with tempfile.TemporaryDirectory(prefix="htmlk-n235-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"37\n0\n6\n", b""))
+
+    def test_the_gate_off_kernel_keeps_the_clears(self):
+        kernel_source = (
+            '<kernel arch="x86_64">'
+            '<function name="f" params="a:u32" returns="u32">'
+            '<return value="a ^ 1"/></function>'
+            '<onboot><let name="a" type="u32" value="37"/>'
+            '<let name="c" type="u32" value="a % 64"/><print value="c"/>'
+            '<print value="f(7)"/><halt/></onboot></kernel>')
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertGreaterEqual(kernel.count(self.CLEAR), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
