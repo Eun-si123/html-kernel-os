@@ -1295,6 +1295,39 @@ def _keeps_u32_canonical(expr: BinaryIR) -> bool:
     return False
 
 
+def _keeps_constant_form_u32(kind: str, type_: Type | StructType) -> bool:
+    """True when a constant-strength form cannot set a bit above bit 31.
+
+    An unsigned 32-bit division or remainder by a power of two is a logical
+    right shift or a low-bit mask, and a zero form writes a zero: each stays
+    below 2**32, so the trailing MOV EAX,EAX would change nothing. SHL, LEA
+    and the signed forms can still leave the range.
+    """
+    if not isinstance(type_, Type) or not type_.integer or type_.width != 32 or type_.signed:
+        return False
+    return kind in (_FORM_ZERO, _FORM_SHR, _FORM_AND)
+
+
+def _keeps_u32_after_convert(expr: ConvertIR) -> bool:
+    """True when a conversion to u32 cannot leave a bit above bit 31 set.
+
+    A logical right shift of a 64-bit value by a literal count of at least 32
+    is below 2**32, so the u32 truncation yields the same value.
+    """
+    type_ = expr.type
+    if not isinstance(type_, Type) or not type_.integer or type_.width != 32 or type_.signed:
+        return False
+    argument = expr.argument
+    if not (isinstance(argument, BinaryIR) and argument.op is BinaryOp.SHR):
+        return False
+    source = argument.type
+    if not (isinstance(source, Type) and source.integer and source.width == 64
+            and not source.signed):
+        return False
+    right = argument.right
+    return isinstance(right, LiteralIR) and 32 <= right.value < 64
+
+
 def _constant_operand(expr: ExprIR) -> LiteralIR | None:
     """A literal node holding ``expr``'s compile-time value, else None.
 
@@ -5271,6 +5304,19 @@ class _CodeGen:
                 return
         self.asm.alu_imm(digit, dst, value)
 
+    def _normalize_call_result(self, expr: CallIR) -> None:
+        """Normalize a call result, skipping a redundant MOV EAX,EAX.
+
+        A function declared to return an unsigned 32-bit type returns the value
+        of its own u32 <return> expression, which is already canonical in RAX,
+        so the clear at the call site would rewrite the same bits.
+        """
+        type_ = expr.type
+        if (self._optimize_operands and isinstance(type_, Type) and type_.integer
+                and type_.width == 32 and not type_.signed):
+            return
+        self._normalize(type_)
+
     def _normalize_binary(self, expr: BinaryIR) -> None:
         """Normalize a binary result, skipping a provably redundant MOV EAX,EAX.
 
@@ -5532,7 +5578,8 @@ class _CodeGen:
                 asm.mov_load_indexed(RAX, RAX, disp)
         elif isinstance(expr, ConvertIR):
             self._emit_expr(expr.argument, frame)
-            self._normalize(expr.type)
+            if not (self._optimize_operands and _keeps_u32_after_convert(expr)):
+                self._normalize(expr.type)
         elif isinstance(expr, UnaryIR):
             self._emit_expr(expr.operand, frame)
             if expr.op is UnaryOp.NEG:
@@ -6357,7 +6404,8 @@ class _CodeGen:
             asm.lea_scaled(RAX, RAX, RAX, argument)
         else:  # pragma: no cover - internal invariant
             raise AssertionError(f"unknown constant-strength form {kind!r}")
-        self._normalize(type_)
+        if not (self._optimize_operands and _keeps_constant_form_u32(kind, type_)):
+            self._normalize(type_)
         return True
 
     def _emit_magic_division(self, expr: BinaryIR, frame: _Frame | None = None) -> bool:
@@ -6722,7 +6770,7 @@ class _CodeGen:
             if struct_return is not None:
                 asm.lea(R11, struct_return)
             asm.call(self._function_labels[expr.name])
-            self._normalize(expr.type)
+            self._normalize_call_result(expr)
             return
         view_positions = [position for position, parameter in enumerate(parameters)
                           if isinstance(parameter.type, BytesType)
@@ -6818,7 +6866,7 @@ class _CodeGen:
             asm.call(self._function_labels[expr.name])
             if view_positions:
                 asm.add_ri32(RSP, 16 * len(view_positions))
-        self._normalize(expr.type)
+        self._normalize_call_result(expr)
 
     # -- runtime helpers --------------------------------------------------
     def _emit_text_write(self, message: bytes, fd: int) -> None:
