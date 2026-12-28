@@ -3991,3 +3991,60 @@ No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. Zero
 written by other paths keeps its own XOR, and a zero store after any
 instruction that writes RAX zeroes again.
+
+## 45. N2.41 — a nested commutative operand spills the left to a scratch register (2026-12-28)
+
+A non-leaf right operand of a commutative binary op — `ADD`, `MUL`, `AND`,
+`OR`, `XOR` — used to spill the left value with `PUSH RAX`, compute the right
+into RAX, copy it with `MOV RCX, RAX` and restore the left with `POP RAX`.
+The right operand is call-free, so the stack round trip buys nothing.
+
+- **The rule** (`_emit_right_operand`, `_emit_binary`,
+  `_emit_compare_operands`, `_call_free_expr`): with `_optimize_operands` on,
+  a call-free RHS of a commutative operator moves the left into the first
+  free caller-saved scratch (`R8`, `R9`, `R10`, `R11`, `RSI`, `RDI`) with
+  `MOV scratch, RAX`, evaluates the RHS under `_reserve_scratch(scratch)` and
+  returns that scratch as the operand. `_emit_right_operand` now returns the
+  source register; a comparison of that form emits `CMP scratch, RAX`, keeping
+  left-minus-right. `SUB` and the RCX-operand shifts and divides keep the
+  PUSH/POP path, and so does an RHS that contains a call.
+- **Why it is exact.** The scratch is picked outside `frame.homes()`,
+  `self._reserved` and `self._scratch_busy`, so it holds no language value and
+  no reserved register; the RHS is call-free, so no returning call can clobber
+  it, and the fault helpers never return. Ring3 and kernel emission keep the
+  gate off and are byte-identical.
+
+### 45.1 Size (the 14-algorithm corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**4,219 instructions / 15,005 bytes → 4,187 instructions / 14,973 bytes
+(−32 insns, −32 B, −0.21 %)**; `bitset-sieve` 232 → 230 insns (778 → 776 B),
+`fibonacci` 188 → 186 (626 → 624 B), `memory-pool` 323 → 321 (1,259 → 1,257 B),
+`min-heap` 291 → 289 (1,016 → 1,014 B), `monte-carlo-pi` 361 → 357 (1,245 →
+1,241 B), `rle-roundtrip` 277 → 275 (975 → 973 B), `rule30` 403 → 397 (1,401 →
+1,395 B), `tiny-cpu` 399 → 395 (1,419 → 1,415 B), `xoshiro256` 535 → 527
+(1,981 → 1,973 B); `crc32`, `graph-bfs`, `hash-table`, `ring-buffer` and
+`sort-search` are unchanged, and no program grows. The fixed kernels are
+byte-identical (§45.2).
+
+### 45.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 635 tests OK
+  (1 skipped), including the new `ScratchSpillTests` (5: a nested commutative
+  RHS spills the left to a scratch register; the value is still right; a
+  comparison compares the scratch against the right operand in source order; a
+  RHS with a call keeps the PUSH/POP spill; a gate-off kernel keeps it) and the
+  updated `NativeOperandLoweringEncodingTests` (the non-leaf boundary is now
+  8 bytes, not 10).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` (28) and
+  `compile_kernel_source` (23) over every example are byte-identical to
+  N2.40 — 51 images, 0 mismatches.
+
+### 45.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. `SUB`
+with a non-leaf RHS, an RHS that calls a function, and the RCX-operand
+shifts and divides still use the PUSH/POP spill.
