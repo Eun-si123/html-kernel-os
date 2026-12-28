@@ -3937,3 +3937,57 @@ properties of the emitted code and no wall-clock measurement was taken. Zero
 written by other paths (the array zero-initialiser's `REP STOS`) is not part of
 this slice, and a zero store after any instruction that writes RAX keeps its
 own XOR.
+
+## 44. N2.40 — a zero store after the array zeroing reuses its zero RAX (2026-12-28)
+
+The array and struct zero-initialiser zeroes RAX with `XOR EAX, EAX`, clears
+the storage with `REP STOSQ`, and the next literal-zero store emitted another
+`XOR EAX, EAX` although `REP STOSQ` never writes RAX.
+
+- **The rule** (`ArrayDeclIR`, `StructDeclIR`, `_note_rax_zero_kept`): both
+  zero-initialiser sites record the assembler position just before
+  `asm.rep_stosq()` and carry the zero-RAX fact forward after it. The next
+  `_emit_zero_accumulator` at that position returns without emitting, so the
+  following store carries the zero on its own.
+- **Why it is exact.** `REP STOSQ` writes only to `[RDI]` and decrements RCX;
+  RAX still holds the 64-bit zero. Everything stays inside the
+  `_optimize_operands` gate; Ring3 and kernel images keep the gate off and are
+  byte-identical.
+- **What moves.** 15 sites over the 14-program corpus (−15 insns, −30 B):
+  `hash-table`, `memory-pool` and `sort-search` (−2 each); `fibonacci`,
+  `graph-bfs`, `min-heap`, `monte-carlo-pi`, `ring-buffer`, `rle-roundtrip`,
+  `rule30`, `tiny-cpu` and `xoshiro256` (−1 each); `bitset-sieve` and `crc32`
+  are unchanged.
+
+### 44.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**4,234 instructions / 15,035 bytes → 4,219 instructions / 15,005 bytes
+(−15 insns, −30 B, −0.20 %)**; `fibonacci` 189 → 188 insns (628 → 626 B),
+`graph-bfs` 249 → 248 (890 → 888 B), `hash-table` 299 → 297 (1,108 → 1,104 B),
+`memory-pool` 325 → 323 (1,263 → 1,259 B), `min-heap` 292 → 291 (1,018 →
+1,016 B), `monte-carlo-pi` 362 → 361 (1,247 → 1,245 B), `ring-buffer` 231 →
+230 (812 → 810 B), `rle-roundtrip` 278 → 277 (977 → 975 B), `rule30` 404 →
+403 (1,403 → 1,401 B), `sort-search` 262 → 260 (930 → 926 B), `tiny-cpu` 400
+→ 399 (1,421 → 1,419 B), `xoshiro256` 536 → 535 (1,983 → 1,981 B); no program
+grows. The 11 fixed kernels stay 258 instructions / 914 bytes.
+
+### 44.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 630 tests OK
+  (1 skipped), including the new `RepStosZeroRaxReuseTests` (4: a zero store
+  after array zeroing reuses the zero RAX; a struct zeroing carries the zero
+  to a following zero store; the value is still right; a gate-off kernel
+  keeps each zeroing).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (39 compiled example images: 16
+  Ring3, 23 kernel), 0 mismatches.
+
+### 44.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. Zero
+written by other paths keeps its own XOR, and a zero store after any
+instruction that writes RAX zeroes again.

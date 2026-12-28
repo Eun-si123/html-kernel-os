@@ -4409,7 +4409,9 @@ class _CodeGen:
                     asm.lea(RDI, frame.slot(node.binding.id))
                     asm.mov_ri(RCX, length, bits=32)
                     self._emit_zero_accumulator(bits=32)
+                    before_stos = asm.position()
                     asm.rep_stosq()
+                    self._note_rax_zero_kept(before_stos)
                 for home in homes:
                     self._emit_zero_register(home)
                 if node.initial:
@@ -4429,7 +4431,9 @@ class _CodeGen:
             asm.lea(RDI, frame.slot(node.binding.id))
             asm.mov_ri(RCX, fields, bits=32)
             self._emit_zero_accumulator(bits=32)
+            before_stos = asm.position()
             asm.rep_stosq()
+            self._note_rax_zero_kept(before_stos)
         elif isinstance(node, SetFieldIR):
             if isinstance(node.value.type, StructType):
                 self._emit_struct_copy(node.value,
