@@ -4327,6 +4327,8 @@ class _CodeGen:
             if (home is None and id(node) not in self._literal_forward_lets
                     and self._emit_slot_literal(frame.slot(node.binding.id), node.value, frame)):
                 return
+            if home is None and self._emit_slot_leaf(frame.slot(node.binding.id), node.value, frame):
+                return
             self._emit_expr(node.value, frame)
             frame.store(asm, node.binding.id)
             self._note_forward(("scalar", node.binding.id))
@@ -4340,6 +4342,8 @@ class _CodeGen:
                 if home is not None and self._emit_leaf_let(home, node.value, frame):
                     return
                 if home is None and self._emit_slot_literal(frame.slot(node.binding.id), node.value, frame):
+                    return
+                if home is None and self._emit_slot_leaf(frame.slot(node.binding.id), node.value, frame):
                     return
                 self._emit_expr(node.value, frame)
                 frame.store(asm, node.binding.id)
@@ -5725,6 +5729,31 @@ class _CodeGen:
             # Zero already has a shorter idiom (XOR reg,reg + store).
             return False
         self.asm.mov_store_imm32(slot, immediate)
+        self._forward = None
+        return True
+
+    def _emit_slot_leaf(self, slot: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Store a register-resident leaf straight into a frame slot (N2.37).
+
+        A slot-homed local bound from a value that already lives in a
+        register -- a register home, a pooled wide literal or a statically
+        proven element home -- was lowered as ``MOV RAX, reg`` plus
+        ``MOV [slot], RAX``. The store can name that register directly
+        (``MOV [rbp+disp], reg``): one instruction, no accumulator round
+        trip. Nothing else reads RAX afterwards, so evaluation order is
+        unchanged; the forwarding fact is cleared because RAX no longer
+        holds the value. A leaf still in memory (a slot local, a field) or
+        a value already forwarded in RAX keeps the general path, which
+        would only trade one load for the other.
+        """
+        if not self._optimize_operands:
+            return False
+        if self._is_forwarded_leaf(expr, frame):
+            return False
+        register = self._homed_operand(expr, frame)
+        if register is None:
+            return False
+        self.asm.mov_store(slot, register)
         self._forward = None
         return True
 
