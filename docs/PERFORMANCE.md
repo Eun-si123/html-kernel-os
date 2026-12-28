@@ -10,7 +10,7 @@ in [STATUS.md](STATUS.md), and the backend rule-by-rule detail is in
 
 **Contract:** [Plain-language goal](#plain-language-goal) · [Engineering requirements](#engineering-requirements) · [Evaluation when expressive language constructs exist](#evaluation-when-expressive-language-constructs-exist-m2) · [Reproducible benchmarking procedure](#reproducible-benchmarking-procedure) · [Milestone gates](#milestone-gates-next-steps) · [References](#references)
 
-**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [N2.20](#n220-a-64-bit-slot-leaf-compares-against-an-immediate-in-place-2026-12-25) · [N2.21](#n221-a-zero-literal-loads-into-rax-with-the-three-byte-xor-idiom-2026-12-25) · [N2.22](#n222-a-self-xorshift-v--v--v--k-is-folded-in-vs-own-home-2026-12-25) · [N2.23](#n223-a-slot-leaf-operand-is-named-by-the-instruction-memory-operand-2026-12-25) · [N2.24](#n224-a-literal-slot-write-is-one-immediate-store-2026-12-26) · [N2.25](#n225-zero-a-register-with-the-32-bit-xor-idiom-2026-12-26) · [N2.26](#n226-zero-registers-and-the-accumulator-with-the-2-byte-32-bit-xor-2026-12-26) · [N2.27](#n227-a-jmp-to-the-very-next-byte-is-not-emitted-2026-12-26) · [N2.28](#n228-a-forwarded-leaf-operand-operates-on-itself-in-rax-2026-12-26) · [N2.29](#n229-addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [N2.30](#n230-a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [N2.31](#n231-a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [N2.32](#n232-a-u32-xor-or-and-or-right-shift-skips-the-trailing-move-eaxeax-2026-12-28) · [N2.33](#n233-an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
+**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [N2.20](#n220-a-64-bit-slot-leaf-compares-against-an-immediate-in-place-2026-12-25) · [N2.21](#n221-a-zero-literal-loads-into-rax-with-the-three-byte-xor-idiom-2026-12-25) · [N2.22](#n222-a-self-xorshift-v--v--v--k-is-folded-in-vs-own-home-2026-12-25) · [N2.23](#n223-a-slot-leaf-operand-is-named-by-the-instruction-memory-operand-2026-12-25) · [N2.24](#n224-a-literal-slot-write-is-one-immediate-store-2026-12-26) · [N2.25](#n225-zero-a-register-with-the-32-bit-xor-idiom-2026-12-26) · [N2.26](#n226-zero-registers-and-the-accumulator-with-the-2-byte-32-bit-xor-2026-12-26) · [N2.27](#n227-a-jmp-to-the-very-next-byte-is-not-emitted-2026-12-26) · [N2.28](#n228-a-forwarded-leaf-operand-operates-on-itself-in-rax-2026-12-26) · [N2.29](#n229-addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [N2.30](#n230-a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [N2.31](#n231-a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [N2.32](#n232-a-u32-xor-or-and-or-right-shift-skips-the-trailing-move-eaxeax-2026-12-28) · [N2.33](#n233-an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [N2.34](#n234-a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
 
 ## Plain-language goal / 한국어 설명
 
@@ -1284,6 +1284,27 @@ half. Registers at R12 and above keep the 64-bit XOR. `bitset-sieve` and
 `fibonacci`, `ring-buffer` and `tiny-cpu` −6 B, `crc32` and `hash-table` −3 B;
 no program grows. No timing claim.
 
+
+## N2.34 — a slot-homed scalar updates in place through a memory destination (2026-12-28)
+
+Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
+11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
+argument and verification: [N2 backend §38](N2_NATIVE_BACKEND.md). Everything is
+inside the `_optimize_operands` gate, so Ring3 and kernel artifacts stay
+byte-identical.
+
+| Corpus | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| 11 fixed kernels | 258 / 914 | 258 / 914 | 0 / 0 |
+| 14 algorithm programs | 4,311 / 15,254 | 4,303 / 15,223 | −8 / −31 (−0.20 %) |
+
+A scalar whose home is a stack slot used to load into RAX, apply and store
+back. `_emit_scalar_update()` now accepts a slot home and emits each plan step
+as a memory-destination instruction (`mem_alu_imm`, `mem_alu_rr`, `mem_inc_dec`,
+`mem_shift_imm` on `[rbp + disp]`). 5 sites over the corpus move
+(`bitset-sieve`, `hash-table`, `min-heap`, `rule30`, `sort-search`); no program
+grows. No timing claim.
+
 ## N2.33 — an inlined call's result is computed straight into its destination home (2026-12-28)
 
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
@@ -1303,6 +1324,7 @@ copied to the destination home (`MOV dst, RAX`). `_emit_destination_form()` now
 also accepts a `CallIR`: the existing two-operand leaf, shift-and-xor and LEA
 destination forms compute the result in `dst` itself. 8 sites drop the copy
 (`monte-carlo-pi`, `xoshiro256`); no program grows. No timing claim.
+
 
 ## N2.32 — a u32 XOR, OR, AND or right shift skips the trailing MOV EAX,EAX (2026-12-28)
 
