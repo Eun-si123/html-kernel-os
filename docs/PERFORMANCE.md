@@ -1328,7 +1328,7 @@ the zero-RAX fact forward after it, so the next zero store emits nothing.
 `rle-roundtrip`, `rule30`, `tiny-cpu` and `xoshiro256` save 1 each;
 `bitset-sieve` and `crc32` are unchanged; no program grows. No timing claim
 
-array element updates in place (2026-12-28)
+## N2.38 — a computed-index array element updates in place (2026-12-28)
 
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
 11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
