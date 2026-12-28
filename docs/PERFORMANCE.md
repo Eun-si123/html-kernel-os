@@ -1305,6 +1305,7 @@ destination forms compute the result in `dst` itself. 8 sites drop the copy
 (`monte-carlo-pi`, `xoshiro256`); no program grows. No timing claim.
 
 
+
 ## N2.32 — a u32 XOR, OR, AND or right shift skips the trailing MOV EAX,EAX (2026-12-28)
 
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
