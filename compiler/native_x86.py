@@ -3877,6 +3877,8 @@ class _CodeGen:
         # Last location whose value RAX was just shown to hold, together with
         # the assembler position at that moment (see ``_forwarded_load``).
         self._forward: tuple[tuple, tuple[int, int]] | None = None
+        # Position right after RAX was zeroed, or None (see ``_emit_zero_accumulator``).
+        self._rax_zero_at: tuple[int, int] | None = None
         self._literal_forward_lets: set[int] = set()
         # Caller-saved registers a surrounding lowering is holding a value in
         # while a nested expression is emitted (see ``_reserve_scratch``).
@@ -3906,6 +3908,11 @@ class _CodeGen:
         can reach a label without executing the preceding store.
         """
         return self._optimize_operands and self._forward == (key, self.asm.position())
+
+    def _note_rax_zero_kept(self, before: tuple[int, int]) -> None:
+        """Carry the zero-RAX fact across an instruction that leaves RAX alone (N2.39)."""
+        if self._rax_zero_at == before:
+            self._rax_zero_at = self.asm.position()
 
     # -- bookkeeping -----------------------------------------------------
     def _helper(self, name: str) -> int:
@@ -4342,7 +4349,10 @@ class _CodeGen:
             if home is None and self._emit_slot_leaf(frame.slot(node.binding.id), node.value, frame):
                 return
             self._emit_expr(node.value, frame)
+            before_store = asm.position()
             frame.store(asm, node.binding.id)
+            if self._rax_zero_at == before_store:
+                self._rax_zero_at = asm.position()
             self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, (SetIR,)):
             if isinstance(node.binding.type, StructType):
@@ -4358,7 +4368,10 @@ class _CodeGen:
                 if home is None and self._emit_slot_leaf(frame.slot(node.binding.id), node.value, frame):
                     return
                 self._emit_expr(node.value, frame)
+                before_store = asm.position()
                 frame.store(asm, node.binding.id)
+                if self._rax_zero_at == before_store:
+                    self._rax_zero_at = asm.position()
                 self._note_forward(("scalar", node.binding.id))
         elif isinstance(node, InputIR):
             if self.ring3 or self.kernel:
@@ -4824,6 +4837,7 @@ class _CodeGen:
             if (kind == "slot" and self._emit_slot_element_update(value, node, frame)):
                 return
             self._emit_expr(node.value, frame)
+            before_store = asm.position()
             if kind == "home":
                 if value != RAX:
                     asm.mov_rr(value, RAX)
@@ -4831,6 +4845,7 @@ class _CodeGen:
                 asm.mov_store_rip_bss(RAX, value)
             else:
                 asm.mov_store(value, RAX)
+            self._note_rax_zero_kept(before_store)
             self._note_forward(("element", node.array.id, node.index.value))
             return
         if isinstance(node, StoreIR) and self._emit_indexed_element_update(node, frame):
@@ -4843,7 +4858,9 @@ class _CodeGen:
         index = self._homed_array_index(node, frame) if isinstance(node, StoreIR) else None
         if index is not None:
             self._emit_expr(node.value, frame)
+            before_store = asm.position()
             asm.mov_store_indexed(index, frame.slot(node.array.id), RAX)
+            self._note_rax_zero_kept(before_store)
             return
         disp = self._indexed_address(node, frame)
         if self._optimize_operands:
@@ -5501,7 +5518,10 @@ class _CodeGen:
         caller's width, so those artifacts are byte-identical.
         """
         if self._optimize_operands:
+            if self._rax_zero_at == self.asm.position():
+                return
             self.asm.zero_r32(RAX)
+            self._rax_zero_at = self.asm.position()
         else:
             self.asm.mov_ri(RAX, 0, bits=bits)
 
@@ -5512,10 +5532,13 @@ class _CodeGen:
         32-bit XOR (``31 C0``); a REX register and every Ring3/kernel artifact
         keep the 64-bit XOR byte for byte.
         """
+        before = self.asm.position()
         if self._optimize_operands and reg < 8:
             self.asm.zero_r32(reg)
         else:
             self.asm.alu_rr(_ALU["xor"], reg, reg)
+        if reg != RAX:
+            self._note_rax_zero_kept(before)
 
     def _emit_zero_register(self, reg: int) -> None:
         """Zero any register: the 32-bit XOR idiom inside the gate (N2.25).
@@ -5528,6 +5551,7 @@ class _CodeGen:
         Outside the gate (Ring3, kernel) the original ``MOV r32, 0`` stays, so
         those artifacts are byte-identical.
         """
+        before = self.asm.position()
         if self._optimize_operands:
             if reg < 8:
                 self.asm.zero_r32(reg)
@@ -5535,6 +5559,8 @@ class _CodeGen:
                 self.asm.alu_rr(_ALU["xor"], reg, reg)
         else:
             self.asm.mov_ri(reg, 0, bits=32)
+        if reg != RAX:
+            self._note_rax_zero_kept(before)
 
     def _emit_expr(self, expr: ExprIR, frame: _Frame) -> None:
         asm = self.asm
@@ -5806,7 +5832,9 @@ class _CodeGen:
         if immediate is None or immediate == 0:
             # Zero already has a shorter idiom (XOR reg,reg + store).
             return False
+        before = self.asm.position()
         self.asm.mov_store_imm32(slot, immediate)
+        self._note_rax_zero_kept(before)
         self._forward = None
         return True
 
@@ -5831,7 +5859,9 @@ class _CodeGen:
         register = self._homed_operand(expr, frame)
         if register is None:
             return False
+        before = self.asm.position()
         self.asm.mov_store(slot, register)
+        self._note_rax_zero_kept(before)
         self._forward = None
         return True
 
@@ -5847,10 +5877,13 @@ class _CodeGen:
                 # The 32-bit XOR zero idiom (2 B, 3 B with REX) is one byte
                 # shorter than the 64-bit form and zero-extends to the same
                 # 64-bit zero; every caller only reads flags set after this load.
+                before = asm.position()
                 if reg < 8:
                     asm.zero_r32(reg)
                 else:
                     asm.alu_rr(_ALU["xor"], reg, reg)
+                if reg != RAX:
+                    self._note_rax_zero_kept(before)
             else:
                 asm.mov_ri(reg, expr.value)
             return True

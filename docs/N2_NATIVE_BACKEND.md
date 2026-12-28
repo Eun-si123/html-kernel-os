@@ -3882,3 +3882,58 @@ No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. A
 literal index stays with N2.36; a non-literal operand or a byte element is not
 part of this slice.
+
+
+## 43. N2.39 — a zero store reuses an RAX that is already zero (2026-12-28)
+
+N2.24 gave a literal store its immediate form and left zero with `XOR EAX,
+EAX` plus `MOV [slot], RAX` (two instructions, six bytes). Consecutive zero
+stores repeated the XOR each time although RAX was still zero.
+
+- **The rule** (`_rax_zero_at`, `_emit_zero_accumulator`,
+  `_note_rax_zero_kept`): after the gate's `XOR EAX, EAX` the codegen records
+  the assembler position. Any instruction or newly bound label moves the
+  position, so the fact invalidates itself. The emitters that provably leave
+  RAX alone — `MOV [rbp+disp], RAX`, `MOV [rbp+disp], imm32`, `MOV [rbp+disp],
+  reg`, `XOR r, r` for another register and the array element stores — carry
+  the recorded position forward. When `_emit_zero_accumulator` runs at that
+  same position it returns without emitting, so the following store carries
+  the zero on its own.
+- **Why it is exact.** RAX already holds the 64-bit zero; `XOR EAX, EAX` would
+  only rewrite the same zero. No branch, SETcc or CMOV reads flags set before
+  a literal load, so skipping the flag-setting XOR is unobservable. Everything
+  stays inside the `_optimize_operands` gate; Ring3 and kernel images keep the
+  gate off and are byte-identical.
+- **What moves.** 28 sites over the 14-program corpus (−28 insns, −56 B):
+  `rule30` and `memory-pool` (−7 each), `xoshiro256` (−5), `ring-buffer` (−3),
+  `graph-bfs`, `hash-table`, `monte-carlo-pi` (−2 each).
+
+### 43.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**4,262 instructions / 15,091 bytes → 4,234 instructions / 15,035 bytes
+(−28 insns, −56 B, −0.37 %)**; `graph-bfs` 251 → 249 insns (894 → 890 B),
+`hash-table` 301 → 299 (1,112 → 1,108 B), `memory-pool` 332 → 325 (1,277 →
+1,263 B), `monte-carlo-pi` 364 → 362 (1,251 → 1,247 B), `ring-buffer` 234 →
+231 (818 → 812 B), `rule30` 411 → 404 (1,417 → 1,403 B), `xoshiro256` 541 →
+536 (1,993 → 1,983 B); no program grows. The 11 fixed kernels stay 258
+instructions / 914 bytes.
+
+### 43.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 626 tests OK
+  (1 skipped), including the new `ZeroRaxReuseTests` (4: consecutive zero
+  stores share one zeroing; the value is still right; a clobbered RAX zeroes
+  again; a gate-off kernel keeps each zeroing).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS.
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over every example are byte-identical (78 example pairs), 0 mismatches.
+
+### 43.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. Zero
+written by other paths (the array zero-initialiser's `REP STOS`) is not part of
+this slice, and a zero store after any instruction that writes RAX keeps its
+own XOR.
