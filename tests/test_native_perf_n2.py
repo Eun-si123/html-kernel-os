@@ -2700,9 +2700,7 @@ class IndexedElementUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="htmlk-n238-") as directory:
             observed = run_native(self.program(), Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
-                         (0, b"6
-6
-", b""))
+                         (0, b"6\n6\n", b""))
 
     def test_a_different_index_binding_keeps_the_general_store(self):
         source = ("<program><main>"
