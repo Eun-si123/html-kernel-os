@@ -1281,6 +1281,11 @@ def _constant_value(expr: ExprIR) -> int | None:
     return None
 
 
+def _call_free_expr(expr: ExprIR) -> bool:
+    """True when the expression tree contains no function call."""
+    return not isinstance(expr, CallIR) and all(_call_free_expr(c) for c in expr.children())
+
+
 def _keeps_u32_canonical(expr: BinaryIR) -> bool:
     """True when a u32 binary op cannot set any bit above bit 31.
 
@@ -5962,7 +5967,8 @@ class _CodeGen:
                 return location[1]
         return None
 
-    def _emit_right_operand(self, expr: ExprIR, frame: _Frame) -> None:
+    def _emit_right_operand(self, expr: ExprIR, frame: _Frame,
+                            *, allow_scratch: bool = True) -> int:
         """Keep the left in RAX for a non-faulting scalar RHS.
 
         Only a leaf (see ``_is_leaf``) can be loaded directly into RCX. All
@@ -5971,11 +5977,21 @@ class _CodeGen:
         """
         asm = self.asm
         if self._optimize_operands and self._emit_leaf(expr, frame, RCX):
-            return
+            return RCX
+        if (self._optimize_operands and allow_scratch and frame is not None
+                and _call_free_expr(expr)):
+            used = frame.homes() | self._reserved | self._scratch_busy
+            for cand in (R8, R9, R10, R11, RSI, RDI):
+                if cand not in used:
+                    asm.mov_rr(cand, RAX)
+                    with self._reserve_scratch(cand):
+                        self._emit_expr(expr, frame)
+                    return cand
         asm.push(RAX)
         self._emit_expr(expr, frame)
         asm.mov_rr(RCX, RAX)
         asm.pop(RAX)
+        return RCX
 
     @staticmethod
     def _signed_imm32(expr: ExprIR) -> int | None:
@@ -6515,8 +6531,9 @@ class _CodeGen:
         source = (None if expr.op in _RCX_OPERAND_OPERATORS
                   else self._homed_operand(expr.right, frame))
         if source is None:
-            self._emit_right_operand(expr.right, frame)
-            source = RCX
+            source = self._emit_right_operand(
+                expr.right, frame,
+                allow_scratch=expr.op in _COMMUTATIVE_OPERATORS)
         if expr.op in _BINARY_ALU:
             asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, source)
         elif expr.op is BinaryOp.MUL:
@@ -6773,8 +6790,11 @@ class _CodeGen:
                     asm.alu_r64_rmem(_ALU_RM["cmp"], RAX, slot)
                     return table[expr.op]
             if source is None:
-                self._emit_right_operand(expr.right, frame)
-                source = RCX
+                source = self._emit_right_operand(expr.right, frame)
+                if source != RCX:
+                    # The scratch spill holds the left; the right is in RAX.
+                    asm.alu_rr(_ALU["cmp"], source, RAX)
+                    return table[expr.op]
             asm.alu_rr(_ALU["cmp"], RAX, source)
         return table[expr.op]
 
