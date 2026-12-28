@@ -4048,3 +4048,65 @@ No timing is claimed: the byte and instruction counts are exact static
 properties of the emitted code and no wall-clock measurement was taken. `SUB`
 with a non-leaf RHS, an RHS that calls a function, and the RCX-operand
 shifts and divides still use the PUSH/POP spill.
+
+## 46. N2.42 — a zero-start `<for>` index is its loop counter register (2026-12-28)
+
+A `<for name="i" from="0" to="N">` loop whose counter already lives in a
+register (`_loop_counter_homes`) still gave its index binding a separate
+8-byte stack slot, and copied the counter into that slot at the top of every
+iteration. When the loop starts at zero and the body never writes the index
+binding, the binding's value is the counter register itself for the whole
+body.
+
+- **The rule** (`_loop_index_alias_homes`, `_make_frame`, `_emit_repeat`):
+  with `_optimize_operands` on, a `RepeatIR` whose index exists, whose `first`
+  is `None` or `0`, that has a register counter home (`id(node) in counters`),
+  and whose body never `<set>`s the index binding, aliases the index binding
+  id to that counter register in a copy of `frame.registers`. The slot layout
+  then skips the index binding's 8-byte slot, and `_emit_repeat` omits the
+  loop-head index store block entirely; the body reads the index from the
+  counter home register like any other register-homed local.
+- **Why it is exact.** The counter home is `XOR home, home` followed by
+  `CMP home, count; JAE end`, so the home always equals the index value; the
+  alias names a register that was already in `frame.homes()`, so the home set
+  does not change. A non-zero `first` (`ADD RAX, first` path), a reassigned
+  index binding (`<set name="i">` keeps the slot and its new value) and a
+  loop without a register counter home (e.g. the callee-saved pool already
+  taken by scalar homes) keep the previous slot store. `<break>`/`<continue>`
+  leave the counter alone and the advance still does `INC home`. Ring3 and
+  kernel emission keep the gate off and are byte-identical.
+
+### 46.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**4,187 instructions / 14,973 bytes → 4,143 instructions / 14,756 bytes
+(−44 insns, −217 B, −1.45 %)**; `bitset-sieve` 230 → 225 insns (776 → 755 B),
+`graph-bfs` 248 → 240 (888 → 852 B), `memory-pool` 321 → 311 (1,257 →
+1,187 B), `rule30` 397 → 380 (1,395 → 1,325 B), `tiny-cpu` 395 → 391 (1,415 →
+1,395 B); `crc32`, `fibonacci`, `hash-table`, `min-heap`, `monte-carlo-pi`,
+`ring-buffer`, `rle-roundtrip`, `sort-search` and `xoshiro256` are unchanged,
+and no program grows. The 11 fixed kernels stay 258 instructions / 914 bytes.
+
+### 46.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 639 tests OK
+  (1 skipped), including the new `LoopIndexRegisterAliasTests` (4: a
+  zero-start index needs no slot and its value is right; a non-zero start
+  keeps its slot store; a reassigned index keeps its slot and new value; a
+  gate-off kernel keeps the index store) and the updated
+  `LoopIndexStoreForwardTests` (now `from="2"`, where the store still exists)
+  and `IndexedElementUpdateTests` (the indexed element update now indexes on
+  the counter home RBX, not RAX).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` (28) and
+  `compile_kernel_source` (23) over every example are byte-identical to
+  N2.41 — 51 images, 0 mismatches.
+
+### 46.3 Not claimed
+
+No timing is claimed: the byte and instruction counts are exact static
+properties of the emitted code and no wall-clock measurement was taken. A
+`<for>` with a non-zero `first`, a reassigned index binding, or no register
+counter home still keeps the index slot and its store; the N2.31 index-store
+forwarding rule (§35) still applies to those loops.
