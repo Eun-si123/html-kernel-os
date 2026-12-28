@@ -973,10 +973,12 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
             with mock.patch.object(_CodeGen, "_is_leaf", return_value=False):
                 spilled = compile_source(program(
                     '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>'))
-            # MOV RAX,R12 / PUSH RAX ... MOV RCX,RAX / POP RAX is 8 bytes longer,
-            # plus the two bytes N2.19 saves loading the literal <let> directly
-            # into its home (MOV R12D,7 against MOV EAX,7 / MOV R12,RAX).
-            self.assertEqual(len(spilled.text) - len(fused.text), 10)
+            # MOV RAX,R12 / MOV R8,RAX ... XOR RAX,R8 is 6 bytes longer than
+            # the homed form (N2.41 spills to a scratch register instead of
+            # PUSH/POP), plus the two bytes N2.19 saves loading the literal
+            # <let> directly into its home (MOV R12D,7 against MOV EAX,7 /
+            # MOV R12,RAX).
+            self.assertEqual(len(spilled.text) - len(fused.text), 8)
             self.assertEqual(fused.elf, compile_source(program(
                 '<let name="x" type="u64" value="7"/><print value="x ^ (x &gt;&gt; 3)"/>')).elf)
 
