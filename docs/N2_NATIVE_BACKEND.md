@@ -3807,8 +3807,9 @@ proven element home: `<let>`/`<set>` lowered it as `MOV RAX, reg` plus
 
 `.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
 **4,291 instructions / 15,187 bytes → 4,287 instructions / 15,175 bytes
-(−4 insns, −12 B)**; no program grows. The 11 fixed kernels stay
-258 instructions / 914 bytes.
+(−4 insns, −12 B)**; `min-heap` 293 → 292 insns (1,021 → 1,018 B) and
+`sort-search` 265 → 262 insns (939 → 930 B); no program grows. The 11 fixed
+kernels stay 258 instructions / 914 bytes.
 
 ### 41.2 Correctness evidence
 
@@ -3819,7 +3820,7 @@ proven element home: `<let>`/`<set>` lowered it as `MOV RAX, reg` plus
 - `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
 - `python3 scripts/test_native_fuzz.py` — PASS.
 - Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
-  over every example are byte-identical (160 example pairs), 0 mismatches.
+  over every example are byte-identical (80 example pairs), 0 mismatches.
 
 ### 41.3 Not claimed
 
