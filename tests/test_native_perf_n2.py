@@ -2326,22 +2326,22 @@ class LoopIndexStoreForwardTests(unittest.TestCase):
     def test_first_read_of_the_for_index_is_not_reloaded(self):
         source = native_program(
             '<let name="x" type="u64" value="0"/>'
-            '<for name="i" from="0" to="3">'
+            '<for name="i" from="2" to="5">'
             '<set name="x" value="x + i"/>'
             '</for><print value="x"/>')
         image = compile_source(source)
         self.assertEqual(image.text.count(self.STORE), 1)
         self.assertEqual(image.text.count(self.RELOAD), 0)
-        self.check(image, b"6\n")
+        self.check(image, b"14\n")
 
     def test_the_stored_index_is_still_read_when_something_runs_first(self):
         source = native_program(
-            '<for name="i" from="0" to="3">'
+            '<for name="i" from="2" to="5">'
             '<print value="7"/><print value="i"/>'
             '</for>')
         image = compile_source(source)
         self.assertEqual(image.text.count(self.STORE), 1)
-        self.check(image, b"7\n0\n7\n1\n7\n2\n7\n3\n")
+        self.check(image, b"7\n2\n7\n3\n7\n4\n7\n5\n")
 
     def test_a_reassigned_index_is_used_with_its_new_value(self):
         source = native_program(
@@ -2382,6 +2382,59 @@ class LoopIndexStoreForwardTests(unittest.TestCase):
         kernel = compile_kernel_source(kernel_source).obj
         self.assertGreater(len(kernel), 0)
         self.assertNotIn(self.RELOAD, kernel)
+
+
+class LoopIndexRegisterAliasTests(unittest.TestCase):
+    """N2.42: a zero-start <for> index is its loop counter register itself."""
+
+    STORE = bytes.fromhex("48 89 45 f8")    # MOV [rbp-8], RAX (the index slot)
+
+    def check(self, image, expected: bytes) -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n242-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True,
+                                      timeout=20, check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def program(self, first: int) -> str:
+        return native_program(
+            '<let name="x" type="u64" value="0"/>'
+            f'<for name="i" from="{first}" to="{first + 3}">'
+            '<set name="x" value="x + i"/></for><print value="x"/>')
+
+    def test_a_zero_start_index_needs_no_slot(self):
+        image = compile_source(self.program(0))
+        self.assertNotIn(self.STORE, image.text)
+        self.check(image, b"6\n")
+
+    def test_a_nonzero_start_index_keeps_its_slot_store(self):
+        image = compile_source(self.program(2))
+        self.assertIn(self.STORE, image.text)
+        self.check(image, b"14\n")
+
+    def test_a_reassigned_index_keeps_its_slot_and_new_value(self):
+        source = native_program(
+            '<let name="x" type="u64" value="0"/>'
+            '<for name="i" from="0" to="3">'
+            '<set name="i" value="i + 10"/><set name="x" value="x + i"/></for>'
+            '<print value="x"/>')
+        image = compile_source(source)
+        self.assertIn(self.STORE, image.text)
+        self.check(image, b"46\n")
+
+    def test_the_gate_off_kernel_keeps_the_index_store(self):
+        kernel_source = ('<kernel arch="x86_64"><onboot>'
+                         '<let name="x" type="u64" value="0"/>'
+                         '<for name="i" from="0" to="3">'
+                         '<set name="x" value="x + i"/></for>'
+                         '<print value="x"/><halt/></onboot></kernel>')
+        kernel = compile_kernel_source(kernel_source).text
+        self.assertIn(bytes.fromhex("48 8b 85 e8 ff ff ff 48 89 85 f0 ff ff ff"),
+                      kernel)
 
 
 class ZeroAccumulatorShortXorGateTests(unittest.TestCase):
@@ -2691,8 +2744,8 @@ class IndexedElementUpdateTests(unittest.TestCase):
 
     def test_the_indexed_element_update_uses_the_memory_destination_form(self):
         image = compile_source(self.program())
-        self.assertIn(encoded(lambda a: a.mem_inc_dec_indexed(RAX, -48, True)), image.text)
-        self.assertIn(encoded(lambda a: a.mem_alu_imm_indexed(0, RAX, -48, 5)), image.text)
+        self.assertIn(encoded(lambda a: a.mem_inc_dec_indexed(RBX, -48, True)), image.text)
+        self.assertIn(encoded(lambda a: a.mem_alu_imm_indexed(0, RBX, -48, 5)), image.text)
 
     def test_the_indexed_element_update_still_computes_the_right_value(self):
         if not HOST:
