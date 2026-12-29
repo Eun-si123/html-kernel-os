@@ -5242,3 +5242,92 @@ hold. The two remaining runtime bounds-check sites (`graph-bfs` `queue[tail]`
 and `rle-roundtrip` `decoded[written]`) stay: bounding their indices needs a
 relational invariant (each vertex is enqueued once; the run counts sum to the
 input length) that the range domain does not track.
+
+## 61. N2.57 — consecutive literal equality chains as a range test, a 32-bit buffered count and loop-if constant folding (2026-12-30)
+
+Five Linux-only trims, all behind `_optimize_operands`, so Ring3 and kernel
+images are unchanged except where noted (the loop-if fold also reaches the
+fixed kernels).
+
+- **A consecutive equality chain is one unsigned range test**
+  (`_range_chain`, `_emit_range_chain_branch`, hooked into
+  `_emit_condition_branch`'s `BoolOpIR` branch). `x == a or x == b or ...`
+  (at least three operands, one variable binding, distinct `imm32` literals
+  that form one consecutive interval) becomes
+  `LEA RAX, [x - low]; CMP RAX, high - low; JBE`, and the AND-NE form
+  `x != a and ...` becomes the same test with the opposite condition.
+  `unsigned(x - low) <= high - low` holds for every 64-bit bit pattern,
+  including wraparound, and every operand is a side-effect-free leaf compare,
+  so the short-circuit order is not observable. `rule30`'s
+  `pattern == 1 or ... or 4` and `memory-pool`'s `op == 2 or 3 or 4` use it.
+- **`flush_stdout` loads its buffered count as 32 bits**
+  (`_Assembler.mov_load_rip_bss32`): the count never exceeds
+  `IO_BUFFER_BYTES` (0x10000), so `MOV ESI, [RIP+disp32]` (6 B, zero-extending)
+  replaces the 7-byte 64-bit load. The 64-bit store stays.
+- **`out_bytes` adds count and length with one LEA**
+  (`_Assembler.cmp_rax_imm32`, the 6-byte `CMP RAX, imm32` accumulator form):
+  `MOV EAX, 0x10000; SUB RAX, R8; CMP RSI, RAX; JBE` becomes
+  `LEA RAX, [R8 + RSI]; CMP RAX, 0x10000; JBE`. `cmp_ri32` keeps its ModRM
+  encoding because encoding tests assert it. The LEA leaves no carry, so this
+  relies on the count being at most 0x10000 and the length at most 0x10000:
+  every `out_bytes` caller passes a literal length, `print_u64`/`print_i64`
+  (at most 21 B) or a `print_bytes` count that is bounded by its capacity.
+- **A loop-if test folds constants from the loop's known values**
+  (`_propagate_loop_constants` now rewrites `IfIR.test` through
+  `_rewrite_test_constants` / `_substitute_arithmetic_constants`): only
+  variables inside an arithmetic operand are substituted, so a bare variable
+  compare keeps its register home and a masked test `(v & mask) == c` keeps
+  its `TEST reg, imm` shape. `rule30`'s `col == width - 1` becomes
+  `CMP R12, 30` and `u64(decay)` folds into `ADD -3`.
+- **An unread scalar let is not stored** (`_dead_scalar_stores`,
+  `read_anywhere`): a `LetIR`/`SetIR` whose binding is read nowhere in the
+  function and whose value is discardable is removed even across a loop or
+  branch boundary. The read scan covers the statement expression fields
+  (`value`, `index`, `test`, `length`, `count`, `arg`, `buffer`) plus
+  `RepeatIR.index`, and an unknown `ExprIR` reads its whole universe
+  (fail-closed).
+
+### 61.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**2,901 instructions / 10,450 bytes → 2,875 instructions / 10,380 bytes
+(−26 insns, −70 B, −0.90 % instructions, −0.67 % bytes)**. `.data` stays
+1,854 B. Per program (instructions / bytes): `bitset-sieve` 155/530 →
+154/528, `crc32` 120/402 → 119/400, `fibonacci` 125/438 → 124/436,
+`graph-bfs` 152/540 → 151/538, `hash-table` 180/655 → 179/653,
+`memory-pool` 211/766 → 208/757, `min-heap` 176/626 → 175/624,
+`monte-carlo-pi` 304/1,073 → 303/1,071, `ring-buffer` 146/499 → 145/497,
+`rle-roundtrip` 176/631 → 175/629, `rule30` 284/1,038 → 273/1,001,
+`sort-search` 158/557 → 157/555, `tiny-cpu` 260/954 → 259/952, `xoshiro256`
+454/1,741 → 453/1,739. Runtime bounds-check sites stay 2 (`graph-bfs` 1,
+`rle-roundtrip` 1). The 11 fixed kernels drop to 256 / 879 (`loop-constants`
+67 → 59 B from the loop-if fold and the removed unread `bias` store; the other
+ten are unchanged), and Ring3/kernel images are byte-identical (0 mismatches
+over the 160 corpus keys).
+
+### 61.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 714 tests OK
+  (1 skipped). New `RangeChainAndHelperTrimN257Tests` (8): the OR-EQ and
+  AND-NE chains become one conditional branch with the LEA/CMP range test, a
+  non-consecutive chain keeps one compare per operand, the range test matches
+  at its boundaries (0, 1, 4, 5 and 2^64−1), `flush_stdout` starts with the
+  32-bit count load, `out_bytes` uses the LEA plus `CMP RAX, 0x10000`, a
+  loop-if condition folds `width - 1` to an immediate and drops the `width`
+  store, and an unread scalar let leaves no store.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 0 mismatches vs N2.56 (all 160 corpus keys).
+- `python3 scripts/check_docs.py` — OK (23 documents).
+
+### 61.3 Not claimed
+
+No timing is claimed. A chain of fewer than three operands, mixed operators,
+different bindings, non-literal or non-`imm32` operands, and non-consecutive
+literals keep the existing compare-per-operand path. The LEA capacity check
+assumes the buffered count and the write length are at most `IO_BUFFER_BYTES`;
+a future caller passing an arbitrary 64-bit length would need the subtract
+form back. The 32-bit count load assumes the count stays at most 0x10000. The
+loop-if fold skips masked tests, and the unread-let rule is limited to
+discardable scalar values in the same function.
