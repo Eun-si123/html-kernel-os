@@ -380,12 +380,23 @@ class LeaEmitTests(unittest.TestCase):
                   '<return value="a[i] * 3 + 1"/></function>'
                   '<main><print value="f(0, 5)"/><halt/></main></program>')
         emitted = region(source)
-        # The bounds check is a JB to the fault path, in whichever encoding the
-        # assembler chose for that branch (N2.14 shrinks a reachable one to rel8).
+        # The bounds check is one conditional branch to the fault path, in
+        # whichever encoding the assembler chose for that branch: a JB over
+        # the inline fault sequence (gate off) or a JAE straight to the fault
+        # helper (Linux gate, N2.47).
         guards = [offset for offset, kind in emitted.branches
-                  if kind == "jcc" and (emitted[offset] == 0x72
-                                        or emitted[offset:offset + 2] == b"\x0f\x82")]
-        self.assertTrue(guards, "the checked array read lost its JB guard")
+                  if kind == "jcc" and (emitted[offset] in (0x72, 0x73)
+                                        or emitted[offset:offset + 2]
+                                        in (b"\x0f\x82", b"\x0f\x83"))]
+        self.assertTrue(guards, "the checked array read lost its bounds guard")
+        # On the Linux gate the guard branches straight to the fault helper,
+        # so the inline CALL/UD2 pair is gone from the function body.
+        self.assertNotIn(b"\x0f\x0b", emitted)
+        self.assertTrue([offset for offset, kind in emitted.branches
+                         if kind == "jcc" and (emitted[offset] == 0x73
+                                               or emitted[offset:offset + 2]
+                                               == b"\x0f\x83")],
+                        "the gate bounds guard did not jump to the fault helper")
 
 
 @unittest.skipUnless(HOST, "executes Linux x86-64 machine code")

@@ -2887,6 +2887,47 @@ def _make_frame(statements: tuple, params: tuple = (),
 # Code generation
 # --------------------------------------------------------------------------
 
+def _fully_literal_initialized(statements: tuple) -> set[int]:
+    """Array declarations immediately followed by literal stores covering every slot.
+
+    ``<array values=...>`` lowers to a declaration plus one literal-index
+    literal-value store per element. When every slot is overwritten right
+    after the declaration, in order and with no other statement between, the
+    declaration's zero fill is dead and the emitter may skip it.
+    """
+    found: set[int] = set()
+
+    def walk(nodes) -> None:
+        for position, node in enumerate(nodes):
+            if isinstance(node, ArrayDeclIR):
+                array_type = node.binding.type
+                if (isinstance(array_type, ArrayType)
+                        and array_type.length is not None):
+                    length = array_type.length
+                    seen: set[int] = set()
+                    after = position + 1
+                    while after < len(nodes):
+                        store = nodes[after]
+                        if not (isinstance(store, StoreIR)
+                                and store.array.id == node.binding.id
+                                and isinstance(store.index, LiteralIR)
+                                and isinstance(store.value, LiteralIR)
+                                and 0 <= store.index.value < length):
+                            break
+                        seen.add(store.index.value)
+                        after += 1
+                    if len(seen) == length:
+                        found.add(node.binding.id)
+            if isinstance(node, IfIR):
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                walk(node.body)
+
+    walk(statements)
+    return found
+
+
 def _static_array_layout(program: ProgramIR) -> tuple[dict[int, int], int]:
     """Map Linux top-level numeric arrays above MAX_ARRAY_LENGTH to .bss offsets."""
     if program.target is not Target.LINUX:
@@ -3470,6 +3511,159 @@ def _written_bindings(statements: tuple) -> set[int]:
     return written
 
 
+def _stored_array_bindings(statements: tuple) -> set[int]:
+    """Every array a ``<store>`` in this statement tree writes, at any depth."""
+    found: set[int] = set()
+
+    def walk(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, StoreIR):
+                found.add(node.array.id)
+            elif isinstance(node, IfIR):
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                walk(node.body)
+
+    walk(statements)
+    return found
+
+
+def _trackable_arrays(statements: tuple) -> set[int]:
+    """Array bindings whose element values a flow-insensitive hull can hold.
+
+    Only fixed-length arrays of unsigned scalar elements that are never passed
+    to a call (a callee could write them behind this analysis' back) qualify.
+    The declaration zero-fills the array, so its content starts at 0.
+    """
+    declared: dict[int, Type] = {}
+    passed: set[int] = set()
+
+    def note_expr(expr: ExprIR) -> None:
+        if isinstance(expr, CallIR):
+            for argument in expr.args:
+                if isinstance(argument, VarIR):
+                    passed.add(argument.binding.id)
+        for child in expr.children():
+            note_expr(child)
+
+    def walk(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, ArrayDeclIR):
+                array_type = node.binding.type
+                if (isinstance(array_type, ArrayType)
+                        and array_type.length is not None
+                        and isinstance(array_type.element, Type)
+                        and array_type.element.integer
+                        and not array_type.element.signed
+                        and array_type.element.width <= 64):
+                    declared[node.binding.id] = array_type.element
+            if isinstance(node, (LetIR, SetIR, SetFieldIR)):
+                note_expr(node.value)
+            elif isinstance(node, PrintValueIR):
+                note_expr(node.value)
+            elif isinstance(node, PrintBytesIR):
+                note_expr(node.length)
+            elif isinstance(node, ReturnIR):
+                if node.value is not None:
+                    note_expr(node.value)
+            elif isinstance(node, CallStmtIR):
+                note_expr(node.value)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                note_expr(node.index)
+                note_expr(node.value)
+            elif isinstance(node, IfIR):
+                note_expr(node.test)
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if isinstance(node, WhileIR):
+                    note_expr(node.test)
+                walk(node.body)
+
+    walk(statements)
+    return {key for key in declared if key not in passed}
+
+
+def _drop_relation_facts(facts: dict, binding_ids: set[int]) -> None:
+    """Remove relational facts that mention a written binding."""
+    if not binding_ids:
+        return
+    for key in list(facts):
+        if (isinstance(key, tuple) and len(key) == 3 and key[0] == "diff"
+                and (key[1] in binding_ids or key[2] in binding_ids)):
+            facts.pop(key, None)
+
+
+def _test_relation_facts(test: ExprIR, facts: dict) -> dict:
+    """Relational facts an unsigned ``a < b`` test proves for its body."""
+    result: dict = {}
+    if not isinstance(test, CompareIR):
+        return result
+    left, right = test.left, test.right
+    if not (isinstance(left, VarIR) and isinstance(right, VarIR)
+            and not left.type.signed and not right.type.signed):
+        return result
+    if test.op is CompareOp.LT:
+        smaller, larger = left, right
+    elif test.op is CompareOp.GT:
+        smaller, larger = right, left
+    else:
+        return result
+    low_span = facts.get(smaller.binding.id)
+    high_span = facts.get(larger.binding.id)
+    top = _PROVEN_LIMIT - 1
+    if low_span is not None and high_span is not None:
+        top = min(top, high_span[1] - low_span[0])
+    if top >= 1:
+        result[("diff", larger.binding.id, smaller.binding.id)] = (1, top)
+    return result
+
+
+def _midpoint_range(expr: ExprIR, facts: dict) -> tuple[int, int] | None:
+    """Range of ``lo + (hi - lo) / k`` (k >= 2) when ``hi > lo`` is known.
+
+    With d = hi - lo >= 1, floor(d / k) <= d - 1, so the result lies in
+    ``lo .. hi - 1`` and never wraps while ``hi`` is inside the exact range.
+    """
+    if not (isinstance(expr, BinaryIR) and expr.op is BinaryOp.ADD
+            and isinstance(expr.type, Type) and expr.type.integer
+            and not expr.type.signed):
+        return None
+    left, right = expr.left, expr.right
+    if not isinstance(left, VarIR) or not isinstance(right, BinaryIR):
+        return None
+    if (right.op is not BinaryOp.DIV or not isinstance(right.right, LiteralIR)
+            or not isinstance(right.type, Type) or right.type.signed
+            or right.right.value < 2):
+        return None
+    difference = right.left
+    if not (isinstance(difference, BinaryIR) and difference.op is BinaryOp.SUB
+            and isinstance(difference.type, Type) and not difference.type.signed
+            and isinstance(difference.left, VarIR)
+            and isinstance(difference.right, VarIR)):
+        return None
+    high, low = difference.left, difference.right
+    if low.binding.id != left.binding.id:
+        return None
+    if not (isinstance(low.type, Type) and low.type.integer and not low.type.signed
+            and isinstance(high.type, Type) and high.type.integer
+            and not high.type.signed):
+        return None
+    relation = facts.get(("diff", high.binding.id, low.binding.id))
+    if relation is None or relation[0] < 1:
+        return None
+    low_span = facts.get(low.binding.id)
+    high_span = facts.get(high.binding.id)
+    if low_span is None or high_span is None:
+        return None
+    bottom = low_span[0]
+    top = high_span[1] - 1
+    if bottom < 0 or top < bottom or top >= _PROVEN_LIMIT:
+        return None
+    return (bottom, top)
+
+
 def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, int] | None:
     """The closed interval an index expression always lands in, else None.
 
@@ -3483,6 +3677,11 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
         return (expr.value, expr.value) if 0 <= expr.value < _PROVEN_LIMIT else None
     if isinstance(expr, VarIR):
         return facts.get(expr.binding.id)
+    if isinstance(expr, ArrayLoadIR):
+        if (isinstance(expr.type, Type) and expr.type.integer
+                and not expr.type.signed and expr.array.id in facts):
+            return facts[expr.array.id]
+        return None
     if isinstance(expr, ConvertIR):
         value = _index_range(expr.argument, facts)
         if value is None:
@@ -3549,6 +3748,10 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
             return (left[0] >> shift[0], left[1] >> shift[0])
         high = left[1] << shift[0]
         return (left[0] << shift[0], high) if high < _PROVEN_LIMIT else None
+    if expr.op is BinaryOp.ADD:
+        midpoint = _midpoint_range(expr, facts)
+        if midpoint is not None:
+            return midpoint
     left = _index_range(expr.left, facts)
     if left is None:
         return None
@@ -3558,7 +3761,12 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
     if expr.op is BinaryOp.ADD:
         low, high = left[0] + other[0], left[1] + other[1]
     elif expr.op is BinaryOp.SUB:
-        low, high = left[0] - other[0], left[1] - other[1]
+        low, high = left[0] - other[1], left[1] - other[0]
+        if isinstance(expr.left, VarIR) and isinstance(expr.right, VarIR):
+            relation = facts.get(("diff", expr.left.binding.id,
+                                  expr.right.binding.id))
+            if relation is not None:
+                low, high = max(low, relation[0]), min(high, relation[1])
     elif expr.op is BinaryOp.MUL:
         low, high = left[0] * other[0], left[1] * other[1]
     else:
@@ -3630,8 +3838,10 @@ def _merge_facts(base: dict[int, tuple[int, int]],
         low, high = max(known[0], interval[0]), min(known[1], interval[1])
         if low <= high:
             merged[binding_id] = (low, high)
-        else:                                   # pragma: no cover - disjoint facts
-            merged.pop(binding_id, None)
+        else:
+            # The two sound facts cannot both hold: this path is unreachable.
+            # Keep the refined fact so dead code still gets a definite value.
+            merged[binding_id] = interval
     return merged
 
 
@@ -3779,7 +3989,8 @@ def _loop_increment_bound(binding_id: int, values: list[ExprIR],
 
 def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                            wrote: set[int], test: ExprIR | None = None,
-                           iterations: int | None = None
+                           iterations: int | None = None,
+                           array_writes: frozenset[int] = frozenset()
                            ) -> tuple[dict[int, tuple[int, int]], dict[int, tuple[int, int]]]:
     """Ranges that hold at the start of every loop iteration for written bindings.
 
@@ -3803,6 +4014,9 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                 assigned.setdefault(node.binding.id, []).append(node.value)
                 if depth > 0:
                     nested.add(node.binding.id)
+            elif isinstance(node, StoreIR):
+                if node.array.id in wrote:
+                    assigned.setdefault(node.array.id, []).append(node.value)
             elif isinstance(node, InputIR):
                 if node.ok is not None:
                     unknown.add(node.ok.id)
@@ -3846,6 +4060,8 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
             for _ in range(8):
                 facts = {key: value for key, value in entry.items() if key not in wrote}
                 facts.update(settle_ranges)
+                if test is not None:
+                    facts.update(_test_relation_facts(test, facts))
                 spans: dict[int, list[tuple[int, int] | None]] = {}
 
                 def scan(nodes, local):
@@ -3853,10 +4069,18 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                         if isinstance(node, (LetIR, SetIR)):
                             span = _index_range(node.value, local)
                             local.pop(node.binding.id, None)
+                            _drop_relation_facts(local, {node.binding.id})
                             if span is not None:
                                 local[node.binding.id] = span
                             if isinstance(node, SetIR) and node.binding.id in wrote:
                                 spans.setdefault(node.binding.id, []).append(span)
+                        elif isinstance(node, StoreIR):
+                            if (node.array.id in array_writes
+                                    and isinstance(node.array.type, ArrayType)):
+                                span = (_index_range(node.value, local)
+                                        if node.value.type == node.array.type.element
+                                        else None)
+                                spans.setdefault(node.array.id, []).append(span)
                         elif isinstance(node, IfIR):
                             body_local = scan(
                                 node.body,
@@ -3885,20 +4109,31 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                             inner_written = _written_bindings((node,))
                             inner_local = {key: value for key, value in local.items()
                                            if key not in inner_written}
+                            _drop_relation_facts(inner_local, inner_written)
+                            if (isinstance(node, RepeatIR) and node.index is not None
+                                    and node.count > 0 and (node.first or 0) >= 0):
+                                first = node.first or 0
+                                inner_local[node.index.id] = (first, first + node.count - 1)
                             scan(node.body, inner_local)
                             for key in list(local):
                                 if key in inner_written:
                                     local.pop(key, None)
+                            _drop_relation_facts(local, inner_written)
                         elif isinstance(node, InputIR):
                             if node.ok is not None:
                                 local.pop(node.ok.id, None)
+                                _drop_relation_facts(local, {node.ok.id})
                         elif isinstance(node, ReadIR):
                             local.pop(node.count.id, None)
                             if node.eof is not None:
                                 local.pop(node.eof.id, None)
+                            _drop_relation_facts(
+                                local, {node.count.id}
+                                | ({node.eof.id} if node.eof is not None else set()))
                         elif isinstance(node, ArrayDeclIR):
                             if node.count is not None:
                                 local.pop(node.count.id, None)
+                                _drop_relation_facts(local, {node.count.id})
                     return local
 
                 scan(body, facts)
@@ -3948,7 +4183,8 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
     if iterations is not None:
         for binding_id in wrote:
             if (binding_id not in entry or binding_id not in assigned
-                    or binding_id in unknown or binding_id in nested):
+                    or binding_id in unknown or binding_id in nested
+                    or binding_id in array_writes):
                 continue
             bound = _loop_increment_bound(binding_id, assigned[binding_id],
                                           entry[binding_id], iterations)
@@ -4131,8 +4367,14 @@ def _filter_implications(implications: list, written: set[int]) -> list:
     for condition, implied, reads in implications:
         if reads & written:
             continue
-        remaining = {key: interval for key, interval in implied.items()
-                     if key not in written}
+        remaining = {}
+        for key, interval in implied.items():
+            if isinstance(key, tuple):
+                if key[0] == "diff" and (key[1] in written or key[2] in written):
+                    continue
+            elif key in written:
+                continue
+            remaining[key] = interval
         if remaining:
             kept.append((condition, remaining, reads))
     return kept
@@ -4152,6 +4394,8 @@ def _proven_array_bounds(statements: tuple,
     unchanged, check and all.
     """
     unguarded: set[int] = set()
+    trackable = _trackable_arrays(statements)
+    poisoned: set[int] = set()
 
     def note_exact_u32(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> None:
         """Record an unsigned 32-bit value the analysis proves fits in 31 bits.
@@ -4254,6 +4498,7 @@ def _proven_array_bounds(statements: tuple,
                 # analysis can still prove for it.
                 interval = _index_range(value, current)
                 current.pop(node.binding.id, None)
+                _drop_relation_facts(current, {node.binding.id})
                 if interval is not None:
                     current[node.binding.id] = interval
                 impls = _filter_implications(impls, {node.binding.id})
@@ -4265,6 +4510,20 @@ def _proven_array_bounds(statements: tuple,
                     node = _replace_ir(node, index=index, value=value)
                 out.append(prove(node, index, current,
                                  literal_ok=isinstance(node, StoreIR)))
+                if isinstance(node, StoreIR) and node.array.id in trackable:
+                    element = node.array.type.element
+                    span = (_index_range(value, current)
+                            if node.value.type == element else None)
+                    if span is None:
+                        current.pop(node.array.id, None)
+                        poisoned.add(node.array.id)
+                    elif node.array.id not in poisoned:
+                        known = current.get(node.array.id)
+                        if known is None:
+                            current[node.array.id] = span
+                        else:
+                            current[node.array.id] = (
+                                min(known[0], span[0]), max(known[1], span[1]))
             elif isinstance(node, IfIR):
                 test = rewrite_expr(node.test, current)
                 body_exit: dict[int, tuple[int, int]] = {}
@@ -4307,23 +4566,37 @@ def _proven_array_bounds(statements: tuple,
                     # holds and the branch completes normally, the exit facts
                     # hold. Later a test that proves the condition true (a
                     # switch case) re-applies them.
-                    impls.append((test, dict(body_exit), _expr_bindings(test)))
+                    impls.append((test,
+                                  {key: value for key, value in body_exit.items()
+                                   if not isinstance(key, tuple)},
+                                  _expr_bindings(test)))
                 if test is not node.test or body != node.body or alternative != node.alternative:
                     node = _replace_ir(node, test=test, body=body, alternative=alternative)
                 out.append(node)
             elif isinstance(node, RepeatIR):
                 wrote = _written_bindings(node.body)
-                head_ranges, exit_ranges = _loop_invariant_ranges(
-                    node.body, current, wrote, None, _loop_iteration_cap(node, current, current))
-                inner = {key: value for key, value in current.items() if key not in wrote}
-                inner.update(head_ranges)
+                stored = _stored_array_bindings(node.body)
+                loop_wrote = wrote | stored
                 first = node.first or 0
+                entry = current
+                if node.index is not None and node.count > 0 and first >= 0:
+                    entry = dict(current)
+                    entry[node.index.id] = (first, first + node.count - 1)
+                head_ranges, exit_ranges = _loop_invariant_ranges(
+                    node.body, entry, loop_wrote, None,
+                    _loop_iteration_cap(node, current, current),
+                    frozenset(stored))
+                inner = {key: value for key, value in entry.items()
+                         if key not in loop_wrote}
+                _drop_relation_facts(inner, loop_wrote)
+                inner.update(head_ranges)
                 if node.index is not None and node.count > 0 and first >= 0:
                     inner[node.index.id] = (first, first + node.count - 1)
                 inner = _apply_implications(inner, impls)
                 body = rewrite(node.body, inner, None, tuple(impls))
-                for binding_id in wrote:
+                for binding_id in loop_wrote:
                     current.pop(binding_id, None)
+                _drop_relation_facts(current, loop_wrote)
                 current.update(exit_ranges)
                 impls = _filter_implications(impls, wrote)
                 if body != node.body:
@@ -4332,15 +4605,24 @@ def _proven_array_bounds(statements: tuple,
             elif isinstance(node, WhileIR):
                 test = rewrite_expr(node.test, current)
                 wrote = _written_bindings(node.body)
-                stable = {key: value for key, value in current.items() if key not in wrote}
+                stored = _stored_array_bindings(node.body)
+                loop_wrote = wrote | stored
+                stable = {key: value for key, value in current.items()
+                          if key not in loop_wrote}
+                _drop_relation_facts(stable, loop_wrote)
                 head_ranges, exit_ranges = _loop_invariant_ranges(
-                    node.body, current, wrote, test, _loop_iteration_cap(node, stable, current))
-                inner = {key: value for key, value in current.items() if key not in wrote}
+                    node.body, current, loop_wrote, test,
+                    _loop_iteration_cap(node, stable, current), frozenset(stored))
+                inner = {key: value for key, value in current.items()
+                         if key not in loop_wrote}
+                _drop_relation_facts(inner, loop_wrote)
                 inner.update(head_ranges)
+                inner.update(_test_relation_facts(test, inner))
                 inner = _apply_implications(inner, impls)
                 body = rewrite(node.body, inner, None, tuple(impls))
-                for binding_id in wrote:
+                for binding_id in loop_wrote:
                     current.pop(binding_id, None)
+                _drop_relation_facts(current, loop_wrote)
                 current.update(exit_ranges)
                 impls = _filter_implications(impls, wrote)
                 if test is not node.test or body != node.body:
@@ -4357,15 +4639,18 @@ def _proven_array_bounds(statements: tuple,
                 # no earlier interval fact about it survives.
                 if node.ok is not None:
                     current.pop(node.ok.id, None)
+                    _drop_relation_facts(current, {node.ok.id})
                     impls = _filter_implications(impls, {node.ok.id})
                 out.append(node)
             elif isinstance(node, ReadIR):
                 # <read> overwrites count and eof with runtime values, so no
                 # earlier interval fact about them survives it.
                 current.pop(node.count.id, None)
+                _drop_relation_facts(current, {node.count.id})
                 impls = _filter_implications(impls, {node.count.id})
                 if node.eof is not None:
                     current.pop(node.eof.id, None)
+                    _drop_relation_facts(current, {node.eof.id})
                     impls = _filter_implications(impls, {node.eof.id})
                 out.append(node)
             elif isinstance(node, ArrayDeclIR):
@@ -4373,7 +4658,10 @@ def _proven_array_bounds(statements: tuple,
                 # literal byte length, so no earlier interval fact survives.
                 if node.count is not None:
                     current.pop(node.count.id, None)
+                    _drop_relation_facts(current, {node.count.id})
                     impls = [item for item in impls if node.count.id not in item[2]]
+                if node.binding.id in trackable:
+                    current[node.binding.id] = (0, 0)
                 out.append(node)
             else:
                 out.append(node)
@@ -4648,6 +4936,9 @@ class _CodeGen:
         return self._data_index[blob]
 
     def run(self) -> None:
+        self._fully_initialized = _fully_literal_initialized(self.program.entry)
+        for function in self.program.functions:
+            self._fully_initialized |= _fully_literal_initialized(function.body)
         self._emit_entry()
         # The entry symbol's own extent, before functions and helpers follow it
         # in the same section: this is kernel_main's st_size.
@@ -5126,15 +5417,18 @@ class _CodeGen:
                 length = _slot_count(node.binding.type)
                 homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
                               if home is not None)
-                if len(homes) < length:
-                    asm.lea(RDI, frame.slot(node.binding.id))
-                    asm.mov_ri(RCX, length, bits=32)
-                    self._emit_zero_accumulator(bits=32)
-                    before_stos = asm.position()
-                    asm.rep_stosq()
-                    self._note_rax_zero_kept(before_stos)
-                for home in homes:
-                    self._emit_zero_register(home)
+                skip_fill = (self._optimize_operands
+                             and node.binding.id in self._fully_initialized)
+                if not skip_fill:
+                    if len(homes) < length:
+                        asm.lea(RDI, frame.slot(node.binding.id))
+                        asm.mov_ri(RCX, length, bits=32)
+                        self._emit_zero_accumulator(bits=32)
+                        before_stos = asm.position()
+                        asm.rep_stosq()
+                        self._note_rax_zero_kept(before_stos)
+                    for home in homes:
+                        self._emit_zero_register(home)
                 if node.initial:
                     base = frame.slot(node.binding.id)
                     for index, byte in enumerate(node.initial):
@@ -6107,6 +6401,10 @@ class _CodeGen:
     def _guard_index(self, length: int, *, reg: int = RAX) -> None:
         """Trap when the unsigned index register is not below ``length``."""
         asm = self.asm
+        if self._optimize_operands:
+            asm.cmp_ri32(reg, length)
+            asm.jcc(CONDITIONS["ae"], self._helper("fault_array_bounds"))
+            return
         ok = asm.label()
         asm.cmp_ri32(reg, length)
         asm.jcc(CONDITIONS["b"], ok)
@@ -6117,6 +6415,11 @@ class _CodeGen:
     def _guard_register(self, reg: int, bound_reg: int, *, inclusive: bool = False) -> None:
         """Trap unless unsigned ``reg`` is below (or <=) ``bound_reg``."""
         asm = self.asm
+        if self._optimize_operands:
+            asm.alu_rr(_ALU["cmp"], reg, bound_reg)
+            asm.jcc(CONDITIONS["a" if inclusive else "ae"],
+                     self._helper("fault_array_bounds"))
+            return
         ok = asm.label()
         asm.alu_rr(_ALU["cmp"], reg, bound_reg)
         asm.jcc(CONDITIONS["be" if inclusive else "b"], ok)
@@ -7437,10 +7740,14 @@ class _CodeGen:
         general = asm.label() if expr.type.signed else None
         done = asm.label()
         asm.alu_rr(_ALU["test"], RCX, RCX)
-        asm.jcc(CONDITIONS["ne"], nonzero)
-        asm.call(self._helper("fault_divide_by_zero"))
-        asm.ud2()
-        asm.bind(nonzero)
+        if self._optimize_operands:
+            asm.jcc(CONDITIONS["e"], self._helper("fault_divide_by_zero"))
+            asm.bind(nonzero)
+        else:
+            asm.jcc(CONDITIONS["ne"], nonzero)
+            asm.call(self._helper("fault_divide_by_zero"))
+            asm.ud2()
+            asm.bind(nonzero)
         if expr.type.signed:
             assert general is not None
             asm.cmp_ri32(RCX, -1)

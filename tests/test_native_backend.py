@@ -1326,7 +1326,9 @@ class NativeArrayElementEncodingTests(unittest.TestCase):
             '<store name="a" index="0" value="1"/><store name="a" index="1" value="2"/>'
             '<print value="a[0]"/><print value="a[1]"/>'))
         self.assertNotIn(bytes.fromhex("f3 48 ab"), full.text)        # REP STOSQ
-        self.assertIn(bytes.fromhex("4d 31 e4"), full.text)           # XOR R12, R12
+        # Every slot is overwritten right after the declaration, so the
+        # element homes need no zeroing either (N2.47).
+        self.assertNotIn(bytes.fromhex("4d 31 e4"), full.text)        # no XOR R12, R12
         partial = compile_source(array_program(
             '<array name="a" type="u64" length="2"/>'
             '<store name="a" index="0" value="1"/><store name="a" index="0" value="2"/>'

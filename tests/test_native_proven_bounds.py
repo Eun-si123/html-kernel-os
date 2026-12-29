@@ -166,6 +166,31 @@ class ProofTests(unittest.TestCase):
                 '</for><print value="a[4]"/>')
         self.assertEqual(guards(program(past)), 1)
 
+    def test_a_difference_of_two_ranges_keeps_its_check(self):
+        # ``i - j`` with both counters in 0..7 can underflow to a huge
+        # unsigned value; the interval of a difference is bounded by the far
+        # endpoints, so the access keeps its runtime check.
+        body = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                '<while test="i &lt; 8" max="8"><let name="j" value="0"/>'
+                '<while test="j &lt; 8" max="8"><store name="a" index="i - j" value="i"/>'
+                '<set name="j" value="j + 1"/></while>'
+                '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        self.assertEqual(guards(program(body)), 1)
+
+    def test_a_difference_from_a_constant_is_proven_only_when_in_range(self):
+        # ``64 - s`` for ``s`` in 1..63 is 1..63: below a length of 64, not
+        # below a length of 32.
+        inside = ('<array name="a" type="u64" length="64"/>'
+                  '<for name="s" from="1" to="63">'
+                  '<store name="a" index="64 - s" value="s"/></for>'
+                  '<print value="a[1]"/>')
+        self.assertEqual(guards(program(inside)), 0)
+        past = ('<array name="a" type="u64" length="32"/>'
+                '<for name="s" from="1" to="63">'
+                '<store name="a" index="64 - s" value="s"/></for>'
+                '<print value="a[1]"/>')
+        self.assertEqual(guards(program(past)), 1)
+
     def test_a_write_with_no_provable_range_drops_the_fact(self):
         body = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
                 '<while test="i &lt; 4" max="4"><store name="a" index="i" value="i"/>'
@@ -284,6 +309,50 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(len(unguarded), 0)
         self.assertEqual(guards(program(body)), 1)
 
+    def test_array_contents_bound_a_load_used_as_an_index(self):
+        body = ('<array name="q" type="u64" length="4"/>'
+                '<array name="a" type="u64" length="4"/>'
+                '<for name="i" from="0" to="3"><store name="q" index="i" value="i"/></for>'
+                '<print value="a[q[0]]"/>')
+        _, unguarded = self.proven(body)
+        self.assertEqual(len(unguarded), 2)
+        self.assertEqual(guards(program(body)), 0)
+        too_wide = ('<array name="q" type="u64" length="4"/>'
+                    '<array name="a" type="u64" length="4"/>'
+                    '<for name="i" from="0" to="3"><store name="q" index="i" value="i + 1"/></for>'
+                    '<print value="a[q[0]]"/>')
+        _, unguarded = self.proven(too_wide)
+        self.assertEqual(len(unguarded), 1)
+        self.assertEqual(guards(program(too_wide)), 1)
+        unknown = ('<array name="q" values="4294967295"/>'
+                   '<array name="a" type="u64" length="4"/>'
+                   '<print value="a[q[0]]"/>')
+        _, unguarded = self.proven(unknown)
+        self.assertEqual(len(unguarded), 0)
+        self.assertEqual(guards(program(unknown)), 1)
+
+    def test_binary_search_midpoint_is_below_hi(self):
+        body = ('<array name="items" type="u64" length="8"/>'
+                '<let name="lo" value="0"/><let name="hi" value="8"/>'
+                '<while test="lo &lt; hi" max="6">'
+                '<let name="mid" value="lo + (hi - lo) / 2"/>'
+                '<if test="items[mid] == 0"><set name="lo" value="mid + 1"/>'
+                '<else><set name="hi" value="mid"/></else></if>'
+                '</while><print value="lo"/>')
+        _, unguarded = self.proven(body)
+        self.assertEqual(len(unguarded), 1)
+        self.assertEqual(guards(program(body)), 0)
+        loose = ('<array name="items" type="u64" length="8"/>'
+                 '<let name="lo" value="0"/><let name="hi" value="8"/>'
+                 '<while test="lo &lt;= hi" max="6">'
+                 '<let name="mid" value="lo + (hi - lo) / 2"/>'
+                 '<if test="items[mid] == 0"><set name="lo" value="mid + 1"/>'
+                 '<else><set name="hi" value="mid"/></else></if>'
+                 '</while><print value="lo"/>')
+        _, unguarded = self.proven(loose)
+        self.assertEqual(len(unguarded), 0)
+        self.assertEqual(guards(program(loose)), 1)
+
     def test_rewrites_are_deterministic(self):
         body = ('<array name="a" type="u64" length="4"/>'
                 '<for name="i" from="0" to="3"><store name="a" index="i" value="i"/>'
@@ -354,6 +423,20 @@ class ExecutionTests(unittest.TestCase):
             '<print value="a[i]"/>')
         self.assertEqual(self.execute(source)[0], BOUNDS_STATUS)
         self.assertEqual(self.execute(source, enabled=False)[0], BOUNDS_STATUS)
+
+    def test_a_subtracted_index_that_underflows_still_faults(self):
+        source = program(
+            '<array name="a" type="u64" length="4"/>'
+            '<for name="k" from="0" to="3"><store name="a" index="k" value="k"/></for>'
+            '<let name="i" value="0"/>'
+            '<while test="i &lt; 8" max="8"><let name="j" value="0"/>'
+            '<while test="j &lt; 8" max="8"><print value="a[i - j]"/>'
+            '<set name="j" value="j + 1"/></while>'
+            '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        for enabled in (True, False):
+            status, stdout, stderr = self.execute(source, enabled=enabled)
+            self.assertEqual((status, stdout, stderr),
+                             (BOUNDS_STATUS, b"0\n", BOUNDS_MARKER))
 
     def test_remainder_indexes_never_fault_where_the_check_was_removed(self):
         source = program(

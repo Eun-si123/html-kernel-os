@@ -4411,3 +4411,105 @@ still not inferred, so the five remaining checks stay: `graph-bfs`'s
 `edges[u]` / `dist[u]` need the range of values stored in `queue`, and
 `queue[tail]` needs the array's contents; `rle-roundtrip`'s `decoded[written]`
 needs `counts[r]`; `sort-search`'s `items[mid]` needs `lo <= mid < hi`.
+
+## 51. N2.47 — array contents and relational bounds join the range proof; literal arrays skip the zero fill (2026-12-29)
+
+This slice widens the static proof to the values stored in an array and to a
+relational loop fact, skips a dead zero fill for fully literal-initialized
+arrays, and sends the remaining bounds and divide-by-zero guards straight to
+their fault helper. It also fixes the subtracted-index interval. Everything
+stays under `_optimize_operands` (Linux only); Ring3 and kernel emission is
+byte-identical.
+
+- **Array contents bound a load used as an index**: `_proven_array_bounds`
+  tracks a flow-insensitive hull of each fixed-length unsigned scalar array's
+  element values. It starts at `0` (the declaration zero-fills the array), takes
+  the hull of every stored value's interval, merges both branches of an `if`,
+  and is included in the loop-invariant fixpoint as a written binding so a load
+  at the loop head sees the hull of every value the body stores. Arrays passed
+  to a call are excluded (a callee could write them), and an unknown stored
+  value drops the array's content fact. `_index_range` answers an
+  `ArrayLoadIR` from that hull, so `graph-bfs`'s `edges[u]` and `dist[u]`
+  (with `u = queue[head]` and `queue` holding only `start` and `for` counters)
+  lose their checks.
+- **Relational bounds and the binary-search midpoint**: a loop test
+  `a < b` (both unsigned variables) records a `("diff", b, a)` interval at the
+  loop head, invalidated whenever either binding is written; `_index_range`
+  uses it when subtracting the two variables, and `_midpoint_range` proves
+  `lo + (hi - lo) / k` (`k >= 2`) lies in `lo .. hi - 1` when `hi > lo`.
+  `sort-search`'s `items[mid]` check disappears. The loop-invariant fixpoint
+  also assumes the loop test's relation fact at the head, so `hi`'s range
+  settles through `hi = mid` on its own instead of leaning on the subtraction
+  interval. A branch whose test facts are disjoint from the current facts is
+  unreachable; `_merge_facts` now keeps the refined fact there so dead code
+  still has a definite value (the `tiny-cpu` `op == 7` case stays proven when
+  the array content shows `op <= 6`).
+- **A fully literal-initialized array skips its zero fill**:
+  `_fully_literal_initialized` finds a declaration immediately followed by
+  literal-index, literal-value stores covering every slot (`<array values=...>`
+  lowers exactly this way). On Linux the emitter skips both the `REP STOSQ`
+  and any element-home zeroing for that declaration, because every slot is
+  overwritten before any read and the stores cannot fault. Partial
+  initializers keep the fill.
+- **Subtracted index intervals use the far endpoints**: `_index_range`
+  computed a difference of two ranges as `left[0] - other[0] .. left[1] -
+  other[1]`, which can make an empty interval (`high < low`) when the ranges
+  overlap. With that form an access `a[i - j]` for two `0..7` counters was
+  proven in `0..0` and its runtime check was dropped, although the subtraction
+  wraps to a huge unsigned index. The interval is `left[0] - other[1] ..
+  left[1] - other[0]`, then intersected with the relation fact above. The
+  interval is only answered when the whole difference stays in range, so the
+  underflowing access keeps its check.
+- **Bounds and divide guards branch straight to the fault helper**: under the
+  gate, `_guard_index` and `_guard_register` emit `CMP r, bound; JAE
+  fault_array_bounds` (2 instructions, 10 B) instead of `CMP; JB ok; CALL; UD2;
+  ok:` (4 instructions, 13 B), and `_emit_divmod` uses `TEST RCX,RCX; JE
+  fault_divide_by_zero` in place of the inline call. The helper never returns
+  (`flush_stdout`, write the marker, `exit_group`), so the branch condition is
+  the exact complement of the old one.
+
+### 51.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,519 instructions / 12,867 bytes → 3,424 instructions / 12,493 bytes
+(−95 insns, −374 B, −2.91 % bytes, −2.70 % instructions)**. Per program
+(instructions/bytes): `sort-search` 227/821 → 208/742 (−19/−79), `graph-bfs`
+210/768 → 193/699 (−17/−69), `hash-table` 240/931 → 229/885 (−11/−46),
+`memory-pool` 289/1,134 → 278/1,088 (−11/−46), `ring-buffer` 192/690 →
+185/661 (−7/−29), `xoshiro256` 489/1,859 → 483/1,842 (−6/−17), `monte-carlo-pi`
+332/1,179 → 327/1,164 (−5/−15), `rle-roundtrip` 218/783 → 213/768 (−5/−15),
+`rule30` 330/1,184 → 326/1,167 (−4/−17), `crc32` 155/534 → 151/520 (−4/−14),
+`min-heap` 220/790 → 217/778 (−3/−12), `tiny-cpu` 300/1,100 → 297/1,085
+(−3/−15); `bitset-sieve` and `fibonacci` are unchanged. The 11 fixed kernels
+stay 258 instructions / 914 bytes. Runtime bounds-check sites in the 14
+programs drop from 5 to 2 (`graph-bfs` 1, `rle-roundtrip` 1). By piece:
+array-content and relational proofs are −21 insns / −89 B (3,498 / 12,778);
+the literal-array zero-fill skip is −66 insns / −273 B (3,453 / 12,594); both
+together are 3,432 / 12,505; the guard-branch change takes the last −8 insns /
+−12 B (3,424 / 12,493), and the interval fix is 0 / 0.
+
+### 51.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 660 tests OK
+  (1 skipped). New tests cover an array-content index bound (positive and two
+  negatives), the binary-search midpoint bound (strict versus `<=` test), the
+  fully initialized array skipping the zero fill, the subtracted-index interval
+  (guard kept when the ranges overlap, `64 - s` proven only when the length
+  covers it) and the underflowing `a[i - j]` access that still exits with the
+  bounds status and marker; the emitted-branch test in
+  `test_native_caller_saved_lea.py` accepts the gate's `JAE` guard and checks
+  that the inline `UD2` is gone; the u32 clear test uses a value above 2**31.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over the examples are byte-identical to N2.46 — 0 mismatches.
+- `python3 scripts/check_docs.py` — OK.
+
+### 51.3 Not claimed
+
+No timing is claimed. The two remaining checks stay: `graph-bfs`'s
+`queue[tail]` needs the queue's fill count (each vertex enqueued once), and
+`rle-roundtrip`'s `decoded[written]` needs the sum of `counts` bounded by the
+input length. The same one-branch guard form for the `<input>` fault call sites
+is not applied (no corpus program reads input). A relation beyond `a < b` and
+the midpoint shape, and general nested-local register homes, are not added.

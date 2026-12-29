@@ -2490,7 +2490,8 @@ class U32CanonicalResultTests(unittest.TestCase):
             '<let name="c" type="u32" value="u32(i)"/><print value="c"/></for>')
         self.assertEqual(compile_source(source).text.count(self.CLEAR), 0)
         source = native_program(
-            '<array name="v" values="7"/><let name="c" type="u32" value="u32(v[0])"/>'
+            '<array name="v" values="4294967295"/>'
+            '<let name="c" type="u32" value="u32(v[0])"/>'
             '<print value="c"/>')
         self.assertEqual(compile_source(source).text.count(self.CLEAR), 1)
 
