@@ -560,6 +560,13 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
+    def mov_load_rip_bss32(self, dst: int, offset: int) -> None:
+        """MOV r32, [RIP + disp32] zero-extending the low word of a .bss qword (N2.57)."""
+        self.code += (self._rex(0, dst, 0, 0) + b"\x8B"
+                      + self._modrm(0, dst, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
     def mov_store_rip_bss(self, src: int, offset: int) -> None:
         """MOV [RIP + disp32], r64 writing one qword of the Linux .bss."""
         self.code += (self._rex(1, src, 0, 0) + b"\x89"
@@ -757,6 +764,16 @@ class _Assembler:
             return
         self.code += (self._rex(1, 0, 0, reg) + b"\x81"
                       + self._modrm(3, 7, reg) + self._i32(value))
+
+    def cmp_rax_imm32(self, value: int) -> None:
+        """CMP RAX, imm32 — the 6-byte accumulator form of CMP r64, imm32 (N2.57).
+
+        The ModRM form cmp_ri32 is 7 bytes (and some tests assert its bytes),
+        so this is a separate method for the one place that can use it.
+        """
+        if not -2 ** 31 <= value < 2 ** 31:
+            raise NativeBackendError("native backend: CMP RAX immediate out of range")
+        self.code += self._rex(1, 0, 0, RAX) + b"\x3D" + self._i32(value)
 
     def add_ri32(self, reg: int, value: int) -> None:
         """ADD r/m64, sign-extended immediate; imm8 when the value encodes."""
@@ -3298,6 +3315,43 @@ def _substitute_scalar_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
     return expr
 
 
+def _substitute_arithmetic_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
+    """Substitute facts only inside an arithmetic operand (N2.57).
+
+    A bare variable compared against another value is already cheap in its
+    register home, so only nested arithmetic (where a constant can fold to an
+    immediate operand) is rewritten.
+    """
+    if isinstance(expr, (BinaryIR, UnaryIR, ConvertIR)):
+        return _substitute_scalar_constants(expr, facts)
+    return expr
+
+
+def _rewrite_test_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
+    """Fold constants into loop-if test arithmetic, never into masked tests (N2.57).
+
+    The masked-equality lowering wants its operand in a register home so the
+    mask becomes a single ``TEST reg, imm``; rewriting ``(v & mask) == c`` there
+    would lose that shape. Everything else keeps its existing condition
+    lowering, with only nested arithmetic substituted.
+    """
+    if isinstance(expr, CompareIR):
+        if (expr.op in (CompareOp.EQ, CompareOp.NE)
+                and isinstance(expr.right, LiteralIR)
+                and isinstance(expr.left, BinaryIR)
+                and expr.left.op is BinaryOp.AND):
+            return expr
+        return _replace_ir(expr,
+                           left=_substitute_arithmetic_constants(expr.left, facts),
+                           right=_substitute_arithmetic_constants(expr.right, facts))
+    if isinstance(expr, NotIR):
+        return _replace_ir(expr, operand=_rewrite_test_constants(expr.operand, facts))
+    if isinstance(expr, BoolOpIR):
+        return _replace_ir(expr, operands=tuple(_rewrite_test_constants(operand, facts)
+                                                for operand in expr.operands))
+    return expr
+
+
 def _propagate_loop_constants(statements: tuple) -> tuple:
     """Propagate known scalar constants into arithmetic inside bounded loops.
 
@@ -3345,7 +3399,8 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
                 if n.value is not None:
                     n = _replace_ir(n, value=arithmetic(n.value, facts))
             elif isinstance(n, IfIR):
-                n = _replace_ir(n, body=rewrite_loop(n.body, facts),
+                n = _replace_ir(n, test=_rewrite_test_constants(n.test, facts),
+                                body=rewrite_loop(n.body, facts),
                                 alternative=rewrite_loop(n.alternative, facts))
             elif isinstance(n, (RepeatIR, WhileIR)):
                 n = _replace_ir(n, body=rewrite_loop(n.body, facts))
