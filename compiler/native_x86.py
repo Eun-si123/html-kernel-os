@@ -3999,11 +3999,29 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
         # Future expression kinds may read an otherwise dead binding.
         return set(universe)
 
+    read_anywhere: set[int] = set()
+
+    def note_reads(nodes) -> None:
+        for node in nodes:
+            for attr in ("value", "index", "test", "length", "count", "arg", "buffer"):
+                item = getattr(node, attr, None)
+                if isinstance(item, ExprIR):
+                    read_anywhere.update(reads(item))
+            if isinstance(node, RepeatIR) and node.index is not None:
+                read_anywhere.add(node.index.id)
+            for attr in ("body", "alternative"):
+                children = getattr(node, attr, None)
+                if children:
+                    note_reads(children)
+
+    note_reads(statements)
+
     def scan(nodes, live: set[int]) -> None:
         for node in reversed(nodes):
             if isinstance(node, (LetIR, SetIR)):
                 key = node.binding.id
-                if key not in live and _discardable_scalar_value(node.value):
+                if _discardable_scalar_value(node.value) and (
+                        key not in live or key not in read_anywhere):
                     dead.add(id(node))
                 else:
                     live.discard(key)
@@ -8438,9 +8456,14 @@ class _CodeGen:
     def _signed_imm32(expr: ExprIR) -> int | None:
         # x86-64 sign-extends these immediates. A literal is eligible only
         # if sign extension reproduces the exact original 64-bit pattern.
-        if not isinstance(expr, LiteralIR):
+        if isinstance(expr, LiteralIR):
+            value = expr.value
+        elif isinstance(expr.type, Type) and expr.type.integer:
+            value = _constant_value(expr)
+            if value is None:
+                return None
+        else:
             return None
-        value = expr.value
         if value >= 2 ** 63:
             value -= 2 ** 64
         return value if -2 ** 31 <= value < 2 ** 31 else None
@@ -9496,6 +9519,9 @@ class _CodeGen:
         elif isinstance(expr, NotIR):
             self._emit_condition_branch(expr.operand, frame, target, when_true=not when_true)
         elif isinstance(expr, BoolOpIR):
+            if (self._optimize_operands
+                    and self._emit_range_chain_branch(expr, frame, target, when_true=when_true)):
+                return
             is_and = expr.op.value == "and"
             if when_true != is_and:
                 # OR true / AND false: any matching operand takes the branch.
