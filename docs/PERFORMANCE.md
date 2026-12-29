@@ -1284,7 +1284,7 @@ half. Registers at R12 and above keep the 64-bit XOR. `bitset-sieve` and
 `fibonacci`, `ring-buffer` and `tiny-cpu` −6 B, `crc32` and `hash-table` −3 B;
 no program grows. No timing claim.
 
-· [N2.46](#n246## N2.47 — array contents and relational bounds join the range proof; literal arrays skip the zero fill (2026-12-29)-the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [N2.47](#n247-array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [Linux programs at
+## N2.47 — array contents and relational bounds join the range proof; literal arrays skip the zero fill (2026-12-29)
 
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
 11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
