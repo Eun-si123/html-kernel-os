@@ -1,9 +1,11 @@
 ---
 name: owner-review
-description: Review diffs, test evidence, CI and merge readiness according to actual risk.
+description: Check delivery prerequisites early for publication, merge or deployment. Review diffs, test evidence, CI and merge readiness by risk.
 ---
 
 # owner-review
+
+For controlled publication, merge or deployment, check live requirements and the permitted route early, before dependent work. Recheck at execution. Distinguish owner authorization, applicable rules and exceptions, and provider acceptance for this target and revision. On denial, report the observed reason and any confirmed prerequisite. Leave unknowns open. Do not fabricate independent approval, circumvent enforced controls or retry without changed evidence. Reconcile an uncertain outcome at the destination before retrying. Continue independent authorized work.
 
 Inspect latest head/base, diff, related PRs and exact CI results. Classify risk by correctness, security, data loss, compatibility, concurrency and recovery. Low-risk docs need focused checks; boundary changes need relevant negative/integration tests and independent review when feasible. A green badge is not field evidence. Report implemented, static review, executed tests, device/field evidence and missing checks separately. Never merge by this skill alone; follow local authority, privacy checks and publication rules. Read back post-mutation state.
 
