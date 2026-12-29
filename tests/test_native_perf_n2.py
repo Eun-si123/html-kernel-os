@@ -148,7 +148,11 @@ class MagicDivisionEncodingTests(unittest.TestCase):
     def test_print_helper_uses_the_decimal_reciprocal(self) -> None:
         image = compile_source(native_program('<let name="x" type="u64" value="5"/>'
                                               '<print value="x"/>'))
-        self.assertIn(bytes.fromhex("48 b9 cd cc cc cc cc cc cc cc"), image.text)
+        # N2.55: the reciprocal is one .data word named by MUL's memory operand
+        # instead of a ten-byte MOVABS into RCX.
+        self.assertIn(bytes.fromhex("48 f7 25"), image.text)            # MUL [RIP+disp]
+        self.assertIn(U64_DIV10_MAGIC.to_bytes(8, "little"), image.data)
+        self.assertNotIn(bytes.fromhex("48 b9 cd cc cc cc cc cc cc cc"), image.text)
         self.assertNotIn(bytes.fromhex("48 f7 f1"), image.text)         # no DIV RCX
 
 
