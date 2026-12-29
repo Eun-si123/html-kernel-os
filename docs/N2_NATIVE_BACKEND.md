@@ -4749,3 +4749,92 @@ candidates from the N2.50 investigation (LEA-index fold for `a[i ± k]`,
 argument fast path for a proven no-op `ConvertIR`, zero literal straight
 into a select arm register, dead zero-init store before a select) are not
 part of this slice.
+
+## 55. N2.51 — a loop's own test bounds its `max=` counter (2026-12-29)
+
+N2.50 proved a `<while test="v < B" max=M>` loop's hidden `max=` counter
+redundant only when the bound was a constant, the step was exactly `+1` and
+the test was `<`. This slice generalizes the same proof to the cases the
+loop's own test already bounds: a bound that is an interval, a `<=` test, a
+count-down, a non-unit step and a halving descent. Linux-only, as before:
+`proven_loop_counters` is built only in the Linux `_optimize_operands` path,
+so Ring3 and kernel emission is byte-identical.
+
+- **`_loop_counter_advance` / `_resolve_loop_let`** factor the single
+  unconditional top-level write to the counter out of `_loop_counter_step`
+  (a conditional write, a `continue`, a nested-loop write or an unknown
+  statement kind still refuses). The advance expression may be followed
+  through at most four unconditional top-level `<let>`s when the binding has
+  exactly one write in the body (`let parent = (i - 1) / 2; set i = parent`).
+- **`_loop_counter_step_range`** gives the signed interval of `new - old` when
+  the advance is `p + term`, `term + p` or `p - term` and `term`'s range is
+  known from facts that exclude every binding the loop body writes, so the
+  step is invariant across iterations.
+- **`_loop_test_iteration_cap(node, facts, entry)`** now accepts a bound of
+  any interval (its upper end for a rising counter, its lower end for a
+  falling one), `<=` rising and `>`/`>=` falling, and a step interval:
+  rising `ceil((last - low) / step_lo)` with `bound_hi + step_hi` below
+  `2**width` so no wrap, falling `ceil(span / dec)` with `lowest >= 1` and
+  `dec_hi <= lowest` so no underflow. A non-arithmetic advance (the halving
+  `i = (i - 1) / 2`) is simulated with the counter in its entry interval for
+  at most 1,024 steps and is proven only while each step's range high end
+  strictly shrinks. `_loop_iteration_cap` calls it too, so array-bounds proofs
+  inherit the tighter caps.
+- **`_proven_array_bounds(..., proven_loop_counters=None)`** adds the loop when
+  the derived cap is positive and strictly below the loop's `max=` (strict,
+  because with the hidden counter a loop whose cap equals `max` would skip the
+  last test evaluation; strict `<` keeps the test's evaluation count, order
+  and faults identical) and the test is an unsigned same-width compare on a
+  variable. `_emit_while`'s N2.50 branch then emits the loop without the
+  hidden counter init, `cmp`, `jae` and `inc` — four instructions per loop —
+  leaving the frame layout and every other instruction unchanged.
+
+### 55.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,133 instructions / 11,252 bytes → 3,113 instructions / 11,190 bytes
+(−20 insns, −62 B, −0.64 % instructions, −0.55 % bytes)**. Five more loops
+drop their counter: `bitset-sieve` `m <= limit` (non-unit step `m += p`, cap
+62), `min-heap` `i > 0` (halving descent, cap 3) and `size > 0` (count-down,
+cap 8), `rle-roundtrip` `r < runs` (interval bound, cap 9) and `sort-search`
+`j > 0` (count-down with an entry range, cap 7). Per program (instructions /
+bytes): `bitset-sieve` 166/570 → 162/558 (−4/−12), `min-heap` 196/698 →
+188/671 (−8/−27), `rle-roundtrip` 195/698 → 191/687 (−4/−11), `sort-search`
+177/626 → 173/614 (−4/−12); the other ten are unchanged. Across every
+`examples/**` file the pass now proves 22 loops (was 16). The 11 fixed kernels
+are unchanged (890 bytes), runtime bounds-check sites stay 2 (`graph-bfs` 1,
+`rle-roundtrip` 1), and Ring3/kernel images are byte-identical.
+
+### 55.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 686 tests OK
+  (1 skipped). New tests (6): a constant step above one is proven, a `<=` test
+  is proven, a count-down loop bounded by its entry range is proven (and a
+  `max` too small stays unproven), a halving count-down is proven, a bound
+  written in the body or loaded from an array is not proven, and a count-down
+  loop computes the right output. Updated: `RedundantLoopCounterTests`
+  (`test_an_irregular_increment_is_not_proven` keeps conditional write,
+  `continue` and a falling `i - 1` under `<`;
+  `test_a_nested_loop_break_does_not_block_the_outer_proof` now proves both
+  loops) and the four `_proven_array_bounds` mock lambdas in
+  `tests/test_native_proven_bounds.py` accept the new keyword.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 23 compiled kernel images byte-identical to N2.50,
+  0 mismatches (all 160 corpus keys, including the expected-error keys, hash
+  the same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 55.3 Not claimed
+
+No timing is claimed. Seven `max=` loops in the 14 algorithms remain
+unproven (ceiling −25 / −76): `graph-bfs` `head < tail` and `i < tail` (the
+bound is extended in the body), `ring-buffer` `size > 0` (its range is lost in
+the first loop's switch), `rle-roundtrip` `j < counts[r]` and `k < written`
+(array-content and nested-loop ranges), `sort-search` `lo < hi` (a binary
+search whose midpoint rewrites the bound). Signed counters and a `continue`
+in the body remain unproven by design. The four small N2.50 held candidates
+(LEA-index fold for `a[i ± k]`, no-op `ConvertIR` argument fast path, zero
+literal straight into a select arm register, dead zero-init store before a
+select) are not part of this slice.
