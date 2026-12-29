@@ -4709,11 +4709,17 @@ def _loop_increment_bound(binding_id: int, values: list[ExprIR],
     """Range of a binding that only resets to a literal or adds a constant.
 
     Every assignment in the loop must be a literal or ``x + k`` for the same
-    unsigned binding ``x``; then one iteration raises ``x`` by at most the sum
-    of the ``k`` values, and the literal resets bound it from above. Returns
+    unsigned binding ``x`` (for an array binding, an element load of that same
+    array); then one iteration raises ``x`` by at most the sum of the ``k``
+    values, and the literal resets bound it from above. Returns
     ``(low, head_high, exit_high)``, or None when the shape does not qualify
     or the bound would leave the analysis' exact range.
     """
+    def same_binding(expr: ExprIR) -> bool:
+        if isinstance(expr, VarIR):
+            return expr.binding.id == binding_id
+        return isinstance(expr, ArrayLoadIR) and expr.array.id == binding_id
+
     low, high = entry
     step = 0
     literals: list[int] = []
@@ -4727,11 +4733,11 @@ def _loop_increment_bound(binding_id: int, values: list[ExprIR],
         if (isinstance(value, BinaryIR) and value.op is BinaryOp.ADD
                 and isinstance(value.type, Type) and value.type.integer
                 and not value.type.signed):
-            if (isinstance(value.left, VarIR) and value.left.binding.id == binding_id
+            if (same_binding(value.left)
                     and isinstance(value.right, LiteralIR) and value.right.value >= 0):
                 step += value.right.value
                 continue
-            if (isinstance(value.right, VarIR) and value.right.binding.id == binding_id
+            if (same_binding(value.right)
                     and isinstance(value.left, LiteralIR) and value.left.value >= 0):
                 step += value.left.value
                 continue
@@ -4744,6 +4750,27 @@ def _loop_increment_bound(binding_id: int, values: list[ExprIR],
         return None
     head_high = high + max(iterations - 1, 0) * step
     return low, head_high, exit_high
+
+
+def _checked_index_fact(node) -> tuple[int, tuple[int, int]] | None:
+    """Range a runtime-checked array store proves for its index afterwards.
+
+    The emitter guards the store with ``index < length`` (a failure faults), so
+    every statement after the store runs with the index inside ``0..length-1``.
+    """
+    if not isinstance(node, StoreIR):
+        return None
+    if node.bounds is not BoundsRule.RUNTIME_CHECKED:
+        return None
+    index = node.index
+    if not (isinstance(index, VarIR) and isinstance(index.type, Type)
+            and index.type.integer and not index.type.signed):
+        return None
+    array_type = node.array.type
+    if not (isinstance(array_type, ArrayType) and array_type.length is not None
+            and array_type.length > 0):
+        return None
+    return index.binding.id, (0, array_type.length - 1)
 
 
 def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
