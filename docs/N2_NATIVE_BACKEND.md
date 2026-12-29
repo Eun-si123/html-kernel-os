@@ -5059,3 +5059,4 @@ unproven by design. The codegen residual candidates from the parallel probe
 (wider `.data` constants, `TEST` folds, direct `break`/`continue` branches,
 slot-index literal folds) are not part of this slice.
 X
+Y
