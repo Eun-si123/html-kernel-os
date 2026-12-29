@@ -4660,3 +4660,92 @@ two remaining runtime bounds checks (`graph-bfs` `queue[tail]`,
 `rle-roundtrip` `decoded[written]`) stay: both need invariants outside the
 interval domain. Removing the `max=` loop-counter check for statically bounded
 count-up loops is a candidate for N2.50 and is not part of this slice.
+
+## 54. N2.50 — a call-free parameter stays in its ABI register and a proven loop drops its `max=` counter (2026-12-29)
+
+Two independent size trims, both Linux-only (`_make_frame` and the
+`_optimize_operands` pass), so Ring3 and kernel emission is byte-identical.
+
+- **A call-free scalar parameter stays in its ABI register**: after
+  `_register_locals`, a call-free function's scalar parameter that has no
+  register home, is read at least once, and is not coalesced by the leading
+  `<let>` takes `ARGUMENT_REGISTERS[index]` (RDI, RSI, ...) as its home when
+  that register is in `CALLER_SAVED_HOMES`, is not already a home, is not in
+  `scalar_pool`, and is not excluded by the conservative avoids (R8 when the
+  body may select, RDI when it declares array or struct slots). The prologue
+  skips the `MOV home, ARG` in the coalesced path and the parameter loop, and
+  the parameter needs no slot, so some small functions become frameless. A
+  call-free function never calls, so nothing clobbers the argument register;
+  the scratch allocator and every peephole consult `frame.homes()`, and no
+  other binding is assigned that register.
+- **A statically bounded count-up loop drops its `max=` counter**:
+  `_redundant_loop_counters` proves a `<while test="v < B" max=M>` loop when
+  `v` is an unsigned scalar with a compile-time constant entry value `start`
+  on every path, the test's right side is a pure constant `B` that reads no
+  binding written in the body, `0 <= start <= B <= 2**width-1`,
+  `B - start <= M`, and the body writes `v` exactly once as an unconditional
+  top-level `v = v + 1` (unsigned, `OverflowRule.NONE`/`UNSIGNED_WRAP`) with
+  no `continue` anywhere in the body (a `continue` jumps to the advance
+  before the body's own increment; `break`, `return` and `halt` only leave
+  the loop early, and a `break` in a nested loop exits only that loop).
+  Facts are tracked on straight-line paths, intersected at `if` joins and
+  killed by any binding written in a loop, an `input`/`read` result, an
+  array `length` binding, or an unknown statement kind (fail closed). A
+  proven loop is emitted by `_emit_while` in the unrotated shape (entry test
+  at `head`, body, `jmp head`) without the hidden counter init, `cmp`,
+  `jae` and `inc` — four instructions per loop — while `_loop_counter_homes`
+  is left untouched, so the frame layout and every other instruction stay
+  byte-for-byte the same.
+
+### 54.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,215 instructions / 11,548 bytes → 3,133 instructions / 11,252 bytes
+(−82 insns, −296 B, −2.55 % instructions, −2.56 % bytes)**. The two pieces
+are additive (ABI register −34 / −137, loop counter −48 / −159). Per program
+(instructions/bytes): `crc32` 136/456 → 131/440 (−5/−16), `fibonacci`
+146/502 → 133/466 (−13/−36), `hash-table` 201/744 → 197/729 (−4/−15),
+`memory-pool` 237/868 → 233/853 (−4/−15), `min-heap` 200/716 → 196/698
+(−4/−18), `monte-carlo-pi` 326/1,156 → 314/1,107 (−12/−49), `ring-buffer`
+167/584 → 163/569 (−4/−15), `rle-roundtrip` 199/709 → 195/698 (−4/−11),
+`rule30` 318/1,133 → 310/1,098 (−8/−35), `sort-search` 189/663 → 177/626
+(−12/−37), `xoshiro256` 482/1,834 → 470/1,785 (−12/−49); `bitset-sieve`,
+`graph-bfs` and `tiny-cpu` are unchanged. The 11 fixed kernels go 258
+instructions / 914 bytes → 251 / 890 (−7 insns, −24 B; `calls` 33/106 →
+27/87, `loop-constants` 21/72 → 20/67, the other nine unchanged). Runtime
+bounds-check sites stay 2 (`graph-bfs` 1, `rle-roundtrip` 1); 12 loops drop
+their counter (crc32 1, fibonacci 2, hash-table 1, memory-pool 1, min-heap
+1, ring-buffer 1, rle-roundtrip 1, rule30 1, sort-search 3).
+
+### 54.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 680 tests OK
+  (1 skipped). New tests: `FrameTests::test_a_single_read_parameter_stays_in_its_argument_register`,
+  `FrameTests::test_a_three_parameter_function_homes_only_the_first_two`,
+  and `RedundantLoopCounterTests` (9: a constant count-up loop is proven, a
+  nonzero start fits its remaining iterations, a `max` smaller than the bound
+  still caps the loop, a bound written in the body is not proven, an
+  irregular increment is not proven, a signed counter is not proven, a
+  nested-loop break does not block the outer proof, the proven loop computes
+  the right output, the gate-off kernel keeps the `max` counter). Updated:
+  `test_function_with_a_stack_value_keeps_its_frame` (both copies, now a
+  3-parameter example whose third parameter keeps its slot) and
+  `test_a_later_let_keeps_the_parameter_storage` (accepts the ABI-register
+  home as the parameter's storage).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over the examples are byte-identical to N2.49 — 51 images, 0 mismatches
+  (all 160 corpus keys, including the 109 expected-error keys, hash the
+  same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 54.3 Not claimed
+
+No timing is claimed. The proof does not cover count-down loops, `<=` tests,
+dynamic bounds, non-unit steps, signed counters, or a `continue` in the body
+— the remaining 11 `max=` loops stay as they are. The four small held
+candidates from the N2.50 investigation (LEA-index fold for `a[i ± k]`,
+argument fast path for a proven no-op `ConvertIR`, zero literal straight
+into a select arm register, dead zero-init store before a select) are not
+part of this slice.
