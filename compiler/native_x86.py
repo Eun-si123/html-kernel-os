@@ -9540,6 +9540,78 @@ class _CodeGen:
             asm.alu_rr(_ALU["test"], RAX, RAX)
             asm.jcc(CONDITIONS["ne" if when_true else "e"], target)
 
+    def _range_chain(self, expr: BoolOpIR):
+        """Recognize ``x == a or ... x == b`` / ``x != a and ... x != b`` (N2.57).
+
+        Every operand must be a same-binding integer comparison against a
+        literal immediate; the distinct literals must form one consecutive
+        interval of at least three values. Those operands are pure leaves, so
+        a single range check has the same effects and short-circuit result.
+        """
+        if expr.op is BoolOpKind.OR:
+            op, true_when_inside = CompareOp.EQ, True
+        elif expr.op is BoolOpKind.AND:
+            op, true_when_inside = CompareOp.NE, False
+        else:
+            return None
+        if len(expr.operands) < 3:
+            return None
+        value = None
+        literals: list[int] = []
+        for operand in expr.operands:
+            if not isinstance(operand, CompareIR) or operand.op is not op:
+                return None
+            if not isinstance(operand.operand_type, Type) or not operand.operand_type.integer:
+                return None
+            if not isinstance(operand.left, VarIR):
+                return None
+            immediate = self._signed_imm32(operand.right)
+            if immediate is None:
+                return None
+            if value is None:
+                value = operand.left
+            elif operand.left.binding is not value.binding:
+                return None
+            literals.append(immediate)
+        ordered = sorted(literals)
+        if len(set(ordered)) != len(ordered):
+            return None
+        if ordered != list(range(ordered[0], ordered[-1] + 1)):
+            return None
+        low, high = ordered[0], ordered[-1]
+        if low <= -2 ** 31 or high - low >= 2 ** 31:
+            return None
+        return value, low, high, true_when_inside
+
+    def _emit_range_chain_branch(self, expr: BoolOpIR, frame: _Frame,
+                                 target: int, *, when_true: bool) -> bool:
+        """Branch on a consecutive equality chain as one unsigned range test."""
+        chain = self._range_chain(expr)
+        if chain is None:
+            return False
+        value, low, high, true_when_inside = chain
+        asm = self.asm
+        home = self._homed_operand(value, frame)
+        if home is not None:
+            if low:
+                asm.lea_disp(RAX, home, -low)
+            else:
+                asm.mov_rr(RAX, home)
+        else:
+            slot = self._slot_operand(value, frame)
+            if slot is not None:
+                asm.mov_load(RAX, slot)
+            else:
+                self._emit_expr(value, frame)
+            if low:
+                self._emit_alu_imm(5, RAX, low)
+        asm.cmp_ri32(RAX, high - low)
+        inside = when_true == true_when_inside
+        asm.jcc(CONDITIONS["be" if inside else "a"], target)
+        self._compare_left_slot = None
+        self._forward = None
+        return True
+
     def _emit_bool_op(self, expr: BoolOpIR, frame: _Frame) -> None:
         asm = self.asm
         end = asm.label()
@@ -9850,7 +9922,12 @@ class _CodeGen:
         """
         asm = self.asm
         done = asm.label()
-        asm.mov_load_rip_bss(RSI, BSS_STDOUT_COUNT)
+        if self._optimize_operands:
+            # The buffered count never exceeds IO_BUFFER_BYTES (0x10000), so
+            # a 32-bit zero-extending load is the same value in one byte less.
+            asm.mov_load_rip_bss32(RSI, BSS_STDOUT_COUNT)
+        else:
+            asm.mov_load_rip_bss(RSI, BSS_STDOUT_COUNT)
         asm.alu_rr(_ALU["test"], RSI, RSI)
         asm.jcc(CONDITIONS["e"], done)
         if self._optimize_constants:
@@ -9876,10 +9953,18 @@ class _CodeGen:
         asm.alu_rr(_ALU["test"], RSI, RSI)
         asm.jcc(CONDITIONS["e"], done)
         asm.mov_load_rip_bss(R8, BSS_STDOUT_COUNT)
-        asm.mov_ri(RAX, IO_BUFFER_BYTES, bits=32)
-        asm.alu_rr(_ALU["sub"], RAX, R8)    # free space in the buffer
-        asm.alu_rr(_ALU["cmp"], RSI, RAX)
-        asm.jcc(CONDITIONS["be"], append)
+        if self._optimize_operands:
+            # count + len <= capacity: one LEA and one CMP instead of the
+            # 0x10000 - count subtraction (N2.57). count <= 65536 holds, so
+            # the unsigned sum wraps only for a length near 2^64.
+            asm.lea_scaled(RAX, R8, RSI, 1)
+            asm.cmp_rax_imm32(IO_BUFFER_BYTES)
+            asm.jcc(CONDITIONS["be"], append)
+        else:
+            asm.mov_ri(RAX, IO_BUFFER_BYTES, bits=32)
+            asm.alu_rr(_ALU["sub"], RAX, R8)    # free space in the buffer
+            asm.alu_rr(_ALU["cmp"], RSI, RAX)
+            asm.jcc(CONDITIONS["be"], append)
         # Does not fit: flush the buffered bytes, keeping src/len across it.
         asm.push(RDI)
         asm.push(RSI)
