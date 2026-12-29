@@ -10044,7 +10044,10 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
-        asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
+        if self._optimize_operands:
+            asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
+        else:
+            asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
