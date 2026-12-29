@@ -6,8 +6,9 @@ description: Design or improve module interfaces and architecture when change lo
 # owner-architecture
 
 Inspect actual callers, ownership, dependencies, invariants, and change history where available. Find duplication of knowledge, leaky interfaces, circular dependencies, shallow forwarding abstractions and expensive test setup; don't assume all large modules are bad.
-Compare no change, local simplification, and deeper redesign. Favor a small stable interface hiding real complexity, clear authority and recovery, and tests through behavior seams. Ask where complexity would go if a module disappeared. Avoid adding adapters for hypothetical reuse or splitting modules solely by line count.
-Consider migration, compatibility, resource costs, failure modes and rollback; use a small prototype or comparative measurement for material uncertainty. Preserve security and data integrity. Select the smallest coherent change that improves actual callers or tests, or report no justified change. Record material design decisions using existing ADR conventions.
+Compare viable options against the same caller requirements and invariants. Include no change and local simplification when feasible. Favor a small stable interface hiding real complexity, clear authority and recovery, and tests through behavior seams. Ask where complexity would go if a module disappeared. Avoid adding adapters for hypothetical reuse or splitting modules solely by line count.
+Consider migration, compatibility, resource costs, failure modes and rollback. Use a small prototype or comparative measurement for material uncertainty. Preserve security and data integrity. Select the smallest coherent change that improves actual callers or tests, or report no justified change.
+Follow existing ADR conventions for consequential decisions. Where absent, use current task notes. At decision time, capture the choice, alternatives actually examined, evidence and tradeoff. Distinguish measured results from estimates and flag critical untested assumptions. If the choice changes, note what changed it. Label later proposals as such. Never invent comparisons. Routine reversible work needs no extra ADR.
 
 Use owner-research for material external design tradeoffs and owner-performance for measured resource claims; use owner-ux when a refactor affects human interaction.
 
