@@ -5520,7 +5520,6 @@ class _CodeGen:
         if blob not in self._data_index:
             self._data_index[blob] = len(self._data)
             self._data.append(blob)
-            self._data.append(blob)
         return self._data_index[blob]
 
     def _readonly_blob(self, binding_id: int) -> int:
@@ -5569,7 +5568,6 @@ class _CodeGen:
         asm = self.asm
         frame = _make_frame(self.program.entry,
                             register_locals=self._optimize_operands,
-                            inline_functions=self._inline_functions,
                             inline_functions=self._inline_functions,
                             compact_layout=self._optimize_operands,
                             avoid=self._reserved,
