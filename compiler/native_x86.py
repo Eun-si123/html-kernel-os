@@ -75,7 +75,7 @@ from pathlib import Path
 if __package__:
     from .ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
-        BinaryIR, BinaryOp, BoolOpIR, BytesType,
+        BinaryIR, BinaryOp, BoolOpIR, BoolOpKind, BytesType,
         BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
         PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
@@ -87,7 +87,7 @@ if __package__:
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
-        BinaryIR, BinaryOp, BoolOpIR, BytesType,
+        BinaryIR, BinaryOp, BoolOpIR, BoolOpKind, BytesType,
         BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
         PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
@@ -1328,6 +1328,22 @@ def _keeps_constant_form_u32(kind: str, type_: Type | StructType) -> bool:
     if not isinstance(type_, Type) or not type_.integer or type_.width != 32 or type_.signed:
         return False
     return kind in (_FORM_ZERO, _FORM_SHR, _FORM_AND)
+
+
+def _widening_u32_to_u64(expr: ExprIR) -> bool:
+    """True for a free zero-extending conversion of a u32 value to u64.
+
+    Every u32 value the backend holds is already canonical in a 64-bit
+    register (its upper 32 bits are zero), so widening it to u64 emits no
+    instruction at all.
+    """
+    if not isinstance(expr, ConvertIR):
+        return False
+    source, target = expr.argument.type, expr.type
+    return (isinstance(source, Type) and isinstance(target, Type)
+            and source.integer and target.integer
+            and source.width == 32 and target.width == 64
+            and not source.signed and not target.signed)
 
 
 def _keeps_u32_after_convert(expr: ConvertIR) -> bool:
@@ -3493,6 +3509,16 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
         if mask is not None and mask[0] == mask[1]:
             return (0, mask[0])
         return None
+    if expr.op is BinaryOp.DIV:
+        divisor = _index_range(right, facts)
+        # Unsigned division by a constant keeps the quotient between the
+        # quotient of the endpoints; a signed one can round toward zero.
+        if (divisor is not None and divisor[0] == divisor[1] and divisor[0] > 0
+                and not expr.type.signed):
+            left = _index_range(expr.left, facts)
+            if left is not None:
+                return (left[0] // divisor[0], left[1] // divisor[0])
+        return None
     if expr.op in (BinaryOp.SHL, BinaryOp.SHR):
         shift = _index_range(right, facts)
         if shift is None or shift[0] != shift[1]:
@@ -3500,6 +3526,16 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
         if shift[0] >= expr.type.width:
             return (0, 0)                      # the language defines this as 0
         left = _index_range(expr.left, facts)
+        if expr.op is BinaryOp.SHR and not expr.type.signed:
+            # An unsigned logical shift drops the top bits, so the result is
+            # below 2**(width - shift) whatever the operand held.
+            high = ((1 << expr.type.width) - 1) >> shift[0]
+            if left is not None:
+                high = min(high, left[1] >> shift[0])
+                low = left[0] >> shift[0]
+            else:
+                low = 0
+            return (low, high) if high < _PROVEN_LIMIT else None
         if left is None:
             return None
         if expr.op is BinaryOp.SHR:
@@ -3570,7 +3606,150 @@ def _merge_facts(base: dict[int, tuple[int, int]],
     return merged
 
 
-def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
+def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
+                           wrote: set[int]) -> dict[int, tuple[int, int]]:
+    """Ranges that hold at the start of every loop iteration for written bindings.
+
+    A binding keeps a range when its entry range and every value the loop body
+    assigns to it all stay inside one interval; the interval is widened until
+    it contains the ranges of every assignment computed under it (a fixpoint).
+    Nothing is guessed: an assignment whose value has no range, or a write that
+    is not a ``<set>`` of a plain expression, drops the binding from the result.
+    """
+    assigned: dict[int, list[ExprIR]] = {}
+    unknown: set[int] = set()
+
+    def collect(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, SetIR):
+                assigned.setdefault(node.binding.id, []).append(node.value)
+            elif isinstance(node, InputIR):
+                if node.ok is not None:
+                    unknown.add(node.ok.id)
+            elif isinstance(node, ReadIR):
+                unknown.add(node.count.id)
+                if node.eof is not None:
+                    unknown.add(node.eof.id)
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    unknown.add(node.count.id)
+            elif isinstance(node, IfIR):
+                collect(node.body)
+                collect(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                collect(node.body)
+
+    collect(body)
+    ranges = {binding_id: entry[binding_id] for binding_id in wrote
+              if binding_id in entry and binding_id in assigned
+              and binding_id not in unknown}
+    for _round in range(4):
+        changed: set[int] = set()
+        for _ in range(8):
+            facts = {key: value for key, value in entry.items() if key not in wrote}
+            facts.update(ranges)
+            changed = set()
+            updated: dict[int, tuple[int, int]] = {}
+            for binding_id, interval in ranges.items():
+                low, high = interval
+                for value in assigned[binding_id]:
+                    span = _index_range(value, facts)
+                    if span is None:
+                        low = -1
+                        break
+                    low = min(low, span[0])
+                    high = max(high, span[1])
+                if low < 0 or high >= _PROVEN_LIMIT:
+                    continue
+                if (low, high) != interval:
+                    changed.add(binding_id)
+                updated[binding_id] = (low, high)
+            ranges = updated
+            if not changed:
+                return ranges
+        # A binding whose range keeps growing is not a loop invariant; drop it
+        # and settle the rest without it.
+        ranges = {key: value for key, value in ranges.items() if key not in changed}
+        if not ranges:
+            return {}
+    return {}
+
+
+def _always_terminates(statements: tuple) -> bool:
+    """True when control cannot fall out of ``statements`` (break/continue/return/halt)."""
+    for node in statements:
+        if isinstance(node, (BreakIR, ContinueIR, ReturnIR, HaltIR)):
+            return True
+        if (isinstance(node, IfIR) and node.alternative
+                and _always_terminates(node.body)
+                and _always_terminates(node.alternative)):
+            return True
+    return False
+
+
+def _negated_test_facts(test: ExprIR,
+                        facts: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
+    """Ranges a *false* unsigned test proves for the code that follows it.
+
+    This is the fallthrough half of ``_test_range_facts``: when a guard clause
+    like ``if (i >= n) { break; }`` does not fall through, the statements after
+    it run only with the test false, so ``i`` is in ``0 .. n-1``. The negation
+    of an ``or`` holds only when every operand is false, which is the one
+    compound shape answered here.
+    """
+    result: dict[int, tuple[int, int]] = {}
+    if isinstance(test, CompareIR):
+        op, left, right = test.op, test.left, test.right
+        if isinstance(left, VarIR) and not left.type.signed:
+            bound = _index_range(right, facts)
+            if bound is not None and bound[0] == bound[1]:
+                value = bound[0]
+                if op is CompareOp.GE:
+                    interval = (0, value - 1)
+                elif op is CompareOp.GT:
+                    interval = (0, value)
+                elif op is CompareOp.LT:
+                    interval = (value, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.LE:
+                    interval = (value + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.EQ:
+                    known = facts.get(left.binding.id)
+                    if known is None:
+                        return result
+                    if value == known[0] and known[0] < known[1]:
+                        interval = (known[0] + 1, known[1])
+                    elif value == known[1] and known[0] < known[1]:
+                        interval = (known[0], known[1] - 1)
+                    else:
+                        return result
+                else:
+                    return result
+                if 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                    result[left.binding.id] = interval
+        elif isinstance(right, VarIR) and not right.type.signed:
+            bound = _index_range(left, facts)
+            if bound is not None and bound[0] == bound[1]:
+                value = bound[0]
+                if op is CompareOp.LE:          # value <= x is false -> x <= value-1
+                    interval = (0, value - 1)
+                elif op is CompareOp.LT:        # value < x is false -> x <= value
+                    interval = (0, value)
+                elif op is CompareOp.GE:        # value >= x is false -> x >= value+1
+                    interval = (value + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.GT:        # value > x is false -> x >= value
+                    interval = (value, _PROVEN_LIMIT - 1)
+                else:
+                    return result
+                if 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                    result[right.binding.id] = interval
+    elif isinstance(test, BoolOpIR) and test.op is BoolOpKind.OR:
+        for operand in test.operands:
+            result = _merge_facts(result, _negated_test_facts(operand, facts))
+    return result
+
+
+def _proven_array_bounds(statements: tuple,
+                         shifts: set[int] | None = None) -> tuple[tuple, frozenset[int]]:
     """Tag array accesses whose unsigned index is provably below the length.
 
     Returns the rewritten statements and the identities of the accesses that
@@ -3612,9 +3791,13 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
             return expr
         if isinstance(expr, BinaryIR):
             left, right = rewrite_expr(expr.left, facts), rewrite_expr(expr.right, facts)
-            if left is expr.left and right is expr.right:
-                return expr
-            return _replace_ir(expr, left=left, right=right)
+            if left is not expr.left or right is not expr.right:
+                expr = _replace_ir(expr, left=left, right=right)
+            if shifts is not None and expr.op in (BinaryOp.SHL, BinaryOp.SHR):
+                span = _index_range(right, facts)
+                if span is not None and span[1] < expr.type.width:
+                    shifts.add(id(expr))
+            return expr
         if isinstance(expr, CompareIR):
             left, right = rewrite_expr(expr.left, facts), rewrite_expr(expr.right, facts)
             if left is expr.left and right is expr.right:
@@ -3641,7 +3824,8 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
             return _replace_ir(expr, args=args)
         return expr                             # pragma: no cover - unknown node
 
-    def rewrite(nodes, facts: dict[int, tuple[int, int]]) -> tuple:
+    def rewrite(nodes, facts: dict[int, tuple[int, int]],
+                exit_facts: dict[int, tuple[int, int]] | None = None) -> tuple:
         current = dict(facts)
         out: list = []
         for node in nodes:
@@ -3667,34 +3851,64 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
                                  literal_ok=isinstance(node, StoreIR)))
             elif isinstance(node, IfIR):
                 test = rewrite_expr(node.test, current)
-                body = rewrite(node.body, _merge_facts(current, _test_range_facts(test, current)))
-                alternative = rewrite(node.alternative, current)
-                wrote = _written_bindings(node.body) | _written_bindings(node.alternative)
-                for binding_id in wrote:
-                    current.pop(binding_id, None)
+                body_exit: dict[int, tuple[int, int]] = {}
+                body = rewrite(node.body, _merge_facts(current, _test_range_facts(test, current)),
+                               body_exit)
+                alt_exit: dict[int, tuple[int, int]] = {}
+                alternative = rewrite(
+                    node.alternative,
+                    _merge_facts(current, _negated_test_facts(test, current)), alt_exit)
+                body_ends = _always_terminates(node.body)
+                alt_ends = bool(node.alternative) and _always_terminates(node.alternative)
+                if body_ends and not node.alternative:
+                    # A guard clause that breaks/returns: the code after it
+                    # runs only with the test false.
+                    current = _merge_facts(current, _negated_test_facts(test, current))
+                elif body_ends and alt_ends:
+                    current = {}
+                elif body_ends:
+                    current = alt_exit
+                elif alt_ends:
+                    current = body_exit
+                else:
+                    # Either branch can continue: a binding keeps only a range
+                    # that both exits agree on (the hull of the two intervals).
+                    merged: dict[int, tuple[int, int]] = {}
+                    for binding_id in set(body_exit) & set(alt_exit):
+                        low = min(body_exit[binding_id][0], alt_exit[binding_id][0])
+                        high = max(body_exit[binding_id][1], alt_exit[binding_id][1])
+                        if high < _PROVEN_LIMIT:
+                            merged[binding_id] = (low, high)
+                    current = merged
                 if test is not node.test or body != node.body or alternative != node.alternative:
                     node = _replace_ir(node, test=test, body=body, alternative=alternative)
                 out.append(node)
             elif isinstance(node, RepeatIR):
                 wrote = _written_bindings(node.body)
+                invariant = _loop_invariant_ranges(node.body, current, wrote)
                 inner = {key: value for key, value in current.items() if key not in wrote}
+                inner.update(invariant)
                 first = node.first or 0
                 if node.index is not None and node.count > 0 and first >= 0:
                     inner[node.index.id] = (first, first + node.count - 1)
                 body = rewrite(node.body, inner)
                 for binding_id in wrote:
                     current.pop(binding_id, None)
+                current.update(invariant)
                 if body != node.body:
                     node = _replace_ir(node, body=body)
                 out.append(node)
             elif isinstance(node, WhileIR):
                 test = rewrite_expr(node.test, current)
                 wrote = _written_bindings(node.body)
+                invariant = _loop_invariant_ranges(node.body, current, wrote)
                 inner = {key: value for key, value in current.items() if key not in wrote}
+                inner.update(invariant)
                 inner = _merge_facts(inner, _test_range_facts(test, inner))
                 body = rewrite(node.body, inner)
                 for binding_id in wrote:
                     current.pop(binding_id, None)
+                current.update(invariant)
                 if test is not node.test or body != node.body:
                     node = _replace_ir(node, test=test, body=body)
                 out.append(node)
@@ -3725,6 +3939,8 @@ def _proven_array_bounds(statements: tuple) -> tuple[tuple, frozenset[int]]:
                 out.append(node)
             else:
                 out.append(node)
+        if exit_facts is not None:
+            exit_facts.update(current)
         return tuple(out)
 
     rewritten = rewrite(statements, {})
@@ -3836,14 +4052,16 @@ class _CodeGen:
         # pass on its own.
         self._optimize_constants = self._optimize_operands
         self._unguarded: frozenset[int] = frozenset()
+        self._bounded_shifts: frozenset[int] = frozenset()
         if self._optimize_operands:
             proven: set[int] = set()
+            bounded_shifts: set[int] = set()
 
             def optimize_body(body):
                 body = _prune_constant_branches(body)
                 body = _hoist_invariant_prefix(_propagate_loop_constants(body))
                 body = _reuse_scalar_expressions(body)
-                body, unguarded = _proven_array_bounds(body)
+                body, unguarded = _proven_array_bounds(body, bounded_shifts)
                 proven.update(unguarded)
                 return body
 
@@ -3852,6 +4070,7 @@ class _CodeGen:
                                                   for fn in program.functions))
             self.program = program
             self._unguarded = frozenset(proven)
+            self._bounded_shifts = frozenset(bounded_shifts)
         self._static_arrays, self.bss_size = _static_array_layout(self.program)
         self.asm = _Assembler(compact_frame=self._optimize_operands,
                               compact_immediates=self._optimize_operands,
@@ -5726,11 +5945,25 @@ class _CodeGen:
         other register touched. That is what makes such an operand fit either
         side of a commutative instruction.
         """
+        if _widening_u32_to_u64(expr):
+            return self._is_leaf(expr.argument, frame)
         if isinstance(expr, (LiteralIR, VarIR, FieldIR)):
             return True
-        return (isinstance(expr, ArrayLoadIR)
-                and self._static_element(expr.array, expr.index,
-                                         expr.bounds, frame) is not None)
+        if isinstance(expr, ArrayLoadIR):
+            if self._static_element(expr.array, expr.index,
+                                    expr.bounds, frame) is not None:
+                return True
+            if (self._optimize_operands
+                    and isinstance(expr.array.type, ArrayType)
+                    and expr.array.type.length is not None
+                    and expr.array.id not in self._static_arrays
+                    and not isinstance(expr.array.type, BytesType)
+                    and (expr.bounds is BoundsRule.STATIC_IN_RANGE
+                         or id(expr) in self._unguarded)):
+                index = self._homed_operand(expr.index, frame)
+                if index is not None and index not in (RSP, RBP):
+                    return True
+        return False
 
     def _forwarded_leaf_key(self, expr: ExprIR, frame: _Frame) -> tuple | None:
         """The forwarding key a leaf load would look up, if any (N2.19).
@@ -5935,6 +6168,8 @@ class _CodeGen:
     def _emit_leaf(self, expr: ExprIR, frame: _Frame, reg: int) -> bool:
         """Load a leaf operand straight into ``reg``; False when not a leaf."""
         asm = self.asm
+        if _widening_u32_to_u64(expr):
+            return self._emit_leaf(expr.argument, frame, reg)
         if isinstance(expr, LiteralIR):
             home = frame.constant(expr.value)
             if home is not None:
@@ -5965,6 +6200,17 @@ class _CodeGen:
             if location is not None:
                 self._load_element(reg, location)
                 return True
+            if (self._optimize_operands
+                    and isinstance(expr.array.type, ArrayType)
+                    and expr.array.type.length is not None
+                    and expr.array.id not in self._static_arrays
+                    and not isinstance(expr.array.type, BytesType)
+                    and (expr.bounds is BoundsRule.STATIC_IN_RANGE
+                         or id(expr) in self._unguarded)):
+                index = self._homed_operand(expr.index, frame)
+                if index is not None and index not in (RSP, RBP) and index != reg:
+                    self.asm.mov_load_indexed(reg, index, frame.slot(expr.array.id))
+                    return True
         return False
 
     def _homed_operand(self, expr: ExprIR, frame: _Frame) -> int | None:
@@ -6035,6 +6281,14 @@ class _CodeGen:
         """
         asm = self.asm
         if self._optimize_operands and self._emit_leaf(expr, frame, RCX):
+            return RCX
+        if (self._optimize_operands and isinstance(expr, BinaryIR)
+                and expr.type in (Type.U64, Type.I64)
+                and (expr.op in _BINARY_ALU or expr.op in (BinaryOp.DIV, BinaryOp.MOD))
+                and isinstance(expr.right, LiteralIR)
+                and self._is_leaf(expr.left, frame)
+                and not self._is_forwarded_leaf(expr.left, frame)
+                and self._emit_leaf_binary(RCX, expr, frame)):
             return RCX
         if (self._optimize_operands and allow_scratch and frame is not None
                 and _call_free_expr(expr)):
@@ -6293,7 +6547,11 @@ class _CodeGen:
                     asm.shift_imm(dst, left=op is BinaryOp.SHL, count=count)
             self._forward = None
             return True
-        if op not in _BINARY_ALU and op is not BinaryOp.MUL:
+        if (op not in _BINARY_ALU and op is not BinaryOp.MUL
+                and not (op in (BinaryOp.DIV, BinaryOp.MOD)
+                         and isinstance(right, LiteralIR)
+                         and self._optimize_constants
+                         and _reduced_binary(expr) is not None)):
             return False
         if not self._is_leaf(right, frame) or self._is_forwarded_leaf(right, frame):
             return False
@@ -6317,12 +6575,13 @@ class _CodeGen:
             elif kind is _FORM_AND:
                 if not self._emit_leaf(left, frame, dst):  # pragma: no cover
                     raise AssertionError("an operand checked as a leaf was not one")
-                mask = (1 << argument) - 1
+                mask = argument
                 if mask < 2 ** 31:
                     asm.alu_imm(4, dst, mask)
                 else:
-                    asm.shift_imm(dst, left=True, count=64 - argument)
-                    asm.shift_imm(dst, left=False, count=64 - argument)
+                    bits = mask.bit_length()
+                    asm.shift_imm(dst, left=True, count=64 - bits)
+                    asm.shift_imm(dst, left=False, count=64 - bits)
             elif kind is _FORM_LEA:
                 if not self._emit_leaf(left, frame, dst):  # pragma: no cover
                     raise AssertionError("an operand checked as a leaf was not one")
@@ -6761,6 +7020,9 @@ class _CodeGen:
     def _emit_shift(self, expr: BinaryIR) -> None:
         """Shift by a count >= width yields 0, not x86's masked count."""
         asm = self.asm
+        if id(expr) in self._bounded_shifts:
+            asm.shift_cl(RAX, left=expr.op is BinaryOp.SHL)
+            return
         zero, done = asm.label(), asm.label()
         asm.cmp_ri32(RCX, expr.type.width)
         asm.jcc(CONDITIONS["ae"], zero)
