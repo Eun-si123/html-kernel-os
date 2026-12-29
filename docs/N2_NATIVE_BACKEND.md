@@ -4585,3 +4585,78 @@ two array loads are not caught (the right-operand scratch selection could pick
 RCX), and `MOV reg; XOR/SHR/AND imm` has no LEA form. The remaining two
 runtime bounds checks (`graph-bfs` `queue[tail]`, `rle-roundtrip`
 `decoded[written]`) stay: both need invariants outside the interval domain.
+
+## 53. N2.49 — a literal array is one data-blob copy, and the Linux helpers shrink their encodings (2026-12-29)
+
+This slice replaces the per-element immediate stores of a fully literal
+`<array values=...>` with one `REP MOVSB` from a packed read-only blob, and
+trims two Linux helper encodings. All three stay under `_optimize_operands` /
+`_optimize_constants` (Linux only); Ring3 and kernel emission is
+byte-identical.
+
+- **A literal array initialises with one blob copy**:
+  `_literal_array_initializers` recognises an `ArrayDeclIR` whose following
+  `StoreIR`s are literal-index, literal-value stores covering every slot once
+  in order (length ≥ 3, element type `u64`/`i64`/`u32`/`i32`, every value a
+  signed imm32 — 32-bit element types reject negatives — so the packed
+  8-byte little-endian slot equals the canonical 64-bit slot form the
+  per-element path writes). The declaration emits `MOV esi, blob;
+  LEA rdi, [slot]; MOV ecx, 8*n; REP MOVSB` (four instructions instead of two
+  per element) and the stores are skipped by node id while the binding is
+  recorded as copied in this frame, so a declaration that does not take the
+  path (a register-homed element, or RSI/RDI in `frame.homes()`) still emits
+  its stores. An all-zero literal array keeps the declaration's own
+  `REP STOSQ` zero fill and skips the stores with no data blob.
+- **`print_u64` digit loop**: the two `LEA` scale steps that computed
+  `10*q` become one `IMUL rdx, rdx, 10` (4 B instead of 7 B).
+- **Linux helper `.bss` address**: `LEA rdi, [rip+buf]` (7 B) in
+  `flush_stdout` and `out_bytes` becomes `MOV edi, abs32` (5 B) through a new
+  `absbss` fixup that resolves `base_address + bss_offset + offset`.
+
+### 53.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,407 instructions / 12,463 bytes → 3,215 instructions / 11,548 bytes
+(−192 insns, −915 B, −5.64 % instructions, −7.34 % bytes)**. Per program
+(instructions/bytes): `memory-pool` 278/1,088 → 237/868 (−41/−220),
+`hash-table` 229/885 → 201/744 (−28/−141), `graph-bfs` 193/699 → 170/600
+(−23/−99), `ring-buffer` 185/661 → 167/584 (−18/−77), `sort-search` 206/740 →
+189/663 (−17/−77), `crc32` 151/520 → 136/456 (−15/−64), `tiny-cpu` 293/1,081 →
+278/1,013 (−15/−68), `min-heap` 213/770 → 200/716 (−13/−54), `rle-roundtrip`
+212/763 → 199/709 (−13/−54), `rule30` 323/1,162 → 318/1,133 (−5/−29),
+`bitset-sieve` 167/578 → 166/570 (−1/−8), `fibonacci` 147/510 → 146/502
+(−1/−8), `monte-carlo-pi` 327/1,164 → 326/1,156 (−1/−8), `xoshiro256`
+483/1,842 → 482/1,834 (−1/−8). The 11 fixed kernels stay 258 instructions /
+914 bytes. Runtime bounds-check sites stay 2 (`graph-bfs` 1, `rle-roundtrip`
+1). By piece: the literal-array blob copy is −178 insns / −801 B, the
+`print_u64` IMUL is −14 insns / −56 B, and the helper `.bss` address is
+−56 B.
+
+The win is in `.text`: `.data` grows 726 → 1,742 B as the packed element
+bytes move out of the code, so the total ELF grows 18,622 → 18,702 B
+(+80 B, +0.4 %). The published N2 metric is `.text` instructions and bytes.
+
+### 53.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 667 tests OK
+  (1 skipped). New tests: `LiteralArrayBlobCopyTests` (4: one blob copy and no
+  per-element slot immediates, an all-zero array keeps `REP STOSQ` with no
+  blob, the copy computes the right values, the gate-off kernel keeps the
+  per-element stores). `NativeConstantEncodingTests` narrows its no-`IMUL`
+  assertion from any `48 6b` to the unfolded constant's own `48 6b c0 04`,
+  because the `print_u64` helper now contains `48 6b d2 0a`.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over the examples are byte-identical to N2.48 — 51 images, 0 mismatches.
+- `python3 scripts/check_docs.py` — OK.
+
+### 53.3 Not claimed
+
+No timing is claimed. Arrays shorter than 3 elements, non-imm32 values, and
+arrays with a register-homed element keep the per-element path; a future slice
+could skip the blob for 3–4 element arrays if total ELF size mattered. The
+two remaining runtime bounds checks (`graph-bfs` `queue[tail]`,
+`rle-roundtrip` `decoded[written]`) stay: both need invariants outside the
+interval domain. Removing the `max=` loop-counter check for statically bounded
+count-up loops is a candidate for N2.50 and is not part of this slice.
