@@ -654,6 +654,34 @@ class _Assembler:
                       + self._sib({1: 0, 2: 1, 4: 2, 8: 3}[scale], index, base)
                       + (struct.pack("<b", displacement) if short else self._i32(displacement)))
 
+    def lea_disp(self, dst: int, base: int, disp: int) -> None:
+        """LEA r64, [base + disp] (single base register, disp8 when it fits).
+
+        Used by the N2.48 add/sub fold: ``MOV dst, base; ADD/SUB dst, imm``
+        becomes one ``LEA dst, [base + imm]``. RSP/R12 bases need a SIB byte
+        with no index; RBP/R13 bases need an explicit displacement (mod=00
+        with base 101b is RIP-relative, not RBP).
+        """
+        if not -2 ** 31 <= disp < 2 ** 31:
+            raise NativeBackendError(
+                f"native backend: LEA displacement {disp} out of 32-bit range")
+        short = -128 <= disp <= 127
+        if (base & 7) == (RSP & 7):
+            mod = 1 if short else 2
+            self.code += (self._rex(1, dst, 0, base) + b"\x8D"
+                          + self._modrm(mod, dst, 4)
+                          + self._sib(0, RSP, base)
+                          + (struct.pack("<b", disp) if short else self._i32(disp)))
+            return
+        if disp == 0 and (base & 7) != (RBP & 7):
+            self.code += (self._rex(1, dst, 0, base) + b"\x8D"
+                          + self._modrm(0, dst, base))
+            return
+        mod = 1 if short else 2
+        self.code += (self._rex(1, dst, 0, base) + b"\x8D"
+                      + self._modrm(mod, dst, base)
+                      + (struct.pack("<b", disp) if short else self._i32(disp)))
+
     def cmp_ri32(self, reg: int, value: int) -> None:
         """CMP r/m64, sign-extended immediate; imm8 when the value encodes"""
         if self._compact_immediates and -128 <= value <= 127:
@@ -5834,6 +5862,35 @@ class _CodeGen:
             # Every <print> appends a trailing LF unless newline="false".
             self._emit_stdout_bytes(b"\n")
 
+    def _rcx_free_value(self, expr: ExprIR, frame: _Frame) -> bool:
+        """Conservative: lowering ``expr`` into RAX never writes RCX (N2.48).
+
+        Only shapes whose emission is known to use RAX alone (and, for a local
+        array element, the index expression's own RAX-only form) are accepted.
+        Calls, division, variable shifts, comparisons, bytes and static arrays
+        are rejected because their lowering may use RCX as a scratch register.
+        """
+        if isinstance(expr, (LiteralIR, VarIR, FieldIR)):
+            return True
+        if isinstance(expr, ArrayLoadIR):
+            if (isinstance(expr.array.type, BytesType)
+                    or expr.array.id in self._static_arrays
+                    or not isinstance(expr.array.type, ArrayType)
+                    or expr.array.type.length is None):
+                return False
+            index = expr.index
+            if isinstance(index, (LiteralIR, VarIR, FieldIR)):
+                return True
+            return (isinstance(index, BinaryIR)
+                    and index.op in (BinaryOp.ADD, BinaryOp.SUB)
+                    and isinstance(index.left, (VarIR, FieldIR))
+                    and isinstance(index.right, LiteralIR))
+        if isinstance(expr, BinaryIR):
+            return (expr.op in (BinaryOp.ADD, BinaryOp.SUB)
+                    and isinstance(expr.left, (VarIR, FieldIR))
+                    and isinstance(expr.right, LiteralIR))
+        return False
+
     def _emit_store(self, node: StoreIR | ArraySetFieldIR, frame: _Frame) -> None:
         asm = self.asm
         location = (self._static_element(node.array, node.index, node.bounds, frame)
@@ -5880,6 +5937,25 @@ class _CodeGen:
             before_store = asm.position()
             asm.mov_store_indexed(index, frame.slot(node.array.id), RAX)
             self._note_rax_zero_kept(before_store)
+            return
+        if (self._optimize_operands and isinstance(node, StoreIR)
+                and isinstance(node.index, VarIR)
+                and (frame.registers is None
+                     or node.index.binding.id not in frame.registers)
+                and (node.bounds is BoundsRule.STATIC_IN_RANGE
+                     or id(node) in self._unguarded)
+                and node.array.id not in self._static_arrays
+                and isinstance(node.array.type, ArrayType)
+                and node.array.type.length is not None
+                and not isinstance(node.array.type, BytesType)
+                and self._rcx_free_value(node.value, frame)):
+            # The index is a plain slot and the value's emission never touches
+            # RCX, so the index can be loaded straight into RCX: no PUSH/POP
+            # round trip around the value (N2.48).
+            asm.mov_load(RCX, frame.slot(node.index.binding.id))
+            self._emit_expr(node.value, frame)
+            asm.mov_store_indexed(RCX, frame.slot(node.array.id), RAX)
+            self._forward = None
             return
         disp = self._indexed_address(node, frame)
         if self._optimize_operands:
@@ -6255,13 +6331,21 @@ class _CodeGen:
                          and node.index.id in frame.registers)):
             if home is None:
                 asm.mov_load(RAX, counter)
+                if 0 <= first < 2 ** 31:
+                    asm.add_ri32(RAX, first)
+                else:
+                    asm.mov_ri(RCX, first)
+                    asm.alu_rr(_ALU["add"], RAX, RCX)
+            elif self._optimize_operands and 0 < first < 2 ** 31:
+                # ``MOV RAX, home; ADD RAX, first`` is one ``LEA`` (N2.48).
+                asm.lea_disp(RAX, home, first)
             else:
                 asm.mov_rr(RAX, home)
-            if 0 <= first < 2 ** 31:
-                asm.add_ri32(RAX, first)
-            else:
-                asm.mov_ri(RCX, first)
-                asm.alu_rr(_ALU["add"], RAX, RCX)
+                if 0 <= first < 2 ** 31:
+                    asm.add_ri32(RAX, first)
+                else:
+                    asm.mov_ri(RCX, first)
+                    asm.alu_rr(_ALU["add"], RAX, RCX)
             asm.mov_store(frame.slot(node.index.id), RAX)
             self._note_forward(("scalar", node.index.id))
         self._loops.append((advance, end))
@@ -7338,6 +7422,19 @@ class _CodeGen:
             return True
         left_home = self._homed_operand(left, frame)
         right_home = self._homed_operand(right, frame)
+        if (self._optimize_operands and op in (BinaryOp.ADD, BinaryOp.SUB)
+                and expr.type in (Type.U64, Type.I64)
+                and left_home is not None and left_home != dst and right_home != dst
+                and isinstance(right, LiteralIR)):
+            # ``MOV dst, left; ADD/SUB dst, imm`` is one ``LEA dst, [left+imm]``
+            # when the left operand already lives in a register (N2.48).
+            immediate = self._signed_imm32(right)
+            if immediate:
+                delta = immediate if op is BinaryOp.ADD else -immediate
+                if -2 ** 31 <= delta < 2 ** 31:
+                    asm.lea_disp(dst, left_home, delta)
+                    self._forward = None
+                    return True
         if left_home != dst and right_home == dst:
             if op not in _COMMUTATIVE_OPERATORS:
                 return False
@@ -7516,6 +7613,23 @@ class _CodeGen:
                 left_literal = _constant_operand(expr.left)
                 if left_literal is not None and not isinstance(expr.right, LiteralIR):
                     expr = _replace_ir(expr, left=expr.right, right=left_literal)
+        if (self._optimize_operands and expr.op in (BinaryOp.ADD, BinaryOp.SUB)
+                and expr.type in (Type.U64, Type.I64)
+                and isinstance(expr.left, VarIR)
+                and isinstance(expr.right, LiteralIR)
+                and not self._is_forwarded_leaf(expr.left, frame)):
+            # ``MOV RAX, home; ADD/SUB RAX, imm`` becomes one LEA when the left
+            # operand already lives in a register (N2.48). LEA sets no flags,
+            # and this backend never reads the arithmetic flags of an add/sub
+            # (comparisons always precede their branch), so the value is exact.
+            home = (frame.registers or {}).get(expr.left.binding.id)
+            immediate = self._signed_imm32(expr.right)
+            if home is not None and home != RSP and immediate:
+                delta = immediate if expr.op is BinaryOp.ADD else -immediate
+                if -2 ** 31 <= delta < 2 ** 31:
+                    asm.lea_disp(RAX, home, delta)
+                    self._forward = None
+                    return
         if (self._optimize_operands and expr.op in _COMMUTATIVE_OPERATORS
                 and self._is_leaf(expr.left, frame)
                 and not self._is_leaf(expr.right, frame)):

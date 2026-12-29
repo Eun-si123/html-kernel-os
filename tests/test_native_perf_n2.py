@@ -2218,13 +2218,15 @@ class IncrementDecrementTests(unittest.TestCase):
         self.check(image, b"4\n")
 
     def test_other_immediates_keep_the_alu_form(self):
-        source = native_program(
-            '<let name="x" type="u64" value="5"/>'
-            '<print value="x + 2"/><print value="x - 3"/>')
-        image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.alu_imm(0, RAX, 2)), image.text)
-        self.assertIn(encoded(lambda a: a.alu_imm(5, RAX, 3)), image.text)
-        self.check(image, b"7\n2\n")
+        # A slot-homed left keeps the immediate ALU form (N2.29); a register
+        # home takes the N2.48 LEA fold instead.
+        for expression, digit, value, expected in (
+                ("x + 2", 0, 2, b"7\n"), ("x - 3", 5, 3, b"2\n")):
+            source = native_program(
+                f'<let name="x" type="u64" value="5"/><print value="{expression}"/>')
+            image = compile_source(source)
+            self.assertIn(encoded(lambda a: a.alu_imm(digit, RAX, value)), image.text)
+            self.check(image, expected)
 
     def test_the_inc_form_never_runs_for_ring3_or_kernel(self):
         kernel_source = (
@@ -2242,6 +2244,49 @@ class IncrementDecrementTests(unittest.TestCase):
         linux = compile_source(native_program(
             '<let name="x" type="u64" value="1"/><print value="x + 1"/>')).text
         self.assertIn(encoded(lambda a: a.inc_rr(RAX)), linux)
+
+
+class LeaDisplacementFoldTests(unittest.TestCase):
+    """N2.48: MOV dst, reg; ADD/SUB dst, imm folds into one LEA."""
+
+    def check(self, image, expected: bytes) -> None:
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n248-") as directory:
+            binary = Path(directory) / "native"
+            image.write(binary)
+            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
+                                      check=False)
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, expected, b""))
+
+    def test_lea_disp_encodings(self):
+        self.assertEqual(encoded(lambda a: a.lea_disp(RAX, R12, 2)),
+                         bytes.fromhex("49 8d 44 24 02"))
+        self.assertEqual(encoded(lambda a: a.lea_disp(RAX, R13, -1)),
+                         bytes.fromhex("49 8d 45 ff"))
+        self.assertEqual(encoded(lambda a: a.lea_disp(R9, RBX, 0)),
+                         bytes.fromhex("4c 8d 0b"))
+        self.assertEqual(encoded(lambda a: a.lea_disp(RCX, RBP, 0x1234)),
+                         bytes.fromhex("48 8d 8d 34 12 00 00"))
+
+    def test_register_homed_left_folds_to_lea(self):
+        source = native_program(
+            '<let name="x" type="u64" value="5"/>'
+            '<print value="x + 2"/><print value="x - 3"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.lea_disp(RAX, R12, 2)), image.text)
+        self.assertIn(encoded(lambda a: a.lea_disp(RAX, R12, -3)), image.text)
+        self.check(image, b"7\n2\n")
+
+    def test_destination_form_folds_to_lea(self):
+        source = native_program(
+            '<for name="i" from="0" to="3">'
+            '<let name="j" type="u64" value="i + 2"/>'
+            '<print value="j"/></for>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.lea_disp(RAX, RBX, 2)), image.text)
+        self.check(image, b"2\n3\n4\n5\n")
 
 
 class SingleBitShiftTests(unittest.TestCase):
