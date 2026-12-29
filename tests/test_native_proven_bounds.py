@@ -368,7 +368,7 @@ class ProofTests(unittest.TestCase):
                   '<for name="i" from="0" to="3"><store name="a" index="i" value="i"/>'
                   '</for><print value="a[1]"/></onboot></kernel>')
         with patch("compiler.native_x86._proven_array_bounds",
-                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+                   side_effect=lambda nodes, shifts=None, exact_u32=None, proven_loop_counters=None: (nodes, frozenset())):
             plain_user = compile_user_source(user).image
             plain_kernel = compile_kernel_source(kernel).obj
         self.assertEqual(compile_user_source(user).image, plain_user)
@@ -384,7 +384,7 @@ class ExecutionTests(unittest.TestCase):
                 compile_source(source).write(exe)
             else:
                 with patch("compiler.native_x86._proven_array_bounds",
-                           side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+                           side_effect=lambda nodes, shifts=None, exact_u32=None, proven_loop_counters=None: (nodes, frozenset())):
                     compile_source(source).write(exe)
             done = subprocess.run([str(exe)], capture_output=True, timeout=20)
             return done.returncode, done.stdout, done.stderr
@@ -403,7 +403,7 @@ class ExecutionTests(unittest.TestCase):
 
     def bytes_with_pass_off(self, source):
         with patch("compiler.native_x86._proven_array_bounds",
-                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+                   side_effect=lambda nodes, shifts=None, exact_u32=None, proven_loop_counters=None: (nodes, frozenset())):
             return compile_source(source).text
 
     def test_the_boundary_fault_still_fires(self):
@@ -504,7 +504,7 @@ class SelfDifferentialTests(unittest.TestCase):
                         safe = directory / "safe"
                         compile_source(source).write(fast)
                         with patch("compiler.native_x86._proven_array_bounds",
-                                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+                                   side_effect=lambda nodes, shifts=None, exact_u32=None, proven_loop_counters=None: (nodes, frozenset())):
                             compile_source(source).write(safe)
                         got = subprocess.run([str(fast)], capture_output=True, timeout=20)
                         want = subprocess.run([str(safe)], capture_output=True, timeout=20)
