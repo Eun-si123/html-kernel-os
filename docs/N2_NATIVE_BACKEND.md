@@ -5046,7 +5046,7 @@ bounds-check sites stay 2, and Ring3/kernel images are byte-identical.
 - `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
 - `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
 - Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
-  over `examples/**` — 0 mismatches vs N2.53 (all 160 corpus keys, including
+  over `examples/**` — 0 mismatches vs N2.54 (all 160 corpus keys, including
   the expected-error keys, hash the same).
 - `python3 scripts/check_docs.py` — OK.
 
@@ -5058,5 +5058,82 @@ loop-invariant scan. Signed counters and a `continue` in the body remain
 unproven by design. The codegen residual candidates from the parallel probe
 (wider `.data` constants, `TEST` folds, direct `break`/`continue` branches,
 slot-index literal folds) are not part of this slice.
-X
-Y
+
+## 59. N2.55 — a data-word reciprocal, one-TEST masks, direct guard branches and slot-index folds (2026-12-30)
+
+Four independent Linux-only trims, each gated on `_optimize_operands`, so Ring3
+and kernel emission is byte-identical.
+
+- **The print helper reads its decimal reciprocal from `.data`**. The digit
+  loop's `MUL RCX` becomes `MUL qword [RIP + disp32]` (7 B) on an 8-byte
+  `.data` word holding `0xcccccccccccccccd`, instead of `MOVABS RCX, imm64`
+  (10 B) plus `MUL RCX` (3 B). This is the one data word a Linux image adds
+  (`.data` +8 B per image); the function bodies never reference it, so the
+  fixed-kernel `function_bytes` hashes stay identical. Applies to the four
+  Linux digit helpers (`print_u64`, `print_u64_raw`, `eprint_u64`,
+  `eprint_u64_raw`).
+- **A single-bit mask equality and a power-of-two remainder comparison are one
+  `TEST`** (`_emit_masked_test`). `(x & mask) == mask` for a single-bit `mask`
+  asks the same question as `(x & mask) != 0`, so the comparison becomes
+  `TEST r64, imm32` with the condition flipped; an unsigned `x % 2**k`
+  compared with zero (or with one when `k == 1`) names the low mask `2**k - 1`
+  directly. Previously `MOV RAX, home; AND RAX, imm; CMP RAX, imm` (11 B).
+- **An `if` whose body is a bare `break`/`continue` branches true straight to
+  the loop edge** (`_emit_guard_jump`). The generic lowering emitted
+  `Jcc next; JMP target` around the body's jump; the condition now branches
+  directly to the loop's break/continue label.
+- **A slot-homed array index plus a literal folds into the load's
+  displacement** (`_slot_index_fold`). `MOV RAX, [slot]; DEC/INC RAX;
+  MOV RAX, [array + RAX*8]` becomes `MOV RAX, [slot]; MOV RAX, [array +
+  RAX*8 + disp]`, extending N2.53's homed-index fold to a slot index. Only an
+  unguarded load (`STATIC_IN_RANGE` or a proven `RUNTIME_CHECKED`) whose index
+  is `slot ± literal 1..1024` qualifies, and a forwarded slot value is not
+  reloaded.
+
+### 59.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,017 instructions / 10,810 bytes → 2,974 instructions / 10,690 bytes
+(−43 insns, −120 B, −1.43 % instructions, −1.11 % bytes)**. `.data` grows
+1,742 → 1,854 B (+112 B: one 8-byte reciprocal word per image). Per program
+(instructions / bytes): `bitset-sieve` 162/558 → 160/552, `crc32` 128/427 →
+124/417, `fibonacci` 131/456 → 127/447, `graph-bfs` 158/559 → 156/553,
+`hash-table` 184/669 → 182/663, `memory-pool` 218/787 → 216/781, `min-heap`
+185/658 → 179/639, `monte-carlo-pi` 314/1,107 → 310/1,097, `ring-buffer`
+149/511 → 147/505, `rle-roundtrip` 179/643 → 177/637, `rule30` 301/1,079 →
+299/1,073, `sort-search` 165/580 → 160/566, `tiny-cpu` 273/991 → 271/985,
+`xoshiro256` 470/1,785 → 466/1,775. Every program drops the 6-byte
+print-helper reciprocal; the rest is per program: the mask/remainder `TEST` in
+`crc32`, `fibonacci`, `monte-carlo-pi` and `xoshiro256`; the direct guard
+branch in `min-heap` (3) and `sort-search` (1); the slot-index fold in
+`min-heap` (1) and `sort-search` (2). Runtime bounds-check sites stay 2
+(`graph-bfs` 1, `rle-roundtrip` 1). The 11 fixed kernels are unchanged
+(251 / 890, every `function_bytes` hash identical), and Ring3/kernel images
+are byte-identical.
+
+### 59.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 702 tests OK
+  (1 skipped). New tests in `CodegenMicroTrimN255Tests` (6): the print helper
+  multiplies through a RIP-relative `.data` word and still prints boundary
+  values, a single-bit mask equality is one `TEST`, a power-of-two remainder
+  comparison is one `TEST`, an `if`/`break` leaves only the loop back-edge as
+  an unconditional jump, and the slot-index fold removes the `DEC RAX` from
+  `sort-search` and still prints its output. Updated
+  `MagicDivisionEncodingTests::test_print_helper_uses_the_decimal_reciprocal`
+  to expect `MUL [RIP+disp32]` plus the reciprocal word in `.data`.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 0 mismatches vs N2.54 (all 160 corpus keys, including
+  the expected-error keys, hash the same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 59.3 Not claimed
+
+No timing is claimed. Only the four shapes above qualify. A wide-literal
+constant pool for function bodies was rejected: `benchmark_compute.function_bytes`
+refuses a data fixup inside the extracted function region, so program code
+keeps `MOVABS`. A slot index with a non-literal step, a guarded load, and a
+register-homed index keep their existing lowering. The remaining `max=` loops
+of §55 stay unproven.
