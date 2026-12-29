@@ -1,3 +1,86 @@
+
+
+## 56. N2.52 — a read-only literal array stays in `.data` (2026-12-30)
+
+N2.49 copies a fully literal array from its `.data` blob into a frame block
+with `REP MOVSB` (and N2.47 skips its zero fill). This slice drops the copy
+when the array is only ever read: the blob itself is the array. Linux-only, as
+before: the pass runs only when `_optimize_operands` is on, so Ring3 and kernel
+emission is byte-identical.
+
+- **`_readonly_literal_arrays(statements, inits)`** starts from the N2.49
+  literal-array gate (`_literal_array_initializers`: length ≥ 3, integer
+  element type, every slot written once in order with a sign-extended imm32
+  literal) and keeps only arrays whose blob is non-zero (an all-zero array has
+  no copy to remove and keeps its zero fill). It then walks that body and
+  fails closed on the binding if any statement names it outside an
+  `ArrayLoadIR.index`: a `VarIR` (call argument, whole-array copy, `length`
+  read, anything), a `StoreIR`, `ArraySetFieldIR` or `ArrayFieldIR` (the
+  array's own initializer stores are skipped, because the emitter skips them
+  once the array is copied). `_static_arrays` (the `.bss` path for arrays
+  above `MAX_ARRAY_LENGTH`) is subtracted, so the two layouts can never both
+  claim an array. Each body is judged with its own
+  `_literal_array_initializers(body)` and the results are unioned, so a
+  literal array in one body cannot mark a same-numbered binding in another.
+- **Frame**: `_make_frame` skips a read-only array like a static array and
+  excludes it from element homes, so its frame block disappears. Its
+  `ArrayDeclIR` only registers the `.data` blob (no `REP MOVSB`, no zero fill)
+  and the literal element stores are skipped.
+- **Loads** read the blob directly: a literal index is `MOV dst, [RIP + disp32]`
+  (new `ripdata_linux` fixup, 7 B), a homed index register is
+  `MOV dst, [index*8 + abs32]` (new `mov_load_indexed_abs` SIB form with an
+  `abs32` fixup and `addend`, 8 B), and a computed index is evaluated into RAX
+  exactly as before (same runtime bounds guard where the access is checked and
+  not statically proven) and then read with `MOV RAX, [RAX*8 + abs32]`. The
+  blob holds the same 64-bit little-endian sign-extended slot words the copy
+  produced, and the blob sits at a fixed absolute address in `.data`, so no
+  load can fault and every value is the one the frame slot held.
+
+### 56.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,113 instructions / 11,190 bytes → 3,054 instructions / 10,918 bytes
+(−59 insns, −272 B, −1.89 % instructions, −2.43 % bytes)**. `.data` stays
+1,742 B (the blobs already existed since N2.49; only the copies go).
+Thirteen read-only literal arrays in nine programs stop being copied and lose
+their frame block: `crc32` `data`, `graph-bfs` `edges`, `hash-table` `ops`,
+`keys`, `values`, `memory-pool` `ops`, `args`, `values`, `min-heap` `input`,
+`ring-buffer` `ops`, `values`, `rle-roundtrip` `input`, `sort-search` `queries`
+and `tiny-cpu` `code`. Per program (instructions / bytes): `crc32` 131/440 →
+128/427 (−3/−13), `graph-bfs` 170/600 → 166/581 (−4/−19), `hash-table` 197/729
+→ 184/669 (−13/−60), `memory-pool` 233/853 → 218/787 (−15/−66), `min-heap`
+188/671 → 185/658 (−3/−13), `ring-buffer` 163/569 → 153/522 (−10/−47),
+`rle-roundtrip` 191/687 → 188/674 (−3/−13), `sort-search` 173/614 → 169/592
+(−4/−22), `tiny-cpu` 278/1,013 → 274/994 (−4/−19); the other five are
+unchanged. Runtime bounds-check sites stay 2 (`graph-bfs` 1, `rle-roundtrip`
+1). The 11 fixed kernels are unchanged (251 / 890, every `function_bytes`
+hash identical), and Ring3/kernel images are byte-identical.
+
+### 56.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 687 tests OK
+  (1 skipped). One new test: a read-only literal array is never copied (only
+  the `out_bytes` helper keeps `REP MOVSB`, and the blob is present in
+  `.data`). Updated `LiteralArrayBlobCopyTests`: the shared `program()` now
+  writes one element back by default so the N2.49 copy test still exercises
+  the copied path, and the runtime-output test runs both the mutated and the
+  read-only variant (both print `1..4`).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 51 images, 0 mismatches vs N2.51 (all 160 corpus keys,
+  including the expected-error keys, hash the same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 56.3 Not claimed
+
+No timing is claimed. Only arrays that are fully literal and never named
+outside an element load qualify; an array that is written anywhere, passed to a
+call, copied whole, or read for its `length` keeps its frame block and copy. An
+all-zero literal array still uses the zero fill. The small N2.50/N2.51 held
+candidates (LEA-index fold for `a[i ± k]`, no-op `ConvertIR` argument fast
+path, zero literal straight into a select arm register, dead zero-init store
+before a select) are not part of this slice.
 # N2 — direct x86-64 machine-code backend for the Linux target
 
 Status: **the Linux (`linux`) half of the direct backend, as delivered by N2**.
@@ -4838,3 +4921,86 @@ in the body remain unproven by design. The four small N2.50 held candidates
 (LEA-index fold for `a[i ± k]`, no-op `ConvertIR` argument fast path, zero
 literal straight into a select arm register, dead zero-init store before a
 select) are not part of this slice.
+
+
+## 56. N2.52 — a read-only literal array stays in `.data` (2026-12-30)
+
+N2.49 copies a fully literal array from its `.data` blob into a frame block
+with `REP MOVSB` (and N2.47 skips its zero fill). This slice drops the copy
+when the array is only ever read: the blob itself is the array. Linux-only, as
+before: the pass runs only when `_optimize_operands` is on, so Ring3 and kernel
+emission is byte-identical.
+
+- **`_readonly_literal_arrays(statements, inits)`** starts from the N2.49
+  literal-array gate (`_literal_array_initializers`: length ≥ 3, integer
+  element type, every slot written once in order with a sign-extended imm32
+  literal) and keeps only arrays whose blob is non-zero (an all-zero array has
+  no copy to remove and keeps its zero fill). It then walks that body and
+  fails closed on the binding if any statement names it outside an
+  `ArrayLoadIR.index`: a `VarIR` (call argument, whole-array copy, `length`
+  read, anything), a `StoreIR`, `ArraySetFieldIR` or `ArrayFieldIR` (the
+  array's own initializer stores are skipped, because the emitter skips them
+  once the array is copied). `_static_arrays` (the `.bss` path for arrays
+  above `MAX_ARRAY_LENGTH`) is subtracted, so the two layouts can never both
+  claim an array. Each body is judged with its own
+  `_literal_array_initializers(body)` and the results are unioned, so a
+  literal array in one body cannot mark a same-numbered binding in another.
+- **Frame**: `_make_frame` skips a read-only array like a static array and
+  excludes it from element homes, so its frame block disappears. Its
+  `ArrayDeclIR` only registers the `.data` blob (no `REP MOVSB`, no zero fill)
+  and the literal element stores are skipped.
+- **Loads** read the blob directly: a literal index is `MOV dst, [RIP + disp32]`
+  (new `ripdata_linux` fixup, 7 B), a homed index register is
+  `MOV dst, [index*8 + abs32]` (new `mov_load_indexed_abs` SIB form with an
+  `abs32` fixup and `addend`, 8 B), and a computed index is evaluated into RAX
+  exactly as before (same runtime bounds guard where the access is checked and
+  not statically proven) and then read with `MOV RAX, [RAX*8 + abs32]`. The
+  blob holds the same 64-bit little-endian sign-extended slot words the copy
+  produced, and the blob sits at a fixed absolute address in `.data`, so no
+  load can fault and every value is the one the frame slot held.
+
+### 56.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,113 instructions / 11,190 bytes → 3,054 instructions / 10,918 bytes
+(−59 insns, −272 B, −1.89 % instructions, −2.43 % bytes)**. `.data` stays
+1,742 B (the blobs already existed since N2.49; only the copies go).
+Thirteen read-only literal arrays in nine programs stop being copied and lose
+their frame block: `crc32` `data`, `graph-bfs` `edges`, `hash-table` `ops`,
+`keys`, `values`, `memory-pool` `ops`, `args`, `values`, `min-heap` `input`,
+`ring-buffer` `ops`, `values`, `rle-roundtrip` `input`, `sort-search` `queries`
+and `tiny-cpu` `code`. Per program (instructions / bytes): `crc32` 131/440 →
+128/427 (−3/−13), `graph-bfs` 170/600 → 166/581 (−4/−19), `hash-table` 197/729
+→ 184/669 (−13/−60), `memory-pool` 233/853 → 218/787 (−15/−66), `min-heap`
+188/671 → 185/658 (−3/−13), `ring-buffer` 163/569 → 153/522 (−10/−47),
+`rle-roundtrip` 191/687 → 188/674 (−3/−13), `sort-search` 173/614 → 169/592
+(−4/−22), `tiny-cpu` 278/1,013 → 274/994 (−4/−19); the other five are
+unchanged. Runtime bounds-check sites stay 2 (`graph-bfs` 1, `rle-roundtrip`
+1). The 11 fixed kernels are unchanged (251 / 890, every `function_bytes`
+hash identical), and Ring3/kernel images are byte-identical.
+
+### 56.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 687 tests OK
+  (1 skipped). One new test: a read-only literal array is never copied (only
+  the `out_bytes` helper keeps `REP MOVSB`, and the blob is present in
+  `.data`). Updated `LiteralArrayBlobCopyTests`: the shared `program()` now
+  writes one element back by default so the N2.49 copy test still exercises
+  the copied path, and the runtime-output test runs both the mutated and the
+  read-only variant (both print `1..4`).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 51 images, 0 mismatches vs N2.51 (all 160 corpus keys,
+  including the expected-error keys, hash the same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 56.3 Not claimed
+
+No timing is claimed. Only arrays that are fully literal and never named
+outside an element load qualify; an array that is written anywhere, passed to a
+call, copied whole, or read for its `length` keeps its frame block and copy. An
+all-zero literal array still uses the zero fill. The small N2.50/N2.51 held
+candidates (LEA-index fold for `a[i ± k]`, no-op `ConvertIR` argument fast
+path, zero literal straight into a select arm register, dead zero-init store
+before a select) are not part of this slice.
