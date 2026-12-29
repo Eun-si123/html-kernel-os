@@ -3798,6 +3798,37 @@ def _prune_constant_branches(statements: tuple) -> tuple:
     return cleanup(result)
 
 
+def _select_overwritten_binding(node: IfIR):
+    """The binding both arms unconditionally set, with the value reads.
+
+    Only the shape the select lowering handles: each arm is exactly one
+    ``<set>`` to the same scalar binding, and the two value expressions are
+    pure (no call, no array store). Returns ``(binding_id, reads)`` where
+    ``reads`` is the union of the bindings both arm values read, or None.
+    """
+    if len(node.body) != 1 or len(node.alternative) != 1:
+        return None
+    left, right = node.body[0], node.alternative[0]
+    if not (isinstance(left, SetIR) and isinstance(right, SetIR)
+            and left.binding.id == right.binding.id):
+        return None
+    found: set[int] = set()
+
+    def walk(expr: ExprIR) -> bool:
+        if isinstance(expr, VarIR):
+            found.add(expr.binding.id)
+            return True
+        if isinstance(expr, LiteralIR):
+            return True
+        if isinstance(expr, (ConvertIR, UnaryIR, BinaryIR, CompareIR, BoolOpIR, NotIR)):
+            return all(walk(child) for child in expr.children())
+        return False
+
+    if not (walk(left.value) and walk(right.value)):
+        return None
+    return left.binding.id, found
+
+
 def _dead_scalar_stores(statements: tuple) -> set[int]:
     """Find dead pure scalar writes in straight-line regions.
 
@@ -3869,6 +3900,14 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
                 if isinstance(node, IfIR):
                     scan(node.body, set(universe))
                     scan(node.alternative, set(universe))
+                    overwritten = _select_overwritten_binding(node)
+                    if overwritten is not None:
+                        # Both arms unconditionally overwrite the same scalar
+                        # (a select), so its earlier value is dead unless an
+                        # arm value reads it (N2.51 probe).
+                        key, value_reads = overwritten
+                        live = (set(universe) - {key}) | value_reads
+                        continue
                 elif isinstance(node, (RepeatIR, WhileIR)):
                     scan(node.body, set(universe))
                 live = set(universe)
@@ -6295,6 +6334,38 @@ class _CodeGen:
             self._guard_index(access.array.type.length, reg=reg)
         return reg
 
+    def _homed_index_fold(self, access: ArrayLoadIR,
+                          frame: _Frame) -> tuple[int, int] | None:
+        """Address an in-range load at a homed index plus a small literal.
+
+        An unguarded load whose index is ``home + k`` or ``home - k`` can name
+        the home register as the scaled index directly and fold ``k * 8`` into
+        the frame displacement, dropping the LEA that computed the index
+        (N2.51 probe).
+        """
+        if not (self._optimize_operands
+                and (access.bounds is BoundsRule.STATIC_IN_RANGE
+                     or (access.bounds is BoundsRule.RUNTIME_CHECKED
+                         and id(access) in self._unguarded))
+                and isinstance(access.index, BinaryIR)
+                and access.index.op in (BinaryOp.ADD, BinaryOp.SUB)
+                and isinstance(access.index.left, VarIR)
+                and isinstance(access.index.right, LiteralIR)
+                and isinstance(access.array.type, ArrayType)
+                and access.array.type.length is not None
+                and access.array.id not in self._static_arrays):
+            return None
+        step = access.index.right.value
+        if not 0 < step <= 1024:
+            return None
+        reg = self._homed_operand(access.index.left, frame)
+        if reg is None or reg not in frame.homes() or reg in (RSP, RBP):
+            return None
+        delta = 8 * step
+        if access.index.op is BinaryOp.SUB:
+            delta = -delta
+        return reg, delta
+
     def _indexed_address(self, access: ArrayLoadIR | StoreIR | ArrayFieldIR | ArraySetFieldIR,
                          frame: _Frame) -> int:
         """Leave the word index in RAX and return the frame displacement."""
@@ -7403,8 +7474,13 @@ class _CodeGen:
                 self._emit_readonly_load(expr, frame)
                 return
             index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
+            folded = (self._homed_index_fold(expr, frame)
+                      if index is None and isinstance(expr, ArrayLoadIR) else None)
             if index is not None:
                 asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
+            elif folded is not None:
+                reg, delta = folded
+                asm.mov_load_indexed(RAX, reg, frame.slot(expr.array.id) + delta)
             else:
                 disp = self._indexed_address(expr, frame)
                 asm.mov_load_indexed(RAX, RAX, disp)
@@ -7437,6 +7513,21 @@ class _CodeGen:
             raise NativeBackendError(
                 f"native backend does not implement expression {type(expr).__name__}")
 
+    def _narrowing_u32_noop(self, expr: ExprIR) -> bool:
+        """A u64 -> u32 narrowing the range proof keeps inside 32 bits.
+
+        When the source value is already proven below 2**32 the truncation
+        leaves it unchanged, so the conversion is a free leaf (N2.51 probe).
+        """
+        if not isinstance(expr, ConvertIR):
+            return False
+        target, source = expr.type, expr.argument.type
+        return (isinstance(target, Type) and isinstance(source, Type)
+                and target.integer and source.integer
+                and not target.signed and not source.signed
+                and target.width == 32 and source.width == 64
+                and id(expr) in self._exact_u32)
+
     def _is_leaf(self, expr: ExprIR, frame: _Frame) -> bool:
         """True for an operand that is a single non-faulting register load.
 
@@ -7447,6 +7538,8 @@ class _CodeGen:
         side of a commutative instruction.
         """
         if _widening_u32_to_u64(expr):
+            return self._is_leaf(expr.argument, frame)
+        if self._narrowing_u32_noop(expr):
             return self._is_leaf(expr.argument, frame)
         if isinstance(expr, (LiteralIR, VarIR, FieldIR)):
             return True
@@ -7670,6 +7763,8 @@ class _CodeGen:
         """Load a leaf operand straight into ``reg``; False when not a leaf."""
         asm = self.asm
         if _widening_u32_to_u64(expr):
+            return self._emit_leaf(expr.argument, frame, reg)
+        if self._narrowing_u32_noop(expr):
             return self._emit_leaf(expr.argument, frame, reg)
         if isinstance(expr, LiteralIR):
             home = frame.constant(expr.value)
@@ -7931,10 +8026,20 @@ class _CodeGen:
         >> n)``), and the N2.19 two-operand leaf operation (``MOV dst, left`` /
         ``op dst, right``) below.
         """
-        return (self._emit_lea(dst, expr, frame)
+        return (self._emit_zero_literal(dst, expr)
+                or self._emit_lea(dst, expr, frame)
                 or self._emit_shift_xor(dst, expr, frame)
                 or self._emit_leaf_binary(dst, expr, frame)
                 or self._emit_inline_call_destination(dst, expr, frame))
+
+    def _emit_zero_literal(self, dst: int, expr: ExprIR) -> bool:
+        """A zero literal straight into ``dst`` as one XOR r32, r32 (N2.51 probe)."""
+        if not (self._optimize_operands and dst in (RDX, R8)
+                and isinstance(expr, LiteralIR) and expr.value == 0
+                and expr.type in (Type.U64, Type.I64, Type.U32, Type.I32)):
+            return False
+        self.asm.zero_r32(dst)
+        return True
 
     def _emit_shift_xor(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Emit ``dst = X ^ (Y >> k)`` in place, or nothing when not exact.

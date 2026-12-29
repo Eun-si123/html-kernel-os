@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler import native_x86  # noqa: E402
-from compiler.ir import LetIR, lower  # noqa: E402
+from compiler.ir import ConvertIR, IfIR, LetIR, lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
     BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R8, R9, R10, R12, R13, R14,
     R15, RBP,
@@ -3321,6 +3321,117 @@ class RedundantLoopCounterTests(unittest.TestCase):
                   '<set name="i" value="i + 1"/></while>'
                   "<halt/></onboot></kernel>")
         self.assertEqual(self.proven(source, kernel=True), 0)
+
+
+class CodegenMicroTrimTests(unittest.TestCase):
+    """N2.53: four small Linux-only codegen trims.
+
+    A homed index plus a literal folds into the load's frame displacement, a
+    u64 -> u32 narrowing the range proof keeps inside 32 bits is a free leaf,
+    a zero literal goes straight into a select arm register, and a zero-init
+    store before a select that overwrites its binding is dead.
+    """
+
+    def fib_program(self) -> str:
+        return native_program(
+            '<array name="a" type="u64" length="5"/>'
+            '<store name="a" index="0" value="1"/>'
+            '<store name="a" index="1" value="1"/>'
+            '<let name="i" type="u64" value="2"/>'
+            '<while test="i &lt; 5" max="5">'
+            '<store name="a" index="i" value="a[i - 1] + a[i - 2]"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="a[4]"/>')
+
+    def test_a_homed_index_plus_literal_still_loads_the_right_value(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n253-") as directory:
+            observed = run_native(self.fib_program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"5\n", b""))
+
+    def test_a_zero_literal_select_arm_still_selects_the_right_value(self):
+        source = native_program(
+            '<let name="x" type="u64" value="7"/>'
+            '<let name="y" type="u64" value="0"/>'
+            '<if test="x &gt; 3"><set name="y" value="0"/>'
+            '<else><set name="y" value="x"/></else></if>'
+            '<print value="y"/>'
+            '<if test="x &gt; 30"><set name="y" value="x"/>'
+            '<else><set name="y" value="0"/></else></if>'
+            '<print value="y"/>')
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n253-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n0\n", b""))
+
+    def test_select_overwritten_binding_names_the_shared_binding(self):
+        source = native_program(
+            '<let name="col" type="u64" value="0"/>'
+            '<let name="width" type="u64" value="31"/>'
+            '<let name="left" type="u64" value="0"/>'
+            '<if test="col == 0"><set name="left" value="width - 1"/>'
+            '<else><set name="left" value="col - 1"/></else></if>'
+            '<print value="left"/>')
+        ir = lower(source, target="linux")
+        ifs = []
+
+        def walk(node, seen=None):
+            seen = set() if seen is None else seen
+            if id(node) in seen:
+                return
+            seen.add(id(node))
+            if isinstance(node, IfIR):
+                ifs.append(node)
+            if isinstance(node, (list, tuple)):
+                for child in node:
+                    walk(child, seen)
+            elif hasattr(node, "__dict__"):
+                for child in vars(node).values():
+                    walk(child, seen)
+
+        walk(ir)
+        self.assertEqual(len(ifs), 1)
+        overwritten = native_x86._select_overwritten_binding(ifs[0])
+        self.assertIsNotNone(overwritten)
+        key, reads = overwritten
+        self.assertEqual(key, ifs[0].body[0].binding.id)
+        self.assertTrue(reads)
+
+    def test_a_proven_noop_u32_narrowing_is_a_leaf(self):
+        source = (ROOT / "examples" / "algorithms" / "rule30.html").read_text(
+            encoding="utf-8")
+        ir = lower(source, target="linux")
+        gen = _CodeGen(ir)
+        gen.run()
+        conversions = []
+
+        def walk(node, seen=None):
+            seen = set() if seen is None else seen
+            if id(node) in seen:
+                return
+            seen.add(id(node))
+            if isinstance(node, ConvertIR):
+                conversions.append(node)
+            if isinstance(node, (list, tuple)):
+                for child in node:
+                    walk(child, seen)
+            elif hasattr(node, "__dict__"):
+                for child in vars(node).values():
+                    walk(child, seen)
+
+        walk(ir)
+        proven = [c for c in conversions if id(c) in gen._exact_u32]
+        unproven = [c for c in conversions if id(c) not in gen._exact_u32]
+        self.assertTrue(proven)
+        self.assertTrue(unproven)
+        for conversion in proven:
+            self.assertTrue(gen._narrowing_u32_noop(conversion))
+        for conversion in unproven:
+            self.assertFalse(gen._narrowing_u32_noop(conversion))
 
 
 if __name__ == "__main__":

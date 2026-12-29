@@ -4921,3 +4921,65 @@ all-zero literal array still uses the zero fill. The small N2.50/N2.51 held
 candidates (LEA-index fold for `a[i ± k]`, no-op `ConvertIR` argument fast
 path, zero literal straight into a select arm register, dead zero-init store
 before a select) are not part of this slice.
+
+## 57. N2.53 — four small codegen trims (2026-12-30)
+
+Four independent Linux-only trims held back from the N2.50/N2.51 probes, in one
+slice. Each is gated on `_optimize_operands`, so Ring3 and kernel emission is
+byte-identical.
+
+- **LEA-index fold for `a[i ± k]` loads** (`_homed_index_fold`). An unguarded
+  load whose index is a homed `VarIR` plus or minus a literal 1..1024 names the
+  home register as the scaled index directly and folds `k * 8` into the frame
+  displacement, dropping the `LEA` that computed the index. Gated on
+  `STATIC_IN_RANGE` or an unguarded `RUNTIME_CHECKED`, a frame array (not
+  `_static_arrays` and not the read-only literal `.data` path) and a home that
+  is not RSP/RBP.
+- **No-op u64 → u32 narrowing as a leaf** (`_narrowing_u32_noop`). A
+  `ConvertIR` whose source is proven below 2**32 (`id(expr) in _exact_u32`) is
+  the identity on its argument, so `_is_leaf` and `_emit_leaf` answer with the
+  argument's leaf (no `MOV EAX, EAX` normalisation).
+- **Zero literal straight into a select arm register** (`_emit_zero_literal`).
+  A literal-zero arm value of a branchless select goes to its parked register
+  (RDX or R8 only) as one `XOR r32, r32` instead of `XOR EAX, EAX` + `MOV`.
+- **Dead zero-init store before a select** (`_select_overwritten_binding`).
+  When both arms of an `<if>`/`<else>` are one `<set>` to the same scalar and
+  both values are pure, `_dead_scalar_stores` treats the binding's earlier
+  value as dead unless an arm value reads it, so the zero-init store before the
+  select is dropped.
+
+### 57.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,054 instructions / 10,918 bytes → 3,042 instructions / 10,886 bytes
+(−12 insns, −32 B, −0.39 % instructions, −0.29 % bytes)**. `.data` stays
+1,742 B. Per program (instructions / bytes): `fibonacci` 133/466 → 131/456
+(−2/−10, LEA-index fold), `rule30` 310/1,098 → 301/1,079 (−9/−19, no-op
+narrowing + select zero arm + dead zero store), `tiny-cpu` 274/994 → 273/991
+(−1/−3, select zero arm + dead zero store); the other eleven are unchanged.
+Runtime bounds-check sites stay 2. The 11 fixed kernels are unchanged
+(251 / 890, every `function_bytes` hash identical), and Ring3/kernel images are
+byte-identical.
+
+### 57.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 691 tests OK
+  (1 skipped). Four new tests in `CodegenMicroTrimTests`: the homed-index fold
+  and the zero-literal select arm compute the right output at runtime,
+  `_select_overwritten_binding` names the shared binding, and
+  `_narrowing_u32_noop` accepts only the proven conversions of the `rule30`
+  IR.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 51 images, 0 mismatches vs N2.52 (all 160 corpus keys,
+  including the expected-error keys, hash the same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 57.3 Not claimed
+
+No timing is claimed. Only the four shapes above qualify; a load with an index
+outside the homed-plus-literal form, a conversion not in `_exact_u32`, a select
+arm that is not a literal zero, and a select whose arm values read the binding
+keep their existing lowering. The next candidates are the remaining `max=`
+loops listed in §55.
