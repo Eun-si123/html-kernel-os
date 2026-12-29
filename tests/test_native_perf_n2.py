@@ -3128,17 +3128,29 @@ class HelperRegisterTrimTests(unittest.TestCase):
 class LiteralArrayBlobCopyTests(unittest.TestCase):
     """N2.49: a fully literal array is one data-blob copy, not per-element stores."""
 
-    def program(self, values: str = "1, 2, 3, 4") -> str:
-        # A computed index keeps every element in its frame slot.
+    def program(self, values: str = "1, 2, 3, 4", mutate: bool = True) -> str:
+        # A computed index keeps every element in its frame slot, and a write
+        # keeps the array in the frame (N2.52: a read-only literal array is the
+        # blob itself and is never copied).
+        write = '<store name="a" index="k" value="a[k]"/>' if mutate else ''
         return native_program(
             f'<array name="a" type="u64" values="{values}"/>'
-            '<for name="k" from="0" to="3"><print value="a[k]"/></for>')
+            f'<for name="k" from="0" to="3">{write}<print value="a[k]"/></for>')
 
+    def test_a_literal_array_is_copied_from_one_blob(self):
+        image = compile_source(self.program())
     def test_a_literal_array_is_copied_from_one_blob(self):
         image = compile_source(self.program())
         # one REP MOVSB in the out_bytes helper, one for the array copy
         self.assertEqual(image.text.count(b"\xf3\xa4"), 2)
         self.assertNotIn(bytes.fromhex("48 c7 45"), image.text)      # no slot imm stores
+        self.assertIn(b"\x01\x00\x00\x00\x00\x00\x00\x00", image.data)
+        self.assertIn(b"\x04\x00\x00\x00\x00\x00\x00\x00", image.data)
+
+    def test_a_read_only_literal_array_is_never_copied(self):
+        image = compile_source(self.program(mutate=False))
+        # only the out_bytes helper has REP MOVSB: no copy for the array
+        self.assertEqual(image.text.count(b"\xf3\xa4"), 1)
         self.assertIn(b"\x01\x00\x00\x00\x00\x00\x00\x00", image.data)
         self.assertIn(b"\x04\x00\x00\x00\x00\x00\x00\x00", image.data)
 
@@ -3151,11 +3163,15 @@ class LiteralArrayBlobCopyTests(unittest.TestCase):
     def test_the_copy_still_computes_the_right_values(self):
         if not HOST:
             return
-        with tempfile.TemporaryDirectory(prefix="htmlk-n249-") as directory:
-            observed = run_native(self.program(), Path(directory))
-        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
-                         (0, b"1\n2\n3\n4\n", b""))
+        for mutate in (True, False):
+            with self.subTest(mutate=mutate), \
+                    tempfile.TemporaryDirectory(prefix="htmlk-n249-") as directory:
+                observed = run_native(self.program(mutate=mutate), Path(directory))
+            self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                             (0, b"1\n2\n3\n4\n", b""))
 
+    def test_the_gate_off_kernel_keeps_the_per_element_stores(self):
+        kernel_source = ('<kernel arch="x86_64"><onboot>'
     def test_the_gate_off_kernel_keeps_the_per_element_stores(self):
         kernel_source = ('<kernel arch="x86_64"><onboot>'
                          '<array name="a" type="u64" values="1, 2, 3, 4"/>'
