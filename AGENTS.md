@@ -115,12 +115,12 @@ When descriptive documentation or an advisory instruction conflicts with verifie
 If `.agents/check_standards.py` fails, never edit `.agents/standards-lock.json` or managed files to pass. Re-sync the pin or revert. Report failure and recovery.
 For substantial work, read `.agents/skills/<name>/SKILL.md` if present. Use `owner-implement` before edits or `owner-review` for review.
 
-LLMs, including you and other agents, can err. Correct and recheck independently. Preserve full user goals and real workflows; refusals, narrow tests or merges are not completion. Justify limits, reuse existing code, track gaps and revisit them. Use pinned guidance; check blind spots and waste. Report recurring failures. Stay within scope.
+LLMs, including you and other agents, can err. Try to refute key assumptions first. Fix and recheck independently. Before coding, trace how users finish and recover with what they have. Verify full goals beyond refusals, tests or merges. Justify limits, reuse code, track and revisit gaps. Use pinned guidance. Report repeat failures. Stay in scope.
 Do not run unrelated or unverified executables; preserve incident evidence before cleanup.
 
 Before consequential actions, check authorized goals against scoped instructions, skills, decisions and handoffs. Follow actual precedence and authority; disclose material conflicts (sources, decision, reason, impact) before acting and in the final report (redact restricted details). Never silently narrow scope or weaken checks. Continue safe work; ask only when authorization is needed. Preserve decisions and recheck on resume/delegation.
 
-Before substantial writes, check live Issues, PRs and ownership. Avoid duplicate implementation; agents may collaborate or choose independent authorized work. Coordinate overlapping edits under one owner, share useful evidence in the existing tracker, and verify consequential claims independently.
+Before substantial writes, check live Issues, PRs and ownership. Avoid duplicate work. Coordinate overlapping edits under one owner or take independent authorized work. Share evidence in the existing tracker. Check blind spots and waste. Verify consequential claims independently.
 <!-- standards:end -->
 
 ## Optional shared engineering skills

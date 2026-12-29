@@ -1,19 +1,19 @@
 {
-  "block_sha256": "2a59b908fca3964f65ed19872b3792ca10e921dbd92d41250a98b3e0314002be",
+  "block_sha256": "16c26c3a1eaca2a3669d766d6273937b5d70eba346e03d1babfaf0d8b6f18804",
   "files": {
     ".agents/check_standards.py": "3e3e71bcd12b72b7d5ee8d48f17b81e6b8063b1d6e05aa41de42a0ac54cade2d",
     ".agents/skills/owner-architecture/SKILL.md": "f90975f08ab24bee5137780f2309c6bdacb65bc8a156511502be265bff593d06",
     ".agents/skills/owner-content-writing/SKILL.md": "2ade9c793b5c0b5b529f15b34f0b2ae51d370bf49dea0b93c70c63aad223ce16",
     ".agents/skills/owner-diagnose/SKILL.md": "6c5f730fdde716b3db786078116cb03821ba00acd2ee367657c5424e8a5d9258",
-    ".agents/skills/owner-handoff/SKILL.md": "a630d47d54916708f99be26be40ecdf082a0c21b69698d2c4a66e59fdfb9c551",
-    ".agents/skills/owner-implement/SKILL.md": "85244fd82e90960dac24a8d6dc203a67b9b6531f0bc65e0751afa5173fbb6677",
-    ".agents/skills/owner-review/SKILL.md": "855116dc16e59a0dc1366c5784df6d02537cc3c8428e2e0024ce22b439d2c654",
+    ".agents/skills/owner-handoff/SKILL.md": "b0e412776545722aa005c1961d31a7ba9fbefda12ed65047884b928a9d48e353",
+    ".agents/skills/owner-implement/SKILL.md": "e61c216febcdfe7e2bc0138218c371796cade816cd9cf50f8ea2a4696e16f327",
+    ".agents/skills/owner-review/SKILL.md": "7890796ced749af5840d7cc5712eac5918a1baa586b53125bb63d834bb97e5ec",
     ".agents/skills/owner-spec-drift/SKILL.md": "750f17490ec2e9563119a4ad662d815245aae2aa60a054aa9ba951bcb9c79ba2",
-    ".agents/skills/owner-testing/SKILL.md": "dd2a871b1d0d7578dd4d4469ba257f918e5486a67574ba499ebc2f6c457284e4",
-    ".agents/skills/owner-ux/SKILL.md": "902fc6a8b82f2624947cb4d8cbf3ae5aac9a384ac5f30ee4b06a5a33b57b07d1",
+    ".agents/skills/owner-testing/SKILL.md": "915a739a681ca7eec24e368a8100e52e413b0c703d580cc2332870479b00ea76",
+    ".agents/skills/owner-ux/SKILL.md": "d7201a0677b1b808c5a12e8341721b3f510c49b0f07be4d4afac9c99a307ce44",
     ".agents/skills/reserve-low-level/SKILL.md": "e3c4b69e7f412dfe32839d88f48646732be279aeae7bb47ec677ac50be5bfcca"
   },
   "max_agents_chars": 16000,
-  "revision": "499475d0a6f5c6cf3b1be98254c18d16d2131491",
+  "revision": "1cef32b85aba9526595163ec0db897c7faccb9b1",
   "schema": 1
 }
