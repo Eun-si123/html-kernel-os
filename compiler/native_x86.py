@@ -2925,7 +2925,9 @@ def _make_frame(statements: tuple, params: tuple = (),
         nonlocal top
         for node in nodes:
             if isinstance(node, (LetIR, InputIR, ArrayDeclIR, StructDeclIR)):
-                if isinstance(node, ArrayDeclIR) and node.binding.id in static_arrays:
+                if (isinstance(node, ArrayDeclIR)
+                        and (node.binding.id in static_arrays
+                             or node.binding.id in readonly_arrays)):
                     continue
                 homed = registers is not None and node.binding.id in registers
                 if (isinstance(node, ArrayDeclIR) and not homed
@@ -3087,6 +3089,65 @@ def _literal_array_initializers(
 
     walk(statements)
     return found
+
+
+def _readonly_literal_arrays(
+        statements: tuple,
+        inits: dict[int, tuple[tuple[int, ...], bytes]]) -> set[int]:
+    """Literal arrays a body only reads, so the .data blob is the array (N2.52).
+
+    A fully literal array is normally copied from its .data blob into the
+    frame (N2.49). When nothing in the body stores into it and no other
+    statement names the binding -- no call argument, no whole-array copy -- the
+    blob itself is the array: the copy disappears and every element load
+    addresses the blob. An all-zero blob is not a candidate (it has no copy to
+    remove), and any binding whose name appears outside an element load fails
+    closed.
+    """
+    ok = {binding_id for binding_id, (_ids, blob) in inits.items() if any(blob)}
+    if not ok:
+        return set()
+    init_stores = {store_id for ids, _blob in inits.values() for store_id in ids}
+
+    def note_expr(expr: ExprIR | None) -> None:
+        if expr is None:
+            return
+        if isinstance(expr, VarIR) and expr.binding.id in ok:
+            ok.discard(expr.binding.id)
+        for child in expr.children():
+            note_expr(child)
+
+    def walk(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, ArrayLoadIR):
+                note_expr(node.index)
+                continue
+            if isinstance(node, ArrayDeclIR):
+                continue
+            if isinstance(node, (StoreIR, ArraySetFieldIR)):
+                if isinstance(node, StoreIR) and id(node) in init_stores:
+                    continue
+                if node.array.id in ok:
+                    ok.discard(node.array.id)
+                note_expr(node.index)
+                note_expr(node.value)
+                continue
+            if isinstance(node, ArrayFieldIR):
+                if node.array.id in ok:
+                    ok.discard(node.array.id)
+                note_expr(node.index)
+                continue
+            for name in ("value", "length", "test", "index", "count"):
+                value = getattr(node, name, None)
+                if isinstance(value, ExprIR):
+                    note_expr(value)
+            for name in ("body", "alternative"):
+                inner = getattr(node, name, None)
+                if inner:
+                    walk(inner)
+
+    walk(statements)
+    return ok
 
 
 def _static_array_layout(program: ProgramIR) -> tuple[dict[int, int], int]:
@@ -5459,7 +5520,16 @@ class _CodeGen:
         if blob not in self._data_index:
             self._data_index[blob] = len(self._data)
             self._data.append(blob)
+            self._data.append(blob)
         return self._data_index[blob]
+
+    def _readonly_blob(self, binding_id: int) -> int:
+        """The .data blob that is a read-only literal array (N2.52)."""
+        blob = self._readonly_blobs.get(binding_id)
+        if blob is None:
+            blob = self._data_blob(self._literal_array_inits[binding_id][1])
+            self._readonly_blobs[binding_id] = blob
+        return blob
 
     def run(self) -> None:
         self._fully_initialized = _fully_literal_initialized(self.program.entry)
@@ -5472,6 +5542,18 @@ class _CodeGen:
             store_id: binding_id
             for binding_id, (ids, _) in self._literal_array_inits.items()
             for store_id in ids}
+        self._readonly_arrays: frozenset[int] = frozenset()
+        if self._optimize_operands:
+            # Each body is judged on the arrays it declares itself: a literal
+            # array in one body says nothing about a same-numbered binding in
+            # another, and a binding is only read-only within its own body.
+            readonly: set[int] = set()
+            for body in (self.program.entry,
+                         *(function.body for function in self.program.functions)):
+                readonly |= _readonly_literal_arrays(
+                    body, _literal_array_initializers(body))
+            self._readonly_arrays = frozenset(readonly - set(self._static_arrays))
+        self._readonly_blobs: dict[int, int] = {}
         self._literal_arrays_copied: set[int] = set()
         self._emit_entry()
         # The entry symbol's own extent, before functions and helpers follow it
@@ -5488,9 +5570,11 @@ class _CodeGen:
         frame = _make_frame(self.program.entry,
                             register_locals=self._optimize_operands,
                             inline_functions=self._inline_functions,
+                            inline_functions=self._inline_functions,
                             compact_layout=self._optimize_operands,
                             avoid=self._reserved,
-                            static_arrays=frozenset(self._static_arrays))
+                            static_arrays=frozenset(self._static_arrays),
+                            readonly_arrays=self._readonly_arrays)
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
         if self._arg_input:
