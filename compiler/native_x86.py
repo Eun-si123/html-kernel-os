@@ -267,10 +267,12 @@ class NativeBackendError(CompileError):
 class _Fixup:
     offset: int
     kind: str                 # "rel32" (label), "abs32" (ELF data address),
-                              # "ripdata" (RIP-relative Ring3 data address) or
+                              # "ripdata" (RIP-relative Ring3 data address),
+                              # "ripdata_linux" (RIP-relative Linux .data blob) or
                               # "blobrel" (RIP-relative .rodata relocation)
     label: int | None = None
     data: int | None = None
+    addend: int = 0
 
 
 @dataclass(frozen=True)
