@@ -9601,13 +9601,13 @@ class _CodeGen:
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
@@ -9641,13 +9641,13 @@ class _CodeGen:
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
@@ -9725,13 +9725,13 @@ class _CodeGen:
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
@@ -9766,13 +9766,13 @@ class _CodeGen:
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
