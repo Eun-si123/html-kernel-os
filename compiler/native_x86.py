@@ -609,6 +609,16 @@ class _Assembler:
         self.code += (self._rex(1, dst, 0, RBP) + b"\x0F\xAF"
                       + self._frame_operand(dst, disp))
 
+    def _rip_operand(self, reg_field: int, data: int, addend: int) -> bytes:
+        """MOD=00, R/M=101: [RIP + disp32] with a Linux .data fixup (N2.55)."""
+        self._fixups.append(_Fixup(len(self.code) + 1, "ripdata_linux", None, data, addend))
+        return self._modrm(0, reg_field, 5) + b"\x00\x00\x00\x00"
+
+    def unary_group3_rip(self, digit: int, data: int, addend: int = 0) -> None:
+        """Group-3 F7 /digit on a Linux .data word: MUL [RIP+disp32] (N2.55)."""
+        self.code += self._rex(1, 0, 0, 0) + b"\xF7"
+        self.code += self._rip_operand(digit, data, addend)
+
     def imul_imm(self, dst: int, src: int, value: int) -> None:
         """IMUL r64, r/m64, sign-extended immediate; low 64 bits only."""
         short = -128 <= value <= 127
@@ -5758,6 +5768,7 @@ class _CodeGen:
                 })
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
+        self._wide_const_blobs: dict[int, int] = {}
         self._loops: list[tuple[int, int]] = []
         self._return_label: int | None = None
         # Last location whose value RAX was just shown to hold, together with
@@ -5811,6 +5822,18 @@ class _CodeGen:
             self._data_index[blob] = len(self._data)
             self._data.append(blob)
         return self._data_index[blob]
+
+    def _wide_const(self, value: int) -> int:
+        """The .data word holding a 64-bit literal no immediate can encode (N2.55).
+
+        A wide literal is read with a RIP-relative memory operand instead of a
+        ten-byte ``MOVABS``, so each use names the pooled word directly.
+        """
+        index = self._wide_const_blobs.get(value)
+        if index is None:
+            index = self._data_blob(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
+            self._wide_const_blobs[value] = index
+        return index
 
     def _readonly_blob(self, binding_id: int) -> int:
         """The .data blob that is a read-only literal array (N2.52)."""
@@ -6414,6 +6437,8 @@ class _CodeGen:
                 return
             if self._emit_select(node, frame):
                 return
+            if self._emit_guard_jump(node, frame):
+                return
             alternate = asm.label()
             end = asm.label()
             if not self._branch_if_false(node.test, frame, alternate):
@@ -6615,6 +6640,48 @@ class _CodeGen:
         if access.index.op is BinaryOp.SUB:
             delta = -delta
         return reg, delta
+
+    def _slot_index_fold(self, access: ArrayLoadIR,
+                         frame: _Frame) -> tuple[int, int, int] | None:
+        """Address an in-range load at a slot-homed index plus a small literal (N2.55).
+
+        ``MOV RAX, [slot]; DEC/INC RAX; MOV RAX, [array + RAX*8]`` becomes
+        ``MOV RAX, [slot]; MOV RAX, [array + RAX*8 + disp]``: the slot index is
+        loaded straight into RAX and the literal step folds into the frame
+        displacement. Only an unguarded load whose index is a slot-homed scalar
+        (alone or plus/minus a literal 1..1024) qualifies; a register-homed
+        index is handled by ``_homed_index_fold``.
+        """
+        if not (self._optimize_operands
+                and (access.bounds is BoundsRule.STATIC_IN_RANGE
+                     or (access.bounds is BoundsRule.RUNTIME_CHECKED
+                         and id(access) in self._unguarded))
+                and isinstance(access.array.type, ArrayType)
+                and access.array.type.length is not None
+                and access.array.id not in self._static_arrays
+                and not isinstance(access.array.type, BytesType)):
+            return None
+        index = access.index
+        if not (isinstance(index, BinaryIR)
+                and index.op in (BinaryOp.ADD, BinaryOp.SUB)
+                and isinstance(index.right, LiteralIR)
+                and isinstance(index.left, VarIR)):
+            return None
+        step = index.right.value
+        if not 0 < step <= 1024:
+            return None
+        delta = 8 * step
+        if index.op is BinaryOp.SUB:
+            delta = -delta
+        index = index.left
+        if not isinstance(index.binding.type, Type):
+            return None
+        if frame.registers is not None and index.binding.id in frame.registers:
+            return None
+        slot = frame.slots.get(index.binding.id)
+        if slot is None:
+            return None
+        return index.binding.id, slot, delta
 
     def _indexed_address(self, access: ArrayLoadIR | StoreIR | ArrayFieldIR | ArraySetFieldIR,
                          frame: _Frame) -> int:
@@ -7104,6 +7171,32 @@ class _CodeGen:
         if not _select_pure(taken.value) or not _select_pure(other.value):
             return None
         return taken, other
+
+    def _emit_guard_jump(self, node: IfIR, frame: _Frame) -> bool:
+        """``if (test) break|continue`` branches true straight to the loop edge (N2.55).
+
+        The body is one unconditional jump, so the generic lowering emits a
+        conditional branch over it (``Jcc next; JMP target``). Branching on the
+        condition directly to the jump's target drops the JMP and its branch.
+        """
+        if not (self._optimize_operands and not node.alternative
+                and len(node.body) == 1):
+            return False
+        body = node.body[0]
+        if isinstance(body, BreakIR):
+            if not self._loops:
+                return False
+            target = self._loops[-1][1]
+        elif isinstance(body, ContinueIR):
+            if not self._loops:
+                return False
+            target = self._loops[-1][0]
+        else:
+            return False
+        if not isinstance(node.test, (CompareIR, BoolOpIR, NotIR)):
+            return False
+        self._emit_condition_branch(node.test, frame, target, when_true=True)
+        return True
 
     def _emit_select(self, node: IfIR, frame: _Frame) -> bool:
         """Lower a one-assignment <if>/<else> into CMOV instead of a branch.
