@@ -1,11 +1,12 @@
 ---
 name: owner-ux
-description: Review or design user-facing workflows, interfaces, onboarding, visual design, accessibility and error recovery; verify actual rendered behavior rather than design claims.
+description: Design or review user and operator workflows, prerequisites, handoffs, onboarding, recovery, accessibility and visual design. Verify rendered behavior.
 ---
 
 # owner-ux
 
-Identify target users, task success, existing product patterns and constraints. Inspect actual UI or screenshots and current source before proposing changes. Map the shortest ordinary path and important error/recovery paths; prefer platform-native conventions and reuse existing components over extra controls or custom workflows.
+Identify the intended user and outcome. Inspect current source, UI or screenshots and evidence of how people work. Trace the ordinary task across roles, devices and channels, including steps outside the product. Weigh effort and the cost of mistakes when people must transfer, enter or remember information under real constraints.
+If a resource may be unavailable, follow the alternative from the point of failure. Check that people can find it and resume the same work without that resource. Count help from others only when they are available, authorized and able to handle the load. Prefer simpler flows using existing platform components.
 For a change, compare alternatives on discoverability, steps, clarity, accessibility, responsiveness, keyboard/touch, and preserving user state. Prioritize real friction over decoration. Derive diagrams from observed implementation and label conceptual or unverified paths.
 Where applicable, complete the task by keyboard, including recovery from a failed submission. Check that input survives, errors are reachable and assistive technology can detect routine status changes without moving focus. Check overflow, contrast and empty/loading/error states at relevant sizes with available browser or device tools. Distinguish source inspection from observed interaction. Protect private screenshots and obtain authority before publishing. Report outcomes and unverified behavior.
 
