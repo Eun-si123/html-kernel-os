@@ -18,7 +18,7 @@ from compiler.htmlk import compile_html
 from compiler.ir import LiteralIR, SetIR, VarIR, lower
 from compiler.native_x86 import (
     _CodeGen, _Frame, _call_free_body, _coalesced_parameter, _make_frame,
-    _variable_reads, compile_source,
+    _variable_reads, compile_source, RDI, RSI,
 )
 
 HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
@@ -82,14 +82,39 @@ class FrameTests(unittest.TestCase):
         self.assertEqual(emitted[0], 0x49)                # MOV home, RDI (REX.WB)
 
     def test_a_function_with_a_stack_value_keeps_its_frame(self):
-        # Two parameters read once each own slots, so RBP is still needed.
-        source = ('<program><function name="g" params="a:u64, b:u64" returns="u64">'
-                  '<return value="a + b"/></function><main><print value="g(2, 3)"/></main></program>')
+        # The first two parameters stay in RDI/RSI (N2.50); the third
+        # parameter's RDX is not a caller-saved home, so it owns a slot and
+        # RBP is still needed.
+        source = ('<program><function name="g" params="a:u64, b:u64, c:u64" returns="u64">'
+                  '<return value="a + b + c"/></function><main><print value="g(2, 3, 4)"/></main></program>')
         frame = frame_of(source, "g")
         self.assertEqual(frame.size, 16)
         emitted = region(source, "g")
         self.assertEqual(emitted[:4], b"\x55\x48\x89\xe5")   # PUSH RBP; MOV RBP, RSP
         self.assertTrue(emitted.endswith(b"\xc9\xc3"))       # LEAVE; RET
+
+    def test_a_single_read_parameter_stays_in_its_argument_register(self):
+        # N2.50: a call-free function keeps a scalar parameter in the ABI
+        # register it arrives in, so the prologue moves nothing and the
+        # function has no frame.
+        source = ('<program><function name="f" params="x:u64" returns="u64">'
+                  '<return value="x"/></function>'
+                  '<main><print value="f(7)"/></main></program>')
+        frame = frame_of(source, "f")
+        self.assertEqual(frame.size, 0)
+        self.assertEqual(frame.slots, {})
+        emitted = region(source, "f")
+        self.assertEqual(emitted[:3], b"\x48\x89\xf8")     # MOV RAX, RDI
+        self.assertTrue(emitted.endswith(b"\xc3"))
+        self.assertNotIn(b"\x55", emitted)                 # no PUSH RBP
+
+    def test_a_three_parameter_function_homes_only_the_first_two(self):
+        source = ('<program><function name="f" params="a:u64, b:u64, c:u64" returns="u64">'
+                  '<return value="a + b + c"/></function>'
+                  '<main><print value="f(1, 2, 3)"/></main></program>')
+        frame = frame_of(source, "f")
+        self.assertEqual(sorted(frame.registers.values()), sorted([RDI, RSI]))
+        self.assertEqual(frame.size, 16)
 
     def test_the_epilogue_jump_and_the_dead_zero_are_gone(self):
         # The body ends in <return>, so its own JMP would target the next byte.
@@ -153,14 +178,16 @@ class CoalescingTests(unittest.TestCase):
         self.assertIsNone(frame.coalesced)
         self.assertTrue(0 in frame.slots or 0 in (frame.registers or {}))
 
-    def test_a_later_let_keeps_the_parameter_slot(self):
+    def test_a_later_let_keeps_the_parameter_storage(self):
         source = function('<let name="w" value="1"/>'
                           '<let name="v" value="x"/>'
                           '<repeat times="8"><set name="v" value="v + w"/></repeat>'
                           '<return value="v"/>')
         frame = frame_of(source)
         self.assertIsNone(frame.coalesced)
-        self.assertIn(0, frame.slots)
+        # The parameter keeps storage of its own: a slot, or its own home in
+        # the ABI register it arrives in (N2.50).
+        self.assertTrue(0 in frame.slots or 0 in (frame.registers or {}))
 
     def test_a_computed_initializer_keeps_the_parameter_slot(self):
         source = function('<let name="v" value="x + 1"/>'

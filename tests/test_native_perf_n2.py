@@ -3165,5 +3165,100 @@ class LiteralArrayBlobCopyTests(unittest.TestCase):
         self.assertNotIn(b"\xf3\xa4", kernel)
 
 
+class RedundantLoopCounterTests(unittest.TestCase):
+    """N2.50: a statically bounded count-up loop drops its max= counter."""
+
+    def program(self, body: str, pre: str = '<let name="i" value="0"/>',
+                print_tail: bool = True) -> str:
+        tail = '<print value="i"/>' if print_tail else ''
+        return native_program(pre + body + tail)
+
+    def proven(self, source: str, **kwargs) -> int:
+        return len(generated(source, **kwargs)._proven_loop_counters)
+
+    def test_a_constant_count_up_loop_is_proven(self):
+        source = self.program(
+            '<while test="i &lt; 4" max="10"><print value="i"/>'
+            '<set name="i" value="i + 1"/></while>', print_tail=False)
+        self.assertEqual(self.proven(source), 1)
+        # A loop whose counter cannot fire emits no max value at all: two
+        # max= values at or above the static bound give the same bytes.
+        other = self.program(
+            '<while test="i &lt; 4" max="100"><print value="i"/>'
+            '<set name="i" value="i + 1"/></while>', print_tail=False)
+        self.assertEqual(compile_source(source).text, compile_source(other).text)
+
+    def test_a_nonzero_start_fits_its_remaining_iterations(self):
+        source = self.program(
+            '<while test="i &lt; 10" max="8"><print value="i"/>'
+            '<set name="i" value="i + 1"/></while>',
+            pre='<let name="i" value="2"/>')
+        self.assertEqual(self.proven(source), 1)
+
+    def test_a_max_smaller_than_the_bound_still_caps_the_loop(self):
+        source = self.program(
+            '<while test="i &lt; 10" max="7"><print value="i"/>'
+            '<set name="i" value="i + 1"/></while>', print_tail=False)
+        self.assertEqual(self.proven(source), 0)
+        if HOST:
+            with tempfile.TemporaryDirectory(prefix="htmlk-n250-") as directory:
+                observed = run_native(source, Path(directory))
+            self.assertEqual(observed.stdout, b"0\n1\n2\n3\n4\n5\n6\n")
+
+    def test_a_bound_written_in_the_body_is_not_proven(self):
+        # graph-bfs shape: tail starts at 1 and is extended inside the loop.
+        source = self.program(
+            '<let name="tail" value="1"/>'
+            '<while test="i &lt; tail" max="8"><set name="i" value="i + 1"/>'
+            '<if test="i &lt; 3"><set name="tail" value="tail + 1"/></if></while>')
+        self.assertEqual(self.proven(source), 0)
+
+    def test_an_irregular_increment_is_not_proven(self):
+        cases = (
+            '<while test="i &lt; 10" max="20"><set name="i" value="i + 2"/></while>',
+            '<while test="i &lt; 10" max="20"><if test="i &lt; 5">'
+            '<set name="i" value="i + 1"/></if></while>',
+            '<while test="i &lt; 10" max="20"><if test="i == 2"><continue/></if>'
+            '<set name="i" value="i + 1"/></while>',
+            '<while test="i &lt; 10" max="20"><set name="i" value="i - 1"/></while>',
+            '<while test="i &lt;= 3" max="20"><set name="i" value="i + 1"/></while>',
+        )
+        for loop in cases:
+            with self.subTest(loop=loop):
+                self.assertEqual(self.proven(self.program(loop)), 0)
+
+    def test_a_signed_counter_is_not_proven(self):
+        source = self.program(
+            '<while test="i &lt; 4" max="10"><set name="i" value="i + 1"/></while>',
+            pre='<let name="i" type="i64" value="0"/>')
+        self.assertEqual(self.proven(source), 0)
+
+    def test_a_nested_loop_break_does_not_block_the_outer_proof(self):
+        source = self.program(
+            '<while test="i &lt; 3" max="10"><let name="j" value="2"/>'
+            '<while test="j &gt; 0" max="4"><set name="j" value="j - 1"/>'
+            '<break/></while><set name="i" value="i + 1"/></while>')
+        self.assertEqual(self.proven(source), 1)
+
+    def test_the_proven_loop_computes_the_right_output(self):
+        if not HOST:
+            return
+        source = self.program(
+            '<while test="i &lt; 4" max="10"><print value="i"/>'
+            '<set name="i" value="i + 1"/></while>', print_tail=False)
+        with tempfile.TemporaryDirectory(prefix="htmlk-n250-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n1\n2\n3\n", b""))
+
+    def test_the_gate_off_kernel_keeps_the_max_counter(self):
+        source = ('<kernel arch="x86_64"><onboot>'
+                  '<let name="i" value="0"/>'
+                  '<while test="i &lt; 4" max="10"><print value="i"/>'
+                  '<set name="i" value="i + 1"/></while>'
+                  "<halt/></onboot></kernel>")
+        self.assertEqual(self.proven(source, kernel=True), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

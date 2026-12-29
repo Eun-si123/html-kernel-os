@@ -78,7 +78,8 @@ if __package__:
         BinaryIR, BinaryOp, BoolOpIR, BoolOpKind, BytesType,
         BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
-        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
+        OverflowRule, PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR,
+        RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
@@ -90,7 +91,8 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         BinaryIR, BinaryOp, BoolOpIR, BoolOpKind, BytesType,
         BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
         ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
-        PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR, RepeatIR, ReturnIR,
+        OverflowRule, PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR,
+        RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
@@ -2777,6 +2779,34 @@ def _make_frame(statements: tuple, params: tuple = (),
             whole_pool = tuple(reg for reg in whole_pool if reg not in reserved_view)
     registers = (_register_locals(statements, params, scalar_pool)
                  if register_locals else None)
+    if register_locals and call_free and registers is not None:
+        # A call-free function's scalar parameter may stay in the ABI
+        # register it arrives in when that register is one the caller-saved
+        # home pool would otherwise accept as a home (N2.50). The prologue
+        # then moves nothing and the parameter needs no slot.
+        reads = _variable_reads(statements)
+        unsafe = set()
+        if _may_select_in(statements):
+            unsafe.add(R8)
+        if _declares_slots(statements):
+            unsafe.add(RDI)
+        used = set(registers.values())
+        first_let = _coalesced_parameter(statements, params, registers)
+        for index, param in enumerate(params):
+            if param.id in registers or not isinstance(param.type, Type):
+                continue
+            if first_let is not None and first_let[0] == index:
+                continue
+            if reads.get(param.id, 0) < 1:
+                continue
+            arg = ARGUMENT_REGISTERS[index]
+            if arg not in CALLER_SAVED_HOMES or arg in unsafe or arg in used:
+                continue
+            if arg in scalar_pool:
+                continue
+            registers = dict(registers)
+            registers[param.id] = arg
+            used.add(arg)
     if register_locals:
         extra = _loop_variable_homes(statements, set(registers.values()), scalar_pool,
                                      frozenset(registers))
@@ -3187,6 +3217,200 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
         return tuple(out), facts
 
     return scan(statements, {})[0]
+
+
+def _redundant_loop_counters(statements: tuple) -> frozenset[int]:
+    """Loop ids whose ``max=`` iteration counter can never stop the loop.
+
+    A ``<while test="v < B" max=M>`` loop whose test compares one unsigned
+    scalar ``v`` against a compile-time constant ``B``, whose entry value
+    ``v = start`` is a compile-time constant on every path into the loop,
+    and whose body assigns ``v`` exactly once -- as an unconditional
+    ``v = v + 1`` directly in the body -- runs at most
+    ``max(0, B - start)`` iterations. Every iteration that reaches the
+    advance either continues (which jumps to the advance) or falls through
+    it; ``break``, ``return`` and ``halt`` leave the loop. So when
+    ``max(0, B - start) <= M`` the counter check can never fire before the
+    loop test fails, and the loop is emitted without it (Linux only).
+    """
+    proven: set[int] = set()
+
+    def writes_scalar(nodes, binding_id: int) -> int:
+        """Count writes to one scalar binding anywhere in ``nodes``.
+
+        An unknown statement kind counts as a write (fail closed)."""
+        total = 0
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+                if node.binding.id == binding_id:
+                    total += 1
+            elif isinstance(node, InputIR):
+                if node.binding.id == binding_id or (node.ok is not None and node.ok.id == binding_id):
+                    total += 1
+            elif isinstance(node, ReadIR):
+                if node.count.id == binding_id or (node.eof is not None and node.eof.id == binding_id):
+                    total += 1
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None and node.count.id == binding_id:
+                    total += 1
+            elif isinstance(node, IfIR):
+                total += writes_scalar(node.body, binding_id)
+                total += writes_scalar(node.alternative, binding_id)
+            elif isinstance(node, RepeatIR):
+                if node.index is not None and node.index.id == binding_id:
+                    total += 1
+                total += writes_scalar(node.body, binding_id)
+            elif isinstance(node, WhileIR):
+                total += writes_scalar(node.body, binding_id)
+            elif isinstance(node, (PrintTextIR, PrintValueIR, PrintBytesIR,
+                                   StructDeclIR, SetFieldIR, ArraySetFieldIR,
+                                   StoreIR, BreakIR, ContinueIR, ReturnIR,
+                                   CallStmtIR, HaltIR)):
+                pass
+            else:  # pragma: no cover - a future statement kind fails closed
+                return 1 << 30
+        return total
+
+    def written_bindings(nodes) -> set[int]:
+        result: set[int] = set()
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+                result.add(node.binding.id)
+            elif isinstance(node, InputIR):
+                result.add(node.binding.id)
+                if node.ok is not None:
+                    result.add(node.ok.id)
+            elif isinstance(node, ReadIR):
+                result.add(node.count.id)
+                if node.eof is not None:
+                    result.add(node.eof.id)
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    result.add(node.count.id)
+            elif isinstance(node, IfIR):
+                result |= written_bindings(node.body) | written_bindings(node.alternative)
+            elif isinstance(node, RepeatIR):
+                if node.index is not None:
+                    result.add(node.index.id)
+                result |= written_bindings(node.body)
+            elif isinstance(node, WhileIR):
+                result |= written_bindings(node.body)
+            elif isinstance(node, (PrintTextIR, PrintValueIR, PrintBytesIR,
+                                   StructDeclIR, SetFieldIR, ArraySetFieldIR,
+                                   StoreIR, BreakIR, ContinueIR, ReturnIR,
+                                   CallStmtIR, HaltIR)):
+                pass
+            else:  # pragma: no cover - a future statement kind fails closed
+                return None
+        return result
+
+    def _expr_var_bindings(expr: ExprIR):
+        if isinstance(expr, VarIR):
+            yield expr
+        for child in expr.children():
+            yield from _expr_var_bindings(child)
+
+    def has_continue(nodes) -> bool:
+        for node in nodes:
+            if isinstance(node, ContinueIR):
+                return True
+            if isinstance(node, IfIR):
+                if has_continue(node.body) or has_continue(node.alternative):
+                    return True
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if has_continue(node.body):
+                    return True
+        return False
+
+    def consider(node: WhileIR, facts: dict[int, int]) -> None:
+        test = node.test
+        if not isinstance(test, CompareIR) or test.op is not CompareOp.LT:
+            return
+        if not isinstance(test.left, VarIR):
+            return
+        binding = test.left.binding
+        kind = binding.type
+        if (not isinstance(kind, Type) or not kind.integer or kind.signed
+                or test.left.type != kind or test.operand_type != kind):
+            return
+        bound = _constant_value(_substitute_scalar_constants(test.right, facts))
+        start = facts.get(binding.id)
+        if bound is None or start is None:
+            return
+        if not 0 <= start <= bound <= (1 << kind.width) - 1:
+            return
+        if bound - start > node.max_iterations:
+            return
+        # The bound must stay constant for the whole loop: no binding the
+        # right-hand side reads may be written anywhere in the body.
+        written = written_bindings(node.body)
+        if written is None or any(read.binding.id in written
+                                  for read in _expr_var_bindings(test.right)):
+            return
+        # A continue jumps to the advance before the body's own increment
+        # runs, so that iteration would not increment v (fail closed).
+        if has_continue(node.body):
+            return
+        if writes_scalar(node.body, binding.id) != 1:
+            return
+        assignments = [s for s in node.body
+                       if isinstance(s, SetIR) and s.binding.id == binding.id]
+        if len(assignments) != 1:
+            return
+        value = assignments[0].value
+        if not isinstance(value, BinaryIR) or value.op is not BinaryOp.ADD:
+            return
+        if value.type != kind or value.overflow not in (OverflowRule.NONE,
+                                                         OverflowRule.UNSIGNED_WRAP):
+            return
+        left, right = value.left, value.right
+        if (isinstance(left, VarIR) and left.binding.id == binding.id
+                and left.type == kind and isinstance(right, LiteralIR)
+                and right.type == kind and right.value == 1):
+            proven.add(id(node))
+        elif (isinstance(right, VarIR) and right.binding.id == binding.id
+                and right.type == kind and isinstance(left, LiteralIR)
+                and left.type == kind and left.value == 1):
+            proven.add(id(node))
+
+    def scan(nodes, facts: dict[int, int]) -> dict[int, int]:
+        facts = dict(facts)
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+                value = _constant_value(_substitute_scalar_constants(node.value, facts))
+                key = node.binding.id
+                if (value is None or not isinstance(node.binding.type, Type)
+                        or not node.binding.type.integer):
+                    facts.pop(key, None)
+                else:
+                    facts[key] = value
+            elif isinstance(node, IfIR):
+                left = scan(node.body, facts)
+                right = scan(node.alternative, facts)
+                facts = {k: v for k, v in left.items() if right.get(k) == v}
+            elif isinstance(node, WhileIR):
+                if node.max_iterations is not None:
+                    consider(node, facts)
+                changed = written_bindings((node,))
+                facts = ({} if changed is None else
+                         {k: v for k, v in facts.items() if k not in changed})
+            elif isinstance(node, RepeatIR):
+                changed = written_bindings((node,))
+                facts = ({} if changed is None else
+                         {k: v for k, v in facts.items() if k not in changed})
+            elif isinstance(node, ArrayDeclIR):
+                if node.count is not None:
+                    facts.pop(node.count.id, None)
+            elif isinstance(node, (PrintTextIR, PrintValueIR, PrintBytesIR,
+                                   StructDeclIR, SetFieldIR, ArraySetFieldIR,
+                                   StoreIR, CallStmtIR)):
+                pass
+            else:
+                facts.clear()
+        return facts
+
+    scan(statements, {})
+    return frozenset(proven)
 
 
 def _discardable_scalar_value(expr: ExprIR) -> bool:
@@ -4887,10 +5111,12 @@ class _CodeGen:
         self._unguarded: frozenset[int] = frozenset()
         self._bounded_shifts: frozenset[int] = frozenset()
         self._exact_u32: frozenset[int] = frozenset()
+        self._proven_loop_counters: frozenset[int] = frozenset()
         if self._optimize_operands:
             proven: set[int] = set()
             bounded_shifts: set[int] = set()
             exact_u32: set[int] = set()
+            proven_loop_counters: set[int] = set()
 
             def optimize_body(body):
                 body = _prune_constant_branches(body)
@@ -4898,6 +5124,7 @@ class _CodeGen:
                 body = _reuse_scalar_expressions(body)
                 body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32)
                 proven.update(unguarded)
+                proven_loop_counters.update(_redundant_loop_counters(body))
                 return body
 
             program = _replace_ir(program, entry=optimize_body(program.entry),
@@ -4907,6 +5134,7 @@ class _CodeGen:
             self._unguarded = frozenset(proven)
             self._bounded_shifts = frozenset(bounded_shifts)
             self._exact_u32 = frozenset(exact_u32)
+            self._proven_loop_counters = frozenset(proven_loop_counters)
         self._static_arrays, self.bss_size = _static_array_layout(self.program)
         self.asm = _Assembler(compact_frame=self._optimize_operands,
                               compact_immediates=self._optimize_operands,
@@ -5288,7 +5516,8 @@ class _CodeGen:
         start = 0
         if frame.coalesced is not None:
             argument, binding_id = frame.coalesced
-            asm.mov_rr(frame.registers[binding_id], ARGUMENT_REGISTERS[argument])
+            if frame.registers[binding_id] != ARGUMENT_REGISTERS[argument]:
+                asm.mov_rr(frame.registers[binding_id], ARGUMENT_REGISTERS[argument])
             start = 1
         for index, param in enumerate(function.params):
             if frame.coalesced is not None and frame.coalesced[0] == index:
@@ -5318,7 +5547,7 @@ class _CodeGen:
                     asm.mov_store(frame.slot(param.id) + 8, RAX)
             elif reg is None:
                 asm.mov_store(frame.slot(param.id), ARGUMENT_REGISTERS[index])
-            else:
+            elif reg != ARGUMENT_REGISTERS[index]:
                 asm.mov_rr(reg, ARGUMENT_REGISTERS[index])
         outer_loops, outer_return = self._loops, self._return_label
         self._loops = []
@@ -6478,6 +6707,23 @@ class _CodeGen:
 
     def _emit_while(self, node: WhileIR, frame: _Frame) -> None:
         asm = self.asm
+        if node.max_iterations is not None and id(node) in self._proven_loop_counters:
+            # N2.50: the max= counter can never fire (see
+            # _redundant_loop_counters), so emit the loop without it and keep
+            # the unrotated shape: one test per iteration, no entry duplicate.
+            head, advance, end = asm.label(), asm.label(), asm.label()
+            asm.bind(head)
+            if not self._branch_if_false(node.test, frame, end):
+                self._emit_expr(node.test, frame)
+                asm.alu_rr(_ALU["test"], RAX, RAX)
+                asm.jcc(CONDITIONS["e"], end)
+            self._loops.append((advance, end))
+            self._emit_stmts(node.body, frame)
+            self._loops.pop()
+            asm.bind(advance)
+            asm.jmp(head)
+            asm.bind(end)
+            return
         if node.max_iterations is None:
             # Linux <while test="..."> with no max=: loop while the guard holds.
             head, advance, end = asm.label(), asm.label(), asm.label()
