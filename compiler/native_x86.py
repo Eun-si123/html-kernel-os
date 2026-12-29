@@ -467,6 +467,7 @@ class _Assembler:
         """MOV dst, [rbp + index*8 + disp32] (array element load)."""
         self.code += (self._rex(1, dst, index, RBP) + b"\x8B"
                       + self._frame_operand(dst, disp, index=index))
+
     def mov_load_indexed_abs(self, dst: int, index: int, data: int,
                              addend: int = 0) -> None:
         """MOV dst, [index*8 + abs32] reading a .data blob word (N2.52)."""
@@ -5736,7 +5737,8 @@ class _CodeGen:
                             call_free=call_free,
                             struct_return=struct_return,
                             compact_layout=self._optimize_operands,
-                            avoid=self._reserved)
+                            avoid=self._reserved,
+                            readonly_arrays=self._readonly_arrays)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
@@ -6035,6 +6037,11 @@ class _CodeGen:
         elif isinstance(node, ArrayDeclIR):
             if node.binding.id in self._static_arrays:
                 pass  # .bss is zero-initialised by the ELF loader
+            elif node.binding.id in self._readonly_arrays:
+                # The .data blob is the array (N2.52): no copy and no frame
+                # block, and the literal element stores are skipped below.
+                self._readonly_blob(node.binding.id)
+                self._literal_arrays_copied.add(node.binding.id)
             elif (self._optimize_operands
                   and node.binding.id in self._literal_array_inits
                   and not any(home is not None
@@ -6218,6 +6225,8 @@ class _CodeGen:
             raise NativeBackendError("native backend: inconsistent literal array bounds")
         if array.id in self._static_arrays:
             return ("bss", self._static_arrays[array.id] + 8 * index.value)
+        if array.id in self._readonly_arrays:
+            return ("data", (self._readonly_blob(array.id), 8 * index.value))
         home = frame.element_home(array.id, index.value)
         if home is not None:
             return ("home", home)
@@ -6231,6 +6240,9 @@ class _CodeGen:
                 self.asm.mov_rr(dst, value)
         elif kind == "bss":
             self.asm.mov_load_rip_bss(dst, value)
+        elif kind == "data":
+            blob, offset = value
+            self.asm.mov_load_rip_data(dst, blob, offset)
         else:
             self.asm.mov_load(dst, value)
 
@@ -6244,6 +6256,25 @@ class _CodeGen:
             return
         self._load_element(dst, location)
         self._note_forward(key)
+
+    def _emit_readonly_load(self, expr: ArrayLoadIR, frame: _Frame) -> None:
+        """Load an element of a read-only literal array from its .data blob (N2.52)."""
+        asm = self.asm
+        blob = self._readonly_blob(expr.array.id)
+        index = self._homed_operand(expr.index, frame)
+        if index is not None and index not in (RSP, RBP):
+            if (expr.bounds is BoundsRule.RUNTIME_CHECKED
+                    and id(expr) not in self._unguarded):
+                self._guard_index(expr.array.type.length, reg=index)
+            asm.mov_load_indexed_abs(RAX, index, blob)
+            return
+        self._emit_expr(expr.index, frame)
+        if expr.bounds is BoundsRule.RUNTIME_CHECKED:
+            if id(expr) not in self._unguarded:
+                self._guard_index(expr.array.type.length)
+        elif expr.bounds is not BoundsRule.STATIC_IN_RANGE:
+            raise NativeBackendError("native backend: unknown array bounds rule")
+        asm.mov_load_indexed_abs(RAX, RAX, blob)
 
     def _homed_array_index(self, access: ArrayLoadIR | StoreIR,
                            frame: _Frame) -> int | None:
@@ -7367,8 +7398,13 @@ class _CodeGen:
                         and expr.array.type.length is None)):
                 self._emit_flat_load(expr, frame)
                 return
+            if (isinstance(expr, ArrayLoadIR)
+                    and expr.array.id in self._readonly_arrays):
+                self._emit_readonly_load(expr, frame)
+                return
             index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
             if index is not None:
+                asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
                 asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
             else:
                 disp = self._indexed_address(expr, frame)
@@ -7675,7 +7711,11 @@ class _CodeGen:
                          or id(expr) in self._unguarded)):
                 index = self._homed_operand(expr.index, frame)
                 if index is not None and index not in (RSP, RBP) and index != reg:
-                    self.asm.mov_load_indexed(reg, index, frame.slot(expr.array.id))
+                    if expr.array.id in self._readonly_arrays:
+                        self.asm.mov_load_indexed_abs(
+                            reg, index, self._readonly_blob(expr.array.id))
+                    else:
+                        self.asm.mov_load_indexed(reg, index, frame.slot(expr.array.id))
                     return True
         return False
 
