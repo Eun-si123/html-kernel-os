@@ -1305,7 +1305,7 @@ and `flush_stdout` drops its `push r10` / `pop r10` pair. `print_u64` /
 one of the 14 programs shrinks by exactly 5 instructions / 13 bytes and no
 program grows. No timing claim.
 
-## N2.43 — the Linux runtime helpers drop a dead frame and redundant moves (2026-12-28)## N2.43 — the Linux runtime helpers drop a dead frame and redundant moves (2026-12-28)
+
 
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
 11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
