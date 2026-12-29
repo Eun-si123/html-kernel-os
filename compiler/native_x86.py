@@ -4173,16 +4173,16 @@ def _merge_facts(base: dict[int, tuple[int, int]],
     return merged
 
 
-def _loop_counter_step(body: tuple, binding_id: int) -> int | None:
-    """The constant step of a loop counter the body advances exactly once.
+def _loop_counter_advance(body: tuple, binding_id: int) -> ExprIR | None:
+    """The value of the single unconditional top-level assignment to a counter.
 
-    Only an unconditional top-level ``<set>`` of ``p + 1`` or ``p - 1`` counts:
-    a conditional write could skip it, and a ``<continue>`` jumps past the
-    remaining statements to the loop's advance, so either returns None.
-    ``<break>``/``<return>``/``<halt>`` only end the loop early (fewer
-    iterations), and a nested loop that writes the binding disqualifies it.
+    Only an unconditional top-level ``<set>`` counts: a conditional write could
+    skip it, and a ``<continue>`` jumps past the remaining statements to the
+    loop's advance, so either returns None. ``<break>``/``<return>``/``<halt>``
+    only end the loop early (fewer iterations), and a nested loop that writes
+    the binding disqualifies it.
     """
-    steps: list[int] = []
+    values: list[ExprIR] = []
     ok = True
 
     def writes_binding(nodes) -> bool:
@@ -4206,15 +4206,8 @@ def _loop_counter_step(body: tuple, binding_id: int) -> int | None:
         nonlocal ok
         for node in nodes:
             if isinstance(node, SetIR) and node.binding.id == binding_id:
-                value = node.value
-                if (unconditional and isinstance(value, BinaryIR)
-                        and value.op in (BinaryOp.ADD, BinaryOp.SUB)
-                        and isinstance(value.left, VarIR)
-                        and value.left.binding.id == binding_id
-                        and isinstance(value.right, LiteralIR)
-                        and value.right.value == 1
-                        and isinstance(value.type, Type) and not value.type.signed):
-                    steps.append(1 if value.op is BinaryOp.ADD else -1)
+                if unconditional:
+                    values.append(node.value)
                 else:
                     ok = False
             elif isinstance(node, ContinueIR):
@@ -4231,9 +4224,173 @@ def _loop_counter_step(body: tuple, binding_id: int) -> int | None:
                     ok = False
 
     walk(body, True, True)
-    if not ok or len(steps) != 1:
+    if not ok or len(values) != 1:
         return None
-    return steps[0]
+    return values[0]
+
+
+def _loop_counter_step(body: tuple, binding_id: int) -> int | None:
+    """The constant unit step of a loop counter the body advances exactly once.
+
+    Only an unconditional top-level ``<set>`` of ``p + 1`` or ``p - 1`` counts:
+    a conditional write could skip it, and a ``<continue>`` jumps past the
+    remaining statements to the loop's advance, so either returns None.
+    ``<break>``/``<return>``/``<halt>`` only end the loop early (fewer
+    iterations), and a nested loop that writes the binding disqualifies it.
+    """
+    value = _loop_counter_advance(body, binding_id)
+    if value is None:
+        return None
+    if (isinstance(value, BinaryIR) and value.op in (BinaryOp.ADD, BinaryOp.SUB)
+            and isinstance(value.left, VarIR)
+            and value.left.binding.id == binding_id
+            and isinstance(value.right, LiteralIR)
+            and value.right.value == 1
+            and isinstance(value.type, Type) and not value.type.signed):
+        return 1 if value.op is BinaryOp.ADD else -1
+    return None
+
+
+def _resolve_loop_let(body: tuple, value: ExprIR) -> ExprIR:
+    """Follow a counter advance through unconditional top-level ``<let>``s.
+
+    A body that writes ``let parent = (i - 1) / 2`` and then ``i = parent``
+    advances ``i`` by the ``<let>``'s expression. Only a binding with exactly
+    one top-level ``<let>`` and no other write in the body is followed.
+    """
+    for _round in range(4):
+        if not isinstance(value, VarIR):
+            return value
+        binding_id = value.binding.id
+        lets = [node.value for node in body
+                if isinstance(node, LetIR) and node.binding.id == binding_id]
+        if len(lets) != 1:
+            return value
+        writes = 0
+
+        def count(nodes) -> None:
+            nonlocal writes
+            for node in nodes:
+                if isinstance(node, (LetIR, SetIR)) and node.binding.id == binding_id:
+                    writes += 1
+                elif isinstance(node, InputIR) and node.ok is not None and node.ok.id == binding_id:
+                    writes += 1
+                elif isinstance(node, IfIR):
+                    count(node.body)
+                    count(node.alternative)
+                elif isinstance(node, (RepeatIR, WhileIR)):
+                    count(node.body)
+
+        count(body)
+        if writes != 1:
+            return value
+        value = lets[0]
+    return value
+
+
+def _loop_counter_step_range(advance: ExprIR, binding_id: int,
+                             facts: dict[int, tuple[int, int]]
+                             ) -> tuple[int, int] | None:
+    """Signed interval of ``new - old`` when the advance adds a bounded term.
+
+    Only ``p + term``, ``term + p`` and ``p - term`` count, with ``term``'s
+    range known from ``facts`` (which excludes every binding the loop body
+    writes, so the term is invariant across iterations).
+    """
+    if not (isinstance(advance, BinaryIR)
+            and advance.op in (BinaryOp.ADD, BinaryOp.SUB)
+            and isinstance(advance.type, Type) and advance.type.integer
+            and not advance.type.signed):
+        return None
+    if isinstance(advance.left, VarIR) and advance.left.binding.id == binding_id:
+        term = _index_range(advance.right, facts)
+    elif (advance.op is BinaryOp.ADD and isinstance(advance.right, VarIR)
+          and advance.right.binding.id == binding_id):
+        term = _index_range(advance.left, facts)
+    else:
+        return None
+    if term is None:
+        return None
+    if advance.op is BinaryOp.ADD:
+        return term
+    return (-term[1], -term[0])
+
+
+_DESCENT_STEP_LIMIT = 1024
+
+
+def _loop_test_iteration_cap(node, facts: dict[int, tuple[int, int]],
+                             entry: dict[int, tuple[int, int]] | None = None
+                             ) -> int | None:
+    """Iterations the loop test itself bounds, or None.
+
+    A test ``p < n`` (or ``p <= n``) whose counter the body advances once by a
+    positive step cannot run more than ``ceil((n - p) / step)`` times from
+    ``p``'s entry range; ``n`` may be an interval (its upper end is used for a
+    rising counter, its lower end for a falling one) and the step may be any
+    expression whose range is known and stays positive. A count-down loop
+    ``p > n``/``p >= n`` is the same argument. When the advance is not a plain
+    step (a halving update, say), the counter's range is simulated iteration
+    by iteration while its upper end shrinks strictly.
+    """
+    test = node.test
+    if not (isinstance(test, CompareIR) and isinstance(test.left, VarIR)
+            and isinstance(test.left.type, Type) and test.left.type.integer
+            and not test.left.type.signed
+            and test.operand_type == test.left.type):
+        return None
+    binding_id = test.left.binding.id
+    bound = _index_range(test.right, facts)
+    known = (entry if entry is not None else facts).get(binding_id)
+    advance = _loop_counter_advance(node.body, binding_id)
+    if bound is None or known is None or advance is None:
+        return None
+    advance = _resolve_loop_let(node.body, advance)
+    width_limit = min(_PROVEN_LIMIT, 1 << test.left.type.width)
+    step = _loop_counter_step_range(advance, binding_id, facts)
+    derived = None
+    if step is not None and step[0] >= 1 and test.op in (CompareOp.LT, CompareOp.LE):
+        if bound[1] + step[1] >= width_limit:
+            return None
+        last = bound[1] - 1 if test.op is CompareOp.LT else bound[1]
+        if last < known[0]:
+            derived = 0
+        else:
+            derived = (last - known[0]) // step[0] + 1
+    elif step is not None and step[1] <= -1 and test.op in (CompareOp.GT, CompareOp.GE):
+        lowest = bound[0] + 1 if test.op is CompareOp.GT else bound[0]
+        # A decrementing counter must stop above zero: ``p >= 0`` on an
+        # unsigned value never fails, and subtracting more than the lowest
+        # true value would wrap past it.
+        if lowest < 1 or -step[0] > lowest:
+            return None
+        dec = -step[1]
+        if test.op is CompareOp.GT:
+            span = known[1] - lowest + 1
+            derived = 0 if span <= 0 else (span - 1) // dec + 1
+        else:
+            span = known[1] - lowest
+            derived = 0 if span < 0 else span // dec + 1
+    elif test.op in (CompareOp.GT, CompareOp.GE):
+        lowest = bound[0] + 1 if test.op is CompareOp.GT else bound[0]
+        if lowest < 1:
+            return None
+        high = known[1]
+        steps = 0
+        while high >= lowest:
+            if steps >= _DESCENT_STEP_LIMIT:
+                return None
+            trial = dict(facts)
+            trial[binding_id] = (lowest, high)
+            nxt = _index_range(advance, trial)
+            if nxt is None or nxt[1] >= high:
+                return None
+            steps += 1
+            high = nxt[1]
+        derived = steps
+    if derived is None or derived >= _PROVEN_LIMIT:
+        return None
+    return derived
 
 
 def _loop_iteration_cap(node, facts: dict[int, tuple[int, int]],
@@ -4250,25 +4407,9 @@ def _loop_iteration_cap(node, facts: dict[int, tuple[int, int]],
     cap = node.max_iterations
     if cap is not None and not (0 < cap < _PROVEN_LIMIT):
         cap = None
-    test = node.test
-    if (isinstance(test, CompareIR) and isinstance(test.left, VarIR)
-            and not test.left.type.signed):
-        bound = _index_range(test.right, facts)
-        known = (entry if entry is not None else facts).get(test.left.binding.id)
-        step = _loop_counter_step(node.body, test.left.binding.id)
-        if bound is not None and bound[0] == bound[1] and known is not None and step is not None:
-            derived = None
-            if step > 0 and test.op in (CompareOp.LT, CompareOp.LE):
-                last = bound[0] - 1 if test.op is CompareOp.LT else bound[0]
-                derived = max(0, last - known[0] + 1)
-            elif step < 0 and test.op in (CompareOp.GT, CompareOp.GE):
-                last = bound[0] + 1 if test.op is CompareOp.GT else bound[0]
-                # A decrementing counter must stop above zero; ``p >= 0`` on an
-                # unsigned value never fails and would wrap past it.
-                if last >= 1:
-                    derived = max(0, known[1] - last + 1)
-            if derived is not None and derived < _PROVEN_LIMIT:
-                cap = derived if cap is None else min(cap, derived)
+    derived = _loop_test_iteration_cap(node, facts, entry)
+    if derived is not None:
+        cap = derived if cap is None else min(cap, derived)
     return cap
 
 
@@ -4710,7 +4851,9 @@ def _filter_implications(implications: list, written: set[int]) -> list:
 
 def _proven_array_bounds(statements: tuple,
                          shifts: set[int] | None = None,
-                         exact_u32: set[int] | None = None) -> tuple[tuple, frozenset[int]]:
+                         exact_u32: set[int] | None = None,
+                         proven_loop_counters: set[int] | None = None
+                         ) -> tuple[tuple, frozenset[int]]:
     """Tag array accesses whose unsigned index is provably below the length.
 
     Returns the rewritten statements and the identities of the accesses that
@@ -4938,6 +5081,24 @@ def _proven_array_bounds(statements: tuple,
                 stable = {key: value for key, value in current.items()
                           if key not in loop_wrote}
                 _drop_relation_facts(stable, loop_wrote)
+                derived_cap = _loop_test_iteration_cap(node, stable, current)
+                counter_proven = False
+                if (proven_loop_counters is not None
+                        and derived_cap is not None
+                        and node.max_iterations is not None
+                        and 0 < node.max_iterations < _PROVEN_LIMIT
+                        and derived_cap < node.max_iterations
+                        and isinstance(node.test, CompareIR)
+                        and isinstance(node.test.left, VarIR)
+                        and isinstance(node.test.left.type, Type)
+                        and node.test.left.type.integer
+                        and not node.test.left.type.signed
+                        and node.test.operand_type == node.test.left.type):
+                    # N2.51 probe: the loop test already stops the loop
+                    # within ``derived_cap`` iterations, strictly below the
+                    # hidden ``max=`` counter, so the counter can never fire
+                    # and the test is evaluated at exactly the same points.
+                    counter_proven = True
                 head_ranges, exit_ranges = _loop_invariant_ranges(
                     node.body, current, loop_wrote, test,
                     _loop_iteration_cap(node, stable, current), frozenset(stored))
@@ -4955,6 +5116,8 @@ def _proven_array_bounds(statements: tuple,
                 impls = _filter_implications(impls, wrote)
                 if test is not node.test or body != node.body:
                     node = _replace_ir(node, test=test, body=body)
+                if counter_proven:
+                    proven_loop_counters.add(id(node))
                 out.append(node)
             elif isinstance(node, (PrintValueIR, ReturnIR, SetFieldIR, CallStmtIR)):
                 if node.value is None:
@@ -5122,7 +5285,8 @@ class _CodeGen:
                 body = _prune_constant_branches(body)
                 body = _hoist_invariant_prefix(_propagate_loop_constants(body))
                 body = _reuse_scalar_expressions(body)
-                body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32)
+                body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32,
+                                                       proven_loop_counters)
                 proven.update(unguarded)
                 proven_loop_counters.update(_redundant_loop_counters(body))
                 return body
