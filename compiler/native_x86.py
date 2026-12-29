@@ -1269,7 +1269,10 @@ class _Assembler:
                 assert fixup.data is not None
                 if bss_offset is None:  # pragma: no cover - invariant
                     raise AssertionError("RIP-relative .bss address outside the Linux image")
-                value = (bss_offset + fixup.data) - (text_offset + fixup.offset + 4)
+                # addend is the bytes after the disp32 field (4 for the
+                # immediate-store form, 0 otherwise).
+                value = (bss_offset + fixup.data) - (
+                    text_offset + fixup.offset + 4 + fixup.addend)
                 if not -2 ** 31 <= value < 2 ** 31:
                     raise NativeBackendError(
                         "native backend: .bss displacement exceeds 32-bit range")
@@ -1326,6 +1329,11 @@ _RCX_OPERAND_OPERATORS = frozenset({BinaryOp.SHL, BinaryOp.SHR,
 _INVERSE_CONDITION = {"e": "ne", "ne": "e", "b": "ae", "ae": "b",
                       "be": "a", "a": "be", "l": "ge", "ge": "l",
                       "le": "g", "g": "le"}
+
+# The condition after the two CMP operands trade places (N2.56).
+_SWAPPED_CONDITION = {"e": "e", "ne": "ne", "b": "a", "a": "b",
+                      "be": "ae", "ae": "be", "l": "g", "g": "l",
+                      "le": "ge", "ge": "le"}
 
 _MOV_RAX_RDX = b"\x48\x89\xD0"   # MOV RAX, RDX
 
@@ -2878,16 +2886,28 @@ def _make_frame(statements: tuple, params: tuple = (),
         used = set(registers.values())
         first_let = _coalesced_parameter(statements, params, registers)
         for index, param in enumerate(params):
-            if param.id in registers or not isinstance(param.type, Type):
+            if not isinstance(param.type, Type):
                 continue
             if first_let is not None and first_let[0] == index:
-                continue
-            if reads.get(param.id, 0) < 1:
                 continue
             arg = ARGUMENT_REGISTERS[index]
             if arg not in CALLER_SAVED_HOMES or arg in unsafe or arg in used:
                 continue
             if arg in scalar_pool:
+                continue
+            if param.id in registers:
+                # A parameter that already earned a home in another
+                # caller-saved register moves to the ABI register it arrives
+                # in: the prologue copy disappears (N2.56 probe).
+                if registers[param.id] == arg:
+                    continue
+                old_reg = registers[param.id]
+                registers = dict(registers)
+                registers[param.id] = arg
+                used.discard(old_reg)
+                used.add(arg)
+                continue
+            if reads.get(param.id, 0) < 1:
                 continue
             registers = dict(registers)
             registers[param.id] = arg
@@ -5821,6 +5841,8 @@ class _CodeGen:
         # Last location whose value RAX was just shown to hold, together with
         # the assembler position at that moment (see ``_forwarded_load``).
         self._forward: tuple[tuple, tuple[int, int]] | None = None
+        # Binding whose slot value a just-emitted comparison left in RAX.
+        self._compare_left_slot: int | None = None
         # Position right after RAX was zeroed, or None (see ``_emit_zero_accumulator``).
         self._rax_zero_at: tuple[int, int] | None = None
         self._literal_forward_lets: set[int] = set()
@@ -6933,7 +6955,13 @@ class _CodeGen:
             else:
                 asm.lea(RDI, disp)
             asm.mov_ri(RDX, 2, bits=32)
+            # N2.56: write_fd tests its count at the bottom and expects it
+            # positive, so a zero-length write is skipped here.
+            empty = asm.label()
+            asm.alu_rr(_ALU["test"], RSI, RSI)
+            asm.jcc(CONDITIONS["e"], empty)
             asm.call(self._helper("write_fd"))
+            asm.bind(empty)
             if node.newline:
                 self._emit_text_write(b"\n", 2)
             return
@@ -7431,12 +7459,17 @@ class _CodeGen:
         else:
             self._emit_zero_register(home)
         first = node.first or 0
+        # N2.56: an indexed repeat has a literal positive count, so the body
+        # always runs at least once and the head CMP/JAE is not needed. Test
+        # the counter at the bottom where INC and CMP share one back edge.
+        rotate = self._optimize_operands and node.count > 0
         asm.bind(head)
-        if home is None:
-            asm.mem_cmp_imm(counter, node.count)
-        else:
-            asm.cmp_ri32(home, node.count)
-        asm.jcc(CONDITIONS["ae"], end)
+        if not rotate:
+            if home is None:
+                asm.mem_cmp_imm(counter, node.count)
+            else:
+                asm.cmp_ri32(home, node.count)
+            asm.jcc(CONDITIONS["ae"], end)
         if (node.index is not None
                 and not (frame.registers is not None
                          and node.index.id in frame.registers)):
@@ -7467,7 +7500,14 @@ class _CodeGen:
             asm.mem_add_imm8(counter, 1)
         else:
             asm.inc_rr(home)
-        asm.jmp(head)
+        if rotate:
+            if home is None:
+                asm.mem_cmp_imm(counter, node.count)
+            else:
+                asm.cmp_ri32(home, node.count)
+            asm.jcc(CONDITIONS["b"], head)
+        else:
+            asm.jmp(head)
         asm.bind(end)
 
     def _emit_while(self, node: WhileIR, frame: _Frame) -> None:
