@@ -1,0 +1,90 @@
+## 50. N2.46 — the range proof bounds loop counters, iterations and guarded cases (2026-12-29)
+
+This slice widens the static proof from N2.45 so it can bound more loop
+indexes and drop the remaining u32 clears that its own ranges prove
+redundant. Everything stays under `_optimize_operands` (Linux only); Ring3
+and kernel emission is byte-identical.
+
+- **Narrowing conversion keeps its range** (`_index_range`): a narrowing
+  `ConvertIR` whose source interval already fits the target's unsigned range
+  carries the interval over, so `u32(col)` for a `<for>` counter in `0..30`
+  is provably below 2**31 instead of unknown.
+- **A u32 result proven to fit skips its clear**: `_proven_array_bounds` also
+  returns the identities of unsigned 32-bit `BinaryIR`/`ConvertIR` nodes whose
+  interval is known (`exact_u32`); `_normalize_binary` and the `ConvertIR`
+  lowering skip `MOV EAX,EAX` for them. `rule30`'s `u32(col)` and
+  `64 - s` (after `if (s == 0) { return }`) lose their clear; `left << 2`
+  and `center << 1` can still leave 32 bits and keep theirs.
+- **Test facts on both operand orders and ranged bounds**:
+  `_test_range_facts` now answers `var > const` / `var >= const` and
+  `== const`, and reads the tightening side of a bound's interval
+  (`bound[1]` for an upper bound, `bound[0]` for a lower bound) instead of
+  requiring a singleton. This also fixes a latent inversion in the
+  right-variable branch, where `n > i` produced `i >= n + 1` instead of
+  `i <= n - 1`; both orders now agree and a test locks it. `_negated_test_facts`
+  uses the same ranged bounds.
+- **Loop invariants**: the fixpoint scans the body in order, so a `<let>`
+  inside the loop (e.g. `parent = (i - 1) / 2`) is usable in a `<set>`, and
+  it uses test-refined facts while iterating. A growing side is widened
+  straight to the loop test's own bound so a counting loop settles in one
+  step. The pass returns head ranges (test-true, for the body) and exit
+  ranges (the entry range unioned with every assigned value, for after the
+  loop), and an `if` inside the body applies its negated test on the
+  fall-through path. A variable assigned inside a nested loop is left out of
+  the bounded-increment rule, and a nested loop's writes are dropped from the
+  scan's local facts before its body is read.
+- **Iteration caps**: a `<repeat times=n>` runs at most `n` times, a Linux
+  `<while max=n>` stops its counter at `n`, and a while test `p < n` (or
+  `<=`, `>`, `>=`) whose counter the body advances once unconditionally by
+  one caps the iterations from `p`'s entry range. Under an iteration cap, a
+  binding whose every assignment is a literal or `x + k` (same unsigned
+  binding, `k >= 0`) is bounded by `max(entry, literals) + k * iterations`
+  (`iterations - 1` at the body head).
+- **Conditional guard implications**: after an `if` whose body does not
+  always leave, the facts at the end of its body are recorded as "if the
+  test holds and the branch completes normally". When later facts prove that
+  test true (a `== c` switch case), those facts are intersected in; a write
+  to a binding the condition reads drops the implication, and a write to a
+  binding it constrains drops only that one implied fact.
+
+### 50.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,686 instructions / 13,468 bytes → 3,519 instructions / 12,867 bytes
+(−167 insns, −601 B, −4.46 % bytes, −4.53 % instructions)**. Per program
+(instructions/bytes): `min-heap` 273/975 → 220/790 (−53/−185), `rle-roundtrip`
+259/934 → 218/783 (−41/−151), `tiny-cpu` 329/1,204 → 300/1,100 (−29/−104),
+`fibonacci` 166/578 → 149/513 (−17/−65), `sort-search` 243/884 → 227/821
+(−16/−63), `graph-bfs` 219/797 → 210/768 (−9/−29), `rule30` 332/1,188 →
+330/1,184 (−2/−4); the other seven programs are unchanged. The 11 fixed kernels stay 258 instructions /
+914 bytes. Runtime bounds-check sites in the 14 programs drop from 38 to 5
+(`graph-bfs` 3, `rle-roundtrip` 1, `sort-search` 1); where the last check in
+a program disappears the `fault_array_bounds` helper and its message data go
+with it.
+
+### 50.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 655 tests OK
+  (1 skipped). New tests cover the bounded increment, the `max=` iteration
+  cap, a ranged test bound, both operand orders of a comparison, a guarded
+  switch case, and the proven-fitting u32 conversion; the tests that patch
+  `_proven_array_bounds` take its new optional `exact_u32` argument. Two
+  proof tests changed because the proof got stronger: the `i != 4` loop with
+  `max="4"` is now provably below 4, and `(i + 4) / 2` is now bounded, so
+  those negatives use `max="8"` and `(i + 8) / 2`; the u32 clear test uses a
+  value above 2**31 so its add/shift/multiply still can leave 32 bits.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` (28) and
+  `compile_kernel_source` (23) over every example are byte-identical to
+  N2.45 — 51 images, 0 mismatches.
+- `python3 scripts/check_docs.py` — OK.
+
+### 50.3 Not claimed
+
+No timing is claimed. Runtime bounds-guard fact reuse (a separate candidate)
+is not part of this slice. Array-element ranges and relational bounds are
+still not inferred, so the five remaining checks stay: `graph-bfs`'s
+`edges[u]` / `dist[u]` need the range of values stored in `queue`, and
+`queue[tail]` needs the array's contents; `rle-roundtrip`'s `decoded[written]`
+needs `counts[r]`; `sort-search`'s `items[mid]` needs `lo <= mid < hi`.
