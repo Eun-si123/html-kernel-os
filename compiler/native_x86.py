@@ -539,6 +539,12 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
+    def mov_r32_bss(self, reg: int, offset: int) -> None:
+        """MOV r32, <absolute address of one Linux .bss word> (5 B, not 7)."""
+        self.code += self._rex(0, 0, 0, reg) + bytes([0xB8 | (reg & 7)])
+        self._fixups.append(_Fixup(len(self.code), "absbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
     def rep_movsb(self) -> None:
         """REP MOVSB: copy RCX bytes from [RSI] to [RDI], advancing both."""
         self.code += b"\xF3\xA4"
@@ -1165,6 +1171,14 @@ class _Assembler:
                     raise NativeBackendError(
                         "native backend: Ring3 data displacement exceeds 32-bit range")
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
+            elif fixup.kind == "absbss":
+                assert fixup.data is not None
+                if bss_offset is None:  # pragma: no cover - invariant
+                    raise AssertionError("absolute .bss address outside the Linux image")
+                value = base_address + bss_offset + fixup.data
+                if not 0 <= value < 2 ** 32:
+                    raise NativeBackendError("native backend: .bss address exceeds 32-bit")
+                self.code[fixup.offset:fixup.offset + 4] = struct.pack("<I", value)
             elif fixup.kind == "ripbss":
                 assert fixup.data is not None
                 if bss_offset is None:  # pragma: no cover - invariant
@@ -2946,6 +2960,68 @@ def _fully_literal_initialized(statements: tuple) -> set[int]:
                         after += 1
                     if len(seen) == length:
                         found.add(node.binding.id)
+            if isinstance(node, IfIR):
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                walk(node.body)
+
+    walk(statements)
+    return found
+
+
+def _literal_array_initializers(
+        statements: tuple) -> dict[int, tuple[tuple[int, ...], bytes]]:
+    """Fully literal array declarations -> (store node ids, packed slot bytes).
+
+    ``<array values=...>`` lowers to a declaration plus one literal-index
+    literal-value store per element. When every slot is written once in order
+    and every value is a sign-extended imm32 (or zero), the whole block is one
+    data blob copied into the slots with ``MOV esi, blob; LEA rdi, [slot];
+    MOV ecx, 8*n; REP MOVSB`` -- four instructions instead of two per element
+    (N2.49). The element type must be a plain 32/64-bit integer and the packed
+    bytes match the canonical 64-bit slot form the per-element stores write.
+    """
+    found: dict[int, tuple[tuple[int, ...], bytes]] = {}
+    mask64 = (1 << 64) - 1
+
+    def walk(nodes) -> None:
+        for position, node in enumerate(nodes):
+            if isinstance(node, ArrayDeclIR):
+                array_type = node.binding.type
+                if (isinstance(array_type, ArrayType)
+                        and array_type.length is not None
+                        and array_type.length >= 3
+                        and isinstance(array_type.element, Type)
+                        and array_type.element in (Type.U64, Type.I64,
+                                                   Type.U32, Type.I32)):
+                    length = array_type.length
+                    values: list[int | None] = [None] * length
+                    ids: list[int] = []
+                    after = position + 1
+                    while after < len(nodes):
+                        store = nodes[after]
+                        if not (isinstance(store, StoreIR)
+                                and store.array.id == node.binding.id
+                                and isinstance(store.index, LiteralIR)
+                                and isinstance(store.value, LiteralIR)
+                                and 0 <= store.index.value < length
+                                and values[store.index.value] is None):
+                            break
+                        value = store.value.value
+                        if value >= 2 ** 63:
+                            value -= 2 ** 64
+                        if not -2 ** 31 <= value < 2 ** 31:
+                            break
+                        if array_type.element in (Type.U32, Type.I32) and value < 0:
+                            break
+                        values[store.index.value] = value
+                        ids.append(id(store))
+                        after += 1
+                    if all(value is not None for value in values) and len(ids) == length:
+                        blob = b"".join(
+                            (value & mask64).to_bytes(8, "little") for value in values)
+                        found[node.binding.id] = (tuple(ids), blob)
             if isinstance(node, IfIR):
                 walk(node.body)
                 walk(node.alternative)
@@ -4967,6 +5043,14 @@ class _CodeGen:
         self._fully_initialized = _fully_literal_initialized(self.program.entry)
         for function in self.program.functions:
             self._fully_initialized |= _fully_literal_initialized(function.body)
+        self._literal_array_inits = _literal_array_initializers(self.program.entry)
+        for function in self.program.functions:
+            self._literal_array_inits.update(_literal_array_initializers(function.body))
+        self._literal_array_stores = {
+            store_id: binding_id
+            for binding_id, (ids, _) in self._literal_array_inits.items()
+            for store_id in ids}
+        self._literal_arrays_copied: set[int] = set()
         self._emit_entry()
         # The entry symbol's own extent, before functions and helpers follow it
         # in the same section: this is kernel_main's st_size.
@@ -5010,6 +5094,7 @@ class _CodeGen:
             # source statement, so the UART is ready exactly as it is there.
             self._emit_serial_init()
         self._literal_forward_lets = self._literal_forward_skips(self.program.entry)
+        self._literal_arrays_copied = set()
         for statement in self.program.entry:
             self._emit_stmt(statement, frame)
         # Falling off the checked program is a normal exit; a leading <halt/>
@@ -5247,6 +5332,7 @@ class _CodeGen:
         body_statements = body[:-1] if tail else body
         previous = self._literal_forward_lets
         self._literal_forward_lets = self._literal_forward_skips(body_statements)
+        self._literal_arrays_copied = set()
         try:
             for statement in body_statements:
                 self._emit_stmt(statement, frame)
@@ -5313,6 +5399,9 @@ class _CodeGen:
 
     def _emit_stmt(self, node, frame: _Frame) -> None:
         if self._optimize_operands and id(node) in self._dead_stores:
+            return
+        if (self._optimize_operands
+                and self._literal_array_stores.get(id(node)) in self._literal_arrays_copied):
             return
         asm = self.asm
         if isinstance(node, PrintTextIR):
@@ -5441,6 +5530,31 @@ class _CodeGen:
         elif isinstance(node, ArrayDeclIR):
             if node.binding.id in self._static_arrays:
                 pass  # .bss is zero-initialised by the ELF loader
+            elif (self._optimize_operands
+                  and node.binding.id in self._literal_array_inits
+                  and not any(home is not None
+                              for home in (frame.element_homes(node.binding.id) or ()))
+                  and RSI not in frame.homes() and RDI not in frame.homes()):
+                # One blob copy initialises the whole literal array (N2.49);
+                # the per-element literal stores are skipped in _emit_stmt.
+                _, blob = self._literal_array_inits[node.binding.id]
+                if any(blob):
+                    asm.mov_r32_data(RSI, self._data_blob(blob))
+                    asm.lea(RDI, frame.slot(node.binding.id))
+                    asm.mov_ri(RCX, len(blob), bits=32)
+                    asm.rep_movsb()
+                    self._forward = None
+                    self._rax_zero_at = None
+                else:
+                    # An all-zero literal array needs no data blob: the
+                    # declaration's own zero fill already writes every slot.
+                    asm.lea(RDI, frame.slot(node.binding.id))
+                    asm.mov_ri(RCX, _slot_count(node.binding.type), bits=32)
+                    self._emit_zero_accumulator(bits=32)
+                    before_stos = asm.position()
+                    asm.rep_stosq()
+                    self._note_rax_zero_kept(before_stos)
+                self._literal_arrays_copied.add(node.binding.id)
             else:
                 length = _slot_count(node.binding.type)
                 homes = tuple(home for home in (frame.element_homes(node.binding.id) or ())
@@ -8335,7 +8449,10 @@ class _CodeGen:
         asm.mov_load_rip_bss(RSI, BSS_STDOUT_COUNT)
         asm.alu_rr(_ALU["test"], RSI, RSI)
         asm.jcc(CONDITIONS["e"], done)
-        asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
+        if self._optimize_constants:
+            asm.mov_r32_bss(RDI, BSS_STDOUT_BUFFER)
+        else:
+            asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
         asm.mov_ri(RDX, 1, bits=32)          # stdout
         asm.call(self._helper("write_fd"))
         self._zero_reg_gated(RAX)
@@ -8371,7 +8488,10 @@ class _CodeGen:
         asm.bind(append)
         asm.mov_rr(RCX, RSI)                 # length, added to R8 before REP MOVSB
         asm.mov_rr(RSI, RDI)                 # source pointer
-        asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
+        if self._optimize_constants:
+            asm.mov_r32_bss(RDI, BSS_STDOUT_BUFFER)
+        else:
+            asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
         asm.alu_rr(_ALU["add"], RDI, R8)
         asm.alu_rr(_ALU["add"], R8, RCX)
         asm.rep_movsb()
@@ -8445,8 +8565,7 @@ class _CodeGen:
             asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
-            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
             asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
             asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
@@ -8486,8 +8605,7 @@ class _CodeGen:
             asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
-            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
             asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
             asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
@@ -8571,8 +8689,7 @@ class _CodeGen:
             asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
-            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
             asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
             asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
@@ -8613,8 +8730,7 @@ class _CodeGen:
             asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.lea_scaled(RDX, RDX, RDX, 4)  # RDX = 5*q
-            asm.lea_scaled(RDX, RDX, RDX, 1)  # RDX = 10*q
+            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
             asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
             asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
