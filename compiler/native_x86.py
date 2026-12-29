@@ -4447,11 +4447,162 @@ def _loop_counter_step_range(advance: ExprIR, binding_id: int,
 _DESCENT_STEP_LIMIT = 1024
 
 
+def _test_is_pure(expr: ExprIR) -> bool:
+    """True when evaluating an expression cannot fault, call or write.
+
+    A loop test that is pure may be evaluated once more than the ``max=``
+    counter would allow without changing the program's observable behaviour,
+    so a loop whose own test bounds its iterations at exactly ``max=`` can
+    still drop the hidden counter.
+    """
+    if isinstance(expr, LiteralIR):
+        return True
+    if isinstance(expr, VarIR):
+        return isinstance(expr.binding.type, Type)
+    if isinstance(expr, (ConvertIR, UnaryIR, NotIR)):
+        return all(_test_is_pure(child) for child in expr.children())
+    if isinstance(expr, CompareIR):
+        return _test_is_pure(expr.left) and _test_is_pure(expr.right)
+    if isinstance(expr, BoolOpIR):
+        return all(_test_is_pure(child) for child in expr.operands)
+    if isinstance(expr, BinaryIR):
+        if expr.op in (BinaryOp.DIV, BinaryOp.MOD):
+            divisor = expr.right
+            if not (isinstance(divisor, LiteralIR) and divisor.value != 0):
+                return False
+        return _test_is_pure(expr.left) and _test_is_pure(expr.right)
+    return False
+
+
+def _is_halving_midpoint(expr: ExprIR, low_id: int, high_id: int) -> bool:
+    """True for ``lo + (hi - lo) / k`` (k >= 2) on unsigned vars lo, hi."""
+    if not (isinstance(expr, BinaryIR) and expr.op is BinaryOp.ADD
+            and isinstance(expr.type, Type) and expr.type.integer
+            and not expr.type.signed):
+        return False
+    if not (isinstance(expr.left, VarIR) and expr.left.binding.id == low_id):
+        return False
+    right = expr.right
+    if not (isinstance(right, BinaryIR) and right.op is BinaryOp.DIV
+            and isinstance(right.right, LiteralIR) and right.right.value >= 2
+            and isinstance(right.type, Type) and not right.type.signed):
+        return False
+    difference = right.left
+    return (isinstance(difference, BinaryIR) and difference.op is BinaryOp.SUB
+            and isinstance(difference.left, VarIR)
+            and difference.left.binding.id == high_id
+            and isinstance(difference.right, VarIR)
+            and difference.right.binding.id == low_id)
+
+
+def _halving_search_cap(node, low_id: int, high_id: int,
+                        entry: dict[int, tuple[int, int]]) -> int | None:
+    """Iterations a binary search ``lo < hi`` can run, or None.
+
+    Every write to ``lo`` in the body must be ``mid + 1`` and every write to
+    ``hi`` must be ``mid``, where ``mid`` is a ``<let>`` holding
+    ``lo + (hi - lo) / k`` with k >= 2, and the body has no ``continue`` and no
+    nested loop writing either binding. With d = hi - lo, one iteration leaves
+    d at most floor(d / 2), so the loop runs at most floor(log2(d0)) + 1 times.
+    """
+    body = node.body
+    mids = {item.binding.id for item in body
+            if isinstance(item, LetIR)
+            and _is_halving_midpoint(item.value, low_id, high_id)}
+    if not mids:
+        return None
+    low_writes = 0
+    high_writes = 0
+
+    def writes_pair(nodes) -> bool:
+        for item in nodes:
+            if isinstance(item, (LetIR, SetIR)) and item.binding.id in (low_id, high_id):
+                return True
+            if isinstance(item, InputIR) and item.ok is not None and item.ok.id in (low_id, high_id):
+                return True
+            if isinstance(item, ReadIR) and (item.count.id in (low_id, high_id)
+                    or (item.eof is not None and item.eof.id in (low_id, high_id))):
+                return True
+            if isinstance(item, ArrayDeclIR) and item.count is not None and item.count.id in (low_id, high_id):
+                return True
+            if isinstance(item, IfIR) and (writes_pair(item.body) or writes_pair(item.alternative)):
+                return True
+            if isinstance(item, (RepeatIR, WhileIR)) and writes_pair(item.body):
+                return True
+        return False
+
+    def writes_mid(nodes) -> bool:
+        for item in nodes:
+            if isinstance(item, SetIR) and item.binding.id in mids:
+                return True
+            if isinstance(item, IfIR) and (writes_mid(item.body) or writes_mid(item.alternative)):
+                return True
+            if isinstance(item, (RepeatIR, WhileIR)) and writes_mid(item.body):
+                return True
+        return False
+
+    if writes_mid(body):
+        return None
+
+    def walk(nodes) -> bool:
+        nonlocal low_writes, high_writes
+        for item in nodes:
+            if isinstance(item, ContinueIR):
+                return False
+            if isinstance(item, (RepeatIR, WhileIR)):
+                if writes_pair((item,)):
+                    return False
+                continue
+            if isinstance(item, IfIR):
+                if not walk(item.body) or not walk(item.alternative):
+                    return False
+            elif isinstance(item, (InputIR, ReadIR, ArrayDeclIR)):
+                if (isinstance(item, InputIR) and item.ok is not None and item.ok.id in (low_id, high_id)):
+                    return False
+                if isinstance(item, ReadIR) and (item.count.id in (low_id, high_id)
+                        or (item.eof is not None and item.eof.id in (low_id, high_id))):
+                    return False
+                if isinstance(item, ArrayDeclIR) and item.count is not None and item.count.id in (low_id, high_id):
+                    return False
+            elif isinstance(item, SetIR) and item.binding.id == low_id:
+                value = item.value
+                if not (isinstance(value, BinaryIR) and value.op is BinaryOp.ADD
+                        and isinstance(value.left, VarIR) and value.left.binding.id in mids
+                        and isinstance(value.right, LiteralIR) and value.right.value == 1):
+                    return False
+                low_writes += 1
+            elif isinstance(item, SetIR) and item.binding.id == high_id:
+                value = item.value
+                if not (isinstance(value, VarIR) and value.binding.id in mids):
+                    return False
+                high_writes += 1
+            elif isinstance(item, (LetIR, SetIR)) and item.binding.id in (low_id, high_id):
+                return False
+        return True
+
+    if not walk(body) or not low_writes or not high_writes:
+        return None
+    low_span = entry.get(low_id)
+    high_span = entry.get(high_id)
+    if low_span is None or high_span is None:
+        return None
+    span = high_span[1] - low_span[0]
+    if span < 1 or span >= _PROVEN_LIMIT:
+        return None
+    steps = 0
+    while span >= 1:
+        steps += 1
+        span //= 2
+        if steps >= _DESCENT_STEP_LIMIT:
+            return None
+    return steps
+
+
 def _loop_test_iteration_cap(node, facts: dict[int, tuple[int, int]],
-                             entry: dict[int, tuple[int, int]] | None = None
+                             entry: dict[int, tuple[int, int]] | None = None,
+                             bound_facts: dict[int, tuple[int, int]] | None = None
                              ) -> int | None:
     """Iterations the loop test itself bounds, or None.
-
     A test ``p < n`` (or ``p <= n``) whose counter the body advances once by a
     positive step cannot run more than ``ceil((n - p) / step)`` times from
     ``p``'s entry range; ``n`` may be an interval (its upper end is used for a
@@ -4459,7 +4610,11 @@ def _loop_test_iteration_cap(node, facts: dict[int, tuple[int, int]],
     expression whose range is known and stays positive. A count-down loop
     ``p > n``/``p >= n`` is the same argument. When the advance is not a plain
     step (a halving update, say), the counter's range is simulated iteration
-    by iteration while its upper end shrinks strictly.
+    by iteration while its upper end shrinks strictly. A binary search whose
+    midpoint halves the gap between its two bounds is capped by the halvings.
+    ``bound_facts`` answers the bound only (a loop-head range of a written
+    bound), while ``facts`` must exclude every binding the body writes so a
+    step term stays invariant.
     """
     test = node.test
     if not (isinstance(test, CompareIR) and isinstance(test.left, VarIR)
@@ -4468,8 +4623,15 @@ def _loop_test_iteration_cap(node, facts: dict[int, tuple[int, int]],
             and test.operand_type == test.left.type):
         return None
     binding_id = test.left.binding.id
-    bound = _index_range(test.right, facts)
+    bound = _index_range(test.right, bound_facts if bound_facts is not None else facts)
     known = (entry if entry is not None else facts).get(binding_id)
+    if (test.op is CompareOp.LT and isinstance(test.right, VarIR)
+            and isinstance(test.right.type, Type) and test.right.type.integer
+            and not test.right.type.signed):
+        halving = _halving_search_cap(node, binding_id, test.right.binding.id,
+                                      entry if entry is not None else facts)
+        if halving is not None:
+            return halving
     advance = _loop_counter_advance(node.body, binding_id)
     if bound is None or known is None or advance is None:
         return None
