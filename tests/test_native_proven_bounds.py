@@ -126,9 +126,10 @@ class ProofTests(unittest.TestCase):
                   '<while test="i &lt; 4" max="4"><store name="a" index="i" value="i"/>'
                   '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
         self.assertEqual(guards(program(proven)), 0)
-        # A test this pass does not reason about must keep the check.
+        # A test this pass does not reason about keeps its check when the
+        # iteration cap alone cannot bound the index below the length.
         unproven = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
-                    '<while test="i != 4" max="4"><store name="a" index="i" value="i"/>'
+                    '<while test="i != 4" max="8"><store name="a" index="i" value="i"/>'
                     '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
         self.assertEqual(guards(program(unproven)), 1)
 
@@ -175,6 +176,75 @@ class ProofTests(unittest.TestCase):
         _, unguarded = self.proven(body)
         self.assertEqual(len(unguarded), 1)
 
+    def test_a_loop_counter_bounds_a_bounded_increment(self):
+        # ``n`` starts at 0 and rises by one per iteration, and ``i < 4`` caps
+        # the loop at four iterations, so ``n`` is at most 3 at the store.
+        proven = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                  '<let name="n" value="0"/><while test="i &lt; 4" max="8">'
+                  '<store name="a" index="n" value="i"/><set name="n" value="n + 1"/>'
+                  '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        # One shorter and the last iteration can reach index 3.
+        unproven = ('<array name="a" type="u64" length="3"/><let name="i" value="0"/>'
+                    '<let name="n" value="0"/><while test="i &lt; 4" max="8">'
+                    '<store name="a" index="n" value="i"/><set name="n" value="n + 1"/>'
+                    '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
+    def test_the_while_max_attribute_caps_the_iterations(self):
+        # Even a test the pass does not reason about bounds ``i`` below the max.
+        bounded = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                   '<while test="i != 4" max="4"><store name="a" index="i" value="i"/>'
+                   '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(bounded)), 0)
+        wider = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                 '<while test="i != 4" max="8"><store name="a" index="i" value="i"/>'
+                 '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(wider)), 1)
+
+    def test_a_test_against_a_ranged_bound_refines_the_index(self):
+        proven = ('<array name="a" type="u64" length="4"/>'
+                  '<array name="v" values="7"/><let name="hi" value="v[0] % 4"/>'
+                  '<let name="j" value="0"/><while test="j &lt; hi" max="8">'
+                  '<store name="a" index="j" value="j"/><set name="j" value="j + 1"/>'
+                  '</while><print value="1"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        unproven = ('<array name="a" type="u64" length="4"/>'
+                    '<array name="v" values="7"/><let name="hi" value="v[0] % 9"/>'
+                    '<let name="j" value="0"/><while test="j &lt; hi" max="8">'
+                    '<store name="a" index="j" value="j"/><set name="j" value="j + 1"/>'
+                    '</while><print value="1"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
+    def test_a_constant_on_the_left_refines_the_right_variable(self):
+        # ``4 > i`` is ``i < 4``; both operand orders must give the same fact.
+        for test in ("4 &gt; i", "i &lt; 4"):
+            body = ('<array name="a" type="u64" length="4"/>'
+                    '<array name="v" values="11"/><let name="i" value="v[0] &amp; 15"/>'
+                    f'<if test="{test}"><store name="a" index="i" value="i"/></if><print value="1"/>')
+            self.assertEqual(guards(program(body)), 0, test)
+        body = ('<array name="a" type="u64" length="4"/>'
+                '<array name="v" values="11"/><let name="i" value="v[0] &amp; 15"/>'
+                '<if test="5 &gt; i"><store name="a" index="i" value="i"/></if><print value="1"/>')
+        self.assertEqual(guards(program(body)), 1)
+
+    def test_a_guard_under_a_condition_applies_in_its_switch_case(self):
+        base = ('<array name="regs" type="u64" length="4"/>'
+                '<array name="src" values="2,11"/>'
+                '<let name="op" value="src[0] &amp; 7"/>'
+                '<let name="b" value="src[1] &amp; 15"/><let name="k" value="0"/>'
+                '<while test="k &lt; 1" max="1">')
+        proven = (base + '<if test="op == 2 or op == 3">'
+                  '<if test="b &gt;= 4"><break/></if></if>'
+                  '<if test="op == 2"><store name="regs" index="b" value="1"/></if>'
+                  '<set name="k" value="k + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        unproven = (base + '<if test="op == 3">'
+                    '<if test="b &gt;= 4"><break/></if></if>'
+                    '<if test="op == 2"><store name="regs" index="b" value="1"/></if>'
+                    '<set name="k" value="k + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
     def test_remainder_and_mask_indexes_are_always_below_the_length(self):
         for index in ("i % 4", "i &amp; 3"):
             body = (f'<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
@@ -188,9 +258,9 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(guards(program(body)), 1)
 
     def test_an_unanswered_index_shape_keeps_its_check(self):
-        # Division has no interval rule here, so the check must survive.
+        # Division has no interval rule for this offset, so the check survives.
         body = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
-                '<while test="i != 4" max="4"><store name="a" index="(i + 4) / 2" value="0"/>'
+                '<while test="i != 4" max="4"><store name="a" index="(i + 8) / 2" value="0"/>'
                 '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
         self.assertEqual(guards(program(body)), 1)
 
@@ -229,7 +299,7 @@ class ProofTests(unittest.TestCase):
                   '<for name="i" from="0" to="3"><store name="a" index="i" value="i"/>'
                   '</for><print value="a[1]"/></onboot></kernel>')
         with patch("compiler.native_x86._proven_array_bounds",
-                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
             plain_user = compile_user_source(user).image
             plain_kernel = compile_kernel_source(kernel).obj
         self.assertEqual(compile_user_source(user).image, plain_user)
@@ -245,7 +315,7 @@ class ExecutionTests(unittest.TestCase):
                 compile_source(source).write(exe)
             else:
                 with patch("compiler.native_x86._proven_array_bounds",
-                           side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+                           side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
                     compile_source(source).write(exe)
             done = subprocess.run([str(exe)], capture_output=True, timeout=20)
             return done.returncode, done.stdout, done.stderr
@@ -264,7 +334,7 @@ class ExecutionTests(unittest.TestCase):
 
     def bytes_with_pass_off(self, source):
         with patch("compiler.native_x86._proven_array_bounds",
-                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
             return compile_source(source).text
 
     def test_the_boundary_fault_still_fires(self):
@@ -322,7 +392,7 @@ class SelfDifferentialTests(unittest.TestCase):
             bound = span + 1
             loop = (f'<let name="i" value="0"/><while test="i &lt; {bound}" max="{max(bound, 1)}">'
                     f'<store name="a" index="i" value="i + 3"/>'
-                    f'<set name="i" value="i + 1"/></while>')
+                    f'<set name="i" value="i + 1"/></while><print value="1"/>')
             read = '<print value="a[0]"/>'
         elif style == "modulo":
             loop = (f'<let name="i" value="0"/><while test="i != {span + 1}" '
@@ -351,7 +421,7 @@ class SelfDifferentialTests(unittest.TestCase):
                         safe = directory / "safe"
                         compile_source(source).write(fast)
                         with patch("compiler.native_x86._proven_array_bounds",
-                                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+                                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
                             compile_source(source).write(safe)
                         got = subprocess.run([str(fast)], capture_output=True, timeout=20)
                         want = subprocess.run([str(safe)], capture_output=True, timeout=20)
