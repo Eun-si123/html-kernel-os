@@ -9278,13 +9278,20 @@ class _CodeGen:
                     self._forward = None
                     return table[expr.op]
         self._emit_expr(expr.left, frame)
+        if (self._optimize_operands and isinstance(expr.left, VarIR)
+                and self._slot_operand(expr.left, frame) is not None):
+            # The compare leaves this slot's value in RAX for the branch target
+            # (every path below keeps RAX unless the scratch spill runs).
+            self._compare_left_slot = expr.left.binding.id
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
         if immediate is not None:
             if immediate == 0:
                 # CMP r64, 0 and TEST r64, r64 leave ZF/SF/PF identical and
                 # clear CF/OF for every condition this backend selects, and
-                # TEST is four bytes shorter (N2.9 peephole).
-                asm.alu_rr(_ALU["test"], RAX, RAX)
+                # TEST is four bytes shorter (N2.9 peephole). A preceding
+                # AND/OR/XOR on RAX already set those flags (N2.56).
+                if not asm.logic_flags_hold(RAX):
+                    asm.alu_rr(_ALU["test"], RAX, RAX)
             else:
                 asm.alu_imm(7, RAX, immediate)
         else:
@@ -9299,10 +9306,60 @@ class _CodeGen:
                 source = self._emit_right_operand(expr.right, frame)
                 if source != RCX:
                     # The scratch spill holds the left; the right is in RAX.
+                    self._compare_left_slot = None
                     asm.alu_rr(_ALU["cmp"], source, RAX)
                     return table[expr.op]
             asm.alu_rr(_ALU["cmp"], RAX, source)
         return table[expr.op]
+
+    def _memory_compare(self, expr: ExprIR, frame: _Frame, immediate: int) -> bool:
+        """CMP [array element], imm32 without loading it into RAX first (N2.56).
+
+        A dynamically indexed array load whose index is a home, a slot or a
+        home plus a literal names the word through the scaled index. The flags
+        are those of ``CMP left, immediate``, so the condition is unchanged.
+        Slot leaves (scalar, field, static element) are already handled by the
+        N2.20 path in ``_emit_compare_operands``.
+        """
+        asm = self.asm
+        if not isinstance(expr, ArrayLoadIR):
+            return False
+        if not isinstance(expr.array.type, ArrayType) or expr.array.type.length is None:
+            return False
+        if (expr.array.id in self._static_arrays
+                or isinstance(expr.array.type, BytesType)):
+            return False
+        if not (expr.bounds is BoundsRule.STATIC_IN_RANGE
+                or (expr.bounds is BoundsRule.RUNTIME_CHECKED
+                    and id(expr) in self._unguarded)):
+            return False
+        disp = frame.slots.get(expr.array.id)
+        if disp is None:
+            return False
+        fold = self._homed_index_fold(expr, frame)
+        if fold is not None:
+            reg, delta = fold
+            asm.cmp_mem_imm_indexed(reg, disp + delta, immediate)
+            return True
+        slot_fold = self._slot_index_fold(expr, frame)
+        if slot_fold is not None:
+            _, slot, delta = slot_fold
+            asm.mov_load(RCX, slot)
+            asm.cmp_mem_imm_indexed(RCX, disp + delta, immediate)
+            return True
+        index = expr.index
+        if isinstance(index, VarIR) and isinstance(index.binding.type, Type):
+            reg = self._homed_operand(index, frame)
+            if reg is not None and reg in frame.homes() and reg not in (RSP, RBP):
+                asm.cmp_mem_imm_indexed(reg, disp, immediate)
+                return True
+            if frame.registers is None or index.binding.id not in frame.registers:
+                slot = frame.slots.get(index.binding.id)
+                if slot is not None:
+                    asm.mov_load(RCX, slot)
+                    asm.cmp_mem_imm_indexed(RCX, disp, immediate)
+                    return True
+        return False
 
     def _emit_masked_test(self, expr: CompareIR, frame: _Frame) -> str | None:
         """Lower ``(x & mask) == 0`` / ``!= 0`` into a single TEST (N2.9).
@@ -9376,6 +9433,11 @@ class _CodeGen:
         if isinstance(expr, CompareIR):
             condition = self._emit_compare_operands(expr, frame)
             asm.jcc(CONDITIONS[condition if when_true else _INVERSE_CONDITION[condition]], target)
+            if self._compare_left_slot is not None:
+                # RAX still holds the compared slot value on both paths, so
+                # the first statement of the body may read it from there (N2.56).
+                self._forward = (("scalar", self._compare_left_slot), asm.position())
+            self._compare_left_slot = None
         elif isinstance(expr, NotIR):
             self._emit_condition_branch(expr.operand, frame, target, when_true=not when_true)
         elif isinstance(expr, BoolOpIR):
@@ -9430,7 +9492,15 @@ class _CodeGen:
         params, value = inline
         regs = (R8, R9, R10, R11)
         homes = {}
+        slots: dict[int, int] = {}
         loaded: set[int] = set()
+
+        def param_reads(node: ExprIR, binding_id: int) -> int:
+            count = 1 if isinstance(node, VarIR) and node.binding.id == binding_id else 0
+            for child in node.children():
+                count += param_reads(child, binding_id)
+            return count
+
         for param, arg, reg in zip(params, expr.args, regs):
             # An immutable argument value already in a stable caller
             # home cannot be changed by these call-free arguments.
