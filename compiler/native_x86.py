@@ -8547,13 +8547,22 @@ class _CodeGen:
         """
         if not self._optimize_operands or not isinstance(expr, BinaryIR):
             return False
-        if expr.op is not BinaryOp.XOR or expr.type not in (Type.U64, Type.I64):
+        if expr.op is not BinaryOp.XOR:
             return False
+        if expr.type not in (Type.U64, Type.I64):
+            if not (isinstance(expr.type, Type) and expr.type.integer
+                    and expr.type.width == 32 and not expr.type.signed
+                    and _keeps_u32_canonical(expr)):
+                return False
         for shifted, other in ((expr.right, expr.left), (expr.left, expr.right)):
             if (not isinstance(shifted, BinaryIR) or shifted.op is not BinaryOp.SHR
-                    or shifted.type not in (Type.U64, Type.I64)
                     or not isinstance(shifted.right, LiteralIR)):
                 continue
+            if shifted.type not in (Type.U64, Type.I64):
+                if not (isinstance(shifted.type, Type) and shifted.type.integer
+                        and shifted.type.width == 32 and not shifted.type.signed
+                        and _keeps_u32_canonical(shifted)):
+                    continue
             count = shifted.right.value
             if not 1 <= count < 64 or not self._is_leaf(shifted.left, frame):
                 continue
@@ -8603,6 +8612,28 @@ class _CodeGen:
         else:
             asm.alu_rr(_ALU[_BINARY_ALU[op]], dst, source)
 
+    def _u32_canonical_binary(self, expr: BinaryIR) -> bool:
+        """True when a 32-bit unsigned leaf binary needs no MOV EAX,EAX (N2.56).
+
+        The general lowering skips the width normalisation when the result is
+        already canonical (``_exact_u32`` or ``_keeps_u32_canonical``) or when
+        the constant-strength form cannot set a bit above bit 31; those same
+        shapes are exact when the destination is the instruction's operand.
+        """
+        type_ = expr.type
+        if not (isinstance(type_, Type) and type_.integer and type_.width == 32
+                and not type_.signed):
+            return False
+        if id(expr) in self._exact_u32 or _keeps_u32_canonical(expr):
+            return True
+        if self._optimize_constants and isinstance(expr.right, LiteralIR):
+            reduction = _reduced_binary(expr)
+            if reduction is not None:
+                kind = reduction[0]
+                if kind is _FORM_LEFT or _keeps_constant_form_u32(kind, type_):
+                    return True
+        return False
+
     def _emit_leaf_binary(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Compute a two-operand 64-bit operation straight into ``dst`` (N2.19).
 
@@ -8627,7 +8658,8 @@ class _CodeGen:
         if not self._optimize_operands or not isinstance(expr, BinaryIR):
             return False
         if expr.type not in (Type.U64, Type.I64):
-            return False
+            if not self._u32_canonical_binary(expr):
+                return False
         op = expr.op
         left, right = expr.left, expr.right
         if not self._is_leaf(left, frame) or self._is_forwarded_leaf(left, frame):
@@ -9182,15 +9214,33 @@ class _CodeGen:
         """
         asm = self.asm
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
+        self._compare_left_slot = None
         masked = self._emit_masked_test(expr, frame)
         if masked is not None:
             return masked
+        if (self._optimize_operands and expr.operand_type.width == 64
+                and not self._is_forwarded_leaf(expr.left, frame)):
+            immediate = self._signed_imm32(expr.right)
+            if immediate is not None and self._memory_compare(expr.left, frame, immediate):
+                return table[expr.op]
         if self._optimize_operands:
             immediate = self._signed_imm32(expr.right)
             left_reg = self._homed_operand(expr.left, frame)
+            if (left_reg is None and not self._is_forwarded_leaf(expr.left, frame)):
+                # A slot leaf on the left and a register home on the right:
+                # CMP reg, [slot] computes the opposite difference, so the
+                # condition swaps (N2.56).
+                right_reg = self._homed_operand(expr.right, frame)
+                if right_reg is not None:
+                    slot = self._slot_operand(expr.left, frame)
+                    if slot is not None:
+                        asm.alu_r64_rmem(_ALU_RM["cmp"], right_reg, slot)
+                        self._forward = None
+                        return _SWAPPED_CONDITION[table[expr.op]]
             if left_reg is not None and immediate is not None:
                 if immediate == 0:
-                    asm.alu_rr(_ALU["test"], left_reg, left_reg)
+                    if not asm.logic_flags_hold(left_reg):
+                        asm.alu_rr(_ALU["test"], left_reg, left_reg)
                 else:
                     asm.alu_imm(7, left_reg, immediate)
                 return table[expr.op]
