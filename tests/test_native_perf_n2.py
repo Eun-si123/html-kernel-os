@@ -148,7 +148,11 @@ class MagicDivisionEncodingTests(unittest.TestCase):
     def test_print_helper_uses_the_decimal_reciprocal(self) -> None:
         image = compile_source(native_program('<let name="x" type="u64" value="5"/>'
                                               '<print value="x"/>'))
-        self.assertIn(bytes.fromhex("48 b9 cd cc cc cc cc cc cc cc"), image.text)
+        # N2.55: the reciprocal is one .data word named by MUL's memory operand
+        # instead of a ten-byte MOVABS into RCX.
+        self.assertIn(bytes.fromhex("48 f7 25"), image.text)            # MUL [RIP+disp]
+        self.assertIn(U64_DIV10_MAGIC.to_bytes(8, "little"), image.data)
+        self.assertNotIn(bytes.fromhex("48 b9 cd cc cc cc cc cc cc cc"), image.text)
         self.assertNotIn(bytes.fromhex("48 f7 f1"), image.text)         # no DIV RCX
 
 
@@ -3533,3 +3537,101 @@ class CodegenMicroTrimTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CodegenMicroTrimN255Tests(unittest.TestCase):
+    """N2.55: four small Linux-only codegen trims (probe B).
+
+    The print helper multiplies by a .data word through a RIP-relative memory
+    operand, a single-bit mask (or an unsigned power-of-two remainder)
+    compared against its mask is one TEST, an ``if`` whose body is a bare
+    break branches true straight to the loop edge, and a slot-homed array
+    index plus a literal folds into the load's frame displacement.
+    """
+
+    def test_print_helper_reads_the_decimal_reciprocal_from_data(self):
+        image = compile_source(native_program(
+            '<let name="x" type="u64" value="5"/><print value="x"/>'))
+        self.assertIn(bytes.fromhex("48 f7 25"), image.text)   # MUL [RIP+disp32]
+        self.assertIn(U64_DIV10_MAGIC.to_bytes(8, "little"), image.data)
+        self.assertNotIn(bytes.fromhex("48 b9 cd cc cc cc cc cc cc cc"), image.text)
+        self.assertNotIn(bytes.fromhex("48 f7 f1"), image.text)
+
+    def test_the_print_helper_still_prints_with_the_data_reciprocal(self):
+        if not HOST:
+            return
+        source = native_program(
+            '<print value="0"/><print value="9"/><print value="10"/>'
+            '<print value="18446744073709551615"/>'
+            '<print value="7" stream="stderr"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-n254-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n9\n10\n18446744073709551615\n", b"7\n"))
+
+    def test_a_single_bit_mask_equality_is_one_test(self):
+        source = native_program(
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 6" max="8">'
+            '<if test="(i &amp; 1) == 1"><print value="i"/></if>'
+            '<set name="i" value="i + 1"/></while>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.test_imm(R12, 1)), image.text)
+        self.assertNotIn(bytes.fromhex("48 83 e0 01"), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n254-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"1\n3\n5\n", b""))
+
+    def test_a_power_of_two_remainder_comparison_is_one_test(self):
+        source = native_program(
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 8" max="16">'
+            '<if test="(i % 2) == 1"><set name="n" value="n + 1"/></if>'
+            '<if test="(i % 4) == 0"><set name="n" value="n + 10"/></if>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="n"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.test_imm(R12, 3)), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n254-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"24\n", b""))
+
+    def test_an_if_break_branches_straight_to_the_loop_edge(self):
+        source = native_program(
+            '<let name="i" type="u64" value="0"/>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="i &lt; 10" max="16">'
+            '<if test="i == 4"><break/></if>'
+            '<set name="s" value="s + i"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="s"/>')
+        gen = generated(source)
+        # Only the loop back-edge is an unconditional jump: the guard is one
+        # conditional branch straight to the loop end, not a branch over a JMP.
+        entry = [item for item in gen.asm.branches if item[0] < gen.entry_size]
+        self.assertEqual(sum(1 for _, kind in entry if kind == "jmp"), 1)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n254-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"6\n", b""))
+
+    def test_a_slot_index_plus_literal_folds_into_the_displacement(self):
+        source = (ROOT / "examples" / "algorithms" / "sort-search.html").read_text(
+            encoding="utf-8")
+        image = compile_source(source)
+        self.assertNotIn(bytes.fromhex("48 ff c8"), image.text)  # no DEC RAX
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n254-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual(observed.returncode, 0)
+        self.assertTrue(observed.stdout)

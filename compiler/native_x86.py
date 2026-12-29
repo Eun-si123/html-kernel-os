@@ -609,6 +609,16 @@ class _Assembler:
         self.code += (self._rex(1, dst, 0, RBP) + b"\x0F\xAF"
                       + self._frame_operand(dst, disp))
 
+    def _rip_operand(self, reg_field: int, data: int, addend: int) -> bytes:
+        """MOD=00, R/M=101: [RIP + disp32] with a Linux .data fixup (N2.55)."""
+        self._fixups.append(_Fixup(len(self.code) + 1, "ripdata_linux", None, data, addend))
+        return self._modrm(0, reg_field, 5) + b"\x00\x00\x00\x00"
+
+    def unary_group3_rip(self, digit: int, data: int, addend: int = 0) -> None:
+        """Group-3 F7 /digit on a Linux .data word: MUL [RIP+disp32] (N2.55)."""
+        self.code += self._rex(1, 0, 0, 0) + b"\xF7"
+        self.code += self._rip_operand(digit, data, addend)
+
     def imul_imm(self, dst: int, src: int, value: int) -> None:
         """IMUL r64, r/m64, sign-extended immediate; low 64 bits only."""
         short = -128 <= value <= 127
@@ -5758,6 +5768,7 @@ class _CodeGen:
                 })
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
+        self._wide_const_blobs: dict[int, int] = {}
         self._loops: list[tuple[int, int]] = []
         self._return_label: int | None = None
         # Last location whose value RAX was just shown to hold, together with
@@ -5811,6 +5822,18 @@ class _CodeGen:
             self._data_index[blob] = len(self._data)
             self._data.append(blob)
         return self._data_index[blob]
+
+    def _wide_const(self, value: int) -> int:
+        """The .data word holding a 64-bit literal no immediate can encode (N2.55).
+
+        A wide literal is read with a RIP-relative memory operand instead of a
+        ten-byte ``MOVABS``, so each use names the pooled word directly.
+        """
+        index = self._wide_const_blobs.get(value)
+        if index is None:
+            index = self._data_blob(struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
+            self._wide_const_blobs[value] = index
+        return index
 
     def _readonly_blob(self, binding_id: int) -> int:
         """The .data blob that is a read-only literal array (N2.52)."""
@@ -6414,6 +6437,8 @@ class _CodeGen:
                 return
             if self._emit_select(node, frame):
                 return
+            if self._emit_guard_jump(node, frame):
+                return
             alternate = asm.label()
             end = asm.label()
             if not self._branch_if_false(node.test, frame, alternate):
@@ -6615,6 +6640,48 @@ class _CodeGen:
         if access.index.op is BinaryOp.SUB:
             delta = -delta
         return reg, delta
+
+    def _slot_index_fold(self, access: ArrayLoadIR,
+                         frame: _Frame) -> tuple[int, int, int] | None:
+        """Address an in-range load at a slot-homed index plus a small literal (N2.55).
+
+        ``MOV RAX, [slot]; DEC/INC RAX; MOV RAX, [array + RAX*8]`` becomes
+        ``MOV RAX, [slot]; MOV RAX, [array + RAX*8 + disp]``: the slot index is
+        loaded straight into RAX and the literal step folds into the frame
+        displacement. Only an unguarded load whose index is a slot-homed scalar
+        (alone or plus/minus a literal 1..1024) qualifies; a register-homed
+        index is handled by ``_homed_index_fold``.
+        """
+        if not (self._optimize_operands
+                and (access.bounds is BoundsRule.STATIC_IN_RANGE
+                     or (access.bounds is BoundsRule.RUNTIME_CHECKED
+                         and id(access) in self._unguarded))
+                and isinstance(access.array.type, ArrayType)
+                and access.array.type.length is not None
+                and access.array.id not in self._static_arrays
+                and not isinstance(access.array.type, BytesType)):
+            return None
+        index = access.index
+        if not (isinstance(index, BinaryIR)
+                and index.op in (BinaryOp.ADD, BinaryOp.SUB)
+                and isinstance(index.right, LiteralIR)
+                and isinstance(index.left, VarIR)):
+            return None
+        step = index.right.value
+        if not 0 < step <= 1024:
+            return None
+        delta = 8 * step
+        if index.op is BinaryOp.SUB:
+            delta = -delta
+        index = index.left
+        if not isinstance(index.binding.type, Type):
+            return None
+        if frame.registers is not None and index.binding.id in frame.registers:
+            return None
+        slot = frame.slots.get(index.binding.id)
+        if slot is None:
+            return None
+        return index.binding.id, slot, delta
 
     def _indexed_address(self, access: ArrayLoadIR | StoreIR | ArrayFieldIR | ArraySetFieldIR,
                          frame: _Frame) -> int:
@@ -7104,6 +7171,32 @@ class _CodeGen:
         if not _select_pure(taken.value) or not _select_pure(other.value):
             return None
         return taken, other
+
+    def _emit_guard_jump(self, node: IfIR, frame: _Frame) -> bool:
+        """``if (test) break|continue`` branches true straight to the loop edge (N2.55).
+
+        The body is one unconditional jump, so the generic lowering emits a
+        conditional branch over it (``Jcc next; JMP target``). Branching on the
+        condition directly to the jump's target drops the JMP and its branch.
+        """
+        if not (self._optimize_operands and not node.alternative
+                and len(node.body) == 1):
+            return False
+        body = node.body[0]
+        if isinstance(body, BreakIR):
+            if not self._loops:
+                return False
+            target = self._loops[-1][1]
+        elif isinstance(body, ContinueIR):
+            if not self._loops:
+                return False
+            target = self._loops[-1][0]
+        else:
+            return False
+        if not isinstance(node.test, (CompareIR, BoolOpIR, NotIR)):
+            return False
+        self._emit_condition_branch(node.test, frame, target, when_true=True)
+        return True
 
     def _emit_select(self, node: IfIR, frame: _Frame) -> bool:
         """Lower a one-assignment <if>/<else> into CMOV instead of a branch.
@@ -7726,11 +7819,19 @@ class _CodeGen:
             index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
             folded = (self._homed_index_fold(expr, frame)
                       if index is None and isinstance(expr, ArrayLoadIR) else None)
+            slot_folded = (self._slot_index_fold(expr, frame)
+                           if index is None and folded is None
+                           and isinstance(expr, ArrayLoadIR) else None)
             if index is not None:
                 asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
             elif folded is not None:
                 reg, delta = folded
                 asm.mov_load_indexed(RAX, reg, frame.slot(expr.array.id) + delta)
+            elif slot_folded is not None:
+                binding_id, slot, delta = slot_folded
+                if not self._forwarded_load(("scalar", binding_id)):
+                    asm.mov_load(RAX, slot)
+                asm.mov_load_indexed(RAX, RAX, frame.slot(expr.array.id) + delta)
             else:
                 disp = self._indexed_address(expr, frame)
                 asm.mov_load_indexed(RAX, RAX, disp)
@@ -8941,8 +9042,9 @@ class _CodeGen:
         """
         asm = self.asm
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
-        if self._emit_masked_test(expr, frame):
-            return table[expr.op]
+        masked = self._emit_masked_test(expr, frame)
+        if masked is not None:
+            return masked
         if self._optimize_operands:
             immediate = self._signed_imm32(expr.right)
             left_reg = self._homed_operand(expr.left, frame)
@@ -9012,7 +9114,7 @@ class _CodeGen:
             asm.alu_rr(_ALU["cmp"], RAX, source)
         return table[expr.op]
 
-    def _emit_masked_test(self, expr: CompareIR, frame: _Frame) -> bool:
+    def _emit_masked_test(self, expr: CompareIR, frame: _Frame) -> str | None:
         """Lower ``(x & mask) == 0`` / ``!= 0`` into a single TEST (N2.9).
 
         ``AND`` already sets the flags from its result, so testing that result
@@ -9024,23 +9126,50 @@ class _CodeGen:
         sign-extended imm32 is the exact 64-bit value, which is the same rule
         every other immediate on this path follows. The masked side is still
         lowered exactly once, in the same order (the literal cannot fault).
+
+        N2.55 also accepts ``(x & mask) == mask`` / ``!= mask`` when ``mask``
+        is a single bit: ``x & mask`` is then either zero or ``mask`` itself,
+        so equality against ``mask`` is the same question as ``!= 0`` and the
+        condition name is flipped. Returns the condition code name (``"e"`` or
+        ``"ne"``), or None when the comparison keeps the general path.
         """
         if not (self._optimize_operands
                 and expr.op in (CompareOp.EQ, CompareOp.NE)
                 and isinstance(expr.right, LiteralIR)
-                and expr.right.value == 0
-                and isinstance(expr.left, BinaryIR)
-                and expr.left.op is BinaryOp.AND):
-            return False
-        immediate = self._signed_imm32(expr.left.right)
+                and isinstance(expr.left, BinaryIR)):
+            return None
+        left = expr.left
+        if left.op is BinaryOp.AND:
+            immediate = self._signed_imm32(left.right)
+            masked_expr = left.left
+        elif (left.op is BinaryOp.MOD
+              and isinstance(left.type, Type) and left.type.integer
+              and not left.type.signed
+              and isinstance(left.right, LiteralIR)
+              and 2 <= left.right.value <= 2 ** 31
+              and left.right.value & (left.right.value - 1) == 0):
+            # An unsigned remainder by a power of two is the low-bit mask, so
+            # the comparison is a TEST of that mask (N2.55).
+            immediate = left.right.value - 1
+            masked_expr = left.left
+        else:
+            return None
         if immediate is None:
-            return False
-        source = self._homed_operand(expr.left.left, frame)
+            return None
+        value = expr.right.value
+        single_bit = (immediate > 0 and immediate & (immediate - 1) == 0)
+        zero_test = value == 0
+        mask_test = value == immediate and single_bit
+        if not (zero_test or mask_test):
+            return None
+        source = self._homed_operand(masked_expr, frame)
         if source is None:
-            self._emit_expr(expr.left.left, frame)
+            self._emit_expr(masked_expr, frame)
             source = RAX
         self.asm.test_imm(source, immediate)
-        return True
+        table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
+        condition = table[expr.op]
+        return _INVERSE_CONDITION[condition] if mask_test else condition
 
     def _branch_if_false(self, expr: ExprIR, frame: _Frame, target: int) -> bool:
         """Linux conditions branch directly, without materializing booleans."""
@@ -9472,13 +9601,13 @@ class _CodeGen:
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
@@ -9512,13 +9641,13 @@ class _CodeGen:
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
@@ -9596,13 +9725,13 @@ class _CodeGen:
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
@@ -9637,13 +9766,13 @@ class _CodeGen:
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
-            asm.mov_ri(RCX, U64_DIV10_MAGIC)
+            magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
             asm.mov_rr(R9, RAX)               # original x for the digit
-            asm.unary_group3(4, RCX)          # MUL RCX -> RDX:RAX
+            asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
             asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
