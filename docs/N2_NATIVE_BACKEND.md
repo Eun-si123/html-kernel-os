@@ -4983,3 +4983,78 @@ outside the homed-plus-literal form, a conversion not in `_exact_u32`, a select
 arm that is not a literal zero, and a select whose arm values read the binding
 keep their existing lowering. The next candidates are the remaining `max=`
 loops listed in §55.
+
+## 58. N2.54 — the last `max=` loops are proven from their own bounds (2026-12-30)
+
+§55 left seven `max=` loops unproven in the 14 algorithm programs. This slice
+proves all seven, using only static facts the loop already establishes:
+append-only tails, a bounded array store, a seeded range fixpoint, array
+contents, and a binary-search halving descent. Linux-only as before
+(`_optimize_operands`), so Ring3 and kernel emission is byte-identical.
+
+- **A pure loop test may allow `derived == max`** (`_test_is_pure`). When the
+  derived iteration cap equals the loop's `max=`, the counter is dropped only
+  if the test is fault-free and call-free (Literal/Var/Convert/Unary/Not/
+  Compare/BoolOp and division by a constant). The hidden counter evaluates the
+  test one extra time when it stops the loop, so only a pure test can be
+  proven at equality; `derived < max` stays as before.
+- **A runtime-checked array store bounds its index** (`_checked_index_fact`).
+  A `store a[idx]` gated on `RUNTIME_CHECKED` faults when `idx` is out of
+  range, so after the store `idx` is in `0..len-1`. The fact is used only
+  inside the loop-invariant `scan` (not in the general `rewrite` flow, which
+  would change the indexed-store encoding with no corpus gain).
+- **`_loop_increment_bound` follows array contents.** A counter written as
+  `counts[last] = counts[last] + 1` is bounded like a scalar increment; a store
+  inside a nested loop is still marked `nested`, and the iterations fallback
+  no longer excludes `array_writes`.
+- **Seeded ranges for written bindings** (`_loop_invariant_ranges`). The
+  initial range of a binding written in the body is widened to the literal
+  constants it is compared against inside the body, kept only when the
+  fixpoint closes the range.
+- **A bound written in the body answers with the loop-head range**
+  (`_loop_test_iteration_cap(..., bound_facts=...)`). For an append-only tail
+  the head range is computed again *without* the counter's own iteration cap
+  (`iterations=None`), so a counter can never justify itself; a tight `max=7`
+  test pins this.
+- **Binary-search halving** (`_halving_search_cap`, `_is_halving_midpoint`).
+  `mid = lo + (hi - lo) / k` with `k >= 2`, `lo = mid + 1`, `hi = mid` and no
+  `continue` halves `hi - lo` each iteration, so `lo < hi` runs at most
+  `floor(log2(hi0 - lo0)) + 1` times.
+
+### 58.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,042 instructions / 10,886 bytes → 3,017 instructions / 10,810 bytes
+(−25 insns, −76 B, −0.82 % instructions, −0.70 % bytes)**. Per program
+(instructions / bytes): `graph-bfs` 166/581 → 158/559 (−8/−22), `ring-buffer`
+153/522 → 149/511 (−4/−11), `rle-roundtrip` 188/674 → 179/643 (−9/−31),
+`sort-search` 169/592 → 165/580 (−4/−12); the other ten are unchanged. Every
+`max=` loop in the 14 algorithms is now proven (`graph-bfs` 2/2,
+`ring-buffer` 2/2, `rle-roundtrip` 4/4, `sort-search` 5/5). `.data` stays
+1,742 B, the 11 fixed kernels are unchanged (890 bytes), runtime
+bounds-check sites stay 2, and Ring3/kernel images are byte-identical.
+
+### 58.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 696 tests OK
+  (1 skipped). `RedundantLoopCounterTests` gains six tests: append-only tail
+  proven and a tight `max` not proven, binary-search halving proven and a
+  non-halving loop not proven, array-content counter proven, pure-test
+  equality allowed and an impure test not allowed, plus a `_test_is_pure`
+  unit test; `test_a_bound_written_in_the_body_is_not_proven` now uses
+  `tail + 2` (a non-unit increment stays unproven).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 0 mismatches vs N2.53 (all 160 corpus keys, including
+  the expected-error keys, hash the same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 58.3 Not claimed
+
+No timing is claimed. The equality allowance rests on test purity, and the
+runtime-checked store fact is applied only after the store and only in the
+loop-invariant scan. Signed counters and a `continue` in the body remain
+unproven by design. The codegen residual candidates from the parallel probe
+(wider `.data` constants, `TEST` folds, direct `break`/`continue` branches,
+slot-index literal folds) are not part of this slice.

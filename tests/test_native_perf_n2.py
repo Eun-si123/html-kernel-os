@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler import native_x86  # noqa: E402
-from compiler.ir import ConvertIR, IfIR, LetIR, lower  # noqa: E402
+from compiler.ir import CompareIR, ConvertIR, IfIR, LetIR, lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
     BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R8, R9, R10, R12, R13, R14,
     R15, RBP,
@@ -3218,12 +3218,109 @@ class RedundantLoopCounterTests(unittest.TestCase):
             self.assertEqual(observed.stdout, b"0\n1\n2\n3\n4\n5\n6\n")
 
     def test_a_bound_written_in_the_body_is_not_proven(self):
-        # graph-bfs shape: tail starts at 1 and is extended inside the loop.
+        # A tail that grows by two per iteration outruns the max= bound.
         source = self.program(
             '<let name="tail" value="1"/>'
             '<while test="i &lt; tail" max="8"><set name="i" value="i + 1"/>'
-            '<if test="i &lt; 3"><set name="tail" value="tail + 1"/></if></while>')
+            '<if test="i &lt; 3"><set name="tail" value="tail + 2"/></if></while>')
         self.assertEqual(self.proven(source), 0)
+
+    def test_an_append_only_tail_bound_is_proven(self):
+        # graph-bfs shape: tail starts at 1 and grows by one per iteration
+        # inside a runtime-checked array store, so the loop-head range of the
+        # bound is at most 8 and ``i < tail`` stops within the max= counter.
+        source = self.program(
+            '<array name="q" type="u64" length="8"/>'
+            '<let name="tail" value="1"/>'
+            '<while test="i &lt; tail" max="8"><set name="i" value="i + 1"/>'
+            '<store name="q" index="tail" value="i"/>'
+            '<set name="tail" value="tail + 1"/></while>')
+        self.assertEqual(self.proven(source), 1)
+        # The same loop with a max= below the derived cap keeps its counter.
+        tight = source.replace('max="8"', 'max="7"')
+        self.assertEqual(self.proven(tight), 0)
+
+    def test_a_binary_search_that_halves_the_gap_is_proven(self):
+        # sort-search shape: mid = lo + (hi - lo) / 2, lo = mid + 1, hi = mid.
+        source = self.program(
+            '<let name="lo" value="0"/><let name="hi" value="8"/>'
+            '<while test="lo &lt; hi" max="6">'
+            '<let name="mid" value="lo + (hi - lo) / 2"/>'
+            '<if test="mid &lt; 3"><set name="lo" value="mid + 1"/>'
+            '<else><set name="hi" value="mid"/></else></if></while>'
+            '<print value="lo"/>', print_tail=False)
+        self.assertEqual(self.proven(source), 1)
+        # Without the + 1 the search can stall on a one-wide gap.
+        stalled = self.program(
+            '<let name="lo" value="0"/><let name="hi" value="8"/>'
+            '<while test="lo &lt; hi" max="6">'
+            '<let name="mid" value="lo + (hi - lo) / 2"/>'
+            '<if test="mid &lt; 3"><set name="lo" value="mid"/>'
+            '<else><set name="hi" value="mid"/></else></if></while>'
+            '<print value="lo"/>', print_tail=False)
+        self.assertEqual(self.proven(stalled), 0)
+
+    def test_an_array_content_bound_from_incremented_stores_is_proven(self):
+        # rle-roundtrip shape: counts[] is only reset to 1 or incremented by
+        # one per iteration, so its hull is bounded by the loop's iteration
+        # cap and a later ``j < counts[r]`` loop is proven.
+        source = self.program(
+            '<array name="counts" type="u64" length="32"/>'
+            '<while test="i &lt; 4" max="32">'
+            '<if test="counts[0] == 0"><store name="counts" index="0" value="1"/>'
+            '<else><store name="counts" index="0" value="counts[0] + 1"/></else></if>'
+            '<set name="i" value="i + 1"/></while>'
+            '<let name="j" value="0"/>'
+            '<while test="j &lt; counts[0]" max="32">'
+            '<set name="j" value="j + 1"/></while><print value="j"/>',
+            print_tail=False)
+        self.assertEqual(self.proven(source), 2)
+
+    def test_a_pure_test_may_match_the_max_bound_exactly(self):
+        # ``i < 8`` with max=8: the test is pure, so evaluating it one extra
+        # time cannot fault or be observed.
+        exact = self.program(
+            '<while test="i &lt; 8" max="8"><set name="i" value="i + 1"/></while>'
+            '<print value="i"/>', print_tail=False)
+        self.assertEqual(self.proven(exact), 1)
+        impure = self.program(
+            '<array name="a" type="u64" length="4"/>'
+            '<while test="i &lt; 8 and a[0] == 0" max="8">'
+            '<set name="i" value="i + 1"/></while><print value="i"/>',
+            print_tail=False)
+        self.assertEqual(self.proven(impure), 0)
+
+    def test_test_purity_accepts_comparisons_and_rejects_loads(self):
+        def first_compare(source: str):
+            ir = lower(source, target="linux")
+            found = []
+
+            def walk(node, seen=None):
+                seen = set() if seen is None else seen
+                if id(node) in seen:
+                    return
+                seen.add(id(node))
+                if isinstance(node, CompareIR):
+                    found.append(node)
+                if isinstance(node, (list, tuple)):
+                    for child in node:
+                        walk(child, seen)
+                elif hasattr(node, "__dict__"):
+                    for child in vars(node).values():
+                        walk(child, seen)
+
+            walk(ir)
+            self.assertTrue(found)
+            return found[0]
+
+        pure = first_compare(self.program(
+            '<let name="x" value="3"/><let name="y" value="7"/>'
+            '<if test="x &lt; y"><print value="x"/></if>', print_tail=False))
+        impure = first_compare(self.program(
+            '<array name="a" type="u64" length="4"/>'
+            '<if test="a[0] &lt; 3"><print value="1"/></if>', print_tail=False))
+        self.assertTrue(native_x86._test_is_pure(pure))
+        self.assertFalse(native_x86._test_is_pure(impure))
 
     def test_an_irregular_increment_is_not_proven(self):
         cases = (
