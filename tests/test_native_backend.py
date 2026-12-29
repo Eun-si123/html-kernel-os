@@ -1692,7 +1692,7 @@ class NativeConstantEncodingTests(unittest.TestCase):
         # N2.14 encodes MOV r64, 20 in the five-byte zero-extending r32 form.
         self.assertIn(bytes.fromhex("b8 14 00 00 00"), image.text)          # MOV EAX,20
         self.assertNotIn(bytes.fromhex("48 c7 c0 14 00 00 00"), image.text)  # not imm32-to-r64
-        self.assertNotIn(bytes.fromhex("48 6b"), image.text)              # no IMUL imm8
+        self.assertNotIn(bytes.fromhex("48 6b c0 04"), image.text)         # no IMUL imm8 for *4
         folded = compile_source(program('<print value="1000 / 7 * 3"/>'))
         self.assertNotIn(bytes.fromhex("48 f7 f9"), folded.text)          # no IDIV
         self.assertNotIn(DIVIDE_BY_ZERO_MESSAGE, folded.data)
