@@ -11,4 +11,4 @@ description: Investigate difficult or recurring bugs, build failures, intermitte
 4. Create a regression that fails on the demonstrated defect when practical. Fix the supported cause, then rerun the original reproduction and relevant regression suite. For a temporary mitigation, name the underlying uncertainty and follow-up.
 5. Report observations, hypothesis outcomes, causal confidence, exact commands/results, changed behavior and remaining risks. If no safe reproduction or necessary environment exists, mark diagnosis incomplete and identify the next useful test. Use owner-testing for stronger oracles.
 
-For an active operational incident, use owner-incident to contain damage and recover before extended investigation.
+During an active incident, follow the project's response procedure and authorization boundaries; preserve evidence, contain damage and verify recovery before extended investigation. Use owner-incident if available.

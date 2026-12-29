@@ -10,8 +10,8 @@ Compare viable options against the same caller requirements and invariants. Incl
 Consider migration, compatibility, resource costs, failure modes and rollback. Use a small prototype or comparative measurement for material uncertainty. Preserve security and data integrity. Select the smallest coherent change that improves actual callers or tests, or report no justified change.
 Follow existing ADR conventions for consequential decisions. Where absent, use current task notes. At decision time, capture the choice, alternatives actually examined, evidence and tradeoff. Distinguish measured results from estimates and flag critical untested assumptions. If the choice changes, note what changed it. Label later proposals as such. Never invent comparisons. Routine reversible work needs no extra ADR.
 
-Use owner-research for material external design tradeoffs and owner-performance for measured resource claims; use owner-ux when a refactor affects human interaction.
+Use owner-research for material external tradeoffs and owner-ux for changes to human interaction. For resource claims, use comparable measurements from the project, with owner-performance if available.
 
-For a public contract use owner-interface; for replacing an existing system with persisted state or consumers use owner-migration.
+Trace public contract changes through existing consumers; for migrations, check preserved data and the project's recovery path. Use owner-interface or owner-migration for the respective task if available.
 
 When auditing technical debt, distinguish demonstrated defects and measurable maintenance friction from aesthetic preferences. Consider test, dependency, documentation, operational and architectural debt; rank by user impact, failure risk, recurrence, dependencies and effort. Preserve working interfaces and choose no change when an expensive rewrite lacks evidence. Record candidates in the existing tracker only when authorized.
