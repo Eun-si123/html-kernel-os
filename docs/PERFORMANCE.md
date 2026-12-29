@@ -1289,20 +1289,23 @@ no program grows. No timing claim.
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
 11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
 argument and verification: [N2 backend §55](N2_NATIVE_BACKEND.md). Everything
-stays under `_optimize_operands`, so Ring3 and kernel artifacts stay
-byte-identical.
+stays under the Linux `proven_loop_counters` / `_optimize_operands` path, so
+Ring3 and kernel artifacts stay byte-identical.
 
 | Corpus | Before (insns / bytes) | After | Delta |
 | --- | ---: | ---: | ---: |
 | 11 fixed kernels | 251 / 890 | 251 / 890 | 0 / 0 |
 | 14 algorithm programs (`.text`) | 3,133 / 11,252 | 3,113 / 11,190 | −20 / −62 (−0.64 % insns, −0.55 % B) |
 
-N2.51 extends the N2.50 redundant `max=` loop-counter proof so the loop's own
-test bounds its iterations: an interval bound, a `<=` test, a count-down, a
-non-unit step and a halving descent. Five more loops are proven across
-`examples/**` (`bitset-sieve`, `min-heap` ×2, `rle-roundtrip`, `sort-search`),
-for 22 loops in total. No timing claim.
-
+The N2.50 `max=` proof now also accepts an interval bound, a `<=` test, a
+count-down, a non-unit step and a halving descent: the loop's own test already
+bounds the iteration count, so the hidden counter init, `cmp`, `jae` and `inc`
+are dropped (four instructions per loop). Five more loops drop their counter —
+`bitset-sieve` `m <= limit`, `min-heap` `i > 0` and `size > 0`, `rle-roundtrip`
+`r < runs`, `sort-search` `j > 0` — so 22 loops are proven across `examples/**`
+(was 16). `bitset-sieve` −4 / −12, `min-heap` −8 / −27, `rle-roundtrip`
+−4 / −11, `sort-search` −4 / −12; the other ten are unchanged. Runtime
+bounds-check sites stay 2 (`graph-bfs` 1, `rle-roundtrip` 1). No timing claim.
 
 ## N2.50 — a call-free parameter stays in its ABI register and a proven loop drops its `max=` counter (2026-12-29)
 
