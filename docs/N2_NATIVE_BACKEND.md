@@ -4983,4 +4983,3 @@ outside the homed-plus-literal form, a conversion not in `_exact_u32`, a select
 arm that is not a literal zero, and a select whose arm values read the binding
 keep their existing lowering. The next candidates are the remaining `max=`
 loops listed in §55.
-
