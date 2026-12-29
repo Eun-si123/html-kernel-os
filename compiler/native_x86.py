@@ -7995,6 +7995,13 @@ class _CodeGen:
                 index = self._homed_operand(expr.index, frame)
                 if index is not None and index not in (RSP, RBP):
                     return True
+                if self._homed_index_fold(expr, frame) is not None:
+                    return True
+                if self._slot_index_fold(expr, frame) is not None:
+                    return True
+                if isinstance(expr.index, VarIR):
+                    if self._slot_operand(expr.index, frame) is not None:
+                        return True
         return False
 
     def _forwarded_leaf_key(self, expr: ExprIR, frame: _Frame) -> tuple | None:
@@ -8241,14 +8248,43 @@ class _CodeGen:
                     and not isinstance(expr.array.type, BytesType)
                     and (expr.bounds is BoundsRule.STATIC_IN_RANGE
                          or id(expr) in self._unguarded)):
+                readonly = expr.array.id in self._readonly_arrays
+                blob = self._readonly_blob(expr.array.id) if readonly else None
                 index = self._homed_operand(expr.index, frame)
-                if index is not None and index not in (RSP, RBP) and index != reg:
-                    if expr.array.id in self._readonly_arrays:
-                        self.asm.mov_load_indexed_abs(
-                            reg, index, self._readonly_blob(expr.array.id))
+                if index is not None and index not in (RSP, RBP):
+                    if readonly:
+                        self.asm.mov_load_indexed_abs(reg, index, blob)
                     else:
                         self.asm.mov_load_indexed(reg, index, frame.slot(expr.array.id))
                     return True
+                folded = self._homed_index_fold(expr, frame)
+                if folded is not None:
+                    home, delta = folded
+                    if readonly:
+                        self.asm.mov_load_indexed_abs(reg, home, blob, delta)
+                    else:
+                        self.asm.mov_load_indexed(
+                            reg, home, frame.slot(expr.array.id) + delta)
+                    return True
+                slot_folded = self._slot_index_fold(expr, frame)
+                if slot_folded is not None:
+                    _, slot, delta = slot_folded
+                    self.asm.mov_load(reg, slot)
+                    if readonly:
+                        self.asm.mov_load_indexed_abs(reg, reg, blob, delta)
+                    else:
+                        self.asm.mov_load_indexed(
+                            reg, reg, frame.slot(expr.array.id) + delta)
+                    return True
+                if isinstance(expr.index, VarIR):
+                    slot = self._slot_operand(expr.index, frame)
+                    if slot is not None:
+                        self.asm.mov_load(reg, slot)
+                        if readonly:
+                            self.asm.mov_load_indexed_abs(reg, reg, blob)
+                        else:
+                            self.asm.mov_load_indexed(reg, reg, frame.slot(expr.array.id))
+                        return True
         return False
 
     def _homed_operand(self, expr: ExprIR, frame: _Frame) -> int | None:
@@ -8464,19 +8500,36 @@ class _CodeGen:
         >> n)``), and the N2.19 two-operand leaf operation (``MOV dst, left`` /
         ``op dst, right``) below.
         """
-        return (self._emit_zero_literal(dst, expr)
+        return (self._emit_literal_destination(dst, expr)
                 or self._emit_lea(dst, expr, frame)
                 or self._emit_shift_xor(dst, expr, frame)
                 or self._emit_leaf_binary(dst, expr, frame)
                 or self._emit_inline_call_destination(dst, expr, frame))
 
-    def _emit_zero_literal(self, dst: int, expr: ExprIR) -> bool:
-        """A zero literal straight into ``dst`` as one XOR r32, r32 (N2.51 probe)."""
+    def _emit_literal_destination(self, dst: int, expr: ExprIR) -> bool:
+        """A scalar constant straight into the parked arm register ``dst``.
+
+        A zero is one ``XOR r32, r32`` (N2.51 probe); any other compile-time
+        constant is its own ``MOV r32/r64, imm`` without the general path's
+        copy through RAX (N2.56). ``_constant_value`` applies the IR's own
+        value rules and refuses effectful nodes and division by zero, so the
+        value and its fault behaviour match the general lowering.
+        """
         if not (self._optimize_operands and dst in (RDX, R8)
-                and isinstance(expr, LiteralIR) and expr.value == 0
                 and expr.type in (Type.U64, Type.I64, Type.U32, Type.I32)):
             return False
-        self.asm.zero_r32(dst)
+        if isinstance(expr, LiteralIR):
+            value = expr.value
+        elif self._optimize_constants:
+            value = _constant_value(expr)
+        else:
+            return False
+        if value is None:
+            return False
+        if value == 0:
+            self.asm.zero_r32(dst)
+        else:
+            self.asm.mov_ri(dst, value)
         return True
 
     def _emit_shift_xor(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
