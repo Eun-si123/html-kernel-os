@@ -7819,11 +7819,19 @@ class _CodeGen:
             index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
             folded = (self._homed_index_fold(expr, frame)
                       if index is None and isinstance(expr, ArrayLoadIR) else None)
+            slot_folded = (self._slot_index_fold(expr, frame)
+                           if index is None and folded is None
+                           and isinstance(expr, ArrayLoadIR) else None)
             if index is not None:
                 asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
             elif folded is not None:
                 reg, delta = folded
                 asm.mov_load_indexed(RAX, reg, frame.slot(expr.array.id) + delta)
+            elif slot_folded is not None:
+                binding_id, slot, delta = slot_folded
+                if not self._forwarded_load(("scalar", binding_id)):
+                    asm.mov_load(RAX, slot)
+                asm.mov_load_indexed(RAX, RAX, frame.slot(expr.array.id) + delta)
             else:
                 disp = self._indexed_address(expr, frame)
                 asm.mov_load_indexed(RAX, RAX, disp)
@@ -9034,8 +9042,9 @@ class _CodeGen:
         """
         asm = self.asm
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
-        if self._emit_masked_test(expr, frame):
-            return table[expr.op]
+        masked = self._emit_masked_test(expr, frame)
+        if masked is not None:
+            return masked
         if self._optimize_operands:
             immediate = self._signed_imm32(expr.right)
             left_reg = self._homed_operand(expr.left, frame)
@@ -9105,7 +9114,7 @@ class _CodeGen:
             asm.alu_rr(_ALU["cmp"], RAX, source)
         return table[expr.op]
 
-    def _emit_masked_test(self, expr: CompareIR, frame: _Frame) -> bool:
+    def _emit_masked_test(self, expr: CompareIR, frame: _Frame) -> str | None:
         """Lower ``(x & mask) == 0`` / ``!= 0`` into a single TEST (N2.9).
 
         ``AND`` already sets the flags from its result, so testing that result
@@ -9117,23 +9126,50 @@ class _CodeGen:
         sign-extended imm32 is the exact 64-bit value, which is the same rule
         every other immediate on this path follows. The masked side is still
         lowered exactly once, in the same order (the literal cannot fault).
+
+        N2.55 also accepts ``(x & mask) == mask`` / ``!= mask`` when ``mask``
+        is a single bit: ``x & mask`` is then either zero or ``mask`` itself,
+        so equality against ``mask`` is the same question as ``!= 0`` and the
+        condition name is flipped. Returns the condition code name (``"e"`` or
+        ``"ne"``), or None when the comparison keeps the general path.
         """
         if not (self._optimize_operands
                 and expr.op in (CompareOp.EQ, CompareOp.NE)
                 and isinstance(expr.right, LiteralIR)
-                and expr.right.value == 0
-                and isinstance(expr.left, BinaryIR)
-                and expr.left.op is BinaryOp.AND):
-            return False
-        immediate = self._signed_imm32(expr.left.right)
+                and isinstance(expr.left, BinaryIR)):
+            return None
+        left = expr.left
+        if left.op is BinaryOp.AND:
+            immediate = self._signed_imm32(left.right)
+            masked_expr = left.left
+        elif (left.op is BinaryOp.MOD
+              and isinstance(left.type, Type) and left.type.integer
+              and not left.type.signed
+              and isinstance(left.right, LiteralIR)
+              and 2 <= left.right.value <= 2 ** 31
+              and left.right.value & (left.right.value - 1) == 0):
+            # An unsigned remainder by a power of two is the low-bit mask, so
+            # the comparison is a TEST of that mask (N2.55).
+            immediate = left.right.value - 1
+            masked_expr = left.left
+        else:
+            return None
         if immediate is None:
-            return False
-        source = self._homed_operand(expr.left.left, frame)
+            return None
+        value = expr.right.value
+        single_bit = (immediate > 0 and immediate & (immediate - 1) == 0)
+        zero_test = value == 0
+        mask_test = value == immediate and single_bit
+        if not (zero_test or mask_test):
+            return None
+        source = self._homed_operand(masked_expr, frame)
         if source is None:
-            self._emit_expr(expr.left.left, frame)
+            self._emit_expr(masked_expr, frame)
             source = RAX
         self.asm.test_imm(source, immediate)
-        return True
+        table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
+        condition = table[expr.op]
+        return _INVERSE_CONDITION[condition] if mask_test else condition
 
     def _branch_if_false(self, expr: ExprIR, frame: _Frame, target: int) -> bool:
         """Linux conditions branch directly, without materializing booleans."""
