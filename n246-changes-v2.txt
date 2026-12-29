@@ -1,0 +1,1706 @@
+# N2.46 PR — 변경 내용 v2 (perf/n246-loop-bounds → main)
+
+브랜치 `perf/n246-loop-bounds` 는 이미 main(`303f6ca`)에서 만들어져 있다. 이 브랜치에서 3개 커밋을 만들고 main 으로 PR 을 연다.
+
+PR 제목: `perf(native): prove loop counters, iteration caps and guarded cases (N2.46)`
+PR 본문:
+```
+N2.46: the range proof bounds loop counters, iteration caps and guarded cases.
+
+- compiler/native_x86.py: narrowing ConvertIR keeps its range; `exact_u32` skips the u32 clear for proven-fitting BinaryIR/ConvertIR; `_test_range_facts`/`_negated_test_facts` handle both operand orders and ranged bounds (fixes the right-variable inversion); loop-invariant fixpoint scans in order and widens to the test bound; iteration caps for `<repeat times=n>`, Linux `<while max=n>` and a once-per-iteration counter test; bounded increments `x + k`; conditional guard implications after an `if`
+- tests: new tests for the bounded increment, `max=` cap, ranged test bound, both comparison orders, guarded switch case, proven-fitting u32 conversion; two proof tests use stronger negatives (`max="8"`, `(i + 8) / 2`) and the u32 clear test uses a value above 2**31
+- docs/N2_NATIVE_BACKEND.md: §50
+
+14 algorithm programs: 3,686 insns / 13,468 B -> 3,519 insns / 12,867 B (-167 insns, -601 B, -4.46 % bytes, -4.53 % insns). Runtime bounds-check sites 38 -> 5. 11 fixed kernels 258 / 914 unchanged.
+`test_native*` 655 OK (1 skipped), `scripts/test_native_linux.py` ALL NATIVE PROOFS PASS, `scripts/test_native_fuzz.py` PASS (857 cases, seed 20261214), Ring3/kernel images byte-identical (51 images), 0 mismatches. `scripts/check_docs.py` OK (23 documents).
+```
+
+커밋 3개:
+1. `compiler/native_x86.py` — 아래 "파일: compiler/native_x86.py" 변경 19개를 위에서부터 순서대로, 각 변경마다 `찾을 것` 문자열 전체를 `바꿀 것` 문자열 전체로 한 번씩 바꾼다. 커밋 제목 `perf(native): prove loop counters, iteration caps and guarded cases (N2.46)`
+2. `tests/test_native_perf_n2.py` 와 `tests/test_native_proven_bounds.py` — 각각의 변경(2개·8개)을 위에서부터 순서대로 바꾼다. 커밋 제목 `test(native): cover the N2.46 loop range proof extensions`
+3. `docs/N2_NATIVE_BACKEND.md` — 변경 1개(파일 끝에 §50 추가)를 바꾼다. 커밋 제목 `docs(native): record N2.46 (loop counter and iteration range proofs)`
+
+주의사항:
+- 각 파일의 변경은 반드시 위에서부터 순서대로 적용한다(앞 변경이 뒤 변경의 찾을 문자열에 영향을 주지 않지만 순서를 지키는 게 안전하다).
+- GitHub 웹 편집기가 저장할 때 마지막 줄에 자동 들여쓰기를 넣는 경우가 있으니, 저장 뒤 diff 로 줄 앞 공백이 이상하지 않은지 확인한다.
+- 파일 전체를 통째로 덮어쓰는 첨부(.py/.md)는 거부되므로 이 찾을 것/바꿀 것 방식만 쓴다. 모든 변경을 마치면 각 파일의 최종 diff 줄 수가 다음과 같은지 확인해 알려줘: compiler/native_x86.py +649/−? (4파일 합계 +733/−114), docs/N2_NATIVE_BACKEND.md +91, tests/test_native_perf_n2.py +19/−?, tests/test_native_proven_bounds.py +88/−?.
+
+머지는 하지 마라. 끝나면 PR 번호, PR URL, 브랜치 `perf/n246-loop-bounds` 의 head 커밋 SHA, 변경 파일 수와 추가/삭제 줄 수를 알려줘. 막힌 변경이 있으면 몇 번째 변경이 안 됐는지 알려줘.
+
+---
+## 파일: compiler/native_x86.py
+
+### compiler/native_x86.py 변경 1
+
+찾을 것:
+```
+        return facts.get(expr.binding.id)
+    if isinstance(expr, ConvertIR):
+        value = _index_range(expr.argument, facts)
+        # A narrowing conversion keeps only the low bits, which this analysis
+        # cannot follow; a widening one preserves the value exactly.
+        if value is None or expr.argument.type.width > expr.type.width:
+            return None
+        return value
+    if isinstance(expr, UnaryIR):
+```
+
+바꿀 것:
+```
+        return facts.get(expr.binding.id)
+    if isinstance(expr, ConvertIR):
+        value = _index_range(expr.argument, facts)
+        if value is None:
+            return None
+        # A narrowing conversion keeps only the low bits; when the source
+        # value is already inside the target's unsigned range the truncation
+        # leaves it unchanged, so the interval carries over.
+        if expr.argument.type.width > expr.type.width:
+            target = expr.type
+            if (isinstance(target, Type) and target.integer and not target.signed
+                    and value[1] < (1 << target.width)):
+                return value
+            return None
+        return value
+    if isinstance(expr, UnaryIR):
+```
+
+### compiler/native_x86.py 변경 2
+
+찾을 것:
+```
+                      facts: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
+    """Ranges a taken ``<while>``/``<if>`` unsigned test proves for its body.
+
+    ``i < n`` (n a proven constant) means ``i`` is in ``0 .. n-1`` while that
+    test holds; ``n > i`` is the same fact written the other way round. A
+    signed test is not answered, because a negative left side also satisfies
+    it and the access guard traps on negatives.
+    """
+    result: dict[int, tuple[int, int]] = {}
+    if not isinstance(test, CompareIR):
+        return result
+    op, left, right = test.op, test.left, test.right
+    if op in (CompareOp.LT, CompareOp.LE) and isinstance(left, VarIR) and not left.type.signed:
+        bound = _index_range(right, facts)
+        if bound is not None and bound[0] == bound[1]:
+            high = bound[0] - 1 if op is CompareOp.LT else bound[0]
+            if 0 <= high < _PROVEN_LIMIT:
+                result[left.binding.id] = (0, high)
+    elif op in (CompareOp.GT, CompareOp.GE) and isinstance(right, VarIR) and not right.type.signed:
+        bound = _index_range(left, facts)
+        if bound is not None and bound[0] == bound[1]:
+            low = bound[0] + 1 if op is CompareOp.GT else bound[0]
+            if 0 <= low < _PROVEN_LIMIT:
+                result[right.binding.id] = (low, _PROVEN_LIMIT - 1)
+    return result
+
+
+```
+
+바꿀 것:
+```
+                      facts: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
+    """Ranges a taken ``<while>``/``<if>`` unsigned test proves for its body.
+
+    ``i < n`` means ``i`` is in ``0 .. n-1`` while that test holds; ``n > i``
+    is the same fact written the other way round, and a bound that is only
+    known as a range uses the side that tightens the fact (an upper bound for
+    ``i < n``, a lower bound for ``i > n``). A signed test is not answered,
+    because a negative left side also satisfies it and the access guard traps
+    on negatives.
+    """
+    result: dict[int, tuple[int, int]] = {}
+    if not isinstance(test, CompareIR):
+        return result
+    op, left, right = test.op, test.left, test.right
+    if isinstance(left, VarIR) and not left.type.signed:
+        bound = _index_range(right, facts)
+        if bound is not None:
+            interval = None
+            if op is CompareOp.LT:
+                interval = (0, bound[1] - 1)
+            elif op is CompareOp.LE:
+                interval = (0, bound[1])
+            elif op is CompareOp.GT:
+                interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+            elif op is CompareOp.GE:
+                interval = (bound[0], _PROVEN_LIMIT - 1)
+            elif op is CompareOp.EQ and bound[0] == bound[1]:
+                interval = (bound[0], bound[0])
+            if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                result[left.binding.id] = interval
+    elif isinstance(right, VarIR) and not right.type.signed:
+        bound = _index_range(left, facts)
+        if bound is not None:
+            interval = None
+            if op is CompareOp.GT:          # n > i is i < n
+                interval = (0, bound[1] - 1)
+            elif op is CompareOp.GE:        # n >= i is i <= n
+                interval = (0, bound[1])
+            elif op is CompareOp.LT:        # n < i is i > n
+                interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+            elif op is CompareOp.LE:        # n <= i is i >= n
+                interval = (bound[0], _PROVEN_LIMIT - 1)
+            elif op is CompareOp.EQ and bound[0] == bound[1]:
+                interval = (bound[0], bound[0])
+            if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                result[right.binding.id] = interval
+    return result
+
+
+```
+
+### compiler/native_x86.py 변경 3
+
+찾을 것:
+```
+    return merged
+
+
+def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
+                           wrote: set[int]) -> dict[int, tuple[int, int]]:
+    """Ranges that hold at the start of every loop iteration for written bindings.
+
+    A binding keeps a range when its entry range and every value the loop body
+    assigns to it all stay inside one interval; the interval is widened until
+    it contains the ranges of every assignment computed under it (a fixpoint).
+    Nothing is guessed: an assignment whose value has no range, or a write that
+    is not a ``<set>`` of a plain expression, drops the binding from the result.
+    """
+    assigned: dict[int, list[ExprIR]] = {}
+    unknown: set[int] = set()
+
+    def collect(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, SetIR):
+                assigned.setdefault(node.binding.id, []).append(node.value)
+            elif isinstance(node, InputIR):
+                if node.ok is not None:
+                    unknown.add(node.ok.id)
+```
+
+바꿀 것:
+```
+    return merged
+
+
+def _loop_counter_step(body: tuple, binding_id: int) -> int | None:
+    """The constant step of a loop counter the body advances exactly once.
+
+    Only an unconditional top-level ``<set>`` of ``p + 1`` or ``p - 1`` counts:
+    a conditional write could skip it, and a ``<continue>`` jumps past the
+    remaining statements to the loop's advance, so either returns None.
+    ``<break>``/``<return>``/``<halt>`` only end the loop early (fewer
+    iterations), and a nested loop that writes the binding disqualifies it.
+    """
+    steps: list[int] = []
+    ok = True
+
+    def writes_binding(nodes) -> bool:
+        for node in nodes:
+            if isinstance(node, SetIR) and node.binding.id == binding_id:
+                return True
+            if isinstance(node, InputIR) and node.ok is not None and node.ok.id == binding_id:
+                return True
+            if isinstance(node, ReadIR) and (node.count.id == binding_id
+                    or (node.eof is not None and node.eof.id == binding_id)):
+                return True
+            if isinstance(node, ArrayDeclIR) and node.count is not None and node.count.id == binding_id:
+                return True
+            if isinstance(node, IfIR) and (writes_binding(node.body) or writes_binding(node.alternative)):
+                return True
+            if isinstance(node, (RepeatIR, WhileIR)) and writes_binding(node.body):
+                return True
+        return False
+
+    def walk(nodes, in_loop: bool, unconditional: bool) -> None:
+        nonlocal ok
+        for node in nodes:
+            if isinstance(node, SetIR) and node.binding.id == binding_id:
+                value = node.value
+                if (unconditional and isinstance(value, BinaryIR)
+                        and value.op in (BinaryOp.ADD, BinaryOp.SUB)
+                        and isinstance(value.left, VarIR)
+                        and value.left.binding.id == binding_id
+                        and isinstance(value.right, LiteralIR)
+                        and value.right.value == 1
+                        and isinstance(value.type, Type) and not value.type.signed):
+                    steps.append(1 if value.op is BinaryOp.ADD else -1)
+                else:
+                    ok = False
+            elif isinstance(node, ContinueIR):
+                if in_loop:
+                    ok = False
+            elif isinstance(node, IfIR):
+                walk(node.body, in_loop, False)
+                walk(node.alternative, in_loop, False)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if writes_binding(node.body):
+                    ok = False
+            elif isinstance(node, (InputIR, ReadIR, ArrayDeclIR)):
+                if writes_binding((node,)):
+                    ok = False
+
+    walk(body, True, True)
+    if not ok or len(steps) != 1:
+        return None
+    return steps[0]
+
+
+def _loop_iteration_cap(node, facts: dict[int, tuple[int, int]],
+                        entry: dict[int, tuple[int, int]] | None = None) -> int | None:
+    """An upper bound on how many times a loop body can run, else None.
+
+    A ``<repeat times=n>`` runs exactly n times; a Linux ``<while max=n>`` stops
+    its counter at n; and a test ``p < n`` whose counter the body advances once
+    by one cannot run more than ``n - p`` times from ``p``'s entry range. Each
+    is a property of the emitted loop, not a guess.
+    """
+    if isinstance(node, RepeatIR):
+        return node.count if 0 < node.count < _PROVEN_LIMIT else None
+    cap = node.max_iterations
+    if cap is not None and not (0 < cap < _PROVEN_LIMIT):
+        cap = None
+    test = node.test
+    if (isinstance(test, CompareIR) and isinstance(test.left, VarIR)
+            and not test.left.type.signed):
+        bound = _index_range(test.right, facts)
+        known = (entry if entry is not None else facts).get(test.left.binding.id)
+        step = _loop_counter_step(node.body, test.left.binding.id)
+        if bound is not None and bound[0] == bound[1] and known is not None and step is not None:
+            derived = None
+            if step > 0 and test.op in (CompareOp.LT, CompareOp.LE):
+                last = bound[0] - 1 if test.op is CompareOp.LT else bound[0]
+                derived = max(0, last - known[0] + 1)
+            elif step < 0 and test.op in (CompareOp.GT, CompareOp.GE):
+                last = bound[0] + 1 if test.op is CompareOp.GT else bound[0]
+                # A decrementing counter must stop above zero; ``p >= 0`` on an
+                # unsigned value never fails and would wrap past it.
+                if last >= 1:
+                    derived = max(0, known[1] - last + 1)
+            if derived is not None and derived < _PROVEN_LIMIT:
+                cap = derived if cap is None else min(cap, derived)
+    return cap
+
+
+def _loop_increment_bound(binding_id: int, values: list[ExprIR],
+                          entry: tuple[int, int], iterations: int
+                          ) -> tuple[int, int, int] | None:
+    """Range of a binding that only resets to a literal or adds a constant.
+
+    Every assignment in the loop must be a literal or ``x + k`` for the same
+    unsigned binding ``x``; then one iteration raises ``x`` by at most the sum
+    of the ``k`` values, and the literal resets bound it from above. Returns
+    ``(low, head_high, exit_high)``, or None when the shape does not qualify
+    or the bound would leave the analysis' exact range.
+    """
+    low, high = entry
+    step = 0
+    literals: list[int] = []
+    for value in values:
+        if isinstance(value, LiteralIR):
+            if (not isinstance(value.type, Type) or not value.type.integer
+                    or value.type.signed or not 0 <= value.value < _PROVEN_LIMIT):
+                return None
+            literals.append(value.value)
+            continue
+        if (isinstance(value, BinaryIR) and value.op is BinaryOp.ADD
+                and isinstance(value.type, Type) and value.type.integer
+                and not value.type.signed):
+            if (isinstance(value.left, VarIR) and value.left.binding.id == binding_id
+                    and isinstance(value.right, LiteralIR) and value.right.value >= 0):
+                step += value.right.value
+                continue
+            if (isinstance(value.right, VarIR) and value.right.binding.id == binding_id
+                    and isinstance(value.left, LiteralIR) and value.left.value >= 0):
+                step += value.left.value
+                continue
+        return None
+    if literals:
+        high = max(high, max(literals))
+        low = min(low, min(literals))
+    exit_high = high + iterations * step
+    if exit_high >= _PROVEN_LIMIT:
+        return None
+    head_high = high + max(iterations - 1, 0) * step
+    return low, head_high, exit_high
+
+
+def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
+                           wrote: set[int], test: ExprIR | None = None,
+                           iterations: int | None = None
+                           ) -> tuple[dict[int, tuple[int, int]], dict[int, tuple[int, int]]]:
+    """Ranges that hold at the start of every loop iteration for written bindings.
+
+    A binding keeps a range when its entry range and every value the loop body
+    assigns to it all stay inside one interval; the interval is widened until
+    it contains the ranges of every assignment computed under it (a fixpoint).
+    When the loop test bounds the binding (``i < 10``), the growing side is
+    widened straight to that test bound, so a counting loop settles in one
+    step; the test bound holds only at the loop head, so the returned exit
+    ranges drop it (the value can leave the test's range on the last write).
+    Nothing is guessed: an assignment whose value has no range, or a write that
+    is not a ``<set>`` of a plain expression, drops the binding from the result.
+    """
+    assigned: dict[int, list[ExprIR]] = {}
+    unknown: set[int] = set()
+    nested: set[int] = set()
+
+    def collect(nodes, depth: int = 0) -> None:
+        for node in nodes:
+            if isinstance(node, SetIR):
+                assigned.setdefault(node.binding.id, []).append(node.value)
+                if depth > 0:
+                    nested.add(node.binding.id)
+            elif isinstance(node, InputIR):
+                if node.ok is not None:
+                    unknown.add(node.ok.id)
+```
+
+### compiler/native_x86.py 변경 4
+
+찾을 것:
+```
+                if node.count is not None:
+                    unknown.add(node.count.id)
+            elif isinstance(node, IfIR):
+                collect(node.body)
+                collect(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                collect(node.body)
+
+    collect(body)
+    ranges = {binding_id: entry[binding_id] for binding_id in wrote
+              if binding_id in entry and binding_id in assigned
+              and binding_id not in unknown}
+    for _round in range(4):
+        changed: set[int] = set()
+        for _ in range(8):
+            facts = {key: value for key, value in entry.items() if key not in wrote}
+            facts.update(ranges)
+            changed = set()
+            updated: dict[int, tuple[int, int]] = {}
+            for binding_id, interval in ranges.items():
+                low, high = interval
+                for value in assigned[binding_id]:
+                    span = _index_range(value, facts)
+                    if span is None:
+                        low = -1
+                        break
+                    low = min(low, span[0])
+                    high = max(high, span[1])
+                if low < 0 or high >= _PROVEN_LIMIT:
+                    continue
+                if (low, high) != interval:
+                    changed.add(binding_id)
+                updated[binding_id] = (low, high)
+            ranges = updated
+            if not changed:
+                return ranges
+        # A binding whose range keeps growing is not a loop invariant; drop it
+        # and settle the rest without it.
+        ranges = {key: value for key, value in ranges.items() if key not in changed}
+        if not ranges:
+            return {}
+    return {}
+
+
+def _always_terminates(statements: tuple) -> bool:
+```
+
+바꿀 것:
+```
+                if node.count is not None:
+                    unknown.add(node.count.id)
+            elif isinstance(node, IfIR):
+                collect(node.body, depth)
+                collect(node.alternative, depth)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                collect(node.body, depth + 1)
+
+    collect(body)
+    stable = {key: value for key, value in entry.items() if key not in wrote}
+    test_bounds = _test_range_facts(test, stable) if test is not None else {}
+
+    def clip(binding_id: int, interval: tuple[int, int]) -> tuple[int, int] | None:
+        raw = test_bounds.get(binding_id)
+        if raw is None:
+            return interval
+        low, high = max(interval[0], raw[0]), min(interval[1], raw[1])
+        return (low, high) if low <= high else None
+
+    ranges: dict[int, tuple[int, int]] = {}
+    for binding_id in wrote:
+        if (binding_id in entry and binding_id in assigned
+                and binding_id not in unknown):
+            clipped = clip(binding_id, entry[binding_id])
+            if clipped is not None:
+                ranges[binding_id] = clipped
+
+    def settle() -> tuple[dict[int, tuple[int, int]], dict[int, tuple[int, int]]]:
+        settle_ranges = dict(ranges)
+        exit_ranges: dict[int, tuple[int, int]] = {
+            key: entry[key] for key in settle_ranges}
+        for _round in range(4):
+            for _ in range(8):
+                facts = {key: value for key, value in entry.items() if key not in wrote}
+                facts.update(settle_ranges)
+                spans: dict[int, list[tuple[int, int] | None]] = {}
+
+                def scan(nodes, local):
+                    for node in nodes:
+                        if isinstance(node, (LetIR, SetIR)):
+                            span = _index_range(node.value, local)
+                            local.pop(node.binding.id, None)
+                            if span is not None:
+                                local[node.binding.id] = span
+                            if isinstance(node, SetIR) and node.binding.id in wrote:
+                                spans.setdefault(node.binding.id, []).append(span)
+                        elif isinstance(node, IfIR):
+                            body_local = scan(
+                                node.body,
+                                _merge_facts(local, _test_range_facts(node.test, local)))
+                            alt_local = scan(
+                                node.alternative,
+                                _merge_facts(local, _negated_test_facts(node.test, local)))
+                            body_ends = _always_terminates(node.body)
+                            alt_ends = bool(node.alternative) and _always_terminates(node.alternative)
+                            if body_ends and not alt_ends:
+                                merged = alt_local
+                            elif alt_ends and not body_ends:
+                                merged = body_local
+                            elif body_ends and alt_ends:
+                                merged = {}
+                            else:
+                                merged = {}
+                                for key in set(body_local) & set(alt_local):
+                                    lo = min(body_local[key][0], alt_local[key][0])
+                                    hi = max(body_local[key][1], alt_local[key][1])
+                                    if hi < _PROVEN_LIMIT:
+                                        merged[key] = (lo, hi)
+                            local.clear()
+                            local.update(merged)
+                        elif isinstance(node, (RepeatIR, WhileIR)):
+                            inner_written = _written_bindings((node,))
+                            inner_local = {key: value for key, value in local.items()
+                                           if key not in inner_written}
+                            scan(node.body, inner_local)
+                            for key in list(local):
+                                if key in inner_written:
+                                    local.pop(key, None)
+                        elif isinstance(node, InputIR):
+                            if node.ok is not None:
+                                local.pop(node.ok.id, None)
+                        elif isinstance(node, ReadIR):
+                            local.pop(node.count.id, None)
+                            if node.eof is not None:
+                                local.pop(node.eof.id, None)
+                        elif isinstance(node, ArrayDeclIR):
+                            if node.count is not None:
+                                local.pop(node.count.id, None)
+                    return local
+
+                scan(body, facts)
+                changed: set[int] = set()
+                updated: dict[int, tuple[int, int]] = {}
+                exits: dict[int, tuple[int, int]] = {}
+                for binding_id, interval in settle_ranges.items():
+                    spans_here = spans.get(binding_id, ())
+                    if any(span is None for span in spans_here):
+                        continue
+                    # The exit value can be the entry value (zero iterations)
+                    # or any value the body assigns, so it is not clipped by
+                    # the loop test; only the head range is.
+                    low, high = exit_ranges.get(binding_id, entry[binding_id])
+                    for span in spans_here:
+                        low = min(low, span[0])
+                        high = max(high, span[1])
+                    if low < 0 or high >= _PROVEN_LIMIT:
+                        continue
+                    exits[binding_id] = (low, high)
+                    head_low, head_high = interval
+                    for span in spans_here:
+                        head_low = min(head_low, span[0])
+                        head_high = max(head_high, span[1])
+                    raw = test_bounds.get(binding_id)
+                    if raw is not None:
+                        head_low = max(head_low, raw[0])
+                        head_high = min(head_high, raw[1])
+                    if head_low > head_high:
+                        continue
+                    if (head_low, head_high) != interval:
+                        changed.add(binding_id)
+                    updated[binding_id] = (head_low, head_high)
+                settle_ranges = updated
+                exit_ranges = exits
+                if not changed:
+                    return settle_ranges, exit_ranges
+            settle_ranges = {key: value for key, value in settle_ranges.items()
+                             if key not in changed}
+            exit_ranges = {key: value for key, value in exit_ranges.items()
+                           if key in settle_ranges}
+            if not settle_ranges:
+                return {}, {}
+        return settle_ranges, exit_ranges
+
+    head_ranges, exit_ranges = settle()
+    if iterations is not None:
+        for binding_id in wrote:
+            if (binding_id not in entry or binding_id not in assigned
+                    or binding_id in unknown or binding_id in nested):
+                continue
+            bound = _loop_increment_bound(binding_id, assigned[binding_id],
+                                          entry[binding_id], iterations)
+            if bound is None:
+                continue
+            low, head_high, exit_high = bound
+            current = head_ranges.get(binding_id)
+            if current is None:
+                head_ranges[binding_id] = (low, head_high)
+            else:
+                lo, hi = max(current[0], low), min(current[1], head_high)
+                if lo <= hi:
+                    head_ranges[binding_id] = (lo, hi)
+                else:
+                    head_ranges.pop(binding_id, None)
+            current = exit_ranges.get(binding_id)
+            if current is None:
+                exit_ranges[binding_id] = (low, exit_high)
+            else:
+                lo, hi = max(current[0], low), min(current[1], exit_high)
+                if lo <= hi:
+                    exit_ranges[binding_id] = (lo, hi)
+                else:
+                    exit_ranges.pop(binding_id, None)
+    return head_ranges, exit_ranges
+
+
+def _always_terminates(statements: tuple) -> bool:
+```
+
+### compiler/native_x86.py 변경 5
+
+찾을 것:
+```
+        op, left, right = test.op, test.left, test.right
+        if isinstance(left, VarIR) and not left.type.signed:
+            bound = _index_range(right, facts)
+            if bound is not None and bound[0] == bound[1]:
+                value = bound[0]
+                if op is CompareOp.GE:
+                    interval = (0, value - 1)
+                elif op is CompareOp.GT:
+                    interval = (0, value)
+                elif op is CompareOp.LT:
+                    interval = (value, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.LE:
+                    interval = (value + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.EQ:
+                    known = facts.get(left.binding.id)
+                    if known is None:
+                        return result
+```
+
+바꿀 것:
+```
+        op, left, right = test.op, test.left, test.right
+        if isinstance(left, VarIR) and not left.type.signed:
+            bound = _index_range(right, facts)
+            if bound is not None:
+                interval = None
+                if op is CompareOp.GE:      # i >= n false -> i < n
+                    interval = (0, bound[1] - 1)
+                elif op is CompareOp.GT:    # i > n false -> i <= n
+                    interval = (0, bound[1])
+                elif op is CompareOp.LT:    # i < n false -> i >= n
+                    interval = (bound[0], _PROVEN_LIMIT - 1)
+                elif op is CompareOp.LE:    # i <= n false -> i > n
+                    interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.EQ and bound[0] == bound[1]:
+                    value = bound[0]
+                    known = facts.get(left.binding.id)
+                    if known is None:
+                        return result
+```
+
+### compiler/native_x86.py 변경 6
+
+찾을 것:
+```
+                        interval = (known[0] + 1, known[1])
+                    elif value == known[1] and known[0] < known[1]:
+                        interval = (known[0], known[1] - 1)
+                    else:
+                        return result
+                else:
+                    return result
+                if 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                    result[left.binding.id] = interval
+        elif isinstance(right, VarIR) and not right.type.signed:
+            bound = _index_range(left, facts)
+            if bound is not None and bound[0] == bound[1]:
+                value = bound[0]
+                if op is CompareOp.LE:          # value <= x is false -> x <= value-1
+                    interval = (0, value - 1)
+                elif op is CompareOp.LT:        # value < x is false -> x <= value
+                    interval = (0, value)
+                elif op is CompareOp.GE:        # value >= x is false -> x >= value+1
+                    interval = (value + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.GT:        # value > x is false -> x >= value
+                    interval = (value, _PROVEN_LIMIT - 1)
+                else:
+                    return result
+                if 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                    result[right.binding.id] = interval
+    elif isinstance(test, BoolOpIR) and test.op is BoolOpKind.OR:
+        for operand in test.operands:
+```
+
+바꿀 것:
+```
+                        interval = (known[0] + 1, known[1])
+                    elif value == known[1] and known[0] < known[1]:
+                        interval = (known[0], known[1] - 1)
+                if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                    result[left.binding.id] = interval
+        elif isinstance(right, VarIR) and not right.type.signed:
+            bound = _index_range(left, facts)
+            if bound is not None:
+                interval = None
+                if op is CompareOp.LE:      # n <= i false -> i < n
+                    interval = (0, bound[1] - 1)
+                elif op is CompareOp.LT:    # n < i false -> i <= n
+                    interval = (0, bound[1])
+                elif op is CompareOp.GE:    # n >= i false -> i > n
+                    interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.GT:    # n > i false -> i >= n
+                    interval = (bound[0], _PROVEN_LIMIT - 1)
+                elif op is CompareOp.EQ and bound[0] == bound[1]:
+                    value = bound[0]
+                    known = facts.get(right.binding.id)
+                    if known is None:
+                        return result
+                    if value == known[0] and known[0] < known[1]:
+                        interval = (known[0] + 1, known[1])
+                    elif value == known[1] and known[0] < known[1]:
+                        interval = (known[0], known[1] - 1)
+                if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                    result[right.binding.id] = interval
+    elif isinstance(test, BoolOpIR) and test.op is BoolOpKind.OR:
+        for operand in test.operands:
+```
+
+### compiler/native_x86.py 변경 7
+
+찾을 것:
+```
+    return result
+
+
+def _proven_array_bounds(statements: tuple,
+                         shifts: set[int] | None = None) -> tuple[tuple, frozenset[int]]:
+    """Tag array accesses whose unsigned index is provably below the length.
+
+    Returns the rewritten statements and the identities of the accesses that
+```
+
+바꿀 것:
+```
+    return result
+
+
+def _test_holds(test: ExprIR, facts: dict[int, tuple[int, int]]) -> bool:
+    """True when the interval facts prove an unsigned comparison test true."""
+    if isinstance(test, CompareIR):
+        left = _index_range(test.left, facts)
+        right = _index_range(test.right, facts)
+        if left is None or right is None:
+            return False
+        op = test.op
+        if op is CompareOp.EQ:
+            return left[0] == left[1] == right[0] == right[1]
+        if op is CompareOp.NE:
+            return left[1] < right[0] or right[1] < left[0]
+        if op is CompareOp.LT:
+            return left[1] < right[0]
+        if op is CompareOp.LE:
+            return left[1] <= right[0]
+        if op is CompareOp.GT:
+            return left[0] > right[1]
+        if op is CompareOp.GE:
+            return left[0] >= right[1]
+        return False
+    if isinstance(test, BoolOpIR):
+        if test.op is BoolOpKind.OR:
+            return any(_test_holds(operand, facts) for operand in test.operands)
+        if test.op is BoolOpKind.AND:
+            return all(_test_holds(operand, facts) for operand in test.operands)
+    return False
+
+
+def _expr_bindings(expr: ExprIR) -> set[int]:
+    """Every binding an expression reads."""
+    if isinstance(expr, VarIR):
+        return {expr.binding.id}
+    found: set[int] = set()
+    for child in expr.children():
+        found |= _expr_bindings(child)
+    return found
+
+
+def _apply_implications(facts: dict[int, tuple[int, int]],
+                        implications: list) -> dict[int, tuple[int, int]]:
+    """Intersect in the facts of every implication whose condition now holds."""
+    if not implications:
+        return facts
+    result = dict(facts)
+    for _ in range(4):
+        changed = False
+        for condition, implied, _writes in implications:
+            if not _test_holds(condition, result):
+                continue
+            for key, interval in implied.items():
+                known = result.get(key)
+                if known is None:
+                    result[key] = interval
+                    changed = True
+                else:
+                    low, high = max(known[0], interval[0]), min(known[1], interval[1])
+                    if low <= high and (low, high) != known:
+                        result[key] = (low, high)
+                        changed = True
+        if not changed:
+            break
+    return result
+
+
+def _filter_implications(implications: list, written: set[int]) -> list:
+    """Drop implications a write invalidates.
+
+    A write to a binding the condition reads invalidates the whole
+    implication; a write to a binding it constrains only drops that one
+    implied fact, because the other facts stay true for the values they name.
+    """
+    if not implications or not written:
+        return implications
+    kept: list = []
+    for condition, implied, reads in implications:
+        if reads & written:
+            continue
+        remaining = {key: interval for key, interval in implied.items()
+                     if key not in written}
+        if remaining:
+            kept.append((condition, remaining, reads))
+    return kept
+
+
+def _proven_array_bounds(statements: tuple,
+                         shifts: set[int] | None = None,
+                         exact_u32: set[int] | None = None) -> tuple[tuple, frozenset[int]]:
+    """Tag array accesses whose unsigned index is provably below the length.
+
+    Returns the rewritten statements and the identities of the accesses that
+```
+
+### compiler/native_x86.py 변경 8
+
+찾을 것:
+```
+    """
+    unguarded: set[int] = set()
+
+    def prove(node, index, facts, *, literal_ok: bool):
+        if node.bounds is not BoundsRule.RUNTIME_CHECKED:
+            return node
+```
+
+바꿀 것:
+```
+    """
+    unguarded: set[int] = set()
+
+    def note_exact_u32(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> None:
+        """Record an unsigned 32-bit value the analysis proves fits in 31 bits.
+
+        The 64-bit computation then leaves every bit above bit 31 clear, so the
+        trailing ``MOV EAX, EAX`` normalization cannot change the value.
+        """
+        if exact_u32 is None:
+            return
+        type_ = expr.type
+        if not (isinstance(type_, Type) and type_.integer
+                and type_.width == 32 and not type_.signed):
+            return
+        if not isinstance(expr, (BinaryIR, ConvertIR)):
+            return
+        span = _index_range(expr, facts)
+        if span is not None and span[1] < (1 << 32):
+            exact_u32.add(id(expr))
+
+    def prove(node, index, facts, *, literal_ok: bool):
+        if node.bounds is not BoundsRule.RUNTIME_CHECKED:
+            return node
+```
+
+### compiler/native_x86.py 변경 9
+
+찾을 것:
+```
+                span = _index_range(right, facts)
+                if span is not None and span[1] < expr.type.width:
+                    shifts.add(id(expr))
+            return expr
+        if isinstance(expr, CompareIR):
+            left, right = rewrite_expr(expr.left, facts), rewrite_expr(expr.right, facts)
+```
+
+바꿀 것:
+```
+                span = _index_range(right, facts)
+                if span is not None and span[1] < expr.type.width:
+                    shifts.add(id(expr))
+            note_exact_u32(expr, facts)
+            return expr
+        if isinstance(expr, CompareIR):
+            left, right = rewrite_expr(expr.left, facts), rewrite_expr(expr.right, facts)
+```
+
+### compiler/native_x86.py 변경 10
+
+찾을 것:
+```
+            return _replace_ir(expr, left=left, right=right)
+        if isinstance(expr, ConvertIR):
+            argument = rewrite_expr(expr.argument, facts)
+            return expr if argument is expr.argument else _replace_ir(expr, argument=argument)
+        if isinstance(expr, UnaryIR):
+            operand = rewrite_expr(expr.operand, facts)
+            return expr if operand is expr.operand else _replace_ir(expr, operand=operand)
+```
+
+바꿀 것:
+```
+            return _replace_ir(expr, left=left, right=right)
+        if isinstance(expr, ConvertIR):
+            argument = rewrite_expr(expr.argument, facts)
+            if argument is not expr.argument:
+                expr = _replace_ir(expr, argument=argument)
+            note_exact_u32(expr, facts)
+            return expr
+        if isinstance(expr, UnaryIR):
+            operand = rewrite_expr(expr.operand, facts)
+            return expr if operand is expr.operand else _replace_ir(expr, operand=operand)
+```
+
+### compiler/native_x86.py 변경 11
+
+찾을 것:
+```
+        return expr                             # pragma: no cover - unknown node
+
+    def rewrite(nodes, facts: dict[int, tuple[int, int]],
+                exit_facts: dict[int, tuple[int, int]] | None = None) -> tuple:
+        current = dict(facts)
+        out: list = []
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+```
+
+바꿀 것:
+```
+        return expr                             # pragma: no cover - unknown node
+
+    def rewrite(nodes, facts: dict[int, tuple[int, int]],
+                exit_facts: dict[int, tuple[int, int]] | None = None,
+                implications: tuple = ()) -> tuple:
+        current = dict(facts)
+        impls = list(implications)
+        out: list = []
+        for node in nodes:
+            if isinstance(node, (LetIR, SetIR)):
+```
+
+### compiler/native_x86.py 변경 12
+
+찾을 것:
+```
+                current.pop(node.binding.id, None)
+                if interval is not None:
+                    current[node.binding.id] = interval
+                out.append(node)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                index = rewrite_expr(node.index, current)
+```
+
+바꿀 것:
+```
+                current.pop(node.binding.id, None)
+                if interval is not None:
+                    current[node.binding.id] = interval
+                impls = _filter_implications(impls, {node.binding.id})
+                out.append(node)
+            elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+                index = rewrite_expr(node.index, current)
+```
+
+### compiler/native_x86.py 변경 13
+
+찾을 것:
+```
+            elif isinstance(node, IfIR):
+                test = rewrite_expr(node.test, current)
+                body_exit: dict[int, tuple[int, int]] = {}
+                body = rewrite(node.body, _merge_facts(current, _test_range_facts(test, current)),
+                               body_exit)
+                alt_exit: dict[int, tuple[int, int]] = {}
+                alternative = rewrite(
+                    node.alternative,
+                    _merge_facts(current, _negated_test_facts(test, current)), alt_exit)
+                body_ends = _always_terminates(node.body)
+                alt_ends = bool(node.alternative) and _always_terminates(node.alternative)
+                if body_ends and not node.alternative:
+                    # A guard clause that breaks/returns: the code after it
+                    # runs only with the test false.
+                    current = _merge_facts(current, _negated_test_facts(test, current))
+                elif body_ends and alt_ends:
+                    current = {}
+                elif body_ends:
+```
+
+바꿀 것:
+```
+            elif isinstance(node, IfIR):
+                test = rewrite_expr(node.test, current)
+                body_exit: dict[int, tuple[int, int]] = {}
+                body_start = _merge_facts(current, _test_range_facts(test, current))
+                body = rewrite(node.body, _apply_implications(body_start, impls),
+                               body_exit, tuple(impls))
+                alt_exit: dict[int, tuple[int, int]] = {}
+                alt_start = _merge_facts(current, _negated_test_facts(test, current))
+                alternative = rewrite(
+                    node.alternative, _apply_implications(alt_start, impls),
+                    alt_exit, tuple(impls))
+                body_ends = _always_terminates(node.body)
+                alt_ends = bool(node.alternative) and _always_terminates(node.alternative)
+                if body_ends and not node.alternative:
+                    # A guard clause that breaks/returns: the code after it
+                    # runs only with the test false.
+                    current = _merge_facts(current, _negated_test_facts(test, current))
+                    current = _apply_implications(current, impls)
+                elif body_ends and alt_ends:
+                    current = {}
+                elif body_ends:
+```
+
+### compiler/native_x86.py 변경 14
+
+찾을 것:
+```
+                        if high < _PROVEN_LIMIT:
+                            merged[binding_id] = (low, high)
+                    current = merged
+                if test is not node.test or body != node.body or alternative != node.alternative:
+                    node = _replace_ir(node, test=test, body=body, alternative=alternative)
+                out.append(node)
+            elif isinstance(node, RepeatIR):
+                wrote = _written_bindings(node.body)
+                invariant = _loop_invariant_ranges(node.body, current, wrote)
+                inner = {key: value for key, value in current.items() if key not in wrote}
+                inner.update(invariant)
+                first = node.first or 0
+                if node.index is not None and node.count > 0 and first >= 0:
+                    inner[node.index.id] = (first, first + node.count - 1)
+                body = rewrite(node.body, inner)
+                for binding_id in wrote:
+                    current.pop(binding_id, None)
+                current.update(invariant)
+                if body != node.body:
+                    node = _replace_ir(node, body=body)
+                out.append(node)
+            elif isinstance(node, WhileIR):
+                test = rewrite_expr(node.test, current)
+                wrote = _written_bindings(node.body)
+                invariant = _loop_invariant_ranges(node.body, current, wrote)
+                inner = {key: value for key, value in current.items() if key not in wrote}
+                inner.update(invariant)
+                inner = _merge_facts(inner, _test_range_facts(test, inner))
+                body = rewrite(node.body, inner)
+                for binding_id in wrote:
+                    current.pop(binding_id, None)
+                current.update(invariant)
+                if test is not node.test or body != node.body:
+                    node = _replace_ir(node, test=test, body=body)
+                out.append(node)
+```
+
+바꿀 것:
+```
+                        if high < _PROVEN_LIMIT:
+                            merged[binding_id] = (low, high)
+                    current = merged
+                written_here = (_written_bindings(node.body)
+                                | _written_bindings(node.alternative))
+                impls = _filter_implications(impls, written_here)
+                if not body_ends and node.body and body_exit:
+                    # A conditional guard inside this branch: whenever the test
+                    # holds and the branch completes normally, the exit facts
+                    # hold. Later a test that proves the condition true (a
+                    # switch case) re-applies them.
+                    impls.append((test, dict(body_exit), _expr_bindings(test)))
+                if test is not node.test or body != node.body or alternative != node.alternative:
+                    node = _replace_ir(node, test=test, body=body, alternative=alternative)
+                out.append(node)
+            elif isinstance(node, RepeatIR):
+                wrote = _written_bindings(node.body)
+                head_ranges, exit_ranges = _loop_invariant_ranges(
+                    node.body, current, wrote, None, _loop_iteration_cap(node, current, current))
+                inner = {key: value for key, value in current.items() if key not in wrote}
+                inner.update(head_ranges)
+                first = node.first or 0
+                if node.index is not None and node.count > 0 and first >= 0:
+                    inner[node.index.id] = (first, first + node.count - 1)
+                inner = _apply_implications(inner, impls)
+                body = rewrite(node.body, inner, None, tuple(impls))
+                for binding_id in wrote:
+                    current.pop(binding_id, None)
+                current.update(exit_ranges)
+                impls = _filter_implications(impls, wrote)
+                if body != node.body:
+                    node = _replace_ir(node, body=body)
+                out.append(node)
+            elif isinstance(node, WhileIR):
+                test = rewrite_expr(node.test, current)
+                wrote = _written_bindings(node.body)
+                stable = {key: value for key, value in current.items() if key not in wrote}
+                head_ranges, exit_ranges = _loop_invariant_ranges(
+                    node.body, current, wrote, test, _loop_iteration_cap(node, stable, current))
+                inner = {key: value for key, value in current.items() if key not in wrote}
+                inner.update(head_ranges)
+                inner = _apply_implications(inner, impls)
+                body = rewrite(node.body, inner, None, tuple(impls))
+                for binding_id in wrote:
+                    current.pop(binding_id, None)
+                current.update(exit_ranges)
+                impls = _filter_implications(impls, wrote)
+                if test is not node.test or body != node.body:
+                    node = _replace_ir(node, test=test, body=body)
+                out.append(node)
+```
+
+### compiler/native_x86.py 변경 15
+
+찾을 것:
+```
+                # no earlier interval fact about it survives.
+                if node.ok is not None:
+                    current.pop(node.ok.id, None)
+                out.append(node)
+            elif isinstance(node, ReadIR):
+                # <read> overwrites count and eof with runtime values, so no
+                # earlier interval fact about them survives it.
+                current.pop(node.count.id, None)
+                if node.eof is not None:
+                    current.pop(node.eof.id, None)
+                out.append(node)
+            elif isinstance(node, ArrayDeclIR):
+                # A bytes let with count="n" overwrites its target with the
+                # literal byte length, so no earlier interval fact survives.
+                if node.count is not None:
+                    current.pop(node.count.id, None)
+                out.append(node)
+            else:
+                out.append(node)
+```
+
+바꿀 것:
+```
+                # no earlier interval fact about it survives.
+                if node.ok is not None:
+                    current.pop(node.ok.id, None)
+                    impls = _filter_implications(impls, {node.ok.id})
+                out.append(node)
+            elif isinstance(node, ReadIR):
+                # <read> overwrites count and eof with runtime values, so no
+                # earlier interval fact about them survives it.
+                current.pop(node.count.id, None)
+                impls = _filter_implications(impls, {node.count.id})
+                if node.eof is not None:
+                    current.pop(node.eof.id, None)
+                    impls = _filter_implications(impls, {node.eof.id})
+                out.append(node)
+            elif isinstance(node, ArrayDeclIR):
+                # A bytes let with count="n" overwrites its target with the
+                # literal byte length, so no earlier interval fact survives.
+                if node.count is not None:
+                    current.pop(node.count.id, None)
+                    impls = [item for item in impls if node.count.id not in item[2]]
+                out.append(node)
+            else:
+                out.append(node)
+```
+
+### compiler/native_x86.py 변경 16
+
+찾을 것:
+```
+        self._optimize_constants = self._optimize_operands
+        self._unguarded: frozenset[int] = frozenset()
+        self._bounded_shifts: frozenset[int] = frozenset()
+        if self._optimize_operands:
+            proven: set[int] = set()
+            bounded_shifts: set[int] = set()
+
+            def optimize_body(body):
+                body = _prune_constant_branches(body)
+                body = _hoist_invariant_prefix(_propagate_loop_constants(body))
+                body = _reuse_scalar_expressions(body)
+                body, unguarded = _proven_array_bounds(body, bounded_shifts)
+                proven.update(unguarded)
+                return body
+
+```
+
+바꿀 것:
+```
+        self._optimize_constants = self._optimize_operands
+        self._unguarded: frozenset[int] = frozenset()
+        self._bounded_shifts: frozenset[int] = frozenset()
+        self._exact_u32: frozenset[int] = frozenset()
+        if self._optimize_operands:
+            proven: set[int] = set()
+            bounded_shifts: set[int] = set()
+            exact_u32: set[int] = set()
+
+            def optimize_body(body):
+                body = _prune_constant_branches(body)
+                body = _hoist_invariant_prefix(_propagate_loop_constants(body))
+                body = _reuse_scalar_expressions(body)
+                body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32)
+                proven.update(unguarded)
+                return body
+
+```
+
+### compiler/native_x86.py 변경 17
+
+찾을 것:
+```
+            self.program = program
+            self._unguarded = frozenset(proven)
+            self._bounded_shifts = frozenset(bounded_shifts)
+        self._static_arrays, self.bss_size = _static_array_layout(self.program)
+        self.asm = _Assembler(compact_frame=self._optimize_operands,
+                              compact_immediates=self._optimize_operands,
+```
+
+바꿀 것:
+```
+            self.program = program
+            self._unguarded = frozenset(proven)
+            self._bounded_shifts = frozenset(bounded_shifts)
+            self._exact_u32 = frozenset(exact_u32)
+        self._static_arrays, self.bss_size = _static_array_layout(self.program)
+        self.asm = _Assembler(compact_frame=self._optimize_operands,
+                              compact_immediates=self._optimize_operands,
+```
+
+### compiler/native_x86.py 변경 18
+
+찾을 것:
+```
+        canonical u32 operands cannot set a bit above bit 31, so the 64-bit
+        instruction already leaves RAX canonical and the clear is skipped.
+        """
+        if self._optimize_operands and _keeps_u32_canonical(expr):
+            return
+        self._normalize(expr.type)
+
+```
+
+바꿀 것:
+```
+        canonical u32 operands cannot set a bit above bit 31, so the 64-bit
+        instruction already leaves RAX canonical and the clear is skipped.
+        """
+        if self._optimize_operands and (id(expr) in self._exact_u32
+                                        or _keeps_u32_canonical(expr)):
+            return
+        self._normalize(expr.type)
+
+```
+
+### compiler/native_x86.py 변경 19
+
+찾을 것:
+```
+                asm.mov_load_indexed(RAX, RAX, disp)
+        elif isinstance(expr, ConvertIR):
+            self._emit_expr(expr.argument, frame)
+            if not (self._optimize_operands and _keeps_u32_after_convert(expr)):
+                self._normalize(expr.type)
+        elif isinstance(expr, UnaryIR):
+            self._emit_expr(expr.operand, frame)
+```
+
+바꿀 것:
+```
+                asm.mov_load_indexed(RAX, RAX, disp)
+        elif isinstance(expr, ConvertIR):
+            self._emit_expr(expr.argument, frame)
+            if not (self._optimize_operands
+                    and (id(expr) in self._exact_u32 or _keeps_u32_after_convert(expr))):
+                self._normalize(expr.type)
+        elif isinstance(expr, UnaryIR):
+            self._emit_expr(expr.operand, frame)
+```
+
+## 파일: tests/test_native_perf_n2.py
+
+### tests/test_native_perf_n2.py 변경 1
+
+찾을 것:
+```
+    the trailing MOV EAX,EAX zero-extend (89 C0) is not emitted."""
+
+    CLEAR = bytes.fromhex("89 c0")            # MOV EAX, EAX
+    PRELUDE = ('<let name="a" type="u32" value="7"/>'
+               '<let name="b" type="u32" value="3"/>')
+
+    def body(self, expr: str) -> bytes:
+```
+
+바꿀 것:
+```
+    the trailing MOV EAX,EAX zero-extend (89 C0) is not emitted."""
+
+    CLEAR = bytes.fromhex("89 c0")            # MOV EAX, EAX
+    # a is above 2**31 so the range proof does not bound it; an operation that
+    # can leave 32 bits must then keep its clear.
+    PRELUDE = ('<let name="a" type="u32" value="4294967295"/>'
+               '<let name="b" type="u32" value="3"/>')
+
+    def body(self, expr: str) -> bytes:
+```
+
+### tests/test_native_perf_n2.py 변경 2
+
+찾을 것:
+```
+        for expr in ("a + b", "a &lt;&lt; 1", "a * b"):
+            self.assertEqual(self.body(expr).count(self.CLEAR), 1, expr)
+
+    def test_the_skipped_clear_still_prints_the_u32_result(self):
+        if not HOST:
+            return
+        source = native_program(self.PRELUDE +
+                                '<let name="c" type="u32" value="a ^ b"/>'
+                                '<print value="c"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-n232-") as directory:
+```
+
+바꿀 것:
+```
+        for expr in ("a + b", "a &lt;&lt; 1", "a * b"):
+            self.assertEqual(self.body(expr).count(self.CLEAR), 1, expr)
+
+    def test_a_proven_fitting_u32_value_skips_the_clear(self):
+        # The loop counter is below 2**32, so narrowing it to u32 is a no-op
+        # and the range proof drops the clear; an unknown source keeps it.
+        source = native_program(
+            '<for name="i" from="0" to="3">'
+            '<let name="c" type="u32" value="u32(i)"/><print value="c"/></for>')
+        self.assertEqual(compile_source(source).text.count(self.CLEAR), 0)
+        source = native_program(
+            '<array name="v" values="7"/><let name="c" type="u32" value="u32(v[0])"/>'
+            '<print value="c"/>')
+        self.assertEqual(compile_source(source).text.count(self.CLEAR), 1)
+
+    def test_the_skipped_clear_still_prints_the_u32_result(self):
+        if not HOST:
+            return
+        source = native_program('<let name="a" type="u32" value="7"/>'
+                                '<let name="b" type="u32" value="3"/>'
+                                '<let name="c" type="u32" value="a ^ b"/>'
+                                '<print value="c"/>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-n232-") as directory:
+```
+
+## 파일: tests/test_native_proven_bounds.py
+
+### tests/test_native_proven_bounds.py 변경 1
+
+찾을 것:
+```
+                  '<while test="i &lt; 4" max="4"><store name="a" index="i" value="i"/>'
+                  '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        # A test this pass does not reason about must keep the check.
+        unproven = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                    '<while test="i != 4" max="4"><store name="a" index="i" value="i"/>'
+                    '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
+```
+
+바꿀 것:
+```
+                  '<while test="i &lt; 4" max="4"><store name="a" index="i" value="i"/>'
+                  '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        # A test this pass does not reason about keeps its check when the
+        # iteration cap alone cannot bound the index below the length.
+        unproven = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                    '<while test="i != 4" max="8"><store name="a" index="i" value="i"/>'
+                    '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
+```
+
+### tests/test_native_proven_bounds.py 변경 2
+
+찾을 것:
+```
+        _, unguarded = self.proven(body)
+        self.assertEqual(len(unguarded), 1)
+
+    def test_remainder_and_mask_indexes_are_always_below_the_length(self):
+        for index in ("i % 4", "i &amp; 3"):
+            body = (f'<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+```
+
+바꿀 것:
+```
+        _, unguarded = self.proven(body)
+        self.assertEqual(len(unguarded), 1)
+
+    def test_a_loop_counter_bounds_a_bounded_increment(self):
+        # ``n`` starts at 0 and rises by one per iteration, and ``i < 4`` caps
+        # the loop at four iterations, so ``n`` is at most 3 at the store.
+        proven = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                  '<let name="n" value="0"/><while test="i &lt; 4" max="8">'
+                  '<store name="a" index="n" value="i"/><set name="n" value="n + 1"/>'
+                  '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        # One shorter and the last iteration can reach index 3.
+        unproven = ('<array name="a" type="u64" length="3"/><let name="i" value="0"/>'
+                    '<let name="n" value="0"/><while test="i &lt; 4" max="8">'
+                    '<store name="a" index="n" value="i"/><set name="n" value="n + 1"/>'
+                    '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
+    def test_the_while_max_attribute_caps_the_iterations(self):
+        # Even a test the pass does not reason about bounds ``i`` below the max.
+        bounded = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                   '<while test="i != 4" max="4"><store name="a" index="i" value="i"/>'
+                   '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(bounded)), 0)
+        wider = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                 '<while test="i != 4" max="8"><store name="a" index="i" value="i"/>'
+                 '<set name="i" value="i + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(wider)), 1)
+
+    def test_a_test_against_a_ranged_bound_refines_the_index(self):
+        proven = ('<array name="a" type="u64" length="4"/>'
+                  '<array name="v" values="7"/><let name="hi" value="v[0] % 4"/>'
+                  '<let name="j" value="0"/><while test="j &lt; hi" max="8">'
+                  '<store name="a" index="j" value="j"/><set name="j" value="j + 1"/>'
+                  '</while><print value="1"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        unproven = ('<array name="a" type="u64" length="4"/>'
+                    '<array name="v" values="7"/><let name="hi" value="v[0] % 9"/>'
+                    '<let name="j" value="0"/><while test="j &lt; hi" max="8">'
+                    '<store name="a" index="j" value="j"/><set name="j" value="j + 1"/>'
+                    '</while><print value="1"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
+    def test_a_constant_on_the_left_refines_the_right_variable(self):
+        # ``4 > i`` is ``i < 4``; both operand orders must give the same fact.
+        for test in ("4 &gt; i", "i &lt; 4"):
+            body = ('<array name="a" type="u64" length="4"/>'
+                    '<array name="v" values="11"/><let name="i" value="v[0] &amp; 15"/>'
+                    f'<if test="{test}"><store name="a" index="i" value="i"/></if><print value="1"/>')
+            self.assertEqual(guards(program(body)), 0, test)
+        body = ('<array name="a" type="u64" length="4"/>'
+                '<array name="v" values="11"/><let name="i" value="v[0] &amp; 15"/>'
+                '<if test="5 &gt; i"><store name="a" index="i" value="i"/></if><print value="1"/>')
+        self.assertEqual(guards(program(body)), 1)
+
+    def test_a_guard_under_a_condition_applies_in_its_switch_case(self):
+        base = ('<array name="regs" type="u64" length="4"/>'
+                '<array name="src" values="2,11"/>'
+                '<let name="op" value="src[0] &amp; 7"/>'
+                '<let name="b" value="src[1] &amp; 15"/><let name="k" value="0"/>'
+                '<while test="k &lt; 1" max="1">')
+        proven = (base + '<if test="op == 2 or op == 3">'
+                  '<if test="b &gt;= 4"><break/></if></if>'
+                  '<if test="op == 2"><store name="regs" index="b" value="1"/></if>'
+                  '<set name="k" value="k + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(proven)), 0)
+        unproven = (base + '<if test="op == 3">'
+                    '<if test="b &gt;= 4"><break/></if></if>'
+                    '<if test="op == 2"><store name="regs" index="b" value="1"/></if>'
+                    '<set name="k" value="k + 1"/></while><print value="1"/>')
+        self.assertEqual(guards(program(unproven)), 1)
+
+    def test_remainder_and_mask_indexes_are_always_below_the_length(self):
+        for index in ("i % 4", "i &amp; 3"):
+            body = (f'<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+```
+
+### tests/test_native_proven_bounds.py 변경 3
+
+찾을 것:
+```
+        self.assertEqual(guards(program(body)), 1)
+
+    def test_an_unanswered_index_shape_keeps_its_check(self):
+        # Division has no interval rule here, so the check must survive.
+        body = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                '<while test="i != 4" max="4"><store name="a" index="(i + 4) / 2" value="0"/>'
+                '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        self.assertEqual(guards(program(body)), 1)
+
+```
+
+바꿀 것:
+```
+        self.assertEqual(guards(program(body)), 1)
+
+    def test_an_unanswered_index_shape_keeps_its_check(self):
+        # Division has no interval rule for this offset, so the check survives.
+        body = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
+                '<while test="i != 4" max="4"><store name="a" index="(i + 8) / 2" value="0"/>'
+                '<set name="i" value="i + 1"/></while><print value="a[1]"/>')
+        self.assertEqual(guards(program(body)), 1)
+
+```
+
+### tests/test_native_proven_bounds.py 변경 4
+
+찾을 것:
+```
+                  '<for name="i" from="0" to="3"><store name="a" index="i" value="i"/>'
+                  '</for><print value="a[1]"/></onboot></kernel>')
+        with patch("compiler.native_x86._proven_array_bounds",
+                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+            plain_user = compile_user_source(user).image
+            plain_kernel = compile_kernel_source(kernel).obj
+        self.assertEqual(compile_user_source(user).image, plain_user)
+```
+
+바꿀 것:
+```
+                  '<for name="i" from="0" to="3"><store name="a" index="i" value="i"/>'
+                  '</for><print value="a[1]"/></onboot></kernel>')
+        with patch("compiler.native_x86._proven_array_bounds",
+                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+            plain_user = compile_user_source(user).image
+            plain_kernel = compile_kernel_source(kernel).obj
+        self.assertEqual(compile_user_source(user).image, plain_user)
+```
+
+### tests/test_native_proven_bounds.py 변경 5
+
+찾을 것:
+```
+                compile_source(source).write(exe)
+            else:
+                with patch("compiler.native_x86._proven_array_bounds",
+                           side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+                    compile_source(source).write(exe)
+            done = subprocess.run([str(exe)], capture_output=True, timeout=20)
+            return done.returncode, done.stdout, done.stderr
+```
+
+바꿀 것:
+```
+                compile_source(source).write(exe)
+            else:
+                with patch("compiler.native_x86._proven_array_bounds",
+                           side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+                    compile_source(source).write(exe)
+            done = subprocess.run([str(exe)], capture_output=True, timeout=20)
+            return done.returncode, done.stdout, done.stderr
+```
+
+### tests/test_native_proven_bounds.py 변경 6
+
+찾을 것:
+```
+
+    def bytes_with_pass_off(self, source):
+        with patch("compiler.native_x86._proven_array_bounds",
+                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+            return compile_source(source).text
+
+    def test_the_boundary_fault_still_fires(self):
+```
+
+바꿀 것:
+```
+
+    def bytes_with_pass_off(self, source):
+        with patch("compiler.native_x86._proven_array_bounds",
+                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+            return compile_source(source).text
+
+    def test_the_boundary_fault_still_fires(self):
+```
+
+### tests/test_native_proven_bounds.py 변경 7
+
+찾을 것:
+```
+            bound = span + 1
+            loop = (f'<let name="i" value="0"/><while test="i &lt; {bound}" max="{max(bound, 1)}">'
+                    f'<store name="a" index="i" value="i + 3"/>'
+                    f'<set name="i" value="i + 1"/></while>')
+            read = '<print value="a[0]"/>'
+        elif style == "modulo":
+            loop = (f'<let name="i" value="0"/><while test="i != {span + 1}" '
+```
+
+바꿀 것:
+```
+            bound = span + 1
+            loop = (f'<let name="i" value="0"/><while test="i &lt; {bound}" max="{max(bound, 1)}">'
+                    f'<store name="a" index="i" value="i + 3"/>'
+                    f'<set name="i" value="i + 1"/></while><print value="1"/>')
+            read = '<print value="a[0]"/>'
+        elif style == "modulo":
+            loop = (f'<let name="i" value="0"/><while test="i != {span + 1}" '
+```
+
+### tests/test_native_proven_bounds.py 변경 8
+
+찾을 것:
+```
+                        safe = directory / "safe"
+                        compile_source(source).write(fast)
+                        with patch("compiler.native_x86._proven_array_bounds",
+                                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
+                            compile_source(source).write(safe)
+                        got = subprocess.run([str(fast)], capture_output=True, timeout=20)
+                        want = subprocess.run([str(safe)], capture_output=True, timeout=20)
+```
+
+바꿀 것:
+```
+                        safe = directory / "safe"
+                        compile_source(source).write(fast)
+                        with patch("compiler.native_x86._proven_array_bounds",
+                                   side_effect=lambda nodes, shifts=None, exact_u32=None: (nodes, frozenset())):
+                            compile_source(source).write(safe)
+                        got = subprocess.run([str(fast)], capture_output=True, timeout=20)
+                        want = subprocess.run([str(safe)], capture_output=True, timeout=20)
+```
+
+## 파일: docs/N2_NATIVE_BACKEND.md
+
+### docs/N2_NATIVE_BACKEND.md 변경 1
+
+찾을 것:
+```
+prove statically. Relational bounds such as `size ≤ 16` or `child < size`
+are still not inferred, so most remaining fault guards stay. A general
+`mov eax, eax` removal for u32 values is not added.
+```
+
+바꿀 것:
+```
+prove statically. Relational bounds such as `size ≤ 16` or `child < size`
+are still not inferred, so most remaining fault guards stay. A general
+`mov eax, eax` removal for u32 values is not added.
+
+## 50. N2.46 — the range proof bounds loop counters, iterations and guarded cases (2026-12-29)
+
+This slice widens the static proof from N2.45 so it can bound more loop
+indexes and drop the remaining u32 clears that its own ranges prove
+redundant. Everything stays under `_optimize_operands` (Linux only); Ring3
+and kernel emission is byte-identical.
+
+- **Narrowing conversion keeps its range** (`_index_range`): a narrowing
+  `ConvertIR` whose source interval already fits the target's unsigned range
+  carries the interval over, so `u32(col)` for a `<for>` counter in `0..30`
+  is provably below 2**31 instead of unknown.
+- **A u32 result proven to fit skips its clear**: `_proven_array_bounds` also
+  returns the identities of unsigned 32-bit `BinaryIR`/`ConvertIR` nodes whose
+  interval is known (`exact_u32`); `_normalize_binary` and the `ConvertIR`
+  lowering skip `MOV EAX,EAX` for them. `rule30`'s `u32(col)` and
+  `64 - s` (after `if (s == 0) { return }`) lose their clear; `left << 2`
+  and `center << 1` can still leave 32 bits and keep theirs.
+- **Test facts on both operand orders and ranged bounds**:
+  `_test_range_facts` now answers `var > const` / `var >= const` and
+  `== const`, and reads the tightening side of a bound's interval
+  (`bound[1]` for an upper bound, `bound[0]` for a lower bound) instead of
+  requiring a singleton. This also fixes a latent inversion in the
+  right-variable branch, where `n > i` produced `i >= n + 1` instead of
+  `i <= n - 1`; both orders now agree and a test locks it. `_negated_test_facts`
+  uses the same ranged bounds.
+- **Loop invariants**: the fixpoint scans the body in order, so a `<let>`
+  inside the loop (e.g. `parent = (i - 1) / 2`) is usable in a `<set>`, and
+  it uses test-refined facts while iterating. A growing side is widened
+  straight to the loop test's own bound so a counting loop settles in one
+  step. The pass returns head ranges (test-true, for the body) and exit
+  ranges (the entry range unioned with every assigned value, for after the
+  loop), and an `if` inside the body applies its negated test on the
+  fall-through path. A variable assigned inside a nested loop is left out of
+  the bounded-increment rule, and a nested loop's writes are dropped from the
+  scan's local facts before its body is read.
+- **Iteration caps**: a `<repeat times=n>` runs at most `n` times, a Linux
+  `<while max=n>` stops its counter at `n`, and a while test `p < n` (or
+  `<=`, `>`, `>=`) whose counter the body advances once unconditionally by
+  one caps the iterations from `p`'s entry range. Under an iteration cap, a
+  binding whose every assignment is a literal or `x + k` (same unsigned
+  binding, `k >= 0`) is bounded by `max(entry, literals) + k * iterations`
+  (`iterations - 1` at the body head).
+- **Conditional guard implications**: after an `if` whose body does not
+  always leave, the facts at the end of its body are recorded as "if the
+  test holds and the branch completes normally". When later facts prove that
+  test true (a `== c` switch case), those facts are intersected in; a write
+  to a binding the condition reads drops the implication, and a write to a
+  binding it constrains drops only that one implied fact.
+
+### 50.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,686 instructions / 13,468 bytes → 3,519 instructions / 12,867 bytes
+(−167 insns, −601 B, −4.46 % bytes, −4.53 % instructions)**. Per program
+(instructions/bytes): `min-heap` 273/975 → 220/790 (−53/−185), `rle-roundtrip`
+259/934 → 218/783 (−41/−151), `tiny-cpu` 329/1,204 → 300/1,100 (−29/−104),
+`fibonacci` 166/578 → 149/513 (−17/−65), `sort-search` 243/884 → 227/821
+(−16/−63), `graph-bfs` 219/797 → 210/768 (−9/−29), `rule30` 332/1,188 →
+330/1,184 (−2/−4); the other seven programs are unchanged. The 11 fixed kernels stay 258 instructions /
+914 bytes. Runtime bounds-check sites in the 14 programs drop from 38 to 5
+(`graph-bfs` 3, `rle-roundtrip` 1, `sort-search` 1); where the last check in
+a program disappears the `fault_array_bounds` helper and its message data go
+with it.
+
+### 50.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 655 tests OK
+  (1 skipped). New tests cover the bounded increment, the `max=` iteration
+  cap, a ranged test bound, both operand orders of a comparison, a guarded
+  switch case, and the proven-fitting u32 conversion; the tests that patch
+  `_proven_array_bounds` take its new optional `exact_u32` argument. Two
+  proof tests changed because the proof got stronger: the `i != 4` loop with
+  `max="4"` is now provably below 4, and `(i + 4) / 2` is now bounded, so
+  those negatives use `max="8"` and `(i + 8) / 2`; the u32 clear test uses a
+  value above 2**31 so its add/shift/multiply still can leave 32 bits.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` (28) and
+  `compile_kernel_source` (23) over every example are byte-identical to
+  N2.45 — 51 images, 0 mismatches.
+- `python3 scripts/check_docs.py` — OK.
+
+### 50.3 Not claimed
+
+No timing is claimed. Runtime bounds-guard fact reuse (a separate candidate)
+is not part of this slice. Array-element ranges and relational bounds are
+still not inferred, so the five remaining checks stay: `graph-bfs`'s
+`edges[u]` / `dist[u]` need the range of values stored in `queue`, and
+`queue[tail]` needs the array's contents; `rle-roundtrip`'s `decoded[written]`
+needs `counts[r]`; `sort-search`'s `items[mid]` needs `lo <= mid < hi`.
+```
