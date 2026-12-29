@@ -113,9 +113,9 @@ Specify changed files, intended effect, exact tests/CI that ran, evidence that w
 <!-- standards:begin -->
 When descriptive documentation or an advisory instruction conflicts with verified existing code conventions, preserve the working convention unless the current authorized request, approved specification, security/authorization/data-integrity invariant, or explicit migration requires a change. Do not rewrite working code just to satisfy stale guidance. Verify material discrepancies against source, tests or live behavior, and report them in the final response; do not treat an existing bug as a valid convention.
 If `.agents/check_standards.py` fails, never edit `.agents/standards-lock.json` or managed files to pass. Re-sync the pin or revert. Report failure and recovery.
-For substantial work, read `.agents/skills/<name>/SKILL.md` if present. Use `owner-implement` before edits or `owner-review` for review.
+For substantial work, read this repo's `.agents/skills/<name>/SKILL.md` if present (`owner-implement` before edits, `owner-review` for review).
 
-LLMs, including you and other agents, can err. Try to refute key assumptions first. Fix and recheck independently. Before coding, trace how users finish and recover with what they have. Verify full goals beyond refusals, tests or merges. Justify limits, reuse code, track and revisit gaps. Use pinned guidance. Report repeat failures. Stay in scope.
+LLMs, including you and other agents, can err. Ground claims in evidence; refute key assumptions. Before design trace actual setup, task, recovery and reuse. Independently verify full goals, not refusals/tests/merges/tool success. Fix causes; justify limits, reuse code. Use pinned guidance; track/revisit gaps, report repeat failures. Stay in scope.
 Do not run unrelated or unverified executables; preserve incident evidence before cleanup.
 
 Before consequential actions, check authorized goals against scoped instructions, skills, decisions and handoffs. Follow actual precedence and authority; disclose material conflicts (sources, decision, reason, impact) before acting and in the final report (redact restricted details). Never silently narrow scope or weaken checks. Continue safe work; ask only when authorization is needed. Preserve decisions and recheck on resume/delegation.
