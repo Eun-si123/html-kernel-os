@@ -4803,6 +4803,8 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
             elif isinstance(node, StoreIR):
                 if node.array.id in wrote:
                     assigned.setdefault(node.array.id, []).append(node.value)
+                    if depth > 0:
+                        nested.add(node.array.id)
             elif isinstance(node, InputIR):
                 if node.ok is not None:
                     unknown.add(node.ok.id)
@@ -4830,11 +4832,46 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
         low, high = max(interval[0], raw[0]), min(interval[1], raw[1])
         return (low, high) if low <= high else None
 
+    compared: dict[int, list[int]] = {}
+
+    def collect_expr(expr) -> None:
+        if isinstance(expr, CompareIR):
+            for side, other in ((expr.left, expr.right), (expr.right, expr.left)):
+                if (isinstance(side, VarIR) and isinstance(other, LiteralIR)
+                        and 0 <= other.value < _PROVEN_LIMIT):
+                    compared.setdefault(side.binding.id, []).append(other.value)
+        for child in expr.children():
+            collect_expr(child)
+
+    def collect_literals(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, IfIR):
+                collect_expr(node.test)
+                collect_literals(node.body)
+                collect_literals(node.alternative)
+            elif isinstance(node, WhileIR):
+                collect_expr(node.test)
+                collect_literals(node.body)
+            elif isinstance(node, RepeatIR):
+                collect_literals(node.body)
+            else:
+                value = getattr(node, "value", None)
+                if isinstance(value, ExprIR):
+                    collect_expr(value)
+                index = getattr(node, "index", None)
+                if isinstance(index, ExprIR):
+                    collect_expr(index)
+
+    collect_literals(body)
+
     ranges: dict[int, tuple[int, int]] = {}
     for binding_id in wrote:
         if (binding_id in entry and binding_id in assigned
                 and binding_id not in unknown):
-            clipped = clip(binding_id, entry[binding_id])
+            seed = entry[binding_id]
+            for literal in compared.get(binding_id, ()):
+                seed = (min(seed[0], literal), max(seed[1], literal))
+            clipped = clip(binding_id, seed)
             if clipped is not None:
                 ranges[binding_id] = clipped
 
@@ -4867,6 +4904,14 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                                         if node.value.type == node.array.type.element
                                         else None)
                                 spans.setdefault(node.array.id, []).append(span)
+                            fact = _checked_index_fact(node)
+                            if fact is not None:
+                                known = local.get(fact[0])
+                                low, high = fact[1]
+                                if known is not None:
+                                    low, high = max(low, known[0]), min(high, known[1])
+                                if low <= high:
+                                    local[fact[0]] = (low, high)
                         elif isinstance(node, IfIR):
                             body_local = scan(
                                 node.body,
