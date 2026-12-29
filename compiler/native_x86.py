@@ -5014,8 +5014,7 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
     if iterations is not None:
         for binding_id in wrote:
             if (binding_id not in entry or binding_id not in assigned
-                    or binding_id in unknown or binding_id in nested
-                    or binding_id in array_writes):
+                    or binding_id in unknown or binding_id in nested):
                 continue
             bound = _loop_increment_bound(binding_id, assigned[binding_id],
                                           entry[binding_id], iterations)
@@ -5444,12 +5443,30 @@ def _proven_array_bounds(statements: tuple,
                           if key not in loop_wrote}
                 _drop_relation_facts(stable, loop_wrote)
                 derived_cap = _loop_test_iteration_cap(node, stable, current)
+                head_ranges, exit_ranges = _loop_invariant_ranges(
+                    node.body, current, loop_wrote, test,
+                    _loop_iteration_cap(node, stable, current), frozenset(stored))
+                if derived_cap is None and head_ranges:
+                    # The test's bound may be a binding the body writes (an
+                    # append-only tail): its loop-head range answers the bound.
+                    # That range must not rest on this loop's own max= counter
+                    # (a circular argument), so it is re-derived without the
+                    # counter's iteration cap.
+                    free_head, _ = _loop_invariant_ranges(
+                        node.body, current, loop_wrote, test, None,
+                        frozenset(stored))
+                    if free_head:
+                        derived_cap = _loop_test_iteration_cap(
+                            node, stable, current,
+                            bound_facts={**stable, **free_head})
                 counter_proven = False
                 if (proven_loop_counters is not None
                         and derived_cap is not None
                         and node.max_iterations is not None
                         and 0 < node.max_iterations < _PROVEN_LIMIT
-                        and derived_cap < node.max_iterations
+                        and (derived_cap < node.max_iterations
+                             or (derived_cap == node.max_iterations
+                                 and _test_is_pure(node.test)))
                         and isinstance(node.test, CompareIR)
                         and isinstance(node.test.left, VarIR)
                         and isinstance(node.test.left.type, Type)
@@ -5457,13 +5474,12 @@ def _proven_array_bounds(statements: tuple,
                         and not node.test.left.type.signed
                         and node.test.operand_type == node.test.left.type):
                     # N2.51 probe: the loop test already stops the loop
-                    # within ``derived_cap`` iterations, strictly below the
+                    # within ``derived_cap`` iterations, at or below the
                     # hidden ``max=`` counter, so the counter can never fire
-                    # and the test is evaluated at exactly the same points.
+                    # and the test is evaluated at the same points (a pure
+                    # test may also be evaluated one extra time, which cannot
+                    # fault or be observed).
                     counter_proven = True
-                head_ranges, exit_ranges = _loop_invariant_ranges(
-                    node.body, current, loop_wrote, test,
-                    _loop_iteration_cap(node, stable, current), frozenset(stored))
                 inner = {key: value for key, value in current.items()
                          if key not in loop_wrote}
                 _drop_relation_facts(inner, loop_wrote)
