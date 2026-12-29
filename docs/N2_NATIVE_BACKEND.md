@@ -4224,33 +4224,99 @@ error as before; the change only removes the temporary register and the
 caller-side save.
 
 
-## 49. N2.45 — proven range extensions: guard clauses, loop invariants, shift counts and free widening
+## 49. N2.45 — the range proof sees guard clauses, loop invariants and shift counts (2026-12-29)
 
-This section records the N2.45 range-proof extensions in
-`compiler/native_x86.py`. `_index_range` now also proves unsigned `SHR`/`DIV`
-bounds (an unsigned logical shift drops the top bits, so the result is below
-`2**(width - shift)` regardless of the operand, and unsigned division by a
-constant keeps the quotient between the quotients of the endpoints), the
-proven-bounds pass learns from guard-clause negations (`_negated_test_facts`:
-code after a non-falling-through `if (i >= n) { break; }` runs only with the
-test false, so `i` is in `0 .. n-1`, with the symmetric right-hand forms and
-the `or`-negation), loop invariants (`_loop_invariant_ranges`: a fixpoint over
-the ranges a loop body assigns, keeping only bindings whose every assignment
-stays inside one interval), branch-merge interval union (either branch can
-continue: a binding keeps only a range both exits agree on, as the hull of the
-two intervals), computed-index array loads as leaves, leaf ALU right operand
-in `RCX` including `_FORM_AND`/`_FORM_SHR` (with the latent `_FORM_AND` mask
-bug fix: the mask is now the argument itself, and the shift counts use its
-bit length), over-shift check elision for proven shift counts
-(`_bounded_shifts`), and free `u32 -> u64` widening (`_widening_u32_to_u64`:
-every u32 value the backend holds is already canonical in a 64-bit register,
-so widening emits no instruction).
+The static range proof behind array-bounds and over-shift checks
+(`_proven_array_bounds`, `_index_range`) learned several more facts, and the
+code generator above it now spends them:
 
-Evidence recorded with the change: 14 algorithm programs went from
-3,919 insns / 14,210 B to 3,686 insns / 13,468 B (−233 insns, −742 B,
-−5.22 % bytes, −5.95 % insns); 11 fixed kernels (258 / 914) unchanged.
-`test_native*` 649 OK (1 skipped), `scripts/test_native_linux.py` ALL NATIVE
-PROOFS PASS, `scripts/test_native_fuzz.py` PASS (857 cases, seed 20261214),
-Ring3/kernel images byte-identical (51 images: `compile_user_source` 28 +
-`compile_kernel_source` 23), 0 mismatches. `scripts/check_docs.py` OK
-(23 documents).
+- **Unsigned SHR and DIV bounds** (`_index_range`): an unsigned `u64 >> k`
+  lies in `0 .. (2^64−1)>>k` regardless of the left range (k ≥ 64 stays 0 as
+  before), and an unsigned constant division `a // d` (d > 0) is monotone, so
+  its result lies in `[lo//d, hi//d]`. Signed forms are untouched.
+  `xoshiro256`'s `bins[r >> 61]` and `bitset-sieve`'s `p / 64` lose their
+  checks.
+- **Guard-clause facts**: after an `if` with no `else` whose body always
+  leaves (`_always_terminates`: break/continue/return/halt, or an if with
+  both arms leaving), the statements that follow know the test was false —
+  the negation of unsigned `var op const` comparisons (GE/GT/LT/LE), the
+  negation of an `or` as the negation of each term, and `== c` trimming the
+  endpoint of an existing interval.
+- **Loop invariants**: a variable whose value at the loop head and after
+  every `<set>` in the body stays inside an interval is widened to the fixed
+  point (the union of the entry interval and each assigned value's interval,
+  computed under the current facts). Loop-test facts still apply only inside
+  the body; after the loop only the invariant interval remains. A variable
+  with no range or a non-`<set>` write is dropped; if the union has not
+  settled within 8 rounds that variable is dropped and the rest recomputed,
+  and if it still does not settle the result is `{}`.
+- **Over-shift checks**: when the shift count's proven upper bound is below
+  the width, the `cmp rcx, 0x40; jae; jmp; xor` sequence is dropped and only
+  `shl/shr rax, cl` remains (10 sites).
+- **Free widening**: a `ConvertIR` that widens an unsigned u32 to u64 is
+  free — the backend invariant keeps u32 values zero-extended in the 64-bit
+  register and the 64-bit path does not normalize (`_widening_u32_to_u64`).
+- **Branch merge**: when both arms continue, a variable's fact is the
+  interval union of the two exit facts, and only when both exist; a
+  one-sided exit keeps the continuing side's fact, and the alternative path
+  is computed under the negated test. This replaces the old "drop every
+  written variable" rule conservatively.
+- **Computed-index array loads as leaves**: a slot-array load whose bounds
+  are `STATIC_IN_RANGE` or `_unguarded`, and whose index lives in a register
+  home (frame homes do not survive calls), is one
+  `mov dst, [rbp + idx*8 + disp]`; if the index register is the destination
+  the old path stays.
+- **Leaf ALU right operand in RCX**: a 64-bit leaf-ALU right operand such as
+  `x & const` is `mov rcx, left; op rcx, imm` instead of push/pop and an RAX
+  round trip; this now also admits unsigned `% 2^k` (`_FORM_AND`) and
+  `_FORM_SHR`. That exposed a latent bug in `_emit_leaf_binary`'s `_FORM_AND`
+  arm, which treated the already-masked `argument` (e.g. 3 for `% 4`) as a
+  bit count (`mask = (1 << argument) - 1`); the arm was unreachable while
+  MOD/DIV were refused up front, and the HOT_ARRAY execution test caught the
+  overflow as a SIGSEGV. The arm now uses `argument` as the mask and
+  `argument.bit_length()` for the wide case.
+
+All of this sits under `_optimize_operands` (the Linux optimization target);
+Ring3 and kernel emission are byte-identical.
+
+### 49.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,919 instructions / 14,210 bytes → 3,686 instructions / 13,468 bytes
+(−233 insns, −742 B, −5.22 % bytes, −5.95 % instructions)**. Per program
+(instructions/bytes): `bitset-sieve` 209/716 → 168/581 (−41/−135), `tiny-cpu`
+375/1,356 → 329/1,204 (−46/−152), `hash-table` 281/1,065 → 240/931
+(−41/−134), `rule30` 364/1,286 → 332/1,188 (−32/−98), `ring-buffer` 214/771
+→ 192/690 (−22/−81), `xoshiro256` 511/1,934 → 489/1,859 (−22/−75),
+`monte-carlo-pi` 341/1,202 → 332/1,179 (−9/−23), `memory-pool` 295/1,148 →
+289/1,134 (−6/−14), `graph-bfs` 224/813 → 219/797 (−5/−16), `crc32` 159/538 →
+155/534 (−4/−4), `fibonacci` 170/585 → 166/578 (−4/−7), `sort-search` 244/887
+→ 243/884 (−1/−3); `min-heap` and `rle-roundtrip` are unchanged. A removed
+check also lets an unreferenced `fault_array_bounds` helper and its message
+data drop out, so several deltas are larger than the check alone. The 11
+fixed kernels stay 258 instructions / 914 bytes.
+
+### 49.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 649 tests OK
+  (1 skipped). `test_native_proven_bounds.py`'s
+  `test_a_write_with_no_provable_range_drops_the_fact` now uses
+  `(i + 8) / 2`, because the loop-invariant proof really does show
+  `(i + 4) / 2` stays in `0..3`; the tests that patch
+  `_proven_array_bounds` take its new optional `shifts` argument.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` (28) and
+  `compile_kernel_source` (23) over every example are byte-identical to
+  N2.44 — 51 images, 0 mismatches.
+- `python3 scripts/check_docs.py` — OK.
+
+### 49.3 Not claimed
+
+No timing is claimed: the instruction and byte counts are exact static
+properties of the emitted code and no wall-clock measurement was taken.
+Reusing a runtime guard fact within the same block or statement (a separate
+candidate) is not part of this slice; the proof only removes checks it can
+prove statically. Relational bounds such as `size ≤ 16` or `child < size`
+are still not inferred, so most remaining fault guards stay. A general
+`mov eax, eax` removal for u32 values is not added.
