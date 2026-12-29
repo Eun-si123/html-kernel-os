@@ -324,6 +324,9 @@ class _Assembler:
         self._fixups: list[_Fixup] = []
         self._next_label = 0
         self.relocations: list[_BlobRelocation] = []
+        # (position, reg) of the last AND/OR/XOR on a register: those clear
+        # CF/OF exactly like TEST and leave ZF/SF from the result (N2.56).
+        self._last_logic_flags: tuple | None = None
 
     # -- labels ---------------------------------------------------------
     def label(self) -> int:
@@ -513,11 +516,22 @@ class _Assembler:
         """MOV byte [rbp + disp32], imm8."""
         self.code += b"\xC6" + self._frame_operand(0, disp) + bytes([value & 0xFF])
 
+    def mov_byte_imm_base(self, base: int, value: int) -> None:
+        """MOV byte [base], imm8 (ModRM mod=00)."""
+        if (base & 7) in (RSP & 7, RBP & 7):
+            raise NativeBackendError("native backend: unsupported byte store base")
+        self.code += (self._rex(0, 0, 0, base) + b"\xC6"
+                      + self._modrm(0, 0, base & 7) + bytes([value & 0xFF]))
+
     def mov_byte_reg(self, base: int, src: int) -> None:
         """MOV byte [base], src8 (ModRM mod=00)."""
         if (base & 7) in (RSP & 7, RBP & 7):
             raise NativeBackendError("native backend: unsupported byte store base")
-        self.code += (self._rex(0, src, 0, base) + b"\x88"
+        # SPL/BPL/SIL/DIL (4-7) exist only with a REX prefix; a 0x40 prefix
+        # leaves the full-register base address unchanged.
+        rex = 0x40 | ((src >> 3) << 2)
+        prefix = b"" if rex == 0x40 and src < 4 else bytes([rex])
+        self.code += (prefix + b"\x88"
                       + self._modrm(0, src, base & 7))
 
     def mov_byte_store_disp(self, disp: int, src: int) -> None:
@@ -553,6 +567,13 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
+    def mov_store_rip_bss_imm32(self, value: int, offset: int) -> None:
+        """MOV qword [RIP + disp32], sign-extended imm32 (11 B, N2.56)."""
+        self.code += b"\x48\xC7" + self._modrm(0, 0, 5)
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset,
+                                   addend=4))
+        self.code += b"\x00\x00\x00\x00" + self._i32(value)
+
     def lea_rip_bss(self, dst: int, offset: int) -> None:
         """LEA r64, [RIP + disp32] of one Linux .bss address."""
         self.code += (self._rex(1, dst, 0, 0) + b"\x8D"
@@ -575,6 +596,13 @@ class _Assembler:
         """ADD/OR/AND/SUB/XOR/CMP/TEST r/m64, r64 (opcode from _ALU)."""
         self.code += (self._rex(1, src, 0, dst) + bytes([opcode])
                       + self._modrm(3, src, dst))
+        self._last_logic_flags = ((self.position(), dst)
+                                  if opcode in (0x09, 0x21, 0x31) else None)
+
+    def logic_flags_hold(self, reg: int) -> bool:
+        """True when the flags already hold ``TEST reg, reg``'s answer (N2.56)."""
+        return (self._last_logic_flags is not None
+                and self._last_logic_flags == (self.position(), reg))
 
     def test_imm(self, reg: int, value: int) -> None:
         """TEST r/m64, imm32 (F7 /0) — AND's flags without writing a result."""
@@ -593,6 +621,8 @@ class _Assembler:
         self.code += (self._rex(1, 0, 0, dst) + (b"\x83" if short else b"\x81")
                       + self._modrm(3, digit, dst)
                       + (struct.pack("<b", value) if short else self._i32(value)))
+        self._last_logic_flags = ((self.position(), dst)
+                                  if digit in (1, 4, 6) else None)
 
     def imul_rr(self, dst: int, src: int) -> None:
         """IMUL r64, r/m64 (two-operand form; low 64 bits are identical signed/unsigned)."""
@@ -756,6 +786,16 @@ class _Assembler:
         self.code += (self._rex(1, 0, 0, RBP) + b"\x81"
                       + self._frame_operand(7, disp) + self._i32(value))
 
+    def cmp_mem_imm_indexed(self, index: int | None, disp: int, value: int) -> None:
+        """CMP qword [rbp + index*8 + disp], imm32 (imm8 when it fits, N2.56)."""
+        if self._compact_immediates and -128 <= value <= 127:
+            self.code += (self._rex(1, 0, index or 0, RBP) + b"\x83"
+                          + self._frame_operand(7, disp, index=index)
+                          + struct.pack("<b", value))
+            return
+        self.code += (self._rex(1, 0, index or 0, RBP) + b"\x81"
+                      + self._frame_operand(7, disp, index=index) + self._i32(value))
+
     def mem_add_imm8(self, disp: int, value: int) -> None:
         """ADD qword [rbp + disp32], imm8."""
         self.code += (self._rex(1, 0, 0, RBP) + b"\x83"
@@ -870,6 +910,13 @@ class _Assembler:
         self.code += b"\x48\x63\xC0"
 
     # -- stack, control flow, system calls -------------------------------
+    def push_imm(self, value: int) -> None:
+        """PUSH imm8/imm32 (sign-extended to 64 bits)."""
+        if -128 <= value <= 127:
+            self.code += b"\x6A" + struct.pack("<b", value)
+        else:
+            self.code += b"\x68" + self._i32(value)
+
     def push(self, reg: int) -> None:
         self.code += self._rex(0, 0, 0, reg) + bytes([0x50 | (reg & 7)])
 
@@ -1222,7 +1269,10 @@ class _Assembler:
                 assert fixup.data is not None
                 if bss_offset is None:  # pragma: no cover - invariant
                     raise AssertionError("RIP-relative .bss address outside the Linux image")
-                value = (bss_offset + fixup.data) - (text_offset + fixup.offset + 4)
+                # addend is the bytes after the disp32 field (4 for the
+                # immediate-store form, 0 otherwise).
+                value = (bss_offset + fixup.data) - (
+                    text_offset + fixup.offset + 4 + fixup.addend)
                 if not -2 ** 31 <= value < 2 ** 31:
                     raise NativeBackendError(
                         "native backend: .bss displacement exceeds 32-bit range")
@@ -1279,6 +1329,11 @@ _RCX_OPERAND_OPERATORS = frozenset({BinaryOp.SHL, BinaryOp.SHR,
 _INVERSE_CONDITION = {"e": "ne", "ne": "e", "b": "ae", "ae": "b",
                       "be": "a", "a": "be", "l": "ge", "ge": "l",
                       "le": "g", "g": "le"}
+
+# The condition after the two CMP operands trade places (N2.56).
+_SWAPPED_CONDITION = {"e": "e", "ne": "ne", "b": "a", "a": "b",
+                      "be": "ae", "ae": "be", "l": "g", "g": "l",
+                      "le": "ge", "ge": "le"}
 
 _MOV_RAX_RDX = b"\x48\x89\xD0"   # MOV RAX, RDX
 
@@ -2831,16 +2886,28 @@ def _make_frame(statements: tuple, params: tuple = (),
         used = set(registers.values())
         first_let = _coalesced_parameter(statements, params, registers)
         for index, param in enumerate(params):
-            if param.id in registers or not isinstance(param.type, Type):
+            if not isinstance(param.type, Type):
                 continue
             if first_let is not None and first_let[0] == index:
-                continue
-            if reads.get(param.id, 0) < 1:
                 continue
             arg = ARGUMENT_REGISTERS[index]
             if arg not in CALLER_SAVED_HOMES or arg in unsafe or arg in used:
                 continue
             if arg in scalar_pool:
+                continue
+            if param.id in registers:
+                # A parameter that already earned a home in another
+                # caller-saved register moves to the ABI register it arrives
+                # in: the prologue copy disappears (N2.56 probe).
+                if registers[param.id] == arg:
+                    continue
+                old_reg = registers[param.id]
+                registers = dict(registers)
+                registers[param.id] = arg
+                used.discard(old_reg)
+                used.add(arg)
+                continue
+            if reads.get(param.id, 0) < 1:
                 continue
             registers = dict(registers)
             registers[param.id] = arg
@@ -5774,6 +5841,8 @@ class _CodeGen:
         # Last location whose value RAX was just shown to hold, together with
         # the assembler position at that moment (see ``_forwarded_load``).
         self._forward: tuple[tuple, tuple[int, int]] | None = None
+        # Binding whose slot value a just-emitted comparison left in RAX.
+        self._compare_left_slot: int | None = None
         # Position right after RAX was zeroed, or None (see ``_emit_zero_accumulator``).
         self._rax_zero_at: tuple[int, int] | None = None
         self._literal_forward_lets: set[int] = set()
@@ -6886,7 +6955,13 @@ class _CodeGen:
             else:
                 asm.lea(RDI, disp)
             asm.mov_ri(RDX, 2, bits=32)
+            # N2.56: write_fd tests its count at the bottom and expects it
+            # positive, so a zero-length write is skipped here.
+            empty = asm.label()
+            asm.alu_rr(_ALU["test"], RSI, RSI)
+            asm.jcc(CONDITIONS["e"], empty)
             asm.call(self._helper("write_fd"))
+            asm.bind(empty)
             if node.newline:
                 self._emit_text_write(b"\n", 2)
             return
@@ -7384,12 +7459,17 @@ class _CodeGen:
         else:
             self._emit_zero_register(home)
         first = node.first or 0
+        # N2.56: an indexed repeat has a literal positive count, so the body
+        # always runs at least once and the head CMP/JAE is not needed. Test
+        # the counter at the bottom where INC and CMP share one back edge.
+        rotate = self._optimize_operands and node.count > 0
         asm.bind(head)
-        if home is None:
-            asm.mem_cmp_imm(counter, node.count)
-        else:
-            asm.cmp_ri32(home, node.count)
-        asm.jcc(CONDITIONS["ae"], end)
+        if not rotate:
+            if home is None:
+                asm.mem_cmp_imm(counter, node.count)
+            else:
+                asm.cmp_ri32(home, node.count)
+            asm.jcc(CONDITIONS["ae"], end)
         if (node.index is not None
                 and not (frame.registers is not None
                          and node.index.id in frame.registers)):
@@ -7420,7 +7500,14 @@ class _CodeGen:
             asm.mem_add_imm8(counter, 1)
         else:
             asm.inc_rr(home)
-        asm.jmp(head)
+        if rotate:
+            if home is None:
+                asm.mem_cmp_imm(counter, node.count)
+            else:
+                asm.cmp_ri32(home, node.count)
+            asm.jcc(CONDITIONS["b"], head)
+        else:
+            asm.jmp(head)
         asm.bind(end)
 
     def _emit_while(self, node: WhileIR, frame: _Frame) -> None:
@@ -7908,6 +7995,13 @@ class _CodeGen:
                 index = self._homed_operand(expr.index, frame)
                 if index is not None and index not in (RSP, RBP):
                     return True
+                if self._homed_index_fold(expr, frame) is not None:
+                    return True
+                if self._slot_index_fold(expr, frame) is not None:
+                    return True
+                if isinstance(expr.index, VarIR):
+                    if self._slot_operand(expr.index, frame) is not None:
+                        return True
         return False
 
     def _forwarded_leaf_key(self, expr: ExprIR, frame: _Frame) -> tuple | None:
@@ -8154,14 +8248,43 @@ class _CodeGen:
                     and not isinstance(expr.array.type, BytesType)
                     and (expr.bounds is BoundsRule.STATIC_IN_RANGE
                          or id(expr) in self._unguarded)):
+                readonly = expr.array.id in self._readonly_arrays
+                blob = self._readonly_blob(expr.array.id) if readonly else None
                 index = self._homed_operand(expr.index, frame)
-                if index is not None and index not in (RSP, RBP) and index != reg:
-                    if expr.array.id in self._readonly_arrays:
-                        self.asm.mov_load_indexed_abs(
-                            reg, index, self._readonly_blob(expr.array.id))
+                if index is not None and index not in (RSP, RBP):
+                    if readonly:
+                        self.asm.mov_load_indexed_abs(reg, index, blob)
                     else:
                         self.asm.mov_load_indexed(reg, index, frame.slot(expr.array.id))
                     return True
+                folded = self._homed_index_fold(expr, frame)
+                if folded is not None:
+                    home, delta = folded
+                    if readonly:
+                        self.asm.mov_load_indexed_abs(reg, home, blob, delta)
+                    else:
+                        self.asm.mov_load_indexed(
+                            reg, home, frame.slot(expr.array.id) + delta)
+                    return True
+                slot_folded = self._slot_index_fold(expr, frame)
+                if slot_folded is not None:
+                    _, slot, delta = slot_folded
+                    self.asm.mov_load(reg, slot)
+                    if readonly:
+                        self.asm.mov_load_indexed_abs(reg, reg, blob, delta)
+                    else:
+                        self.asm.mov_load_indexed(
+                            reg, reg, frame.slot(expr.array.id) + delta)
+                    return True
+                if isinstance(expr.index, VarIR):
+                    slot = self._slot_operand(expr.index, frame)
+                    if slot is not None:
+                        self.asm.mov_load(reg, slot)
+                        if readonly:
+                            self.asm.mov_load_indexed_abs(reg, reg, blob)
+                        else:
+                            self.asm.mov_load_indexed(reg, reg, frame.slot(expr.array.id))
+                        return True
         return False
 
     def _homed_operand(self, expr: ExprIR, frame: _Frame) -> int | None:
@@ -8377,19 +8500,36 @@ class _CodeGen:
         >> n)``), and the N2.19 two-operand leaf operation (``MOV dst, left`` /
         ``op dst, right``) below.
         """
-        return (self._emit_zero_literal(dst, expr)
+        return (self._emit_literal_destination(dst, expr)
                 or self._emit_lea(dst, expr, frame)
                 or self._emit_shift_xor(dst, expr, frame)
                 or self._emit_leaf_binary(dst, expr, frame)
                 or self._emit_inline_call_destination(dst, expr, frame))
 
-    def _emit_zero_literal(self, dst: int, expr: ExprIR) -> bool:
-        """A zero literal straight into ``dst`` as one XOR r32, r32 (N2.51 probe)."""
+    def _emit_literal_destination(self, dst: int, expr: ExprIR) -> bool:
+        """A scalar constant straight into the parked arm register ``dst``.
+
+        A zero is one ``XOR r32, r32`` (N2.51 probe); any other compile-time
+        constant is its own ``MOV r32/r64, imm`` without the general path's
+        copy through RAX (N2.56). ``_constant_value`` applies the IR's own
+        value rules and refuses effectful nodes and division by zero, so the
+        value and its fault behaviour match the general lowering.
+        """
         if not (self._optimize_operands and dst in (RDX, R8)
-                and isinstance(expr, LiteralIR) and expr.value == 0
                 and expr.type in (Type.U64, Type.I64, Type.U32, Type.I32)):
             return False
-        self.asm.zero_r32(dst)
+        if isinstance(expr, LiteralIR):
+            value = expr.value
+        elif self._optimize_constants:
+            value = _constant_value(expr)
+        else:
+            return False
+        if value is None:
+            return False
+        if value == 0:
+            self.asm.zero_r32(dst)
+        else:
+            self.asm.mov_ri(dst, value)
         return True
 
     def _emit_shift_xor(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
@@ -8407,13 +8547,22 @@ class _CodeGen:
         """
         if not self._optimize_operands or not isinstance(expr, BinaryIR):
             return False
-        if expr.op is not BinaryOp.XOR or expr.type not in (Type.U64, Type.I64):
+        if expr.op is not BinaryOp.XOR:
             return False
+        if expr.type not in (Type.U64, Type.I64):
+            if not (isinstance(expr.type, Type) and expr.type.integer
+                    and expr.type.width == 32 and not expr.type.signed
+                    and _keeps_u32_canonical(expr)):
+                return False
         for shifted, other in ((expr.right, expr.left), (expr.left, expr.right)):
             if (not isinstance(shifted, BinaryIR) or shifted.op is not BinaryOp.SHR
-                    or shifted.type not in (Type.U64, Type.I64)
                     or not isinstance(shifted.right, LiteralIR)):
                 continue
+            if shifted.type not in (Type.U64, Type.I64):
+                if not (isinstance(shifted.type, Type) and shifted.type.integer
+                        and shifted.type.width == 32 and not shifted.type.signed
+                        and _keeps_u32_canonical(shifted)):
+                    continue
             count = shifted.right.value
             if not 1 <= count < 64 or not self._is_leaf(shifted.left, frame):
                 continue
@@ -8463,6 +8612,28 @@ class _CodeGen:
         else:
             asm.alu_rr(_ALU[_BINARY_ALU[op]], dst, source)
 
+    def _u32_canonical_binary(self, expr: BinaryIR) -> bool:
+        """True when a 32-bit unsigned leaf binary needs no MOV EAX,EAX (N2.56).
+
+        The general lowering skips the width normalisation when the result is
+        already canonical (``_exact_u32`` or ``_keeps_u32_canonical``) or when
+        the constant-strength form cannot set a bit above bit 31; those same
+        shapes are exact when the destination is the instruction's operand.
+        """
+        type_ = expr.type
+        if not (isinstance(type_, Type) and type_.integer and type_.width == 32
+                and not type_.signed):
+            return False
+        if id(expr) in self._exact_u32 or _keeps_u32_canonical(expr):
+            return True
+        if self._optimize_constants and isinstance(expr.right, LiteralIR):
+            reduction = _reduced_binary(expr)
+            if reduction is not None:
+                kind = reduction[0]
+                if kind is _FORM_LEFT or _keeps_constant_form_u32(kind, type_):
+                    return True
+        return False
+
     def _emit_leaf_binary(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Compute a two-operand 64-bit operation straight into ``dst`` (N2.19).
 
@@ -8487,7 +8658,8 @@ class _CodeGen:
         if not self._optimize_operands or not isinstance(expr, BinaryIR):
             return False
         if expr.type not in (Type.U64, Type.I64):
-            return False
+            if not self._u32_canonical_binary(expr):
+                return False
         op = expr.op
         left, right = expr.left, expr.right
         if not self._is_leaf(left, frame) or self._is_forwarded_leaf(left, frame):
@@ -9042,15 +9214,33 @@ class _CodeGen:
         """
         asm = self.asm
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
+        self._compare_left_slot = None
         masked = self._emit_masked_test(expr, frame)
         if masked is not None:
             return masked
+        if (self._optimize_operands and expr.operand_type.width == 64
+                and not self._is_forwarded_leaf(expr.left, frame)):
+            immediate = self._signed_imm32(expr.right)
+            if immediate is not None and self._memory_compare(expr.left, frame, immediate):
+                return table[expr.op]
         if self._optimize_operands:
             immediate = self._signed_imm32(expr.right)
             left_reg = self._homed_operand(expr.left, frame)
+            if (left_reg is None and not self._is_forwarded_leaf(expr.left, frame)):
+                # A slot leaf on the left and a register home on the right:
+                # CMP reg, [slot] computes the opposite difference, so the
+                # condition swaps (N2.56).
+                right_reg = self._homed_operand(expr.right, frame)
+                if right_reg is not None:
+                    slot = self._slot_operand(expr.left, frame)
+                    if slot is not None:
+                        asm.alu_r64_rmem(_ALU_RM["cmp"], right_reg, slot)
+                        self._forward = None
+                        return _SWAPPED_CONDITION[table[expr.op]]
             if left_reg is not None and immediate is not None:
                 if immediate == 0:
-                    asm.alu_rr(_ALU["test"], left_reg, left_reg)
+                    if not asm.logic_flags_hold(left_reg):
+                        asm.alu_rr(_ALU["test"], left_reg, left_reg)
                 else:
                     asm.alu_imm(7, left_reg, immediate)
                 return table[expr.op]
@@ -9088,13 +9278,20 @@ class _CodeGen:
                     self._forward = None
                     return table[expr.op]
         self._emit_expr(expr.left, frame)
+        if (self._optimize_operands and isinstance(expr.left, VarIR)
+                and self._slot_operand(expr.left, frame) is not None):
+            # The compare leaves this slot's value in RAX for the branch target
+            # (every path below keeps RAX unless the scratch spill runs).
+            self._compare_left_slot = expr.left.binding.id
         immediate = self._signed_imm32(expr.right) if self._optimize_operands else None
         if immediate is not None:
             if immediate == 0:
                 # CMP r64, 0 and TEST r64, r64 leave ZF/SF/PF identical and
                 # clear CF/OF for every condition this backend selects, and
-                # TEST is four bytes shorter (N2.9 peephole).
-                asm.alu_rr(_ALU["test"], RAX, RAX)
+                # TEST is four bytes shorter (N2.9 peephole). A preceding
+                # AND/OR/XOR on RAX already set those flags (N2.56).
+                if not asm.logic_flags_hold(RAX):
+                    asm.alu_rr(_ALU["test"], RAX, RAX)
             else:
                 asm.alu_imm(7, RAX, immediate)
         else:
@@ -9109,10 +9306,60 @@ class _CodeGen:
                 source = self._emit_right_operand(expr.right, frame)
                 if source != RCX:
                     # The scratch spill holds the left; the right is in RAX.
+                    self._compare_left_slot = None
                     asm.alu_rr(_ALU["cmp"], source, RAX)
                     return table[expr.op]
             asm.alu_rr(_ALU["cmp"], RAX, source)
         return table[expr.op]
+
+    def _memory_compare(self, expr: ExprIR, frame: _Frame, immediate: int) -> bool:
+        """CMP [array element], imm32 without loading it into RAX first (N2.56).
+
+        A dynamically indexed array load whose index is a home, a slot or a
+        home plus a literal names the word through the scaled index. The flags
+        are those of ``CMP left, immediate``, so the condition is unchanged.
+        Slot leaves (scalar, field, static element) are already handled by the
+        N2.20 path in ``_emit_compare_operands``.
+        """
+        asm = self.asm
+        if not isinstance(expr, ArrayLoadIR):
+            return False
+        if not isinstance(expr.array.type, ArrayType) or expr.array.type.length is None:
+            return False
+        if (expr.array.id in self._static_arrays
+                or isinstance(expr.array.type, BytesType)):
+            return False
+        if not (expr.bounds is BoundsRule.STATIC_IN_RANGE
+                or (expr.bounds is BoundsRule.RUNTIME_CHECKED
+                    and id(expr) in self._unguarded)):
+            return False
+        disp = frame.slots.get(expr.array.id)
+        if disp is None:
+            return False
+        fold = self._homed_index_fold(expr, frame)
+        if fold is not None:
+            reg, delta = fold
+            asm.cmp_mem_imm_indexed(reg, disp + delta, immediate)
+            return True
+        slot_fold = self._slot_index_fold(expr, frame)
+        if slot_fold is not None:
+            _, slot, delta = slot_fold
+            asm.mov_load(RCX, slot)
+            asm.cmp_mem_imm_indexed(RCX, disp + delta, immediate)
+            return True
+        index = expr.index
+        if isinstance(index, VarIR) and isinstance(index.binding.type, Type):
+            reg = self._homed_operand(index, frame)
+            if reg is not None and reg in frame.homes() and reg not in (RSP, RBP):
+                asm.cmp_mem_imm_indexed(reg, disp, immediate)
+                return True
+            if frame.registers is None or index.binding.id not in frame.registers:
+                slot = frame.slots.get(index.binding.id)
+                if slot is not None:
+                    asm.mov_load(RCX, slot)
+                    asm.cmp_mem_imm_indexed(RCX, disp, immediate)
+                    return True
+        return False
 
     def _emit_masked_test(self, expr: CompareIR, frame: _Frame) -> str | None:
         """Lower ``(x & mask) == 0`` / ``!= 0`` into a single TEST (N2.9).
@@ -9186,6 +9433,11 @@ class _CodeGen:
         if isinstance(expr, CompareIR):
             condition = self._emit_compare_operands(expr, frame)
             asm.jcc(CONDITIONS[condition if when_true else _INVERSE_CONDITION[condition]], target)
+            if self._compare_left_slot is not None:
+                # RAX still holds the compared slot value on both paths, so
+                # the first statement of the body may read it from there (N2.56).
+                self._forward = (("scalar", self._compare_left_slot), asm.position())
+            self._compare_left_slot = None
         elif isinstance(expr, NotIR):
             self._emit_condition_branch(expr.operand, frame, target, when_true=not when_true)
         elif isinstance(expr, BoolOpIR):
@@ -9240,7 +9492,15 @@ class _CodeGen:
         params, value = inline
         regs = (R8, R9, R10, R11)
         homes = {}
+        slots: dict[int, int] = {}
         loaded: set[int] = set()
+
+        def param_reads(node: ExprIR, binding_id: int) -> int:
+            count = 1 if isinstance(node, VarIR) and node.binding.id == binding_id else 0
+            for child in node.children():
+                count += param_reads(child, binding_id)
+            return count
+
         for param, arg, reg in zip(params, expr.args, regs):
             # An immutable argument value already in a stable caller
             # home cannot be changed by these call-free arguments.
@@ -9248,13 +9508,23 @@ class _CodeGen:
             if home in CALLEE_SAVED_HOMES:
                 homes[param.id] = home
                 continue
+            if (self._optimize_operands and isinstance(param.type, Type)
+                    and self._is_leaf(arg, frame)
+                    and param_reads(value, param.id) == 1):
+                # A leaf argument that already lives in a frame slot is read
+                # once by the inline body, so naming the caller's slot directly
+                # saves loading it into a scratch register first (N2.56).
+                slot = self._slot_operand(arg, frame)
+                if slot is not None:
+                    slots[param.id] = slot
+                    continue
             with self._reserve_scratch(*loaded):
                 if not self._emit_leaf(arg, frame, reg):
                     self._emit_expr(arg, frame)
                     asm.mov_rr(reg, RAX)
             homes[param.id] = reg
             loaded.add(reg)
-        return _Frame({}, {}, 0, homes, constants=frame.constants), value
+        return _Frame(slots, {}, 0, homes, constants=frame.constants), value
 
     def _emit_inline_call_destination(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Emit an inlined call whose result is computed straight into ``dst`` (N2.33).
@@ -9392,6 +9662,13 @@ class _CodeGen:
                 # address never escapes.
                 self._emit_struct_address(argument, frame)
             else:
+                if (self._optimize_operands and isinstance(argument, LiteralIR)
+                        and self._signed_imm32(argument) is not None):
+                    # A literal argument is pushed as an immediate instead of
+                    # MOV EAX, imm + PUSH RAX (N2.56).
+                    asm.push_imm(self._signed_imm32(argument))
+                    self._forward = None
+                    continue
                 self._emit_expr(argument, frame)
             asm.push(RAX)
         inline = self._inline_functions.get(expr.name)
@@ -9456,27 +9733,28 @@ class _CodeGen:
         # (write: rdi=fd, rsi=buf, rdx=count) with two XCHG swaps and keep the
         # loop state there; the kernel leaves rsi and rdx intact across a
         # syscall. No other register is touched (N2.44), so flush_stdout
-        # saves nothing and no stack frame is needed.
+        # saves nothing and no stack frame is needed. N2.56: the remaining
+        # count is tested at the bottom where SUB already sets ZF, dropping
+        # the entry TEST/JE and the unconditional back edge; every caller
+        # passes a positive length (the stderr bytes path tests it).
         asm.xchg_rr(RDI, RDX)        # rdi = file descriptor, rdx = pointer
         asm.xchg_rr(RSI, RDX)        # rsi = message pointer, rdx = count
         asm.bind(loop)
-        asm.alu_rr(_ALU["test"], RDX, RDX)
-        asm.jcc(CONDITIONS["e"], done)
         asm.mov_ri(RAX, 1, bits=32)  # write
         asm.syscall()
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["le"], failed)   # error: stop, never spin
         asm.alu_rr(_ALU["add"], RSI, RAX)
         asm.alu_rr(_ALU["sub"], RDX, RAX)
-        asm.jmp(loop)
+        asm.jcc(CONDITIONS["ne"], loop)
+        asm.bind(done)
+        asm.ret()
         asm.bind(failed)
         # A failed stdout write is remembered, exactly like C's ferror(stdout);
         # stderr write errors do not change the process exit status.
         asm.cmp_ri32(RDI, 1)         # rdi still holds the fd
         asm.jcc(CONDITIONS["ne"], done)
-        asm.mov_ri(RAX, 1, bits=32)
-        asm.mov_store_rip_bss(RAX, BSS_STDOUT_ERROR)
-        asm.bind(done)
+        asm.mov_store_rip_bss_imm32(1, BSS_STDOUT_ERROR)
         asm.ret()
 
     # -- Linux buffered I/O helpers (PR1) --------------------------------
@@ -9638,7 +9916,10 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
-        asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
+        if self._optimize_operands:
+            asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
+        else:
+            asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
@@ -9763,7 +10044,10 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
-        asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
+        if self._optimize_operands:
+            asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
+        else:
+            asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)

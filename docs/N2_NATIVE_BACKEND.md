@@ -5137,3 +5137,108 @@ refuses a data fixup inside the extracted function region, so program code
 keeps `MOVABS`. A slot index with a non-literal step, a guarded load, and a
 register-homed index keep their existing lowering. The remaining `max=` loops
 of §55 stay unproven.
+
+## 60. N2.56 — bottom-tested write loop, rotated indexed `<for>`, and a codegen size combination (2026-12-30)
+
+Thirteen Linux-only trims. Two touch helpers only the Linux target emits
+(`write_fd` and the failed-write marker); the rest are IR-level codegen
+changes gated on `_optimize_operands`, so Ring3 and kernel emission is
+byte-identical.
+
+- **`write_fd` tests its remaining count at the bottom.** The retry loop's
+  entry `TEST RDX, RDX; JE` and its unconditional back edge were two extra
+  instructions: the `SUB RDX, RAX` already sets ZF, so the loop ends with
+  `JNE loop` and a fall-through `RET`. Every caller passes a positive length
+  (the buffered flush checks its count, `out_bytes`'s direct path needs
+  0x10000, the i64 sign paths write one byte, and the stderr bytes path now
+  skips a zero length before the call), so the first syscall is always made
+  with a positive count. The failed-write marker is one `MOV qword
+  [RIP+disp32], imm32` (11 B) instead of `MOV EAX, 1` plus a register store
+  (12 B).
+- **An indexed `<for>` with a positive literal count tests its counter at the
+  bottom** (`_emit_repeat`). The count is a literal and positive, so the body
+  always runs at least once; the head `CMP; JAE` and the tail `JMP` become one
+  tail `CMP; JB`. `break` still jumps to the loop end and `continue` to the
+  advance label, which is now the `INC; CMP; JB` tail.
+- **A leaf array load goes straight into the destination register**
+  (`_emit_leaf`, ArrayLoadIR): the homed-index fold, the slot-index fold and a
+  slot `VarIR` index load into `dst` directly instead of through RAX.
+- **A call-free parameter keeps its own ABI register** (`_make_frame`): when
+  another caller-saved home was already given, a parameter that is only read
+  stays in RDI/RSI and its prologue copy disappears.
+- **A 32-bit unsigned leaf binary needs no `MOV EAX, EAX`**
+  (`_u32_canonical_binary`, `_emit_leaf_binary`, `_emit_shift_xor`): only when
+  `_exact_u32` / `_keeps_u32_canonical` / `_keeps_constant_form_u32` hold, the
+  same tests the general path uses.
+- **A slot compare swaps its operands** (`_SWAPPED_CONDITION`,
+  `_emit_compare_operands`): `MOV RAX, [slot]; CMP reg, RAX` becomes
+  `CMP reg, [slot]` with the condition inverted (EQ/NE unchanged).
+- **A literal call argument is a `PUSH imm`** (`_Assembler.push_imm`,
+  `_emit_call`) instead of `MOV EAX, imm` plus `PUSH RAX`.
+- **`AND`/`OR`/`XOR` already set the flags `TEST reg, reg` would**
+  (`_Assembler._last_logic_flags`, `logic_flags_hold`): the following
+  `TEST reg, reg` is dropped when the last flag writer is that instruction.
+- **A compile-time constant select arm goes straight into its parked
+  register** (`_emit_literal_destination`). N2.53 sent a literal zero to RDX or
+  R8 as one `XOR r32, r32`; any other constant (a literal or a constant
+  subtree folded by `_constant_value`, e.g. `width - 1` with `width = 31`) is
+  now its own `MOV r32/r64, imm` instead of the general lowering's copy
+  through RAX.
+- **The print helpers store the newline at `[rsi]`** (`mov_byte_imm_base`):
+  `LEA RSI, [RBP-1]; MOV byte [RBP-1], 10` becomes one `MOV byte [RSI], 10`.
+- **An inline call reads a single-use leaf slot argument directly**
+  (`_inline_call_frame`) instead of loading it into a scratch register.
+- **A compare's left slot is not reloaded by the first body statement**
+  (`_compare_left_slot`, `_emit_condition_branch`): a branch on
+  `MOV RAX, [slot]; CMP RAX, …` lets the body read the slot from RAX.
+- **A 64-bit indexed array compare uses `CMP [mem], imm32`**
+  (`_memory_compare`, `cmp_mem_imm_indexed`): only for a statically proven
+  (unguarded or STATIC_IN_RANGE) element load with a home, slot or
+  home±literal index; 32-bit compares and slot/field compares keep the
+  existing path.
+
+### 60.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**2,974 instructions / 10,690 bytes → 2,901 instructions / 10,450 bytes
+(−73 insns, −240 B, −2.45 % instructions, −2.25 % bytes)**. `.data` stays
+1,854 B. Per program (instructions / bytes): `bitset-sieve` 160/552 →
+155/530, `crc32` 124/417 → 120/402, `fibonacci` 127/447 → 125/438,
+`graph-bfs` 156/553 → 152/540, `hash-table` 182/663 → 180/655,
+`memory-pool` 216/781 → 211/766, `min-heap` 179/639 → 176/626,
+`monte-carlo-pi` 310/1,097 → 304/1,073, `ring-buffer` 147/505 → 146/499,
+`rle-roundtrip` 177/637 → 176/631, `rule30` 299/1,073 → 284/1,038,
+`sort-search` 160/566 → 158/557, `tiny-cpu` 271/985 → 260/954, `xoshiro256`
+466/1,775 → 454/1,741. Runtime bounds-check sites stay 2 (`graph-bfs` 1,
+`rle-roundtrip` 1). The 11 fixed kernels drop to 258 / 887 (`invariant-prefix`
+62 → 59 B from the ABI-register parameter home; the other ten are unchanged),
+and Ring3/kernel images are byte-identical.
+
+### 60.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 706 tests OK
+  (1 skipped). New `CodegenTrimN256Tests` (4): `write_fd` loops without the
+  entry test and stores its marker with one immediate store, an indexed
+  `<for>` has only its bottom conditional branch, a constant select arm moves
+  straight into its parked register and prints the right values, and a
+  zero-length stderr bytes write is skipped. One existing encoding test
+  (`test_a_call_free_function_saves_no_register`) now expects the prologue
+  without the `MOV home, RDI` copy.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 0 mismatches vs N2.55 (all 160 corpus keys, including
+  the expected-error keys, hash the same).
+- `python3 scripts/check_docs.py` — OK.
+
+### 60.3 Not claimed
+
+No timing is claimed. Only an indexed `<for>` with a literal positive count
+rotates; a zero count keeps the head-tested path, and an unindexed `<repeat>`
+keeps its countdown. A select arm that is not a compile-time constant keeps
+the general path. The u32 leaf binary and the 64-bit memory compare stay on
+the general path whenever their existing exactness or range proofs do not
+hold. The two remaining runtime bounds-check sites (`graph-bfs` `queue[tail]`
+and `rle-roundtrip` `decoded[written]`) stay: bounding their indices needs a
+relational invariant (each vertex is enqueued once; the run counts sum to the
+input length) that the range domain does not track.

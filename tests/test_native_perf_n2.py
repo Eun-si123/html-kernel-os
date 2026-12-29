@@ -3635,3 +3635,71 @@ class CodegenMicroTrimN255Tests(unittest.TestCase):
             observed = run_native(source, Path(directory))
         self.assertEqual(observed.returncode, 0)
         self.assertTrue(observed.stdout)
+
+
+class CodegenTrimN256Tests(unittest.TestCase):
+    """N2.56 probe A: helper and loop-shape trims (Linux only).
+
+    write_fd tests its remaining count at the bottom where SUB sets ZF, an
+    indexed <for> with a positive literal count tests its counter at the
+    bottom, a compile-time constant select arm goes straight into its parked
+    register, and the failed-write marker is one immediate store.
+    """
+
+    def test_write_fd_tests_its_count_at_the_bottom(self):
+        image = compile_source(native_program('<print value="1"/>'))
+        xchg = (encoded(lambda a: a.xchg_rr(RDI, RDX))
+                + encoded(lambda a: a.xchg_rr(RSI, RDX)))
+        self.assertIn(xchg + encoded(lambda a: a.mov_ri(RAX, 1, bits=32))
+                      + b"\x0f\x05", image.text)
+        self.assertNotIn(xchg + encoded(lambda a: a.alu_rr(_ALU["test"], RDX, RDX)),
+                         image.text)
+        # The failed-write marker is one MOV qword [RIP+disp32], imm32 (1).
+        self.assertIn(b"\x48\xc7\x05", image.text)
+        self.assertIn(b"\x01\x00\x00\x00\xc3", image.text)
+
+    def test_an_indexed_for_loop_tests_its_counter_at_the_bottom(self):
+        source = native_program(
+            '<let name="s" type="u64" value="0"/>'
+            '<for name="i" from="0" to="3"><set name="s" value="s + i"/></for>'
+            '<print value="s"/>')
+        gen = generated(source)
+        entry = [item for item in gen.asm.branches if item[0] < gen.entry_size]
+        self.assertEqual([kind for _, kind in entry], ["jcc"])
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n256-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"6\n", b""))
+
+    def test_a_constant_select_arm_goes_straight_to_its_parked_register(self):
+        source = native_program(
+            '<let name="x" type="u64" value="0"/>'
+            '<while test="x &lt; 2" max="4">'
+            '<let name="y" type="u64" value="0"/>'
+            '<if test="x == 0"><set name="y" value="30"/>'
+            '<else><set name="y" value="x - 1"/></else></if>'
+            '<print value="y"/><set name="x" value="x + 1"/></while>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.mov_ri(RDX, 30)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(RDX, RAX)), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n256-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"30\n0\n", b""))
+
+    def test_zero_length_stderr_bytes_are_skipped(self):
+        source = native_program(
+            '<let name="b" type="bytes" length="8"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<print value="b" length="n" stream="stderr" newline="false"/>'
+            '<print value="1"/>')
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n256-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"1\n", b""))
