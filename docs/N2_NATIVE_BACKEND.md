@@ -4513,3 +4513,75 @@ No timing is claimed. The two remaining checks stay: `graph-bfs`'s
 input length. The same one-branch guard form for the `<input>` fault call sites
 is not applied (no corpus program reads input). A relation beyond `a < b` and
 the midpoint shape, and general nested-local register homes, are not added.
+
+## 52. N2.48 — a register-homed add/sub folds into LEA and an array store keeps its index in RCX (2026-12-29)
+
+This slice folds two short codegen sequences: a move followed by an immediate
+add/sub on the same register becomes one `LEA`, and a local array store whose
+index is a slot-homed scalar loads the index straight into RCX instead of
+pushing it around the value. Both stay under `_optimize_operands` (Linux
+only); Ring3 and kernel emission is byte-identical.
+
+- **`MOV dst, reg; ADD/SUB dst, imm` becomes `LEA dst, [reg + imm]`**:
+  `_Assembler.lea_disp` encodes `LEA r64, [base + disp]` (disp8 when it fits,
+  RSP/R12 base through a SIB byte with no index, RBP/R13 base with an explicit
+  displacement). Three emitters use it: `_emit_leaf_binary` (destination form,
+  when the left operand is a register home different from both the destination
+  and the right home), `_emit_binary` (accumulator form for a variable left
+  that is not already forwarded in RAX, so the one-instruction INC/DEC form
+  stays), and `_emit_for` (loop-index init `home + first` with
+  `0 < first < 2**31`). Only U64/I64 results are folded, so no 32-bit
+  normalization is skipped, and the signed displacement must fit imm32 (SUB
+  negates the immediate before the range check). LEA writes no flags, which
+  is safe here because this backend never reads the arithmetic flags of an
+  add/sub: every conditional branch emits its own CMP/TEST first.
+- **An array store keeps its slot-homed index in RCX**: when the index of a
+  plain local fixed-length non-bytes array store is a slot `VarIR` and the
+  bounds are static or already proven unguarded, the old path loaded the
+  index into RAX, pushed it, lowered the value and popped the index into RCX.
+  The new path loads the index straight into RCX (never a language home) and
+  lowers the value into RAX unchanged, then stores `[array + rcx*8 + disp]`.
+  `_rcx_free_value` admits only value shapes whose lowering is known to use
+  RAX alone — literal, variable, field, a local fixed-length non-bytes array
+  load with a simple index, or a variable/field plus or minus a literal.
+  Calls, division, variable shifts, comparisons, bytes buffers and static
+  arrays are rejected because their lowering may write RCX. No guard runs
+  between the index load and the store (bounds are static or proven), and the
+  Linux guard helper itself only uses RAX.
+
+### 52.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**3,424 instructions / 12,493 bytes → 3,407 instructions / 12,463 bytes
+(−17 insns, −30 B, −0.50 % instructions, −0.24 % bytes)**. Per program
+(instructions/bytes): `min-heap` 217/778 → 213/770 (−4/−8), `tiny-cpu`
+297/1,085 → 293/1,081 (−4/−4), `rule30` 326/1,167 → 323/1,162 (−3/−5),
+`fibonacci` 149/513 → 147/510 (−2/−3), `sort-search` 208/742 → 206/740
+(−2/−2), `rle-roundtrip` 213/768 → 212/763 (−1/−5), `bitset-sieve` 168/581 →
+167/578 (−1/−3); the other seven programs are unchanged. The 11 fixed kernels
+stay 258 instructions / 914 bytes. Runtime bounds-check sites stay 2
+(`graph-bfs` 1, `rle-roundtrip` 1). By piece: the LEA fold is −7 insns / −16 B
+(3,417 / 12,477), and the RCX-index store is the remaining −10 insns / −14 B
+(including short-branch relaxation after the removed instructions).
+
+### 52.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 663 tests OK
+  (1 skipped). New tests cover the LEA encoder bytes (R12/R13 bases, zero
+  displacement, disp32), the register-homed accumulator fold, the destination
+  form, and the slot-homed left that keeps the immediate ALU form.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over the examples are byte-identical to N2.47 — 51 images, 0 mismatches.
+- `python3 scripts/check_docs.py` — OK.
+
+### 52.3 Not claimed
+
+No timing is claimed. Duplicate slot loads where RAX still holds the slot are
+not folded (needs an RAX-value fact across compare, branch, push and indexed
+store). The two longer `push rax … pop rcx` pairs whose value is a binary of
+two array loads are not caught (the right-operand scratch selection could pick
+RCX), and `MOV reg; XOR/SHR/AND imm` has no LEA form. The remaining two
+runtime bounds checks (`graph-bfs` `queue[tail]`, `rle-roundtrip`
+`decoded[written]`) stay: both need invariants outside the interval domain.
