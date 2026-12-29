@@ -1,20 +1,20 @@
 {
-  "block_sha256": "153b09b9015ae1916e7792e771e6abd4326e7ffdf6c128a7b366000871c00d6d",
+  "block_sha256": "5d3ad7ad8d4c0cfd487bf1ba19df9b5eedc963aba5c8b75cc1f6218a56257462",
   "files": {
     ".agents/check_standards.py": "772ffea5c10f1f9973fb6df512a8e0c09ae49f9263de2db3bdeb6b2b2327ea53",
     ".agents/skills/owner-architecture/SKILL.md": "fbfb2381a3474f00cf1832bab640d2509d007bbd39df771694e235d2736c7575",
     ".agents/skills/owner-content-writing/SKILL.md": "2ade9c793b5c0b5b529f15b34f0b2ae51d370bf49dea0b93c70c63aad223ce16",
     ".agents/skills/owner-diagnose/SKILL.md": "3e82c3000c0c0378ea8161e6da83459f08701a159f75e3bbf5d4fe626aecf002",
     ".agents/skills/owner-handoff/SKILL.md": "94b1d950c02dbbc9516dee1399249bd1983d9ca3662db354bea04a876c63827d",
-    ".agents/skills/owner-implement/SKILL.md": "e992ec799561e77d18563a12ffe27ea4b0c1914d914d42b72eab1c2926ebc600",
+    ".agents/skills/owner-implement/SKILL.md": "8bc35e6a6d197de8ebe90c6bb9643bea460d50502fac9e483d3326a99d545d8d",
     ".agents/skills/owner-research/SKILL.md": "cd464569bec0eb3d4c083095aa62d30a731b211ef7dd8f5cc4216f7d64433d9e",
     ".agents/skills/owner-retro/SKILL.md": "c0d494ae8a737a723b5e8b5ae36ef963d2a2781e59b7900872a757c573f115a0",
-    ".agents/skills/owner-review/SKILL.md": "3e6c1c773d667481ca85599a9ab6fcf3848499547618c90ac7023445ca89dcd6",
+    ".agents/skills/owner-review/SKILL.md": "14642ac77db21c4bcfedacb6820028b18b385c4fd794c0e7c89b2a12bfa482b1",
     ".agents/skills/owner-spec-drift/SKILL.md": "750f17490ec2e9563119a4ad662d815245aae2aa60a054aa9ba951bcb9c79ba2",
     ".agents/skills/owner-testing/SKILL.md": "8a714541818205d306d4c2dfe343715e24a2ec088442846e1d0f67469636ecbd",
     ".agents/skills/owner-ux/SKILL.md": "63d0506559025fb132f3bf680714f7afc2194e244b425d3b814c2fd468d1847e",
     ".agents/skills/reserve-low-level/SKILL.md": "e3c4b69e7f412dfe32839d88f48646732be279aeae7bb47ec677ac50be5bfcca"
   },
-  "revision": "b122a1a62ca964e3571767331c0a2aea9fbebfe3",
+  "revision": "310cbc099e1598b62e33eabc37df4143b6752ea3",
   "schema": 1
 }
