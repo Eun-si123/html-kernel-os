@@ -2463,7 +2463,9 @@ class U32CanonicalResultTests(unittest.TestCase):
     the trailing MOV EAX,EAX zero-extend (89 C0) is not emitted."""
 
     CLEAR = bytes.fromhex("89 c0")            # MOV EAX, EAX
-    PRELUDE = ('<let name="a" type="u32" value="7"/>'
+    # a is above 2**31 so the range proof does not bound it; an operation that
+    # can leave 32 bits must then keep its clear.
+    PRELUDE = ('<let name="a" type="u32" value="4294967295"/>'
                '<let name="b" type="u32" value="3"/>')
 
     def body(self, expr: str) -> bytes:
@@ -2480,10 +2482,23 @@ class U32CanonicalResultTests(unittest.TestCase):
         for expr in ("a + b", "a &lt;&lt; 1", "a * b"):
             self.assertEqual(self.body(expr).count(self.CLEAR), 1, expr)
 
+    def test_a_proven_fitting_u32_value_skips_the_clear(self):
+        # The loop counter is below 2**32, so narrowing it to u32 is a no-op
+        # and the range proof drops the clear; an unknown source keeps it.
+        source = native_program(
+            '<for name="i" from="0" to="3">'
+            '<let name="c" type="u32" value="u32(i)"/><print value="c"/></for>')
+        self.assertEqual(compile_source(source).text.count(self.CLEAR), 0)
+        source = native_program(
+            '<array name="v" values="7"/><let name="c" type="u32" value="u32(v[0])"/>'
+            '<print value="c"/>')
+        self.assertEqual(compile_source(source).text.count(self.CLEAR), 1)
+
     def test_the_skipped_clear_still_prints_the_u32_result(self):
         if not HOST:
             return
-        source = native_program(self.PRELUDE +
+        source = native_program('<let name="a" type="u32" value="7"/>'
+                                '<let name="b" type="u32" value="3"/>'
                                 '<let name="c" type="u32" value="a ^ b"/>'
                                 '<print value="c"/>')
         with tempfile.TemporaryDirectory(prefix="htmlk-n232-") as directory:
