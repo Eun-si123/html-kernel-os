@@ -7405,7 +7405,6 @@ class _CodeGen:
             index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
             if index is not None:
                 asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
-                asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
             else:
                 disp = self._indexed_address(expr, frame)
                 asm.mov_load_indexed(RAX, RAX, disp)
