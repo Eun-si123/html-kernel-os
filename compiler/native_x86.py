@@ -4834,7 +4834,10 @@ def _bool_bit_registers(expr: ExprIR) -> int | None:
 # the two select arms and RAX/RCX are the emitter's own scratch, so a condition
 # needs a register none of those can be. The order is fixed, and
 # ``_select_scratch`` drops every register the frame already keeps a value in.
-SELECT_BYTE_SCRATCH = (R9, R10, R11, RSI, RDI, RBX, R12, R13, R14, R15)
+# Caller-saved only: the frame saves just the callee-saved registers it keeps a
+# home in, and a home is never spare, so a callee-saved byte scratch would
+# silently overwrite the caller's value.
+SELECT_BYTE_SCRATCH = (R9, R10, R11, RSI, RDI)
 
 # Caller-saved scratch registers for a branchless conditional increment. Only
 # the caller-saved set is considered, so a function that does not already save
