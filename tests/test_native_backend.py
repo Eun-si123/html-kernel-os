@@ -44,7 +44,7 @@ from compiler.ir import ArrayDeclIR, LetIR, lower
 from compiler.language import CompileError
 from compiler.native_x86 import (
     BACKEND_ID, BSS_SIZE, CALLEE_SAVED_HOMES, DIVIDE_BY_ZERO_MESSAGE, ELF_BASE, LOCAL_REGISTERS,
-    NativeBackendError, NativeImage, R12, R13, R14, R15, RDI, RBX, _FORM_AND,
+    NativeBackendError, NativeImage, R12, R13, R14, R15, RDI, RSI, RBX, _FORM_AND,
     _FORM_LEFT, _FORM_LEA, _FORM_NEG, _FORM_SDIV, _FORM_SHL, _FORM_SHR,
     _FORM_SMOD, _FORM_ZERO, _CodeGen, _array_element_homes, _call_free_body,
     _constant_operand, _constant_value, _make_frame, _reduced_binary,
@@ -449,17 +449,21 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
         self.assertEqual(code[end - len(epilogue):end], epilogue)
 
     def test_function_with_a_stack_value_keeps_its_frame(self):
-        source = ('<program><function name="g" params="a:u64, b:u64" returns="u64">'
-                  '<return value="a + b"/></function>'
-                  '<main><print value="g(2, 3)"/></main></program>')
+        source = ('<program><function name="g" params="a:u64, b:u64, c:u64" returns="u64">'
+                  '<return value="a + b + c"/></function>'
+                  '<main><print value="g(2, 3, 4)"/></main></program>')
         ir = lower(source, target="linux")
         generator = _CodeGen(ir)
         generator.run()
         function = ir.functions[0]
-        frame = _make_frame(function.body, function.params, register_locals=True)
-        # Neither parameter earns a register home (one read each), so both own a
-        # slot and the function keeps the RBP frame and its aligned reservation.
-        self.assertEqual(frame.registers, {})
+        frame = _make_frame(function.body, function.params, register_locals=True,
+                            call_free=True)
+        # A call-free function keeps a single-read scalar parameter in the ABI
+        # register it arrives in (N2.50); the third parameter's RDX is not a
+        # caller-saved home, so it owns a slot and the function keeps the RBP
+        # frame and its reservation.
+        self.assertEqual(frame.registers,
+                         {function.params[0].id: RDI, function.params[1].id: RSI})
         self.assertEqual(frame.size, 16)
         self.assertEqual(frame.stored_registers(), ())
         code = bytes(generator.asm.code)
