@@ -46,7 +46,31 @@ def skill_name(data):
     return m[1]
 
 
-def inventory(repo):
+def external_aliases(data):
+    """Read only simple top-level name scalars; not a YAML validator.
+
+    Agent Skills uses the directory name as the portable identity. Some clients
+    also invoke an explicit manifest alias. Preserve known alias collisions,
+    but leave complex or malformed metadata for actual client inspection.
+    """
+    try:
+        lines = data.decode('utf-8').splitlines()
+    except UnicodeDecodeError:
+        return set(), True
+    if not lines or lines[0] != '---' or '---' not in lines[1:]:
+        return set(), True
+    fields = lines[1:lines.index('---', 1)]
+    names = [m[1] for line in fields
+             if (m := re.fullmatch(r"""(?:name|'name'|"name")[ 	]*:[ 	]*(.*)""", line))]
+    aliases = set()
+    for value in names:
+        m = re.fullmatch(r"""(?:"([a-z0-9]+(?:-[a-z0-9]+)*)"|'([a-z0-9]+(?:-[a-z0-9]+)*)'|([a-z0-9]+(?:-[a-z0-9]+)*))(?:[ 	]+#.*)?[ 	]*""", value)
+        if m:
+            aliases.add(next(group for group in m.groups() if group is not None))
+    return aliases, len(names) != 1 or not aliases
+
+
+def inventory(repo, managed=()):
     found = {}
     # Includes nested discovery roots; no symlink traversal.
     import os
@@ -68,10 +92,21 @@ def inventory(repo):
                     raise ValueError('symlink skill manifest')
                 if not manifest.is_file():
                     continue
-                name = skill_name(manifest.read_bytes())
-                if name in found:
-                    raise ValueError('duplicate skill name: ' + name)
-                found[name] = manifest.relative_to(repo).as_posix()
+                path = manifest.relative_to(repo).as_posix()
+                data = manifest.read_bytes()
+                if path in managed:
+                    names = {skill_name(data), child.name}
+                else:
+                    aliases, uncertain = external_aliases(data)
+                    names = {child.name, *aliases}
+                    if uncertain:
+                        print(f'NOTE: {path}: external skill alias not established; '
+                              'directory identity and recognized simple aliases only. '
+                              'Verify actual client discovery.', file=sys.stderr)
+                for name in sorted(names):
+                    if name in found and found[name] != path:
+                        raise ValueError('duplicate skill name: ' + name)
+                    found[name] = path
     return found
 
 
@@ -88,7 +123,7 @@ def verify(repo):
     files = lock['files']
     if not isinstance(files,dict) or CHECK not in files or len(files) < 2:
         raise ValueError('invalid deployment file list')
-    found = inventory(repo)
+    found = inventory(repo, managed=files)
     for rel, expected in files.items():
         if rel != CHECK and not re.fullmatch(r'\.agents/skills/[a-z0-9]+(?:-[a-z0-9]+)*/SKILL\.md',rel):
             raise ValueError('unexpected managed path: '+rel)
