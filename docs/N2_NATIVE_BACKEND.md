@@ -4222,3 +4222,35 @@ properties of the emitted code and no wall-clock measurement was taken.
 write_fd still issues one write syscall per short write and stops on the first
 error as before; the change only removes the temporary register and the
 caller-side save.
+
+
+## 49. N2.45 — proven range extensions: guard clauses, loop invariants, shift counts and free widening
+
+This section records the N2.45 range-proof extensions in
+`compiler/native_x86.py`. `_index_range` now also proves unsigned `SHR`/`DIV`
+bounds (an unsigned logical shift drops the top bits, so the result is below
+`2**(width - shift)` regardless of the operand, and unsigned division by a
+constant keeps the quotient between the quotients of the endpoints), the
+proven-bounds pass learns from guard-clause negations (`_negated_test_facts`:
+code after a non-falling-through `if (i >= n) { break; }` runs only with the
+test false, so `i` is in `0 .. n-1`, with the symmetric right-hand forms and
+the `or`-negation), loop invariants (`_loop_invariant_ranges`: a fixpoint over
+the ranges a loop body assigns, keeping only bindings whose every assignment
+stays inside one interval), branch-merge interval union (either branch can
+continue: a binding keeps only a range both exits agree on, as the hull of the
+two intervals), computed-index array loads as leaves, leaf ALU right operand
+in `RCX` including `_FORM_AND`/`_FORM_SHR` (with the latent `_FORM_AND` mask
+bug fix: the mask is now the argument itself, and the shift counts use its
+bit length), over-shift check elision for proven shift counts
+(`_bounded_shifts`), and free `u32 -> u64` widening (`_widening_u32_to_u64`:
+every u32 value the backend holds is already canonical in a 64-bit register,
+so widening emits no instruction).
+
+Evidence recorded with the change: 14 algorithm programs went from
+3,919 insns / 14,210 B to 3,686 insns / 13,468 B (−233 insns, −742 B,
+−5.22 % bytes, −5.95 % insns); 11 fixed kernels (258 / 914) unchanged.
+`test_native*` 649 OK (1 skipped), `scripts/test_native_linux.py` ALL NATIVE
+PROOFS PASS, `scripts/test_native_fuzz.py` PASS (857 cases, seed 20261214),
+Ring3/kernel images byte-identical (51 images: `compile_user_source` 28 +
+`compile_kernel_source` 23), 0 mismatches. `scripts/check_docs.py` OK
+(23 documents).
