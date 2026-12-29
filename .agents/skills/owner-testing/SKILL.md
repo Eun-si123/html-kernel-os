@@ -5,7 +5,11 @@ description: Design and validate meaningful tests, including independent regress
 
 # owner-testing
 
-Start with the user-visible contract and independently derived expected behavior. Choose the cheapest evidence that can falsify the important claim; reuse existing test tools. Prefer a failing regression before a fix when practical. Check that the intended test was discovered, executed, and failed for the right reason; a copied implementation formula or mock that bypasses the changed path is weak evidence.
+Start with the user-visible contract and independently derived expected behavior. Choose the cheapest evidence that can falsify the important claim; reuse existing test tools and verification paths. Confirm the intended test was discovered and ran. For fixes, prefer a regression that fails on the actual defect and passes after the fix under matched conditions. Check that a new guard still allows a nearby valid case. A copied implementation formula or mock that bypasses the changed path is weak evidence.
+
+For material workflows, exercise the real entry point in an authorized test environment. Observe the resulting state and relevant side effects. Before adding parallel runs, verify a repeatable single run and isolate mutable state.
+If verification is hard to find or stale, update the existing guide or map within scope. Link the affected feature to prerequisites, the command or user action, expected evidence and any outstanding device checks. Recheck changed steps when safe. Never document a product regression as expected behavior.
+
 For consequential handoffs or recovery, use existing tests or an authorized walkthrough with representative prior state. Reproduce the limiting condition. Exercise the critical user step without completing it in test setup. Verify the next useful action and retained data. Automation alone cannot establish discoverability or reasonable effort.
 For an expected non-event, show the path ran and processing finished. Use a completion signal or a later allowed effect on the same ordered path. Silence after a delay is inconclusive.
 For input-rich functions or protocols, test domain-relevant invariants: encode/decode consistency, ordering, idempotence, conservation, isolation, reference implementation agreement or valid state transitions. Generate both valid and invalid cases with bounded data, reproducible seeds and minimized counterexamples. Use deterministic exhaustive cases when cheaper; do not add a property-testing framework without need.
