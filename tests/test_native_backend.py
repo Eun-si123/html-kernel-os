@@ -378,8 +378,14 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
                   default=len(code))
         region = code[start:end]
         home = frame.registers[function.params[0].id]
-        self.assertEqual(region[:3], bytes([0x49 if home >= 8 else 0x48, 0x89,
-                                            0xC0 | ((RDI & 7) << 3) | (home & 7)]))
+        if home == RDI:
+            # N2.56: the home is the register the argument arrives in, so the
+            # prologue emits no move and the body starts with the accumulator
+            # clear (XOR R8D, R8D).
+            self.assertEqual(region[:3], bytes([0x45, 0x31, 0xC0]))
+        else:
+            self.assertEqual(region[:3], bytes([0x49 if home >= 8 else 0x48, 0x89,
+                                                0xC0 | ((RDI & 7) << 3) | (home & 7)]))
         self.assertEqual(region[-1], 0xC3)
         self.assertNotIn(b"\x55", region)             # no PUSH RBP anywhere
 
