@@ -24,7 +24,8 @@ from unittest import mock
 from compiler.htmlk import compile_html
 from compiler.ir import BoolOpIR, CompareIR, NotIR, lower
 from compiler.native_x86 import (
-    RAX, RCX, RDX, R8, R9, R10, R11, R12, R13, R14, R15, RBX, RSI, RDI,
+    CALLEE_SAVED_HOMES, RAX, RCX, RDX, R8, R9, R10, R11, R12, R13, R14, R15,
+    RBX, RSI, RDI,
     SELECT_BYTE_SCRATCH, SETCC, _ALU, _Assembler, _CodeGen, _bool_bit_registers,
     _call_free_body, _make_frame, compile_kernel_source, compile_source,
     compile_user_source,
@@ -281,12 +282,17 @@ class EligibilityTests(unittest.TestCase):
     def test_the_byte_scratch_pool_never_names_the_reserved_registers(self):
         for register in (RAX, RCX, RDX, R8):
             self.assertNotIn(register, SELECT_BYTE_SCRATCH)
-        self.assertEqual(SELECT_BYTE_SCRATCH,
-                         (R9, R10, R11, RSI, RDI, RBX, R12, R13, R14, R15))
+        self.assertEqual(SELECT_BYTE_SCRATCH, (R9, R10, R11, RSI, RDI))
+
+    def test_the_byte_scratch_pool_is_caller_saved_only(self):
+        # The frame saves only the callee-saved homes it keeps, so a
+        # callee-saved byte scratch would overwrite the caller's register.
+        for register in SELECT_BYTE_SCRATCH:
+            self.assertNotIn(register, CALLEE_SAVED_HOMES)
 
     def test_a_frame_home_is_never_chosen_as_scratch(self):
-        # Six scalar locals fill the whole caller-saved pool, so the condition
-        # has to accumulate outside it.
+        # Six scalar locals fill the whole caller-saved pool, so no byte
+        # scratch is left and the select has to fall back to a branch.
         names = ["v"] + [f"v{index}" for index in range(5)]
         body = '<let name="v" value="x"/>' + "".join(
             f'<let name="{name}" value="{index + 2}"/>' for index, name in enumerate(names[1:]))
@@ -301,11 +307,7 @@ class EligibilityTests(unittest.TestCase):
                             call_free=_call_free_body(function.body))
         generator = _CodeGen(lower(source, target="linux"))
         generator.run()
-        spare = generator._select_scratch(frame, 2)
-        self.assertIsNotNone(spare)
-        for register in spare:
-            self.assertNotIn(register, frame.homes())
-            self.assertNotIn(register, (RAX, RCX, RDX, R8))
+        self.assertIsNone(generator._select_scratch(frame, 2))
 
 
 class EncodingTests(unittest.TestCase):
@@ -400,6 +402,31 @@ class DifferentialTests(unittest.TestCase):
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (want.returncode, want.stdout, want.stderr))
         return got
+
+    def test_a_callee_saved_select_scratch_never_clobbers_the_caller(self):
+        # With the caller-saved spares full, the byte scratch pool used to
+        # fall through to callee-saved registers the frame never saves,
+        # overwriting the caller's callee-saved homes across the call.
+        source = ('<program><function name="mix" params="x:u64" returns="u64">'
+                  '<let name="a" value="x"/><let name="b" value="3"/>'
+                  '<let name="c" value="4"/><let name="d" value="5"/>'
+                  '<let name="e" value="0"/><repeat times="8">'
+                  '<if test="(a &gt; b and c &lt; d)"><set name="e" value="a"/>'
+                  '<else><set name="e" value="c"/></else></if>'
+                  '<set name="a" value="a + b"/><set name="b" value="b + c"/>'
+                  '<set name="c" value="c + d"/><set name="d" value="d + e"/>'
+                  '</repeat><return value="a + b + c + d + e"/></function>'
+                  '<main><let name="p" value="11"/><let name="q" value="22"/>'
+                  '<let name="r" value="33"/><let name="s" value="44"/>'
+                  '<let name="t" value="55"/><let name="u" value="66"/>'
+                  '<let name="v" value="77"/><print value="mix(2)"/>'
+                  '<set name="p" value="p + q"/><set name="q" value="q + r"/>'
+                  '<set name="r" value="r + s"/><set name="s" value="s + t"/>'
+                  '<set name="t" value="t + u"/><set name="u" value="u + v"/>'
+                  '<set name="v" value="v + p"/>'
+                  '<print value="p + q + r + s + t + u + v"/>'
+                  '</main></program>')
+        self.assertEqual(self.both(source).stdout, b"5164\n638\n")
 
     def test_every_branch_combination_of_the_compound_kernel(self):
         # 0..16 walk the masks; 8 is the only small value with (v & 1) == 0 and
