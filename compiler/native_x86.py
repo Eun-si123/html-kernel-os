@@ -267,10 +267,12 @@ class NativeBackendError(CompileError):
 class _Fixup:
     offset: int
     kind: str                 # "rel32" (label), "abs32" (ELF data address),
-                              # "ripdata" (RIP-relative Ring3 data address) or
+                              # "ripdata" (RIP-relative Ring3 data address),
+                              # "ripdata_linux" (RIP-relative Linux .data blob) or
                               # "blobrel" (RIP-relative .rodata relocation)
     label: int | None = None
     data: int | None = None
+    addend: int = 0
 
 
 @dataclass(frozen=True)
@@ -465,6 +467,23 @@ class _Assembler:
         """MOV dst, [rbp + index*8 + disp32] (array element load)."""
         self.code += (self._rex(1, dst, index, RBP) + b"\x8B"
                       + self._frame_operand(dst, disp, index=index))
+
+    def mov_load_indexed_abs(self, dst: int, index: int, data: int,
+                             addend: int = 0) -> None:
+        """MOV dst, [index*8 + abs32] reading a .data blob word (N2.52)."""
+        if index == RSP:
+            raise NativeBackendError("native backend: RSP cannot be a load index")
+        self.code += (self._rex(1, dst, index, 0) + b"\x8B"
+                      + self._modrm(0, dst, 4) + self._sib(3, index, 5))
+        self._fixups.append(_Fixup(len(self.code), "abs32", None, data, addend))
+        self.code += b"\x00\x00\x00\x00"
+
+    def mov_load_rip_data(self, dst: int, data: int, addend: int = 0) -> None:
+        """MOV dst, [RIP + disp32] reading one word of a Linux .data blob."""
+        self.code += (self._rex(1, dst, 0, 0) + b"\x8B"
+                      + self._modrm(0, dst, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripdata_linux", None, data, addend))
+        self.code += b"\x00\x00\x00\x00"
 
     def mov_store_indexed(self, index: int, disp: int, src: int) -> None:
         """MOV [rbp + index*8 + disp32], src (array element store)."""
@@ -1160,10 +1179,18 @@ class _Assembler:
                 assert fixup.data is not None
                 if relative_data_base is not None:  # pragma: no cover - invariant
                     raise AssertionError("absolute data address in a position-independent image")
-                value = base_address + data_addresses[fixup.data]
+                value = base_address + data_addresses[fixup.data] + fixup.addend
                 if not 0 <= value < 2 ** 32:
                     raise NativeBackendError("native backend: image address exceeds 32-bit")
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<I", value)
+            elif fixup.kind == "ripdata_linux":
+                assert fixup.data is not None
+                value = data_addresses[fixup.data] + fixup.addend - (
+                    text_offset + fixup.offset + 4)
+                if not -2 ** 31 <= value < 2 ** 31:
+                    raise NativeBackendError(
+                        "native backend: Linux data displacement exceeds 32-bit range")
+                self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
             elif fixup.kind == "ripdata":
                 assert fixup.data is not None
                 if relative_data_base is None:  # pragma: no cover - invariant
@@ -2724,7 +2751,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                 struct_return: bool = False,
                 compact_layout: bool = False,
                 avoid: frozenset[int] = frozenset(),
-                static_arrays: frozenset[int] = frozenset()) -> _Frame:
+                static_arrays: frozenset[int] = frozenset(),
+                readonly_arrays: frozenset[int] = frozenset()) -> _Frame:
     """Reserve a slot per binding and per bounded loop.
 
     By default the slots follow source order. ``compact_layout`` assigns the
@@ -2816,7 +2844,7 @@ def _make_frame(statements: tuple, params: tuple = (),
     coalesced = (_coalesced_parameter(statements, params, registers)
                  if register_locals else None)
     elements = (_array_element_homes(statements, set(registers.values()), array_pool,
-                                     static_arrays)
+                                     static_arrays | readonly_arrays)
                 if register_locals else None)
     taken = set(registers.values()) if registers is not None else set()
     for homes in (elements or {}).values():
@@ -2898,7 +2926,9 @@ def _make_frame(statements: tuple, params: tuple = (),
         nonlocal top
         for node in nodes:
             if isinstance(node, (LetIR, InputIR, ArrayDeclIR, StructDeclIR)):
-                if isinstance(node, ArrayDeclIR) and node.binding.id in static_arrays:
+                if (isinstance(node, ArrayDeclIR)
+                        and (node.binding.id in static_arrays
+                             or node.binding.id in readonly_arrays)):
                     continue
                 homed = registers is not None and node.binding.id in registers
                 if (isinstance(node, ArrayDeclIR) and not homed
@@ -3060,6 +3090,65 @@ def _literal_array_initializers(
 
     walk(statements)
     return found
+
+
+def _readonly_literal_arrays(
+        statements: tuple,
+        inits: dict[int, tuple[tuple[int, ...], bytes]]) -> set[int]:
+    """Literal arrays a body only reads, so the .data blob is the array (N2.52).
+
+    A fully literal array is normally copied from its .data blob into the
+    frame (N2.49). When nothing in the body stores into it and no other
+    statement names the binding -- no call argument, no whole-array copy -- the
+    blob itself is the array: the copy disappears and every element load
+    addresses the blob. An all-zero blob is not a candidate (it has no copy to
+    remove), and any binding whose name appears outside an element load fails
+    closed.
+    """
+    ok = {binding_id for binding_id, (_ids, blob) in inits.items() if any(blob)}
+    if not ok:
+        return set()
+    init_stores = {store_id for ids, _blob in inits.values() for store_id in ids}
+
+    def note_expr(expr: ExprIR | None) -> None:
+        if expr is None:
+            return
+        if isinstance(expr, VarIR) and expr.binding.id in ok:
+            ok.discard(expr.binding.id)
+        for child in expr.children():
+            note_expr(child)
+
+    def walk(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, ArrayLoadIR):
+                note_expr(node.index)
+                continue
+            if isinstance(node, ArrayDeclIR):
+                continue
+            if isinstance(node, (StoreIR, ArraySetFieldIR)):
+                if isinstance(node, StoreIR) and id(node) in init_stores:
+                    continue
+                if node.array.id in ok:
+                    ok.discard(node.array.id)
+                note_expr(node.index)
+                note_expr(node.value)
+                continue
+            if isinstance(node, ArrayFieldIR):
+                if node.array.id in ok:
+                    ok.discard(node.array.id)
+                note_expr(node.index)
+                continue
+            for name in ("value", "length", "test", "index", "count"):
+                value = getattr(node, name, None)
+                if isinstance(value, ExprIR):
+                    note_expr(value)
+            for name in ("body", "alternative"):
+                inner = getattr(node, name, None)
+                if inner:
+                    walk(inner)
+
+    walk(statements)
+    return ok
 
 
 def _static_array_layout(program: ProgramIR) -> tuple[dict[int, int], int]:
@@ -5434,6 +5523,14 @@ class _CodeGen:
             self._data.append(blob)
         return self._data_index[blob]
 
+    def _readonly_blob(self, binding_id: int) -> int:
+        """The .data blob that is a read-only literal array (N2.52)."""
+        blob = self._readonly_blobs.get(binding_id)
+        if blob is None:
+            blob = self._data_blob(self._literal_array_inits[binding_id][1])
+            self._readonly_blobs[binding_id] = blob
+        return blob
+
     def run(self) -> None:
         self._fully_initialized = _fully_literal_initialized(self.program.entry)
         for function in self.program.functions:
@@ -5445,6 +5542,18 @@ class _CodeGen:
             store_id: binding_id
             for binding_id, (ids, _) in self._literal_array_inits.items()
             for store_id in ids}
+        self._readonly_arrays: frozenset[int] = frozenset()
+        if self._optimize_operands:
+            # Each body is judged on the arrays it declares itself: a literal
+            # array in one body says nothing about a same-numbered binding in
+            # another, and a binding is only read-only within its own body.
+            readonly: set[int] = set()
+            for body in (self.program.entry,
+                         *(function.body for function in self.program.functions)):
+                readonly |= _readonly_literal_arrays(
+                    body, _literal_array_initializers(body))
+            self._readonly_arrays = frozenset(readonly - set(self._static_arrays))
+        self._readonly_blobs: dict[int, int] = {}
         self._literal_arrays_copied: set[int] = set()
         self._emit_entry()
         # The entry symbol's own extent, before functions and helpers follow it
@@ -5463,7 +5572,8 @@ class _CodeGen:
                             inline_functions=self._inline_functions,
                             compact_layout=self._optimize_operands,
                             avoid=self._reserved,
-                            static_arrays=frozenset(self._static_arrays))
+                            static_arrays=frozenset(self._static_arrays),
+                            readonly_arrays=self._readonly_arrays)
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
         if self._arg_input:
@@ -5627,7 +5737,8 @@ class _CodeGen:
                             call_free=call_free,
                             struct_return=struct_return,
                             compact_layout=self._optimize_operands,
-                            avoid=self._reserved)
+                            avoid=self._reserved,
+                            readonly_arrays=self._readonly_arrays)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
@@ -5926,6 +6037,11 @@ class _CodeGen:
         elif isinstance(node, ArrayDeclIR):
             if node.binding.id in self._static_arrays:
                 pass  # .bss is zero-initialised by the ELF loader
+            elif node.binding.id in self._readonly_arrays:
+                # The .data blob is the array (N2.52): no copy and no frame
+                # block, and the literal element stores are skipped below.
+                self._readonly_blob(node.binding.id)
+                self._literal_arrays_copied.add(node.binding.id)
             elif (self._optimize_operands
                   and node.binding.id in self._literal_array_inits
                   and not any(home is not None
@@ -6109,6 +6225,8 @@ class _CodeGen:
             raise NativeBackendError("native backend: inconsistent literal array bounds")
         if array.id in self._static_arrays:
             return ("bss", self._static_arrays[array.id] + 8 * index.value)
+        if array.id in self._readonly_arrays:
+            return ("data", (self._readonly_blob(array.id), 8 * index.value))
         home = frame.element_home(array.id, index.value)
         if home is not None:
             return ("home", home)
@@ -6122,6 +6240,9 @@ class _CodeGen:
                 self.asm.mov_rr(dst, value)
         elif kind == "bss":
             self.asm.mov_load_rip_bss(dst, value)
+        elif kind == "data":
+            blob, offset = value
+            self.asm.mov_load_rip_data(dst, blob, offset)
         else:
             self.asm.mov_load(dst, value)
 
@@ -6135,6 +6256,25 @@ class _CodeGen:
             return
         self._load_element(dst, location)
         self._note_forward(key)
+
+    def _emit_readonly_load(self, expr: ArrayLoadIR, frame: _Frame) -> None:
+        """Load an element of a read-only literal array from its .data blob (N2.52)."""
+        asm = self.asm
+        blob = self._readonly_blob(expr.array.id)
+        index = self._homed_operand(expr.index, frame)
+        if index is not None and index not in (RSP, RBP):
+            if (expr.bounds is BoundsRule.RUNTIME_CHECKED
+                    and id(expr) not in self._unguarded):
+                self._guard_index(expr.array.type.length, reg=index)
+            asm.mov_load_indexed_abs(RAX, index, blob)
+            return
+        self._emit_expr(expr.index, frame)
+        if expr.bounds is BoundsRule.RUNTIME_CHECKED:
+            if id(expr) not in self._unguarded:
+                self._guard_index(expr.array.type.length)
+        elif expr.bounds is not BoundsRule.STATIC_IN_RANGE:
+            raise NativeBackendError("native backend: unknown array bounds rule")
+        asm.mov_load_indexed_abs(RAX, RAX, blob)
 
     def _homed_array_index(self, access: ArrayLoadIR | StoreIR,
                            frame: _Frame) -> int | None:
@@ -7258,6 +7398,10 @@ class _CodeGen:
                         and expr.array.type.length is None)):
                 self._emit_flat_load(expr, frame)
                 return
+            if (isinstance(expr, ArrayLoadIR)
+                    and expr.array.id in self._readonly_arrays):
+                self._emit_readonly_load(expr, frame)
+                return
             index = self._homed_array_index(expr, frame) if isinstance(expr, ArrayLoadIR) else None
             if index is not None:
                 asm.mov_load_indexed(RAX, index, frame.slot(expr.array.id))
@@ -7566,7 +7710,11 @@ class _CodeGen:
                          or id(expr) in self._unguarded)):
                 index = self._homed_operand(expr.index, frame)
                 if index is not None and index not in (RSP, RBP) and index != reg:
-                    self.asm.mov_load_indexed(reg, index, frame.slot(expr.array.id))
+                    if expr.array.id in self._readonly_arrays:
+                        self.asm.mov_load_indexed_abs(
+                            reg, index, self._readonly_blob(expr.array.id))
+                    else:
+                        self.asm.mov_load_indexed(reg, index, frame.slot(expr.array.id))
                     return True
         return False
 
