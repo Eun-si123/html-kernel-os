@@ -1,19 +1,20 @@
 {
-  "block_sha256": "1e585fe048eed126c4216a268e51769f4c32573ec07a9a3614b602967020e06e",
+  "block_sha256": "a495348d4f679c4f2fc6fc033a44467a40d8511b7e983991fdfe8c95b1707c88",
   "files": {
     ".agents/check_standards.py": "d4896d8960e8f34377e5446c744e115fa9a159e821440991e3202f553b43edc5",
     ".agents/skills/owner-architecture/SKILL.md": "c29090e3611ae9dca8d4c30d53fb4c87cea67fced709edb2664ab861275513ea",
     ".agents/skills/owner-content-writing/SKILL.md": "2ade9c793b5c0b5b529f15b34f0b2ae51d370bf49dea0b93c70c63aad223ce16",
     ".agents/skills/owner-diagnose/SKILL.md": "6c5f730fdde716b3db786078116cb03821ba00acd2ee367657c5424e8a5d9258",
-    ".agents/skills/owner-handoff/SKILL.md": "a9252b6c083d8fa6312a4ca0ab85213bc396cd5f718bbe79b8c4b4de2090941c",
-    ".agents/skills/owner-implement/SKILL.md": "cd51d832a89c2f10317f97a677fb6df1226a2e2b8fd97115f7e0da605a23fc12",
-    ".agents/skills/owner-review/SKILL.md": "558a615a6f3874fc54cf2110b11c5d5a4f86dbe8b57c543dfdd46b0ce14e54db",
+    ".agents/skills/owner-handoff/SKILL.md": "94b1d950c02dbbc9516dee1399249bd1983d9ca3662db354bea04a876c63827d",
+    ".agents/skills/owner-implement/SKILL.md": "4f16eddd0ae72b921728fc755e26297f5bbc142f964fc0fe20780882f5443675",
+    ".agents/skills/owner-research/SKILL.md": "cd464569bec0eb3d4c083095aa62d30a731b211ef7dd8f5cc4216f7d64433d9e",
+    ".agents/skills/owner-retro/SKILL.md": "c0d494ae8a737a723b5e8b5ae36ef963d2a2781e59b7900872a757c573f115a0",
+    ".agents/skills/owner-review/SKILL.md": "f3712f31173feb123e1eec11fb03a7fa2203b3ebf14949e91427625ee05c99ea",
     ".agents/skills/owner-spec-drift/SKILL.md": "750f17490ec2e9563119a4ad662d815245aae2aa60a054aa9ba951bcb9c79ba2",
-    ".agents/skills/owner-testing/SKILL.md": "2f5ebcf74f4cc693bdc6b22eef51f74234b01c47223a23ba07cd167a641cbf46",
+    ".agents/skills/owner-testing/SKILL.md": "8a714541818205d306d4c2dfe343715e24a2ec088442846e1d0f67469636ecbd",
     ".agents/skills/owner-ux/SKILL.md": "709e8981ee5096fe0a6eefb016853f3d37f6b80123f7a8dfe79bd688015c73e0",
     ".agents/skills/reserve-low-level/SKILL.md": "e3c4b69e7f412dfe32839d88f48646732be279aeae7bb47ec677ac50be5bfcca"
   },
-  "max_agents_chars": 16000,
-  "revision": "8a5f9d35d058882ffaa621827110f5b1970cbcae",
+  "revision": "4efd875d37d114b1c8061511435e67bd331f8833",
   "schema": 1
 }
