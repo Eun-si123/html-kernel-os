@@ -3139,8 +3139,6 @@ class LiteralArrayBlobCopyTests(unittest.TestCase):
 
     def test_a_literal_array_is_copied_from_one_blob(self):
         image = compile_source(self.program())
-    def test_a_literal_array_is_copied_from_one_blob(self):
-        image = compile_source(self.program())
         # one REP MOVSB in the out_bytes helper, one for the array copy
         self.assertEqual(image.text.count(b"\xf3\xa4"), 2)
         self.assertNotIn(bytes.fromhex("48 c7 45"), image.text)      # no slot imm stores
@@ -3170,8 +3168,6 @@ class LiteralArrayBlobCopyTests(unittest.TestCase):
             self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                              (0, b"1\n2\n3\n4\n", b""))
 
-    def test_the_gate_off_kernel_keeps_the_per_element_stores(self):
-        kernel_source = ('<kernel arch="x86_64"><onboot>'
     def test_the_gate_off_kernel_keeps_the_per_element_stores(self):
         kernel_source = ('<kernel arch="x86_64"><onboot>'
                          '<array name="a" type="u64" values="1, 2, 3, 4"/>'
