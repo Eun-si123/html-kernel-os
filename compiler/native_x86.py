@@ -324,6 +324,9 @@ class _Assembler:
         self._fixups: list[_Fixup] = []
         self._next_label = 0
         self.relocations: list[_BlobRelocation] = []
+        # (position, reg) of the last AND/OR/XOR on a register: those clear
+        # CF/OF exactly like TEST and leave ZF/SF from the result (N2.56).
+        self._last_logic_flags: tuple | None = None
 
     # -- labels ---------------------------------------------------------
     def label(self) -> int:
@@ -513,11 +516,22 @@ class _Assembler:
         """MOV byte [rbp + disp32], imm8."""
         self.code += b"\xC6" + self._frame_operand(0, disp) + bytes([value & 0xFF])
 
+    def mov_byte_imm_base(self, base: int, value: int) -> None:
+        """MOV byte [base], imm8 (ModRM mod=00)."""
+        if (base & 7) in (RSP & 7, RBP & 7):
+            raise NativeBackendError("native backend: unsupported byte store base")
+        self.code += (self._rex(0, 0, 0, base) + b"\xC6"
+                      + self._modrm(0, 0, base & 7) + bytes([value & 0xFF]))
+
     def mov_byte_reg(self, base: int, src: int) -> None:
         """MOV byte [base], src8 (ModRM mod=00)."""
         if (base & 7) in (RSP & 7, RBP & 7):
             raise NativeBackendError("native backend: unsupported byte store base")
-        self.code += (self._rex(0, src, 0, base) + b"\x88"
+        # SPL/BPL/SIL/DIL (4-7) exist only with a REX prefix; a 0x40 prefix
+        # leaves the full-register base address unchanged.
+        rex = 0x40 | ((src >> 3) << 2)
+        prefix = b"" if rex == 0x40 and src < 4 else bytes([rex])
+        self.code += (prefix + b"\x88"
                       + self._modrm(0, src, base & 7))
 
     def mov_byte_store_disp(self, disp: int, src: int) -> None:
@@ -553,6 +567,13 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
+    def mov_store_rip_bss_imm32(self, value: int, offset: int) -> None:
+        """MOV qword [RIP + disp32], sign-extended imm32 (11 B, N2.56)."""
+        self.code += b"\x48\xC7" + self._modrm(0, 0, 5)
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset,
+                                   addend=4))
+        self.code += b"\x00\x00\x00\x00" + self._i32(value)
+
     def lea_rip_bss(self, dst: int, offset: int) -> None:
         """LEA r64, [RIP + disp32] of one Linux .bss address."""
         self.code += (self._rex(1, dst, 0, 0) + b"\x8D"
@@ -575,6 +596,13 @@ class _Assembler:
         """ADD/OR/AND/SUB/XOR/CMP/TEST r/m64, r64 (opcode from _ALU)."""
         self.code += (self._rex(1, src, 0, dst) + bytes([opcode])
                       + self._modrm(3, src, dst))
+        self._last_logic_flags = ((self.position(), dst)
+                                  if opcode in (0x09, 0x21, 0x31) else None)
+
+    def logic_flags_hold(self, reg: int) -> bool:
+        """True when the flags already hold ``TEST reg, reg``'s answer (N2.56)."""
+        return (self._last_logic_flags is not None
+                and self._last_logic_flags == (self.position(), reg))
 
     def test_imm(self, reg: int, value: int) -> None:
         """TEST r/m64, imm32 (F7 /0) — AND's flags without writing a result."""
@@ -593,6 +621,8 @@ class _Assembler:
         self.code += (self._rex(1, 0, 0, dst) + (b"\x83" if short else b"\x81")
                       + self._modrm(3, digit, dst)
                       + (struct.pack("<b", value) if short else self._i32(value)))
+        self._last_logic_flags = ((self.position(), dst)
+                                  if digit in (1, 4, 6) else None)
 
     def imul_rr(self, dst: int, src: int) -> None:
         """IMUL r64, r/m64 (two-operand form; low 64 bits are identical signed/unsigned)."""
@@ -756,6 +786,16 @@ class _Assembler:
         self.code += (self._rex(1, 0, 0, RBP) + b"\x81"
                       + self._frame_operand(7, disp) + self._i32(value))
 
+    def cmp_mem_imm_indexed(self, index: int | None, disp: int, value: int) -> None:
+        """CMP qword [rbp + index*8 + disp], imm32 (imm8 when it fits, N2.56)."""
+        if self._compact_immediates and -128 <= value <= 127:
+            self.code += (self._rex(1, 0, index or 0, RBP) + b"\x83"
+                          + self._frame_operand(7, disp, index=index)
+                          + struct.pack("<b", value))
+            return
+        self.code += (self._rex(1, 0, index or 0, RBP) + b"\x81"
+                      + self._frame_operand(7, disp, index=index) + self._i32(value))
+
     def mem_add_imm8(self, disp: int, value: int) -> None:
         """ADD qword [rbp + disp32], imm8."""
         self.code += (self._rex(1, 0, 0, RBP) + b"\x83"
@@ -870,6 +910,13 @@ class _Assembler:
         self.code += b"\x48\x63\xC0"
 
     # -- stack, control flow, system calls -------------------------------
+    def push_imm(self, value: int) -> None:
+        """PUSH imm8/imm32 (sign-extended to 64 bits)."""
+        if -128 <= value <= 127:
+            self.code += b"\x6A" + struct.pack("<b", value)
+        else:
+            self.code += b"\x68" + self._i32(value)
+
     def push(self, reg: int) -> None:
         self.code += self._rex(0, 0, 0, reg) + bytes([0x50 | (reg & 7)])
 
