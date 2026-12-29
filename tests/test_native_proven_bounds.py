@@ -168,7 +168,7 @@ class ProofTests(unittest.TestCase):
     def test_a_write_with_no_provable_range_drops_the_fact(self):
         body = ('<array name="a" type="u64" length="4"/><let name="i" value="0"/>'
                 '<while test="i &lt; 4" max="4"><store name="a" index="i" value="i"/>'
-                '<set name="i" value="(i + 4) / 2"/><print value="a[i]"/></while>')
+                '<set name="i" value="(i + 8) / 2"/><print value="a[i]"/></while>')
         # The first access is proven from the loop test; the second follows a
         # write whose value this analysis cannot bound, so it keeps its check.
         self.assertEqual(guards(program(body)), 1)
@@ -229,7 +229,7 @@ class ProofTests(unittest.TestCase):
                   '<for name="i" from="0" to="3"><store name="a" index="i" value="i"/>'
                   '</for><print value="a[1]"/></onboot></kernel>')
         with patch("compiler.native_x86._proven_array_bounds",
-                   side_effect=lambda nodes: (nodes, frozenset())):
+                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
             plain_user = compile_user_source(user).image
             plain_kernel = compile_kernel_source(kernel).obj
         self.assertEqual(compile_user_source(user).image, plain_user)
@@ -245,7 +245,7 @@ class ExecutionTests(unittest.TestCase):
                 compile_source(source).write(exe)
             else:
                 with patch("compiler.native_x86._proven_array_bounds",
-                           side_effect=lambda nodes: (nodes, frozenset())):
+                           side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
                     compile_source(source).write(exe)
             done = subprocess.run([str(exe)], capture_output=True, timeout=20)
             return done.returncode, done.stdout, done.stderr
@@ -264,7 +264,7 @@ class ExecutionTests(unittest.TestCase):
 
     def bytes_with_pass_off(self, source):
         with patch("compiler.native_x86._proven_array_bounds",
-                   side_effect=lambda nodes: (nodes, frozenset())):
+                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
             return compile_source(source).text
 
     def test_the_boundary_fault_still_fires(self):
@@ -351,7 +351,7 @@ class SelfDifferentialTests(unittest.TestCase):
                         safe = directory / "safe"
                         compile_source(source).write(fast)
                         with patch("compiler.native_x86._proven_array_bounds",
-                                   side_effect=lambda nodes: (nodes, frozenset())):
+                                   side_effect=lambda nodes, shifts=None: (nodes, frozenset())):
                             compile_source(source).write(safe)
                         got = subprocess.run([str(fast)], capture_output=True, timeout=20)
                         want = subprocess.run([str(safe)], capture_output=True, timeout=20)
