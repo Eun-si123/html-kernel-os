@@ -9508,13 +9508,23 @@ class _CodeGen:
             if home in CALLEE_SAVED_HOMES:
                 homes[param.id] = home
                 continue
+            if (self._optimize_operands and isinstance(param.type, Type)
+                    and self._is_leaf(arg, frame)
+                    and param_reads(value, param.id) == 1):
+                # A leaf argument that already lives in a frame slot is read
+                # once by the inline body, so naming the caller's slot directly
+                # saves loading it into a scratch register first (N2.56).
+                slot = self._slot_operand(arg, frame)
+                if slot is not None:
+                    slots[param.id] = slot
+                    continue
             with self._reserve_scratch(*loaded):
                 if not self._emit_leaf(arg, frame, reg):
                     self._emit_expr(arg, frame)
                     asm.mov_rr(reg, RAX)
             homes[param.id] = reg
             loaded.add(reg)
-        return _Frame({}, {}, 0, homes, constants=frame.constants), value
+        return _Frame(slots, {}, 0, homes, constants=frame.constants), value
 
     def _emit_inline_call_destination(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
         """Emit an inlined call whose result is computed straight into ``dst`` (N2.33).
@@ -9652,6 +9662,13 @@ class _CodeGen:
                 # address never escapes.
                 self._emit_struct_address(argument, frame)
             else:
+                if (self._optimize_operands and isinstance(argument, LiteralIR)
+                        and self._signed_imm32(argument) is not None):
+                    # A literal argument is pushed as an immediate instead of
+                    # MOV EAX, imm + PUSH RAX (N2.56).
+                    asm.push_imm(self._signed_imm32(argument))
+                    self._forward = None
+                    continue
                 self._emit_expr(argument, frame)
             asm.push(RAX)
         inline = self._inline_functions.get(expr.name)
@@ -9716,27 +9733,28 @@ class _CodeGen:
         # (write: rdi=fd, rsi=buf, rdx=count) with two XCHG swaps and keep the
         # loop state there; the kernel leaves rsi and rdx intact across a
         # syscall. No other register is touched (N2.44), so flush_stdout
-        # saves nothing and no stack frame is needed.
+        # saves nothing and no stack frame is needed. N2.56: the remaining
+        # count is tested at the bottom where SUB already sets ZF, dropping
+        # the entry TEST/JE and the unconditional back edge; every caller
+        # passes a positive length (the stderr bytes path tests it).
         asm.xchg_rr(RDI, RDX)        # rdi = file descriptor, rdx = pointer
         asm.xchg_rr(RSI, RDX)        # rsi = message pointer, rdx = count
         asm.bind(loop)
-        asm.alu_rr(_ALU["test"], RDX, RDX)
-        asm.jcc(CONDITIONS["e"], done)
         asm.mov_ri(RAX, 1, bits=32)  # write
         asm.syscall()
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["le"], failed)   # error: stop, never spin
         asm.alu_rr(_ALU["add"], RSI, RAX)
         asm.alu_rr(_ALU["sub"], RDX, RAX)
-        asm.jmp(loop)
+        asm.jcc(CONDITIONS["ne"], loop)
+        asm.bind(done)
+        asm.ret()
         asm.bind(failed)
         # A failed stdout write is remembered, exactly like C's ferror(stdout);
         # stderr write errors do not change the process exit status.
         asm.cmp_ri32(RDI, 1)         # rdi still holds the fd
         asm.jcc(CONDITIONS["ne"], done)
-        asm.mov_ri(RAX, 1, bits=32)
-        asm.mov_store_rip_bss(RAX, BSS_STDOUT_ERROR)
-        asm.bind(done)
+        asm.mov_store_rip_bss_imm32(1, BSS_STDOUT_ERROR)
         asm.ret()
 
     # -- Linux buffered I/O helpers (PR1) --------------------------------
@@ -9898,7 +9916,10 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
-        asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
+        if self._optimize_operands:
+            asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
+        else:
+            asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
