@@ -467,6 +467,22 @@ class _Assembler:
         """MOV dst, [rbp + index*8 + disp32] (array element load)."""
         self.code += (self._rex(1, dst, index, RBP) + b"\x8B"
                       + self._frame_operand(dst, disp, index=index))
+    def mov_load_indexed_abs(self, dst: int, index: int, data: int,
+                             addend: int = 0) -> None:
+        """MOV dst, [index*8 + abs32] reading a .data blob word (N2.52)."""
+        if index == RSP:
+            raise NativeBackendError("native backend: RSP cannot be a load index")
+        self.code += (self._rex(1, dst, index, 0) + b"\x8B"
+                      + self._modrm(0, dst, 4) + self._sib(3, index, 5))
+        self._fixups.append(_Fixup(len(self.code), "abs32", None, data, addend))
+        self.code += b"\x00\x00\x00\x00"
+
+    def mov_load_rip_data(self, dst: int, data: int, addend: int = 0) -> None:
+        """MOV dst, [RIP + disp32] reading one word of a Linux .data blob."""
+        self.code += (self._rex(1, dst, 0, 0) + b"\x8B"
+                      + self._modrm(0, dst, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripdata_linux", None, data, addend))
+        self.code += b"\x00\x00\x00\x00"
 
     def mov_store_indexed(self, index: int, disp: int, src: int) -> None:
         """MOV [rbp + index*8 + disp32], src (array element store)."""
@@ -1162,10 +1178,18 @@ class _Assembler:
                 assert fixup.data is not None
                 if relative_data_base is not None:  # pragma: no cover - invariant
                     raise AssertionError("absolute data address in a position-independent image")
-                value = base_address + data_addresses[fixup.data]
+                value = base_address + data_addresses[fixup.data] + fixup.addend
                 if not 0 <= value < 2 ** 32:
                     raise NativeBackendError("native backend: image address exceeds 32-bit")
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<I", value)
+            elif fixup.kind == "ripdata_linux":
+                assert fixup.data is not None
+                value = data_addresses[fixup.data] + fixup.addend - (
+                    text_offset + fixup.offset + 4)
+                if not -2 ** 31 <= value < 2 ** 31:
+                    raise NativeBackendError(
+                        "native backend: Linux data displacement exceeds 32-bit range")
+                self.code[fixup.offset:fixup.offset + 4] = struct.pack("<i", value)
             elif fixup.kind == "ripdata":
                 assert fixup.data is not None
                 if relative_data_base is None:  # pragma: no cover - invariant
@@ -2726,7 +2750,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                 struct_return: bool = False,
                 compact_layout: bool = False,
                 avoid: frozenset[int] = frozenset(),
-                static_arrays: frozenset[int] = frozenset()) -> _Frame:
+                static_arrays: frozenset[int] = frozenset(),
+                readonly_arrays: frozenset[int] = frozenset()) -> _Frame:
     """Reserve a slot per binding and per bounded loop.
 
     By default the slots follow source order. ``compact_layout`` assigns the
@@ -2818,7 +2843,7 @@ def _make_frame(statements: tuple, params: tuple = (),
     coalesced = (_coalesced_parameter(statements, params, registers)
                  if register_locals else None)
     elements = (_array_element_homes(statements, set(registers.values()), array_pool,
-                                     static_arrays)
+                                     static_arrays | readonly_arrays)
                 if register_locals else None)
     taken = set(registers.values()) if registers is not None else set()
     for homes in (elements or {}).values():
