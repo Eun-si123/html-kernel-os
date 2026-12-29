@@ -3125,5 +3125,45 @@ class HelperRegisterTrimTests(unittest.TestCase):
         self.assertNotIn(encoded(lambda a: a.xchg_rr(RDI, RDX)), kernel)
 
 
+class LiteralArrayBlobCopyTests(unittest.TestCase):
+    """N2.49: a fully literal array is one data-blob copy, not per-element stores."""
+
+    def program(self, values: str = "1, 2, 3, 4") -> str:
+        # A computed index keeps every element in its frame slot.
+        return native_program(
+            f'<array name="a" type="u64" values="{values}"/>'
+            '<for name="k" from="0" to="3"><print value="a[k]"/></for>')
+
+    def test_a_literal_array_is_copied_from_one_blob(self):
+        image = compile_source(self.program())
+        # one REP MOVSB in the out_bytes helper, one for the array copy
+        self.assertEqual(image.text.count(b"\xf3\xa4"), 2)
+        self.assertNotIn(bytes.fromhex("48 c7 45"), image.text)      # no slot imm stores
+        self.assertIn(b"\x01\x00\x00\x00\x00\x00\x00\x00", image.data)
+        self.assertIn(b"\x04\x00\x00\x00\x00\x00\x00\x00", image.data)
+
+    def test_an_all_zero_literal_array_keeps_the_zero_fill_and_no_blob(self):
+        image = compile_source(self.program("0, 0, 0, 0"))
+        self.assertIn(b"\xf3\x48\xab", image.text)                  # REP STOSQ
+        self.assertEqual(image.text.count(b"\xf3\xa4"), 1)          # helper only
+        self.assertEqual(image.data.count(b"\x00" * 32), 0)
+
+    def test_the_copy_still_computes_the_right_values(self):
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n249-") as directory:
+            observed = run_native(self.program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"1\n2\n3\n4\n", b""))
+
+    def test_the_gate_off_kernel_keeps_the_per_element_stores(self):
+        kernel_source = ('<kernel arch="x86_64"><onboot>'
+                         '<array name="a" type="u64" values="1, 2, 3, 4"/>'
+                         '<for name="k" from="0" to="3"><print value="a[k]"/></for>'
+                         "<halt/></onboot></kernel>")
+        kernel = compile_kernel_source(kernel_source).obj
+        self.assertNotIn(b"\xf3\xa4", kernel)
+
+
 if __name__ == "__main__":
     unittest.main()
