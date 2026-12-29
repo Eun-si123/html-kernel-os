@@ -1288,6 +1288,32 @@ no program grows. No timing claim.
 
 Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
 11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
+argument and verification: [N2 backend §51](N2_NATIVE_BACKEND.md). Everything
+stays under `_optimize_operands`, so Ring3 and kernel artifacts stay
+byte-identical.
+
+| Corpus | Before (insns / bytes) | After | Delta |
+| --- | ---: | ---: | ---: |
+| 11 fixed kernels | 258 / 914 | 258 / 914 | 0 / 0 |
+| 14 algorithm programs | 3,519 / 12,867 | 3,424 / 12,493 | −95 / −374 (−2.70 % insns, −2.91 % B) |
+
+The proof now bounds an array load used as an index by a hull of the values
+stored into that fixed-length array, proves `lo + (hi - lo) / k` inside
+`lo .. hi - 1` for the binary-search midpoint, records a loop test `a < b` as a
+relational fact, and skips the `REP STOSQ` zero fill for an array whose slots
+are all overwritten by literal stores before any read. The subtracted-index
+interval now uses the far endpoints, so an underflowing `a[i - j]` keeps its
+check. Remaining bounds and divide guards branch straight to their fault
+helper. Runtime bounds-check sites in the 14 programs drop from 5 to 2
+(`graph-bfs` 1, `rle-roundtrip` 1). `sort-search` −19 insns / −79 B,
+`graph-bfs` −17 / −69, `hash-table` −11 / −46, `memory-pool` −11 / −46;
+`bitset-sieve` and `fibonacci` are unchanged. No timing claim.
+
+## N2.46 — the range proof bounds loop counters, iterations and guarded cases (2026-12-29)
+
+
+Status: **a Linux-only N2 slice, measured in instruction and byte counts on the
+11 fixed compute kernels and the 14 algorithm programs**. Rule, exactness
 argument and verification: [N2 backend §50](N2_NATIVE_BACKEND.md). Everything
 stays under `_optimize_operands`, so Ring3 and kernel artifacts stay
 byte-identical.
