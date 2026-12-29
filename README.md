@@ -103,7 +103,7 @@ for which features work on Linux, Kernel, Ring3 and Browser.
 
 ### Build a bootable kernel image and test it
 
-Requires Python 3.10+, an x86-64 GCC cross/native compiler, `xorriso` and
+Requires Python 3.12+ (matching CI and `scripts/htmlk_check.py`), an x86-64 GCC cross/native compiler, `xorriso` and
 `qemu-system-x86` for the native boot tests (the Python unit tests need only
 Python):
 

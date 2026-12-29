@@ -4,7 +4,7 @@ This is a **risk register, not a report of observed defects**. Labels: **CONFIRM
 
 | ID | Risk and evidence type | Potential impact | Concrete mitigation / distinguishing test | Gate |
 | --- | --- | --- | --- | --- |
-| **R1** | **CONFIRMED LIMITATION:** object compilation does not provide a boot entry/bootloader | No OS can boot | Build pinned boot protocol + headless QEMU test; assert HTML-derived output and bounded termination | M1 |
+| **R1** | **MITIGATED FOR BIOS QEMU (M1 PASS); OPEN FOR UEFI/HARDWARE:** object compilation alone does not prove bootability | Boot handoff regressions or premature hardware claims | Pinned Limine + headless QEMU tests (`scripts/test_boot.py`) pass on BIOS; UEFI and physical hardware remain M6 gates | M1 / M6 |
 | **R2** | **NEEDS VERIFICATION:** stdlib HTMLParser may accept or normalize syntax outside the intended strict language | Compiler accepts malformed code or silently changes meaning | Dedicated syntax fixtures, precise AST diagnostics, malformed tag/attribute tests, input caps; consider a stricter tokenizer | M2 |
 | **R3** | **NEEDS VERIFICATION:** easy markup does not guarantee readable real programs or safe low-level access | Unsafe memory operations / unwieldy language | Type/effect contract, privileged operations, five-task comparison with Python, novice testing | M2–M3 |
 | **R4** | **NEEDS VERIFICATION:** bootloader/CPU ABI, linker, debugcon and environment drift | Boot failure or misleading CI | Pin Limine/QEMU/toolchains; verify linker symbols, output source and machine options; negative boot test | M1 |
@@ -14,7 +14,7 @@ This is a **risk register, not a report of observed defects**. Labels: **CONFIRM
 | **R8** | **NEEDS VERIFICATION:** external artifacts and build tool versions change | Non-reproducible or compromised builds | Pin/check upstream boot assets and tool versions, least-privilege CI, inspect licenses | M1–M6 |
 | **R9** | **NEEDS VERIFICATION:** premature real-PC experimentation | Data loss, unusable boot path, host damage | No production disk writes or firmware flashing; disposable QEMU then spare hardware, recovery media, explicit field approval | M6 |
 | **R10** | **CONFIRMED LIMITATION:** no OSS license selected | Outside contributors lack clear reuse permissions | Choose license with owner before accepting derivative contribution or implying Open Source license grants | Governance |
-| **R11** | **NEEDS VERIFICATION:** the new language's codegen/runtime may add CPU, allocation or bounds-check overhead | Underperformance despite native compilation | Equivalent checked-output C++/Rust workloads, compiler/codegen profiling, repeatable same-hardware measures; see [PERFORMANCE.md](PERFORMANCE.md) | M2–M6 |
+| **R11** | **NEEDS VERIFICATION:** the new language's codegen/runtime may add CPU, allocation or bounds-check overhead | Underperformance despite native compilation | Exploratory fixed-kernel and 14-program measurements exist in [PERFORMANCE.md](PERFORMANCE.md); steady-state C++/Rust throughput and kernel overhead remain to be benchmarked under controlled conditions | M2–M6 |
 
 ## Assumptions to falsify early
 
