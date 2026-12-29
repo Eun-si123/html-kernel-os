@@ -3215,17 +3215,66 @@ class RedundantLoopCounterTests(unittest.TestCase):
 
     def test_an_irregular_increment_is_not_proven(self):
         cases = (
-            '<while test="i &lt; 10" max="20"><set name="i" value="i + 2"/></while>',
             '<while test="i &lt; 10" max="20"><if test="i &lt; 5">'
             '<set name="i" value="i + 1"/></if></while>',
             '<while test="i &lt; 10" max="20"><if test="i == 2"><continue/></if>'
             '<set name="i" value="i + 1"/></while>',
             '<while test="i &lt; 10" max="20"><set name="i" value="i - 1"/></while>',
-            '<while test="i &lt;= 3" max="20"><set name="i" value="i + 1"/></while>',
         )
         for loop in cases:
             with self.subTest(loop=loop):
                 self.assertEqual(self.proven(self.program(loop)), 0)
+
+    def test_a_constant_step_above_one_is_proven(self):
+        source = self.program(
+            '<while test="i &lt; 10" max="20"><set name="i" value="i + 2"/></while>')
+        self.assertEqual(self.proven(source), 1)
+
+    def test_a_less_or_equal_test_is_proven(self):
+        source = self.program(
+            '<while test="i &lt;= 3" max="20"><set name="i" value="i + 1"/></while>')
+        self.assertEqual(self.proven(source), 1)
+
+    def test_a_countdown_loop_bounded_by_its_entry_range_is_proven(self):
+        source = self.program(
+            '<while test="i &gt; 0" max="20"><set name="i" value="i - 1"/></while>',
+            pre='<let name="i" value="5"/>')
+        self.assertEqual(self.proven(source), 1)
+        too_small = self.program(
+            '<while test="i &gt; 0" max="3"><set name="i" value="i - 1"/></while>',
+            pre='<let name="i" value="5"/>')
+        self.assertEqual(self.proven(too_small), 0)
+
+    def test_a_halving_countdown_is_proven(self):
+        # min-heap shape: ``i = parent`` where ``parent = (i - 1) / 2``.
+        source = self.program(
+            '<while test="i &gt; 0" max="4"><let name="parent" value="(i - 1) / 2"/>'
+            '<set name="i" value="parent"/></while>',
+            pre='<let name="i" value="7"/>')
+        self.assertEqual(self.proven(source), 1)
+
+    def test_a_bound_written_in_the_body_or_loaded_from_an_array_is_not_proven(self):
+        cases = (
+            '<let name="n" value="4"/><while test="i &lt; n" max="20">'
+            '<set name="i" value="i + 1"/><set name="n" value="n - 1"/></while>',
+            '<array name="a" type="u64" values="3, 4"/><while test="i &lt; a[0]" max="20">'
+            '<set name="i" value="i + 1"/><store name="a" index="0" value="i"/></while>',
+        )
+        for loop in cases:
+            with self.subTest(loop=loop):
+                self.assertEqual(self.proven(self.program(loop)), 0)
+
+    def test_a_countdown_loop_computes_the_right_output(self):
+        if not HOST:
+            return
+        source = self.program(
+            '<while test="i &gt; 0" max="10"><print value="i"/>'
+            '<set name="i" value="i - 1"/></while>',
+            pre='<let name="i" value="3"/>', print_tail=False)
+        with tempfile.TemporaryDirectory(prefix="htmlk-n250-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"3\n2\n1\n", b""))
 
     def test_a_signed_counter_is_not_proven(self):
         source = self.program(
@@ -3238,7 +3287,9 @@ class RedundantLoopCounterTests(unittest.TestCase):
             '<while test="i &lt; 3" max="10"><let name="j" value="2"/>'
             '<while test="j &gt; 0" max="4"><set name="j" value="j - 1"/>'
             '<break/></while><set name="i" value="i + 1"/></while>')
-        self.assertEqual(self.proven(source), 1)
+        # Both loops are bounded: the outer by ``i < 3`` and the inner by the
+        # entry range of ``j``.
+        self.assertEqual(self.proven(source), 2)
 
     def test_the_proven_loop_computes_the_right_output(self):
         if not HOST:
