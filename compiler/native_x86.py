@@ -3485,9 +3485,16 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
         return facts.get(expr.binding.id)
     if isinstance(expr, ConvertIR):
         value = _index_range(expr.argument, facts)
-        # A narrowing conversion keeps only the low bits, which this analysis
-        # cannot follow; a widening one preserves the value exactly.
-        if value is None or expr.argument.type.width > expr.type.width:
+        if value is None:
+            return None
+        # A narrowing conversion keeps only the low bits; when the source
+        # value is already inside the target's unsigned range the truncation
+        # leaves it unchanged, so the interval carries over.
+        if expr.argument.type.width > expr.type.width:
+            target = expr.type
+            if (isinstance(target, Type) and target.integer and not target.signed
+                    and value[1] < (1 << target.width)):
+                return value
             return None
         return value
     if isinstance(expr, UnaryIR):
@@ -3565,27 +3572,49 @@ def _test_range_facts(test: ExprIR,
                       facts: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
     """Ranges a taken ``<while>``/``<if>`` unsigned test proves for its body.
 
-    ``i < n`` (n a proven constant) means ``i`` is in ``0 .. n-1`` while that
-    test holds; ``n > i`` is the same fact written the other way round. A
-    signed test is not answered, because a negative left side also satisfies
-    it and the access guard traps on negatives.
+    ``i < n`` means ``i`` is in ``0 .. n-1`` while that test holds; ``n > i``
+    is the same fact written the other way round, and a bound that is only
+    known as a range uses the side that tightens the fact (an upper bound for
+    ``i < n``, a lower bound for ``i > n``). A signed test is not answered,
+    because a negative left side also satisfies it and the access guard traps
+    on negatives.
     """
     result: dict[int, tuple[int, int]] = {}
     if not isinstance(test, CompareIR):
         return result
     op, left, right = test.op, test.left, test.right
-    if op in (CompareOp.LT, CompareOp.LE) and isinstance(left, VarIR) and not left.type.signed:
+    if isinstance(left, VarIR) and not left.type.signed:
         bound = _index_range(right, facts)
-        if bound is not None and bound[0] == bound[1]:
-            high = bound[0] - 1 if op is CompareOp.LT else bound[0]
-            if 0 <= high < _PROVEN_LIMIT:
-                result[left.binding.id] = (0, high)
-    elif op in (CompareOp.GT, CompareOp.GE) and isinstance(right, VarIR) and not right.type.signed:
+        if bound is not None:
+            interval = None
+            if op is CompareOp.LT:
+                interval = (0, bound[1] - 1)
+            elif op is CompareOp.LE:
+                interval = (0, bound[1])
+            elif op is CompareOp.GT:
+                interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+            elif op is CompareOp.GE:
+                interval = (bound[0], _PROVEN_LIMIT - 1)
+            elif op is CompareOp.EQ and bound[0] == bound[1]:
+                interval = (bound[0], bound[0])
+            if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                result[left.binding.id] = interval
+    elif isinstance(right, VarIR) and not right.type.signed:
         bound = _index_range(left, facts)
-        if bound is not None and bound[0] == bound[1]:
-            low = bound[0] + 1 if op is CompareOp.GT else bound[0]
-            if 0 <= low < _PROVEN_LIMIT:
-                result[right.binding.id] = (low, _PROVEN_LIMIT - 1)
+        if bound is not None:
+            interval = None
+            if op is CompareOp.GT:          # n > i is i < n
+                interval = (0, bound[1] - 1)
+            elif op is CompareOp.GE:        # n >= i is i <= n
+                interval = (0, bound[1])
+            elif op is CompareOp.LT:        # n < i is i > n
+                interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+            elif op is CompareOp.LE:        # n <= i is i >= n
+                interval = (bound[0], _PROVEN_LIMIT - 1)
+            elif op is CompareOp.EQ and bound[0] == bound[1]:
+                interval = (bound[0], bound[0])
+            if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                result[right.binding.id] = interval
     return result
 
 
@@ -3606,23 +3635,174 @@ def _merge_facts(base: dict[int, tuple[int, int]],
     return merged
 
 
+def _loop_counter_step(body: tuple, binding_id: int) -> int | None:
+    """The constant step of a loop counter the body advances exactly once.
+
+    Only an unconditional top-level ``<set>`` of ``p + 1`` or ``p - 1`` counts:
+    a conditional write could skip it, and a ``<continue>`` jumps past the
+    remaining statements to the loop's advance, so either returns None.
+    ``<break>``/``<return>``/``<halt>`` only end the loop early (fewer
+    iterations), and a nested loop that writes the binding disqualifies it.
+    """
+    steps: list[int] = []
+    ok = True
+
+    def writes_binding(nodes) -> bool:
+        for node in nodes:
+            if isinstance(node, SetIR) and node.binding.id == binding_id:
+                return True
+            if isinstance(node, InputIR) and node.ok is not None and node.ok.id == binding_id:
+                return True
+            if isinstance(node, ReadIR) and (node.count.id == binding_id
+                    or (node.eof is not None and node.eof.id == binding_id)):
+                return True
+            if isinstance(node, ArrayDeclIR) and node.count is not None and node.count.id == binding_id:
+                return True
+            if isinstance(node, IfIR) and (writes_binding(node.body) or writes_binding(node.alternative)):
+                return True
+            if isinstance(node, (RepeatIR, WhileIR)) and writes_binding(node.body):
+                return True
+        return False
+
+    def walk(nodes, in_loop: bool, unconditional: bool) -> None:
+        nonlocal ok
+        for node in nodes:
+            if isinstance(node, SetIR) and node.binding.id == binding_id:
+                value = node.value
+                if (unconditional and isinstance(value, BinaryIR)
+                        and value.op in (BinaryOp.ADD, BinaryOp.SUB)
+                        and isinstance(value.left, VarIR)
+                        and value.left.binding.id == binding_id
+                        and isinstance(value.right, LiteralIR)
+                        and value.right.value == 1
+                        and isinstance(value.type, Type) and not value.type.signed):
+                    steps.append(1 if value.op is BinaryOp.ADD else -1)
+                else:
+                    ok = False
+            elif isinstance(node, ContinueIR):
+                if in_loop:
+                    ok = False
+            elif isinstance(node, IfIR):
+                walk(node.body, in_loop, False)
+                walk(node.alternative, in_loop, False)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if writes_binding(node.body):
+                    ok = False
+            elif isinstance(node, (InputIR, ReadIR, ArrayDeclIR)):
+                if writes_binding((node,)):
+                    ok = False
+
+    walk(body, True, True)
+    if not ok or len(steps) != 1:
+        return None
+    return steps[0]
+
+
+def _loop_iteration_cap(node, facts: dict[int, tuple[int, int]],
+                        entry: dict[int, tuple[int, int]] | None = None) -> int | None:
+    """An upper bound on how many times a loop body can run, else None.
+
+    A ``<repeat times=n>`` runs exactly n times; a Linux ``<while max=n>`` stops
+    its counter at n; and a test ``p < n`` whose counter the body advances once
+    by one cannot run more than ``n - p`` times from ``p``'s entry range. Each
+    is a property of the emitted loop, not a guess.
+    """
+    if isinstance(node, RepeatIR):
+        return node.count if 0 < node.count < _PROVEN_LIMIT else None
+    cap = node.max_iterations
+    if cap is not None and not (0 < cap < _PROVEN_LIMIT):
+        cap = None
+    test = node.test
+    if (isinstance(test, CompareIR) and isinstance(test.left, VarIR)
+            and not test.left.type.signed):
+        bound = _index_range(test.right, facts)
+        known = (entry if entry is not None else facts).get(test.left.binding.id)
+        step = _loop_counter_step(node.body, test.left.binding.id)
+        if bound is not None and bound[0] == bound[1] and known is not None and step is not None:
+            derived = None
+            if step > 0 and test.op in (CompareOp.LT, CompareOp.LE):
+                last = bound[0] - 1 if test.op is CompareOp.LT else bound[0]
+                derived = max(0, last - known[0] + 1)
+            elif step < 0 and test.op in (CompareOp.GT, CompareOp.GE):
+                last = bound[0] + 1 if test.op is CompareOp.GT else bound[0]
+                # A decrementing counter must stop above zero; ``p >= 0`` on an
+                # unsigned value never fails and would wrap past it.
+                if last >= 1:
+                    derived = max(0, known[1] - last + 1)
+            if derived is not None and derived < _PROVEN_LIMIT:
+                cap = derived if cap is None else min(cap, derived)
+    return cap
+
+
+def _loop_increment_bound(binding_id: int, values: list[ExprIR],
+                          entry: tuple[int, int], iterations: int
+                          ) -> tuple[int, int, int] | None:
+    """Range of a binding that only resets to a literal or adds a constant.
+
+    Every assignment in the loop must be a literal or ``x + k`` for the same
+    unsigned binding ``x``; then one iteration raises ``x`` by at most the sum
+    of the ``k`` values, and the literal resets bound it from above. Returns
+    ``(low, head_high, exit_high)``, or None when the shape does not qualify
+    or the bound would leave the analysis' exact range.
+    """
+    low, high = entry
+    step = 0
+    literals: list[int] = []
+    for value in values:
+        if isinstance(value, LiteralIR):
+            if (not isinstance(value.type, Type) or not value.type.integer
+                    or value.type.signed or not 0 <= value.value < _PROVEN_LIMIT):
+                return None
+            literals.append(value.value)
+            continue
+        if (isinstance(value, BinaryIR) and value.op is BinaryOp.ADD
+                and isinstance(value.type, Type) and value.type.integer
+                and not value.type.signed):
+            if (isinstance(value.left, VarIR) and value.left.binding.id == binding_id
+                    and isinstance(value.right, LiteralIR) and value.right.value >= 0):
+                step += value.right.value
+                continue
+            if (isinstance(value.right, VarIR) and value.right.binding.id == binding_id
+                    and isinstance(value.left, LiteralIR) and value.left.value >= 0):
+                step += value.left.value
+                continue
+        return None
+    if literals:
+        high = max(high, max(literals))
+        low = min(low, min(literals))
+    exit_high = high + iterations * step
+    if exit_high >= _PROVEN_LIMIT:
+        return None
+    head_high = high + max(iterations - 1, 0) * step
+    return low, head_high, exit_high
+
+
 def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
-                           wrote: set[int]) -> dict[int, tuple[int, int]]:
+                           wrote: set[int], test: ExprIR | None = None,
+                           iterations: int | None = None
+                           ) -> tuple[dict[int, tuple[int, int]], dict[int, tuple[int, int]]]:
     """Ranges that hold at the start of every loop iteration for written bindings.
 
     A binding keeps a range when its entry range and every value the loop body
     assigns to it all stay inside one interval; the interval is widened until
     it contains the ranges of every assignment computed under it (a fixpoint).
+    When the loop test bounds the binding (``i < 10``), the growing side is
+    widened straight to that test bound, so a counting loop settles in one
+    step; the test bound holds only at the loop head, so the returned exit
+    ranges drop it (the value can leave the test's range on the last write).
     Nothing is guessed: an assignment whose value has no range, or a write that
     is not a ``<set>`` of a plain expression, drops the binding from the result.
     """
     assigned: dict[int, list[ExprIR]] = {}
     unknown: set[int] = set()
+    nested: set[int] = set()
 
-    def collect(nodes) -> None:
+    def collect(nodes, depth: int = 0) -> None:
         for node in nodes:
             if isinstance(node, SetIR):
                 assigned.setdefault(node.binding.id, []).append(node.value)
+                if depth > 0:
+                    nested.add(node.binding.id)
             elif isinstance(node, InputIR):
                 if node.ok is not None:
                     unknown.add(node.ok.id)
@@ -3634,45 +3814,166 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                 if node.count is not None:
                     unknown.add(node.count.id)
             elif isinstance(node, IfIR):
-                collect(node.body)
-                collect(node.alternative)
+                collect(node.body, depth)
+                collect(node.alternative, depth)
             elif isinstance(node, (RepeatIR, WhileIR)):
-                collect(node.body)
+                collect(node.body, depth + 1)
 
     collect(body)
-    ranges = {binding_id: entry[binding_id] for binding_id in wrote
-              if binding_id in entry and binding_id in assigned
-              and binding_id not in unknown}
-    for _round in range(4):
-        changed: set[int] = set()
-        for _ in range(8):
-            facts = {key: value for key, value in entry.items() if key not in wrote}
-            facts.update(ranges)
-            changed = set()
-            updated: dict[int, tuple[int, int]] = {}
-            for binding_id, interval in ranges.items():
-                low, high = interval
-                for value in assigned[binding_id]:
-                    span = _index_range(value, facts)
-                    if span is None:
-                        low = -1
-                        break
-                    low = min(low, span[0])
-                    high = max(high, span[1])
-                if low < 0 or high >= _PROVEN_LIMIT:
-                    continue
-                if (low, high) != interval:
-                    changed.add(binding_id)
-                updated[binding_id] = (low, high)
-            ranges = updated
-            if not changed:
-                return ranges
-        # A binding whose range keeps growing is not a loop invariant; drop it
-        # and settle the rest without it.
-        ranges = {key: value for key, value in ranges.items() if key not in changed}
-        if not ranges:
-            return {}
-    return {}
+    stable = {key: value for key, value in entry.items() if key not in wrote}
+    test_bounds = _test_range_facts(test, stable) if test is not None else {}
+
+    def clip(binding_id: int, interval: tuple[int, int]) -> tuple[int, int] | None:
+        raw = test_bounds.get(binding_id)
+        if raw is None:
+            return interval
+        low, high = max(interval[0], raw[0]), min(interval[1], raw[1])
+        return (low, high) if low <= high else None
+
+    ranges: dict[int, tuple[int, int]] = {}
+    for binding_id in wrote:
+        if (binding_id in entry and binding_id in assigned
+                and binding_id not in unknown):
+            clipped = clip(binding_id, entry[binding_id])
+            if clipped is not None:
+                ranges[binding_id] = clipped
+
+    def settle() -> tuple[dict[int, tuple[int, int]], dict[int, tuple[int, int]]]:
+        settle_ranges = dict(ranges)
+        exit_ranges: dict[int, tuple[int, int]] = {
+            key: entry[key] for key in settle_ranges}
+        for _round in range(4):
+            for _ in range(8):
+                facts = {key: value for key, value in entry.items() if key not in wrote}
+                facts.update(settle_ranges)
+                spans: dict[int, list[tuple[int, int] | None]] = {}
+
+                def scan(nodes, local):
+                    for node in nodes:
+                        if isinstance(node, (LetIR, SetIR)):
+                            span = _index_range(node.value, local)
+                            local.pop(node.binding.id, None)
+                            if span is not None:
+                                local[node.binding.id] = span
+                            if isinstance(node, SetIR) and node.binding.id in wrote:
+                                spans.setdefault(node.binding.id, []).append(span)
+                        elif isinstance(node, IfIR):
+                            body_local = scan(
+                                node.body,
+                                _merge_facts(local, _test_range_facts(node.test, local)))
+                            alt_local = scan(
+                                node.alternative,
+                                _merge_facts(local, _negated_test_facts(node.test, local)))
+                            body_ends = _always_terminates(node.body)
+                            alt_ends = bool(node.alternative) and _always_terminates(node.alternative)
+                            if body_ends and not alt_ends:
+                                merged = alt_local
+                            elif alt_ends and not body_ends:
+                                merged = body_local
+                            elif body_ends and alt_ends:
+                                merged = {}
+                            else:
+                                merged = {}
+                                for key in set(body_local) & set(alt_local):
+                                    lo = min(body_local[key][0], alt_local[key][0])
+                                    hi = max(body_local[key][1], alt_local[key][1])
+                                    if hi < _PROVEN_LIMIT:
+                                        merged[key] = (lo, hi)
+                            local.clear()
+                            local.update(merged)
+                        elif isinstance(node, (RepeatIR, WhileIR)):
+                            inner_written = _written_bindings((node,))
+                            inner_local = {key: value for key, value in local.items()
+                                           if key not in inner_written}
+                            scan(node.body, inner_local)
+                            for key in list(local):
+                                if key in inner_written:
+                                    local.pop(key, None)
+                        elif isinstance(node, InputIR):
+                            if node.ok is not None:
+                                local.pop(node.ok.id, None)
+                        elif isinstance(node, ReadIR):
+                            local.pop(node.count.id, None)
+                            if node.eof is not None:
+                                local.pop(node.eof.id, None)
+                        elif isinstance(node, ArrayDeclIR):
+                            if node.count is not None:
+                                local.pop(node.count.id, None)
+                    return local
+
+                scan(body, facts)
+                changed: set[int] = set()
+                updated: dict[int, tuple[int, int]] = {}
+                exits: dict[int, tuple[int, int]] = {}
+                for binding_id, interval in settle_ranges.items():
+                    spans_here = spans.get(binding_id, ())
+                    if any(span is None for span in spans_here):
+                        continue
+                    # The exit value can be the entry value (zero iterations)
+                    # or any value the body assigns, so it is not clipped by
+                    # the loop test; only the head range is.
+                    low, high = exit_ranges.get(binding_id, entry[binding_id])
+                    for span in spans_here:
+                        low = min(low, span[0])
+                        high = max(high, span[1])
+                    if low < 0 or high >= _PROVEN_LIMIT:
+                        continue
+                    exits[binding_id] = (low, high)
+                    head_low, head_high = interval
+                    for span in spans_here:
+                        head_low = min(head_low, span[0])
+                        head_high = max(head_high, span[1])
+                    raw = test_bounds.get(binding_id)
+                    if raw is not None:
+                        head_low = max(head_low, raw[0])
+                        head_high = min(head_high, raw[1])
+                    if head_low > head_high:
+                        continue
+                    if (head_low, head_high) != interval:
+                        changed.add(binding_id)
+                    updated[binding_id] = (head_low, head_high)
+                settle_ranges = updated
+                exit_ranges = exits
+                if not changed:
+                    return settle_ranges, exit_ranges
+            settle_ranges = {key: value for key, value in settle_ranges.items()
+                             if key not in changed}
+            exit_ranges = {key: value for key, value in exit_ranges.items()
+                           if key in settle_ranges}
+            if not settle_ranges:
+                return {}, {}
+        return settle_ranges, exit_ranges
+
+    head_ranges, exit_ranges = settle()
+    if iterations is not None:
+        for binding_id in wrote:
+            if (binding_id not in entry or binding_id not in assigned
+                    or binding_id in unknown or binding_id in nested):
+                continue
+            bound = _loop_increment_bound(binding_id, assigned[binding_id],
+                                          entry[binding_id], iterations)
+            if bound is None:
+                continue
+            low, head_high, exit_high = bound
+            current = head_ranges.get(binding_id)
+            if current is None:
+                head_ranges[binding_id] = (low, head_high)
+            else:
+                lo, hi = max(current[0], low), min(current[1], head_high)
+                if lo <= hi:
+                    head_ranges[binding_id] = (lo, hi)
+                else:
+                    head_ranges.pop(binding_id, None)
+            current = exit_ranges.get(binding_id)
+            if current is None:
+                exit_ranges[binding_id] = (low, exit_high)
+            else:
+                lo, hi = max(current[0], low), min(current[1], exit_high)
+                if lo <= hi:
+                    exit_ranges[binding_id] = (lo, hi)
+                else:
+                    exit_ranges.pop(binding_id, None)
+    return head_ranges, exit_ranges
 
 
 def _always_terminates(statements: tuple) -> bool:
@@ -3702,17 +4003,18 @@ def _negated_test_facts(test: ExprIR,
         op, left, right = test.op, test.left, test.right
         if isinstance(left, VarIR) and not left.type.signed:
             bound = _index_range(right, facts)
-            if bound is not None and bound[0] == bound[1]:
-                value = bound[0]
-                if op is CompareOp.GE:
-                    interval = (0, value - 1)
-                elif op is CompareOp.GT:
-                    interval = (0, value)
-                elif op is CompareOp.LT:
-                    interval = (value, _PROVEN_LIMIT - 1)
-                elif op is CompareOp.LE:
-                    interval = (value + 1, _PROVEN_LIMIT - 1)
-                elif op is CompareOp.EQ:
+            if bound is not None:
+                interval = None
+                if op is CompareOp.GE:      # i >= n false -> i < n
+                    interval = (0, bound[1] - 1)
+                elif op is CompareOp.GT:    # i > n false -> i <= n
+                    interval = (0, bound[1])
+                elif op is CompareOp.LT:    # i < n false -> i >= n
+                    interval = (bound[0], _PROVEN_LIMIT - 1)
+                elif op is CompareOp.LE:    # i <= n false -> i > n
+                    interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.EQ and bound[0] == bound[1]:
+                    value = bound[0]
                     known = facts.get(left.binding.id)
                     if known is None:
                         return result
@@ -3720,27 +4022,30 @@ def _negated_test_facts(test: ExprIR,
                         interval = (known[0] + 1, known[1])
                     elif value == known[1] and known[0] < known[1]:
                         interval = (known[0], known[1] - 1)
-                    else:
-                        return result
-                else:
-                    return result
-                if 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+                if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
                     result[left.binding.id] = interval
         elif isinstance(right, VarIR) and not right.type.signed:
             bound = _index_range(left, facts)
-            if bound is not None and bound[0] == bound[1]:
-                value = bound[0]
-                if op is CompareOp.LE:          # value <= x is false -> x <= value-1
-                    interval = (0, value - 1)
-                elif op is CompareOp.LT:        # value < x is false -> x <= value
-                    interval = (0, value)
-                elif op is CompareOp.GE:        # value >= x is false -> x >= value+1
-                    interval = (value + 1, _PROVEN_LIMIT - 1)
-                elif op is CompareOp.GT:        # value > x is false -> x >= value
-                    interval = (value, _PROVEN_LIMIT - 1)
-                else:
-                    return result
-                if 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
+            if bound is not None:
+                interval = None
+                if op is CompareOp.LE:      # n <= i false -> i < n
+                    interval = (0, bound[1] - 1)
+                elif op is CompareOp.LT:    # n < i false -> i <= n
+                    interval = (0, bound[1])
+                elif op is CompareOp.GE:    # n >= i false -> i > n
+                    interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                elif op is CompareOp.GT:    # n > i false -> i >= n
+                    interval = (bound[0], _PROVEN_LIMIT - 1)
+                elif op is CompareOp.EQ and bound[0] == bound[1]:
+                    value = bound[0]
+                    known = facts.get(right.binding.id)
+                    if known is None:
+                        return result
+                    if value == known[0] and known[0] < known[1]:
+                        interval = (known[0] + 1, known[1])
+                    elif value == known[1] and known[0] < known[1]:
+                        interval = (known[0], known[1] - 1)
+                if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
                     result[right.binding.id] = interval
     elif isinstance(test, BoolOpIR) and test.op is BoolOpKind.OR:
         for operand in test.operands:
@@ -3748,8 +4053,94 @@ def _negated_test_facts(test: ExprIR,
     return result
 
 
+def _test_holds(test: ExprIR, facts: dict[int, tuple[int, int]]) -> bool:
+    """True when the interval facts prove an unsigned comparison test true."""
+    if isinstance(test, CompareIR):
+        left = _index_range(test.left, facts)
+        right = _index_range(test.right, facts)
+        if left is None or right is None:
+            return False
+        op = test.op
+        if op is CompareOp.EQ:
+            return left[0] == left[1] == right[0] == right[1]
+        if op is CompareOp.NE:
+            return left[1] < right[0] or right[1] < left[0]
+        if op is CompareOp.LT:
+            return left[1] < right[0]
+        if op is CompareOp.LE:
+            return left[1] <= right[0]
+        if op is CompareOp.GT:
+            return left[0] > right[1]
+        if op is CompareOp.GE:
+            return left[0] >= right[1]
+        return False
+    if isinstance(test, BoolOpIR):
+        if test.op is BoolOpKind.OR:
+            return any(_test_holds(operand, facts) for operand in test.operands)
+        if test.op is BoolOpKind.AND:
+            return all(_test_holds(operand, facts) for operand in test.operands)
+    return False
+
+
+def _expr_bindings(expr: ExprIR) -> set[int]:
+    """Every binding an expression reads."""
+    if isinstance(expr, VarIR):
+        return {expr.binding.id}
+    found: set[int] = set()
+    for child in expr.children():
+        found |= _expr_bindings(child)
+    return found
+
+
+def _apply_implications(facts: dict[int, tuple[int, int]],
+                        implications: list) -> dict[int, tuple[int, int]]:
+    """Intersect in the facts of every implication whose condition now holds."""
+    if not implications:
+        return facts
+    result = dict(facts)
+    for _ in range(4):
+        changed = False
+        for condition, implied, _writes in implications:
+            if not _test_holds(condition, result):
+                continue
+            for key, interval in implied.items():
+                known = result.get(key)
+                if known is None:
+                    result[key] = interval
+                    changed = True
+                else:
+                    low, high = max(known[0], interval[0]), min(known[1], interval[1])
+                    if low <= high and (low, high) != known:
+                        result[key] = (low, high)
+                        changed = True
+        if not changed:
+            break
+    return result
+
+
+def _filter_implications(implications: list, written: set[int]) -> list:
+    """Drop implications a write invalidates.
+
+    A write to a binding the condition reads invalidates the whole
+    implication; a write to a binding it constrains only drops that one
+    implied fact, because the other facts stay true for the values they name.
+    """
+    if not implications or not written:
+        return implications
+    kept: list = []
+    for condition, implied, reads in implications:
+        if reads & written:
+            continue
+        remaining = {key: interval for key, interval in implied.items()
+                     if key not in written}
+        if remaining:
+            kept.append((condition, remaining, reads))
+    return kept
+
+
 def _proven_array_bounds(statements: tuple,
-                         shifts: set[int] | None = None) -> tuple[tuple, frozenset[int]]:
+                         shifts: set[int] | None = None,
+                         exact_u32: set[int] | None = None) -> tuple[tuple, frozenset[int]]:
     """Tag array accesses whose unsigned index is provably below the length.
 
     Returns the rewritten statements and the identities of the accesses that
@@ -3761,6 +4152,24 @@ def _proven_array_bounds(statements: tuple,
     unchanged, check and all.
     """
     unguarded: set[int] = set()
+
+    def note_exact_u32(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> None:
+        """Record an unsigned 32-bit value the analysis proves fits in 31 bits.
+
+        The 64-bit computation then leaves every bit above bit 31 clear, so the
+        trailing ``MOV EAX, EAX`` normalization cannot change the value.
+        """
+        if exact_u32 is None:
+            return
+        type_ = expr.type
+        if not (isinstance(type_, Type) and type_.integer
+                and type_.width == 32 and not type_.signed):
+            return
+        if not isinstance(expr, (BinaryIR, ConvertIR)):
+            return
+        span = _index_range(expr, facts)
+        if span is not None and span[1] < (1 << 32):
+            exact_u32.add(id(expr))
 
     def prove(node, index, facts, *, literal_ok: bool):
         if node.bounds is not BoundsRule.RUNTIME_CHECKED:
@@ -3797,6 +4206,7 @@ def _proven_array_bounds(statements: tuple,
                 span = _index_range(right, facts)
                 if span is not None and span[1] < expr.type.width:
                     shifts.add(id(expr))
+            note_exact_u32(expr, facts)
             return expr
         if isinstance(expr, CompareIR):
             left, right = rewrite_expr(expr.left, facts), rewrite_expr(expr.right, facts)
@@ -3805,7 +4215,10 @@ def _proven_array_bounds(statements: tuple,
             return _replace_ir(expr, left=left, right=right)
         if isinstance(expr, ConvertIR):
             argument = rewrite_expr(expr.argument, facts)
-            return expr if argument is expr.argument else _replace_ir(expr, argument=argument)
+            if argument is not expr.argument:
+                expr = _replace_ir(expr, argument=argument)
+            note_exact_u32(expr, facts)
+            return expr
         if isinstance(expr, UnaryIR):
             operand = rewrite_expr(expr.operand, facts)
             return expr if operand is expr.operand else _replace_ir(expr, operand=operand)
@@ -3825,8 +4238,10 @@ def _proven_array_bounds(statements: tuple,
         return expr                             # pragma: no cover - unknown node
 
     def rewrite(nodes, facts: dict[int, tuple[int, int]],
-                exit_facts: dict[int, tuple[int, int]] | None = None) -> tuple:
+                exit_facts: dict[int, tuple[int, int]] | None = None,
+                implications: tuple = ()) -> tuple:
         current = dict(facts)
+        impls = list(implications)
         out: list = []
         for node in nodes:
             if isinstance(node, (LetIR, SetIR)):
@@ -3841,6 +4256,7 @@ def _proven_array_bounds(statements: tuple,
                 current.pop(node.binding.id, None)
                 if interval is not None:
                     current[node.binding.id] = interval
+                impls = _filter_implications(impls, {node.binding.id})
                 out.append(node)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 index = rewrite_expr(node.index, current)
@@ -3852,18 +4268,21 @@ def _proven_array_bounds(statements: tuple,
             elif isinstance(node, IfIR):
                 test = rewrite_expr(node.test, current)
                 body_exit: dict[int, tuple[int, int]] = {}
-                body = rewrite(node.body, _merge_facts(current, _test_range_facts(test, current)),
-                               body_exit)
+                body_start = _merge_facts(current, _test_range_facts(test, current))
+                body = rewrite(node.body, _apply_implications(body_start, impls),
+                               body_exit, tuple(impls))
                 alt_exit: dict[int, tuple[int, int]] = {}
+                alt_start = _merge_facts(current, _negated_test_facts(test, current))
                 alternative = rewrite(
-                    node.alternative,
-                    _merge_facts(current, _negated_test_facts(test, current)), alt_exit)
+                    node.alternative, _apply_implications(alt_start, impls),
+                    alt_exit, tuple(impls))
                 body_ends = _always_terminates(node.body)
                 alt_ends = bool(node.alternative) and _always_terminates(node.alternative)
                 if body_ends and not node.alternative:
                     # A guard clause that breaks/returns: the code after it
                     # runs only with the test false.
                     current = _merge_facts(current, _negated_test_facts(test, current))
+                    current = _apply_implications(current, impls)
                 elif body_ends and alt_ends:
                     current = {}
                 elif body_ends:
@@ -3880,35 +4299,50 @@ def _proven_array_bounds(statements: tuple,
                         if high < _PROVEN_LIMIT:
                             merged[binding_id] = (low, high)
                     current = merged
+                written_here = (_written_bindings(node.body)
+                                | _written_bindings(node.alternative))
+                impls = _filter_implications(impls, written_here)
+                if not body_ends and node.body and body_exit:
+                    # A conditional guard inside this branch: whenever the test
+                    # holds and the branch completes normally, the exit facts
+                    # hold. Later a test that proves the condition true (a
+                    # switch case) re-applies them.
+                    impls.append((test, dict(body_exit), _expr_bindings(test)))
                 if test is not node.test or body != node.body or alternative != node.alternative:
                     node = _replace_ir(node, test=test, body=body, alternative=alternative)
                 out.append(node)
             elif isinstance(node, RepeatIR):
                 wrote = _written_bindings(node.body)
-                invariant = _loop_invariant_ranges(node.body, current, wrote)
+                head_ranges, exit_ranges = _loop_invariant_ranges(
+                    node.body, current, wrote, None, _loop_iteration_cap(node, current, current))
                 inner = {key: value for key, value in current.items() if key not in wrote}
-                inner.update(invariant)
+                inner.update(head_ranges)
                 first = node.first or 0
                 if node.index is not None and node.count > 0 and first >= 0:
                     inner[node.index.id] = (first, first + node.count - 1)
-                body = rewrite(node.body, inner)
+                inner = _apply_implications(inner, impls)
+                body = rewrite(node.body, inner, None, tuple(impls))
                 for binding_id in wrote:
                     current.pop(binding_id, None)
-                current.update(invariant)
+                current.update(exit_ranges)
+                impls = _filter_implications(impls, wrote)
                 if body != node.body:
                     node = _replace_ir(node, body=body)
                 out.append(node)
             elif isinstance(node, WhileIR):
                 test = rewrite_expr(node.test, current)
                 wrote = _written_bindings(node.body)
-                invariant = _loop_invariant_ranges(node.body, current, wrote)
+                stable = {key: value for key, value in current.items() if key not in wrote}
+                head_ranges, exit_ranges = _loop_invariant_ranges(
+                    node.body, current, wrote, test, _loop_iteration_cap(node, stable, current))
                 inner = {key: value for key, value in current.items() if key not in wrote}
-                inner.update(invariant)
-                inner = _merge_facts(inner, _test_range_facts(test, inner))
-                body = rewrite(node.body, inner)
+                inner.update(head_ranges)
+                inner = _apply_implications(inner, impls)
+                body = rewrite(node.body, inner, None, tuple(impls))
                 for binding_id in wrote:
                     current.pop(binding_id, None)
-                current.update(invariant)
+                current.update(exit_ranges)
+                impls = _filter_implications(impls, wrote)
                 if test is not node.test or body != node.body:
                     node = _replace_ir(node, test=test, body=body)
                 out.append(node)
@@ -3923,19 +4357,23 @@ def _proven_array_bounds(statements: tuple,
                 # no earlier interval fact about it survives.
                 if node.ok is not None:
                     current.pop(node.ok.id, None)
+                    impls = _filter_implications(impls, {node.ok.id})
                 out.append(node)
             elif isinstance(node, ReadIR):
                 # <read> overwrites count and eof with runtime values, so no
                 # earlier interval fact about them survives it.
                 current.pop(node.count.id, None)
+                impls = _filter_implications(impls, {node.count.id})
                 if node.eof is not None:
                     current.pop(node.eof.id, None)
+                    impls = _filter_implications(impls, {node.eof.id})
                 out.append(node)
             elif isinstance(node, ArrayDeclIR):
                 # A bytes let with count="n" overwrites its target with the
                 # literal byte length, so no earlier interval fact survives.
                 if node.count is not None:
                     current.pop(node.count.id, None)
+                    impls = [item for item in impls if node.count.id not in item[2]]
                 out.append(node)
             else:
                 out.append(node)
@@ -4053,15 +4491,17 @@ class _CodeGen:
         self._optimize_constants = self._optimize_operands
         self._unguarded: frozenset[int] = frozenset()
         self._bounded_shifts: frozenset[int] = frozenset()
+        self._exact_u32: frozenset[int] = frozenset()
         if self._optimize_operands:
             proven: set[int] = set()
             bounded_shifts: set[int] = set()
+            exact_u32: set[int] = set()
 
             def optimize_body(body):
                 body = _prune_constant_branches(body)
                 body = _hoist_invariant_prefix(_propagate_loop_constants(body))
                 body = _reuse_scalar_expressions(body)
-                body, unguarded = _proven_array_bounds(body, bounded_shifts)
+                body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32)
                 proven.update(unguarded)
                 return body
 
@@ -4071,6 +4511,7 @@ class _CodeGen:
             self.program = program
             self._unguarded = frozenset(proven)
             self._bounded_shifts = frozenset(bounded_shifts)
+            self._exact_u32 = frozenset(exact_u32)
         self._static_arrays, self.bss_size = _static_array_layout(self.program)
         self.asm = _Assembler(compact_frame=self._optimize_operands,
                               compact_immediates=self._optimize_operands,
@@ -5648,7 +6089,8 @@ class _CodeGen:
         canonical u32 operands cannot set a bit above bit 31, so the 64-bit
         instruction already leaves RAX canonical and the clear is skipped.
         """
-        if self._optimize_operands and _keeps_u32_canonical(expr):
+        if self._optimize_operands and (id(expr) in self._exact_u32
+                                        or _keeps_u32_canonical(expr)):
             return
         self._normalize(expr.type)
 
@@ -5910,7 +6352,8 @@ class _CodeGen:
                 asm.mov_load_indexed(RAX, RAX, disp)
         elif isinstance(expr, ConvertIR):
             self._emit_expr(expr.argument, frame)
-            if not (self._optimize_operands and _keeps_u32_after_convert(expr)):
+            if not (self._optimize_operands
+                    and (id(expr) in self._exact_u32 or _keeps_u32_after_convert(expr))):
                 self._normalize(expr.type)
         elif isinstance(expr, UnaryIR):
             self._emit_expr(expr.operand, frame)
