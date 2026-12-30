@@ -734,8 +734,12 @@ CATALOG: tuple[Entry, ...] = (
                    '    <let name="answer" type="float" value="42"/>\n'
                    '    <print value="answer"/>\n    <halt/>\n  </main>\n</program>\n',
             produces=Observed("HK202_TYPE", 3, 5,
-                              "Use declared ASCII names with explicit u32/u64/i32/i64 "
-                              "types.")),
+                              "Built-in scalar types are bool, i32, i64, u32, u64 "
+                              "(plus type=\"bytes\" for a Linux byte buffer). Omit "
+                              "type= on <let> to infer it from the value: <let "
+                              "name=\"x\" value=\"3\"/>; a struct type needs a declared "
+                              "<struct name=\"...\">. Text is not a value: print it with "
+                              "<print>Hello</print>.")),
         fixed=Example(
             kind="source",
             description="A supported integer type.",
