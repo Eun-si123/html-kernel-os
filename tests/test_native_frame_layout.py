@@ -50,8 +50,9 @@ TWO_ARRAYS = function_source(
     '<store name="small" index="i" value="x"/>'
     '<return value="small[i] + big[0]"/>')
 
-# A big array declared before a scalar that has to keep a slot (the scalar
-# inside the loop is not a top-level local, so no register home takes it).
+# A big array declared before a scalar that has to keep a slot (the once-read
+# top-level ``tail`` is not a register candidate; N2.62 gives the loop-body
+# nested ``t`` one of the leftover registers instead).
 BIG_ARRAY_AND_SCALAR = function_source(
     '<array name="big" type="u64" length="31"/>'
     '<let name="k" type="u64" value="0"/>'
@@ -59,7 +60,8 @@ BIG_ARRAY_AND_SCALAR = function_source(
     '<let name="t" type="u64" value="k + 1"/>'
     '<set name="k" value="t + big[0]"/>'
     '</repeat>'
-    '<return value="k + x"/>')
+    '<let name="tail" type="u64" value="k + x"/>'
+    '<return value="tail"/>')
 
 SCALARS_ONLY = function_source(
     '<let name="a" type="u64" value="x + 1"/>'
@@ -144,7 +146,7 @@ class FrameLayoutTests(unittest.TestCase):
     def test_a_scalar_after_a_big_array_takes_the_short_displacement(self):
         compact = frame_of(BIG_ARRAY_AND_SCALAR, compact=True)
         ordered = frame_of(BIG_ARRAY_AND_SCALAR, compact=False)
-        local = binding_of(BIG_ARRAY_AND_SCALAR, "t")
+        local = binding_of(BIG_ARRAY_AND_SCALAR, "tail")
         self.assertGreaterEqual(compact.slots[local], -128)
         self.assertLess(ordered.slots[local], -128)
 
@@ -192,7 +194,7 @@ class EmissionTests(unittest.TestCase):
 
     def test_a_scalar_slot_store_uses_the_one_byte_displacement(self):
         frame = frame_of(BIG_ARRAY_AND_SCALAR, compact=True, register_locals=True)
-        slot = frame.slots[binding_of(BIG_ARRAY_AND_SCALAR, "t")]
+        slot = frame.slots[binding_of(BIG_ARRAY_AND_SCALAR, "tail")]
         self.assertGreaterEqual(slot, -128)
         text = emitted(BIG_ARRAY_AND_SCALAR)
         self.assertIn(b"\x48\x89\x45" + bytes([slot & 0xFF]), text)
@@ -201,7 +203,7 @@ class EmissionTests(unittest.TestCase):
 
     def test_switching_the_pass_off_emits_the_long_form(self):
         frame = frame_of(BIG_ARRAY_AND_SCALAR, compact=False, register_locals=True)
-        slot = frame.slots[binding_of(BIG_ARRAY_AND_SCALAR, "t")]
+        slot = frame.slots[binding_of(BIG_ARRAY_AND_SCALAR, "tail")]
         self.assertLess(slot, -128)
         text = emitted_source_order(BIG_ARRAY_AND_SCALAR)
         long_form = b"\x48\x89\x85" + slot.to_bytes(4, "little", signed=True)

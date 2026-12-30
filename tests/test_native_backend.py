@@ -322,7 +322,7 @@ class NativeRegisterLocalSelectionTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             frame.slot(bindings["a"].id)
 
-    def test_arrays_nested_declarations_and_single_reads_keep_their_slots(self):
+    def test_arrays_and_single_reads_keep_their_slots_and_a_loop_body_let_takes_a_leftover_home(self):
         source = program(
             '<array name="arr" type="u64" length="2"/>'
             '<let name="total" value="0" type="u64"/>'
@@ -332,10 +332,14 @@ class NativeRegisterLocalSelectionTests(unittest.TestCase):
             '<store name="arr" index="0" value="total"/></repeat>'
             '<print value="arr[0]"/><print value="once"/>')
         bindings = top_level_bindings(source)
-        frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
-        # ``total`` is read inside the loop (weight 4); the array, the nested
-        # ``inner`` and the once-read ``once`` are not selected.
-        self.assertEqual(frame.registers, {bindings["total"].id: R12})
+        entry = lower(source, target="linux").entry
+        inner = entry[3].body[0].binding.id
+        frame = _make_frame(entry, register_locals=True)
+        # ``total`` is read inside the loop (weight 4); the hot static array
+        # element takes R13, and the loop-body ``inner`` takes the first
+        # leftover register R14 (N2.62). The once-read ``once`` stays in a slot.
+        self.assertEqual(frame.registers,
+                         {bindings["total"].id: R12, inner: R14})
         for name in ("arr", "once"):
             self.assertLess(frame.slot(bindings[name].id), 0)
 
