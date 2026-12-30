@@ -179,6 +179,24 @@ python3 scripts/build_boot.py --source examples/kernel.html --out build/native.i
         <h2 id="code-title" lang="en">Source code</h2>
         <p>세 타깃에서 모두 타입 검사를 통과하는 예제입니다. HTMLK의 <code>&lt;repeat&gt;</code>가 커널용 C 코드에서 어떤 반복문으로 변환되는지 비교해 보세요. <a class="inline-link" href="./live/#author">브라우저 편집기 열기</a></p>
       </div>
+      <div class="atlas-starter" aria-labelledby="starter-title">
+        <div class="atlas-starter-copy">
+          <p class="atlas-kicker">01 / 첫 프로그램</p>
+          <h3 id="starter-title">42부터 시작하기.</h3>
+          <p>컴파일러의 공식 hello 스타터입니다. 값을 바꿔 직접 실행하며 문법과 결과를 확인하세요.</p>
+          <a class="atlas-secondary" href="./live/#author">브라우저 편집기 열기 <span aria-hidden="true">→</span></a>
+        </div>
+        <div class="atlas-starter-code">
+          <div class="atlas-starter-head"><span>examples/starters/hello.html</span><span>출력 예시 · 42</span></div>
+          <pre class="sample" tabindex="0" aria-label="hello.html"><code>&lt;program&gt;
+  &lt;main&gt;
+    &lt;let name="answer" value="42"/&gt;
+    &lt;print value="answer"/&gt;
+    &lt;halt/&gt;
+  &lt;/main&gt;
+&lt;/program&gt;</code></pre>
+        </div>
+      </div>
       <div class="editor">
         <div class="editor-header">
           <div class="tabs" role="tablist" aria-label="코드 선택">
