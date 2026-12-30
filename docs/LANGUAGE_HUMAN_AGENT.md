@@ -245,7 +245,12 @@ python3 scripts/htmlk_check.py - --target linux --json < examples/human-agent-he
 The `--describe --json` response is generated from the actual grammar
 tables `CHILDREN`, `ALLOWED` and `REQUIRED`: accepted tags, parent
 contexts, required and allowed attributes, integer types, limits and
-target names. Other semantic constraints **still require a real compile**;
+target names. `capabilities.privileges` is read from the typed IR's
+`compiler/ir.py` `PRIVILEGES` table (per-target `ring`, `abi`, `io`,
+`report_budget`, `text_byte_limit`), and `capabilities.print.inside_function_forms`
+keeps the `<function>` rule exact: text and numeric `<print>` are refused
+there, while Linux allows the raw-`bytes` `<print value="buf" length="n"/>`.
+Other semantic constraints **still require a real compile**;
 this schema is discoverability, **not** an exhaustive language-server
 definition or a promise that any tag arrangement is valid.
 
