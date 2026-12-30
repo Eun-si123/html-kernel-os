@@ -20,9 +20,9 @@ verified state lives in [STATUS.md](STATUS.md), the target matrix in
 [M2_LANGUAGE_CONTRACT.md](M2_LANGUAGE_CONTRACT.md).
 
 - **Start:** [A first program](#a-first-program) · [Human-first validation](#human-first-validation) · [Agent-first, versioned diagnostic format](#agent-first-versioned-diagnostic-format) · [Safety and honest boundaries](#safety-and-honest-boundaries) · [Complete tag/attribute surface](#complete-tagattribute-surface-and-rejection-boundary-issue-11)
-- **CLI and tooling:** [One command for native programs (M2-UX2)](#m2-ux2-one-command-for-real-native-programs-local-not-yet-merged) · [Starters and one failure contract (M2-UX16)](#m2-ux16-first-run-starters-and-one-failure-contract-merged-pr-165) · [Formatter `htmlk fmt` (M2-UX17)](#m2-ux17-canonical-formatter-htmlk-fmt-merged-pr-170) · [Error catalog `htmlk explain` (M2-UX18)](#m2-ux18-error-catalog-htmlk-explain-issue-104) · [Direct native backend `htmlk --native`](#direct-native-backend-in-the-one-cli-htmlk---native-issues-104-118) · [Pre-flight brief and near-limit hints (M2-UX22)](#m2-ux22-pre-flight-brief-and-near-limit-hints-issue-104-209-210) · [Editor LSP (M2-UX5)](#m2-ux5-editor-lsp-integration-merged-pr-109-canonical-fmt-and-explain-wired-in-by-pr-186)
-- **Language features:** [Modules `<import>` and stdlib (M2-UX19)](#m2-ux19-static-file-modules-import-issue-104) · [Flat branch chains (M2-UX20)](#m2-ux20-flat-branch-chains-development-branch) · [`<switch>` and struct members (M2-UX21)](#m2-ux21-expression-power-switch-and-struct-members-merged-pr-216) · [Whole struct values (M2-UX23)](#m2-ux23-whole-struct-values-return-and-copy-development-branch) · [Nested value structs (M2-UX24)](#m2-ux24-nested-value-structs-development-branch) · [Whole nested member values (M2-UX25)](#m2-ux25-a-whole-nested-member-is-one-value-development-branch) · [Real `bool` (M2-UX27)](#m2-ux27-a-real-bool-type-development-branch)
-- **Planned or optional:** [Proposed M2 usability work — not shipped](#future-m2-language-usability-work-proposed-not-shipped) · [Optional local type annotations (M2-UX8)](#m2-ux8-optional-local-integer-type-annotations-development-branch) · [Entrypoint block locals (M2-UX9)](#m2-ux9-entrypoint-block-locals-and-hygienic-c-names-development-branch)
+- **CLI and tooling:** [One command for native programs (M2-UX2)](#m2-ux2-one-command-for-real-native-programs-merged-pr-106) · [Starters and one failure contract (M2-UX16)](#m2-ux16-first-run-starters-and-one-failure-contract-merged-pr-165) · [Formatter `htmlk fmt` (M2-UX17)](#m2-ux17-canonical-formatter-htmlk-fmt-merged-pr-170) · [Error catalog `htmlk explain` (M2-UX18)](#m2-ux18-error-catalog-htmlk-explain-issue-104) · [Direct native backend `htmlk --native`](#direct-native-backend-in-the-one-cli-htmlk---native-issues-104--118) · [Pre-flight brief and near-limit hints (M2-UX22)](#m2-ux22-pre-flight-brief-and-near-limit-hints-issue-104-209-210) · [Editor LSP (M2-UX5)](#m2-ux5-editor-lsp-integration-merged-pr-109-canonical-fmt-and-explain-wired-in-by-pr-186)
+- **Language features:** [Modules `<import>` and stdlib (M2-UX19)](#m2-ux19-static-file-modules-import-issue-104) · [Flat branch chains (M2-UX20)](#m2-ux20-flat-branch-chains-merged-pr-207) · [`<switch>` and struct members (M2-UX21)](#m2-ux21-expression-power-switch-and-struct-members-merged-pr-216) · [Whole struct values (M2-UX23)](#m2-ux23-whole-struct-values-return-and-copy-merged-pr-252) · [Nested value structs (M2-UX24)](#m2-ux24-nested-value-structs-merged-pr-258) · [Whole nested member values (M2-UX25)](#m2-ux25-a-whole-nested-member-is-one-value-merged-pr-264) · [Real `bool` (M2-UX27)](#m2-ux27-a-real-bool-type-merged-pr-277)
+- **Planned or optional:** [Proposed M2 usability work — not shipped](#future-m2-language-usability-work--proposed-not-shipped) · [Optional local type annotations (M2-UX8)](#m2-ux8-optional-local-integer-type-annotations-merged-pr-116) · [Entrypoint block locals (M2-UX9)](#m2-ux9-entrypoint-block-locals-and-hygienic-c-names-merged-pr-117)
 
 ## A first program
 
@@ -98,7 +98,7 @@ execution happened. The `<program>` and `<main>` tags do **not** mean a
 browser interprets ordinary HTML as executable machine code; they are
 source-language forms compiled through the same native toolchain.
 
-## M2-UX8: optional local integer type annotations (development branch)
+## M2-UX8: optional local integer type annotations (merged PR #116)
 
 ```html
 <program>
@@ -146,7 +146,7 @@ source 10, 0 with frame reclamation. Explicit/inferred C equivalence and
 negative controls cover all three targets. CI, public browser deployment,
 physical hardware and external usability measurements are separate gates.
 
-## M2-UX9: entrypoint block locals and hygienic C names (development branch)
+## M2-UX9: entrypoint block locals and hygienic C names (merged PR #117)
 
 ```html
 <program>
@@ -162,7 +162,10 @@ physical hardware and external usability measurements are separate gates.
 </program>
 ```
 
-The example prints 6. Variables and fixed-size arrays can now be declared
+The snippet above prints 6; the full
+[examples/block-locals.html](../examples/block-locals.html) example prints 26,
+9 and 12 (one value per line on Linux, verified with `run --native`).
+Variables and fixed-size arrays can now be declared
 inside entrypoint if/else/repeat/while blocks, as in functions. Each branch
 has a separate lexical scope; a loop body initializes its locals again on
 each iteration. A new initializer sees existing outer bindings; same-scope
@@ -279,7 +282,7 @@ OK check as proof the guest booted or that arbitrary code is safe.
   published cross-version language compatibility or external beginner
   usability results. Existing M2 grammar and native ABI remain unchanged.
 
-## M2-UX2: one command for real native programs (local, not yet merged)
+## M2-UX2: one command for real native programs (merged PR #106)
 
 The compiler can now be used from a single, explicit developer entrypoint.
 This is **not** a second parser or an interpreter; all program semantics and
@@ -883,7 +886,7 @@ use `bundle --library` instead — see the `library_bundle` row of
 runs every exported function on the direct Linux ELF and as a Ring3 HKEX on the
 kernel's page layout, comparing each value with an independently derived one.
 
-## M2-UX20 flat branch chains (development branch)
+## M2-UX20 flat branch chains (merged PR #207)
 
 A multi-way decision no longer needs one indentation level per branch. `<elseif
 test="...">` (alias `<elif>`) continues the `<if>` directly before it at the
@@ -983,7 +986,7 @@ The browser exporter still accepts only local structs.
 
 [Implementation, lowering and limits](M2_SWITCH_STRUCTS.md).
 
-## M2-UX23 whole struct values: return and copy (development branch)
+## M2-UX23 whole struct values: return and copy (merged PR #252)
 
 A function can build a struct and hand the value back, and a whole struct value
 can be copied without touching its fields:
@@ -1019,7 +1022,7 @@ it: check the direct path with `htmlk check --native`.
 [Struct equality](M2_STRUCT_EQUALITY.md) ·
 [Implementation, limits and the one gap](M2_LANGUAGE_CONTRACT.md).
 
-## M2-UX24 nested value structs (development branch)
+## M2-UX24 nested value structs (merged PR #258)
 
 A declared `<struct>` can be a `<field>` type, so a value type composes by value:
 
@@ -1060,7 +1063,7 @@ python3 scripts/htmlk.py run examples/nested-structs-kernel.html --native # dire
 
 [Implementation, refusals and evidence](M2_NESTED_STRUCTS.md).
 
-## M2-UX25 a whole nested member is one value (development branch)
+## M2-UX25 a whole nested member is one value (merged PR #264)
 
 A nested member named by its path is a value of its declared struct type, so a
 part of a composed value can be read, passed, returned and written whole:
@@ -1090,7 +1093,7 @@ python3 -m unittest tests.test_nested_struct_values -v
 
 [Forms, lowering, refusals and evidence](M2_NESTED_STRUCTS.md#m2-ux25--a-whole-nested-member-is-one-value).
 
-## M2-UX27 a real `bool` type (development branch)
+## M2-UX27 a real `bool` type (merged PR #277)
 
 A comparison already produced a condition; it can now be *stored*, passed,
 returned and read as one value of its own declared type instead of being
