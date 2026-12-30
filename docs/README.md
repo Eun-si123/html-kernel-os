@@ -37,6 +37,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 ## Start here
 
 - [Project README](../README.md) — what it is, one first program, at-a-glance state, where to go next.
+- [Algorithm examples](../examples/algorithms/README.md) — deterministic Linux examples (Fibonacci, Rule 30, xoshiro256**, Monte Carlo pi, CRC-32, sort/search, bitset sieve, graph BFS and more) with reference results and reproduction checks.
 - [Agent contract](../AGENTS.md) — scope, verified-state rules, safety rules and the intent router for AI agents.
 - [Code map](../CODEMAP.md) — which source files and tests own which question.
 - [Validation and evidence classes](VALIDATION.md) — source tests, object compilation, CI, QEMU boot, browser boot and physical hardware are separate claims.

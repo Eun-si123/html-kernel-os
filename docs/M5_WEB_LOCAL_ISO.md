@@ -86,9 +86,12 @@ frontend does **not** fabricate matching UART values or exit codes.
   security sandbox**. The emulator does not attach a virtual guest
   network or host disks; browser and emulator vulnerabilities remain
   outside the proof.
-- HTML source is only read-only once selected; dynamic compilation
-  within GitHub Pages is **not** implemented. A local toolchain is
-  required to compile edited HTML into *real* native x86-64.
+- HTML source is only read-only once selected; this page does not
+  compile it. The separate `/live/` browser compiler already compiles
+  edited HTMLK into an in-memory x86-64 HKEX image and runs it in the
+  guest ([M2_BROWSER_HKEX.md](M2_BROWSER_HKEX.md)), but GitHub Pages
+  does **not** build a new ISO file in the browser. A local toolchain is
+  required to compile edited HTML into a new *real* native x86-64 boot ISO.
 - The published machine intentionally has **no x2APIC user timer**
   (browser support not verified). A user program that never returns
   may hang the guest. Close/reload the page to recover; no host disk
