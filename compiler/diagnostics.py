@@ -90,6 +90,198 @@ def _array_limit_hint(over: str) -> str:
             'inside it.')
 
 
+# Type words beginners write in type="..." that are not HTMLK types. Used to
+# say "'int' is not a type; use a built-in type" instead of asking them to
+# declare <struct name="int">. The real list of types stays SCALAR_TYPES.
+TYPE_LOOKALIKES = frozenset({
+    "int", "integer", "uint", "float", "double", "real", "decimal",
+    "number", "string", "str", "text", "char", "character", "byte",
+    "u8", "i8", "u16", "i16", "u128", "i128", "long", "short",
+    "boolean", "void",
+})
+# Python AST node class names the compiler prints in "unsupported expression
+# syntax: <Name>". Each is replaced by what the reader actually wrote; a class
+# name that is not listed falls back to plain language too.
+AST_SYNTAX_PLAIN = {
+    "Compare": ("chained comparison is not supported; compare two values at a "
+                "time and join them with and, e.g. a < b and b < c"),
+    "IfExp": "conditional expression (a if c else b) is not supported; use <if>",
+    "List": "list literal is not supported; use <array>",
+    "Tuple": "tuple literal is not supported; use <array>",
+    "Set": "set literal is not supported",
+    "Dict": "dict literal is not supported",
+    "Lambda": "lambda is not supported; declare a <function>",
+    "NamedExpr": "assignment expression (:=) is not supported; use <let> or <set>",
+    "Subscript": "this subscript form is not supported; read one element with a[i]",
+    "Slice": "slice syntax a[0:1] is not supported; index one element with a[i]",
+    "Attribute": "this attribute access is not supported",
+    "Call": "this call syntax is not supported",
+    "Starred": "starred expression (*x) is not supported",
+    "JoinedStr": "f-string is not supported; use <print>text</print> and separate values",
+    "FormattedValue": "f-string is not supported; use <print>text</print> and separate values",
+    "Await": "await is not supported",
+    "Yield": "yield is not supported",
+    "YieldFrom": "yield is not supported",
+    "GeneratorExp": "generator expression is not supported",
+    "ListComp": "list comprehension is not supported",
+    "SetComp": "set comprehension is not supported",
+    "DictComp": "dict comprehension is not supported",
+}
+DECLARED_NAME = re.compile(r"<(?:let|array|input|for)\b[^>]*?\bname=\"([A-Za-z_][A-Za-z_0-9]*)\"")
+FUNCTION_PARAMS = re.compile(r"params=\"([^\"]*)\"")
+ATTR_VALUE = re.compile(r'="([^"]*)"')
+EXPRESSION_ALPHABET = frozenset(
+    "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_ "
+    "+-*/%&|^~<>!=()[],.")
+
+
+def _scalar_type_phrase() -> str:
+    """The compiler's own scalar type list (bool, i32, i64, u32, u64)."""
+    return ", ".join(sorted(SCALAR_TYPES))
+
+
+@dataclass(frozen=True)
+class _SourceContext:
+    """Where a diagnostic sits in the source, for context-aware hints.
+
+    The presentation layer never reparses or relaxes the grammar: the source
+    text is only read to name what the reader wrote (an operator, the tag on
+    the line, declared variables) and to phrase the advice in plain language.
+    """
+    source: str | None = None
+    line: int | None = None
+    column: int | None = None
+    target: str | None = None
+
+    def line_text(self) -> str:
+        if not self.source or not self.line or self.line < 1:
+            return ""
+        lines = self.source.splitlines()
+        return lines[self.line - 1] if self.line <= len(lines) else ""
+
+    def line_tag(self) -> str | None:
+        match = re.search(r"<([a-z][a-z0-9_-]*)", self.line_text())
+        return match.group(1) if match else None
+
+
+def _operator_in_line(line: str) -> str | None:
+    """The unsupported binary operator written on the diagnostic's line."""
+    if not line:
+        return None
+    values = ATTR_VALUE.findall(line)
+    texts = values or [line]
+    for text in texts:
+        for symbol in ("**", "//"):
+            if symbol in text:
+                return symbol
+        if "@" in text:
+            return "@"
+    return None
+
+
+def _looks_like_text(expr: str) -> bool:
+    """True when an attribute value reads as literal text, not an expression."""
+    stripped = expr.strip()
+    if not stripped:
+        return False
+    if any(ord(char) > 127 for char in stripped):
+        return True
+    if any(char not in EXPRESSION_ALPHABET for char in stripped):
+        return True
+    if "," in stripped:
+        return True
+    if re.search(r"[A-Za-z_][A-Za-z_0-9]*\s+[A-Za-z_]", stripped):
+        return True
+    if re.search(r"[A-Za-z!?][!?]", stripped):
+        return True
+    return False
+
+
+def _operator_habit_hint(expr: str) -> str | None:
+    """Plain-language repair for a C/JS/Python operator habit in one expression."""
+    if "===" in expr:
+        return ('Use == for equality, not ===: write test="x == 3". HTMLK has no '
+                '=== operator; != is inequality.')
+    if "&&" in expr or "||" in expr:
+        symbols = " and ".join(symbol for symbol, word in
+                               (("&&", "and"), ("||", "or")) if symbol in expr)
+        words = " / ".join(word for symbol, word in
+                           (("&&", "and"), ("||", "or")) if symbol in expr)
+        example = ('test="x &gt; 0 and x &lt; 10"' if "&&" in expr
+                   else 'test="x &lt; 0 or x &gt; 3"')
+        return (f"Write conditions with {words}, not C-style {symbols}: {example}. "
+                "In an HTML attribute &amp;&amp; is only the same symbol; HTMLK spells "
+                "the operator and or or.")
+    if re.search(r"!(?!=)\s*[A-Za-z_(]", expr):
+        return ('Write not instead of !: test="not ok". Inequality is !=, which is '
+                'supported: test="x != 3".')
+    if re.search(r"(?<![=!<>])=(?!=)", expr):
+        return ('A single = is not a comparison: write == for equality, test="x == 3". '
+                'To store a value in a variable use <set name="x" value="3"/>.')
+    if "**" in expr:
+        return ('HTMLK has no ** (power) operator: use * and a small loop, or repeated '
+                'multiplication.')
+    if "//" in expr:
+        return ("HTMLK has no // operator: / is integer division, so write 7 / 2 instead "
+                "of 7 // 2.")
+    return None
+
+
+def _declared_names(source: str | None) -> list[str]:
+    """Variable and parameter names declared in the source, for typo matches."""
+    if not source:
+        return []
+    names = set(DECLARED_NAME.findall(source))
+    for params in FUNCTION_PARAMS.findall(source):
+        for part in params.replace(" ", "").split(","):
+            name = part.split(":", 1)[0]
+            if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
+                names.add(name)
+    return sorted(names)
+
+
+def _user_missing_halt(source: str | None) -> bool:
+    """True when a user-target program ends with <print> but has no <halt/>."""
+    if not source:
+        return False
+    text = re.sub(r"<!--.*?-->", "", source, flags=re.S).rstrip()
+    for pattern in (r"</main>\s*</program>$", r"</onboot>\s*</kernel>$",
+                    r"</main>$", r"</onboot>$", r"</program>$", r"</kernel>$"):
+        closing = re.search(pattern, text)
+        if closing:
+            text = text[:closing.start()].rstrip()
+            break
+    if re.search(r"<halt\b", text):
+        return False
+    return bool(re.search(r"(?:<print\b[^>]*/>|<print\b[^>]*>.*?</print>)\Z",
+                          text, re.S))
+
+
+def _plain_message(message: str, ctx: _SourceContext) -> str:
+    """Rewrite compiler-internal wording into plain user-facing language."""
+    syntax = re.match(r"unsupported expression syntax: ([A-Za-z_][A-Za-z_0-9]*)", message)
+    if syntax:
+        return AST_SYNTAX_PLAIN.get(syntax.group(1), "this expression form is not supported")
+    if message == "unsupported binary operator":
+        operator = _operator_in_line(ctx.line_text())
+        if operator == "**":
+            return "operator '**' (power) is not supported: use * and a loop"
+        if operator == "//":
+            return ("operator '//' (floor division) is not supported: use / for "
+                    "integer division")
+        if operator == "@":
+            return "operator '@' is not supported"
+        return "unsupported operator: HTMLK has + - * / % & | ^ << >> only"
+    unknown = re.match(r"unknown struct type '([^']+)'", message)
+    if unknown and unknown.group(1).lower() in TYPE_LOOKALIKES:
+        return (f"'{unknown.group(1)}' is not an HTMLK type; use a built-in scalar type "
+                f"({_scalar_type_phrase()}) or a declared <struct>")
+    if ("user target requires a final unconditional top-level <print> before <halt/>"
+            in message and _user_missing_halt(ctx.source)):
+        return "user target needs <halt/> after the final top-level <print>"
+    return message
+
+
 @dataclass(frozen=True)
 class Diagnostic:
     severity: str
@@ -101,6 +293,11 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    """Code and hint for one compiler message without source context."""
+    return _hint_for(message, _SourceContext())
+
+
+def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
     if "UTF-8 BOM" in message:
         # A BOM is valid UTF-8 but not HTMLK source; name the encoding marker
         # and the save option that removes it (HK002 is the input-encoding code).
@@ -647,6 +844,15 @@ def hint_for(message: str) -> tuple[str, str | None]:
     tag = BAD_TAG.search(message)
     if tag:
         name = tag.group(1)
+        if name in CHILDREN:
+            # The tag exists but not under this parent. Never suggest the tag
+            # the reader already wrote; point at the unclosed parent instead.
+            parent = message.rsplit(" under ", 1)[-1].strip().strip("<>")
+            return "HK101_TAG", (
+                f"<{name}> is a real HTMLK tag, but it cannot sit inside <{parent}>. "
+                f"If you wrote <{parent} ...> and meant it to be empty, close it with "
+                f"'/>' (<{parent} .../>) — not '>' alone — or add </{parent}> before "
+                f"<{name}>; otherwise use only tags allowed under <{parent}>.")
         close = get_close_matches(name, sorted(CHILDREN), n=1, cutoff=0.65)
         hint = (f"Did you mean <{close[0]}>?" if close else
                 "Use only documented HTML Kernel tags and valid parent elements.")
@@ -658,6 +864,12 @@ def hint_for(message: str) -> tuple[str, str | None]:
                               'Write every attribute as name="value"; a bare name has no value.')
     attrs = BAD_ATTRS.search(message)
     if attrs:
+        if (attrs.group(1) == "while" and "missing=['max']" in message
+                and "unknown=[]" in message):
+            return "HK102_ATTRS", (
+                'The kernel and Ring3 user targets need max="N" on <while> (1..64 '
+                'iterations): <while test="x &lt; 3" max="64">. On the Linux target '
+                'max= is optional, so the same loop compiles there without it.')
         allowed = ", ".join(sorted(ALLOWED.get(attrs.group(1), set())))
         return "HK102_ATTRS", (f"Allowed attributes: {allowed or '(none)'}. "
                               "Use documented names and quoted values; value semantics are target-specific.")
@@ -678,6 +890,11 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if "arch" in message and "x86_64" in message:
         return "HK104_ARCH", 'Start with <kernel arch="x86_64">.'
     if "user target requires" in message or "user output" in message:
+        if "final unconditional" in message and _user_missing_halt(ctx.source):
+            return "HK210_USER_TARGET", (
+                'The user target needs a top-level <print> and then <halt/> as its last '
+                'two statements. Your program already ends with <print>, so add <halt/> '
+                'right after it: <print value="x"/><halt/> (at most eight report syscalls).')
         return "HK210_USER_TARGET", (
             "Ring3 user programs need a final unconditional <print> followed by <halt/>; "
             "at most eight report syscalls.")
@@ -725,15 +942,146 @@ def hint_for(message: str) -> tuple[str, str | None]:
     if "invalid expression" in message:
         # A list of values inside one attribute is a different repair from a
         # broken operator: the expression grammar takes one value per <print>.
-        quoted = re.search(r"invalid expression '([^']*)'", message)
-        tokens = quoted.group(1).split() if quoted else []
+        quoted = re.search(r"invalid expression '(.*)': ", message)
+        expr = quoted.group(1) if quoted else ""
+        tokens = expr.split()
         if len(tokens) > 1 and all(re.fullmatch(r"-?[0-9]+", token) for token in tokens):
             return "HK201_EXPR", (
                 'One <print> prints one number. Split the values into separate elements, '
                 'e.g. <print value="1"/><print value="2"/>, or build the number you want '
                 'with an operator such as 1 + 2 in a single value=.')
+        if expr.rstrip().endswith(";"):
+            example = expr.rstrip()[:-1].rstrip()
+            return "HK201_EXPR", (
+                'Remove the ; — HTMLK expressions and attributes do not end with a '
+                f'semicolon: write value="{example}" instead of value="{expr}".')
+        if _looks_like_text(expr):
+            if any(char in expr for char in "<>&"):
+                return "HK201_EXPR", (
+                    'To print text, put it between <print> and </print> — not in '
+                    'value="...": <print>your text</print>. value= takes one number '
+                    'expression.')
+            return "HK201_EXPR", (
+                f'To print text, write <print>{expr}</print> — text goes between the '
+                'tags, not in value="...". value= takes one number expression such as '
+                '<print value="x"/>.')
+        habit = _operator_habit_hint(expr)
+        if habit:
+            return "HK201_EXPR", habit
         return "HK201_EXPR", ('Use a typed expression in quotes; raw < or HTML &lt; are supported '
                               'inside an attribute.')
+    if message.startswith("unsupported expression syntax:"):
+        name = message.split(":", 1)[1].strip()
+        if name == "Compare":
+            return "HK100_COMPILE", (
+                'HTMLK compares two values at a time: write test="a &lt; b and '
+                'b &lt; c" instead of a < b < c. Use and / or / not for conditions '
+                '(& is bitwise AND).')
+        if name == "Slice":
+            return "HK100_COMPILE", (
+                'Read one element with a[i]; slice syntax a[0:1] is not supported. '
+                'Copy a range with <for name="i" from="0" to="..."> and <store>.')
+        if name == "IfExp":
+            return "HK100_COMPILE", (
+                'Use <if test="..."> with separate branches and <set> instead of '
+                'a if c else b.')
+        if name == "Lambda":
+            return "HK100_COMPILE", (
+                'Declare a named <function name="..." params="..." returns="..."> '
+                'at the document root instead of lambda.')
+        return "HK100_COMPILE", (
+            'Write one of the documented expression forms: integers, variables, '
+            'a[i], p.field, arithmetic + - * / % & | ^ << >>, comparisons == != < <= '
+            '> >=, and and/or/not conditions.')
+    if message == "unsupported binary operator":
+        operator = _operator_in_line(ctx.line_text())
+        if operator == "**":
+            return "HK100_COMPILE", (
+                'HTMLK has no ** power operator. Use * in a loop: <let name="p" '
+                'value="1"/><repeat times="3"><set name="p" value="p * 2"/></repeat> '
+                'computes 2**3.')
+        if operator == "//":
+            return "HK100_COMPILE", (
+                'HTMLK has no // operator: / is integer division, so write 7 / 2 '
+                'instead of 7 // 2.')
+        return "HK100_COMPILE", (
+            'HTMLK supports + - * / % and the bitwise operators & | ^ << >> only; '
+            '** (power), // (floor division) and @ are not operators.')
+    if "must contain 1..4096 UTF-8 bytes" in message:
+        return "HK100_COMPILE", (
+            '<print/> is empty. Give it a number with value= — <print value="x"/> — '
+            'or put text between the tags: <print>Hello</print>. There is no text= '
+            'attribute.')
+    if re.match(r"(?:repeat|while) (?:times|max) must be a decimal integer between", message):
+        loop_tag = message.split()[0]
+        attr = "times" if loop_tag == "repeat" else "max"
+        return "HK100_COMPILE", (
+            f'{attr}= must be a literal decimal number, not a variable or expression: '
+            f'<{loop_tag} {attr}="3">. For a bound held in a variable use '
+            '<while test="i &lt; n" max="64"> (Linux may omit max=).')
+    if "for from/to must be unsigned decimal integer literals" in message:
+        return "HK100_COMPILE", (
+            '<for> bounds must be literal numbers, not variables: '
+            '<for name="i" from="0" to="2">. For bounds held in variables use '
+            '<while test="i &lt; hi" max="64"> on kernel/user (Linux may omit max=), '
+            'or stop inside the loop body.')
+    if "only one x86_64 <kernel> or <program> root is supported" in message:
+        return "HK100_COMPILE", (
+            'A file holds one program: merge both roots into a single '
+            '<program>…</program> (or <kernel>…</kernel>) with one <main> or <onboot>.')
+    if "expected a <kernel> or <program> root element" in message:
+        if (ctx.source and re.search(r"<program\b", ctx.source)
+                and not re.search(r"<main\b", ctx.source)):
+            return "HK100_COMPILE", (
+                '<program> is present but has no <main>. Add <main>...</main> inside '
+                '<program> and move the statements to run (and the final <halt/>) into '
+                'it; <function> declarations stay outside <main>.')
+        return "HK100_COMPILE", (
+            'Wrap the program in <program><main>...</main></program> (or <kernel '
+            'arch="x86_64"><onboot>...</onboot></kernel>); <function> definitions alone '
+            'are not a program.')
+    if "undefined variable" in message:
+        quoted = re.search(r"undefined variable '([^']*)'", message)
+        name = quoted.group(1) if quoted else ""
+        close = get_close_matches(name, _declared_names(ctx.source), n=1, cutoff=0.6)
+        in_write = ctx.line_tag() in ("set", "store")
+        declare = (f'Declare it first with <let name="{name}" value="..."/>; an array is '
+                   '<array name="..." .../>.' if in_write else
+                   f'Declare it with <let name="{name}" value="..."/> before use and check '
+                   'the spelling.')
+        if close:
+            return "HK100_COMPILE", f"Did you mean '{close[0]}'? {declare}"
+        if name[:1].isupper():
+            return "HK100_COMPILE", (
+                f'{declare} To print text instead of a variable, write <print>{name}</print> '
+                '— text goes between the tags.')
+        if in_write:
+            return "HK100_COMPILE", declare
+        return "HK100_COMPILE", (
+            f'{declare} To print text instead of a variable, write <print>text</print>.')
+    unknown_type = re.search(r"unknown struct type '([^']+)'", message)
+    if unknown_type:
+        name = unknown_type.group(1)
+        if name.lower() in TYPE_LOOKALIKES:
+            return "HK202_TYPE", (
+                'Built-in scalar types are '
+                f"{_scalar_type_phrase()} (plus type=\"bytes\" for a Linux byte buffer). "
+                'Omit type= on <let> to infer it from the value: <let name="x" value="3"/>; '
+                'a struct type needs a declared <struct name="...">. Text is not a value: '
+                'print it with <print>Hello</print>.')
+        return "HK202_TYPE", (
+            'Use declared ASCII names with explicit types. '
+            f"'{name}' is not a declared struct: declare <struct name=\"{name}\"> at the "
+            'document root before using it as a type.')
+    if "invalid variable name" in message:
+        return "HK202_TYPE", (
+            'Names use ASCII letters, digits and underscore only, and may not start with a '
+            'digit or be a keyword: write name="score" instead of name="점수". Korean '
+            'text belongs inside <print>점수</print>.')
+    if "negative literal requires signed" in message:
+        return "HK202_TYPE", (
+            'u32 and u64 are unsigned and cannot hold a negative number. Declare the '
+            'variable type="i64" (or i32), or drop the minus sign for a u64 value.')
     if "name" in message or "type" in message:
         return "HK202_TYPE", "Use declared ASCII names with explicit u32/u64/i32/i64 types."
     if "text is only allowed" in message:
@@ -745,7 +1093,8 @@ def hint_for(message: str) -> tuple[str, str | None]:
     return "HK100_COMPILE", None
 
 
-def diagnostic_from(error: Exception) -> Diagnostic:
+def diagnostic_from(error: Exception, *, source: str | None = None,
+                    target: str | None = None) -> Diagnostic:
     message = str(error)
     line = column = None
     matched = LOCATION.fullmatch(message)
@@ -753,7 +1102,9 @@ def diagnostic_from(error: Exception) -> Diagnostic:
         line = int(matched.group("line"))
         column = int(matched.group("column"))
         message = matched.group("message")
-    code, hint = hint_for(message)
+    ctx = _SourceContext(source, line, column, target)
+    code, hint = _hint_for(message, ctx)
+    message = _plain_message(message, ctx)
     # A module diagnostic already knows its stable code and its own advice.
     code = getattr(error, "code", None) or code
     hint = getattr(error, "hint", None) or hint
@@ -800,7 +1151,15 @@ def check_with_c(source: str, *, target: str, file: str,
             if anchor and getattr(error, "file", None) not in (None, file):
                 error = _anchored(error, document, file)
         result["file"] = getattr(error, "file", None) or file
-        result["diagnostics"] = [asdict(diagnostic_from(error))]
+        # The source line locates the offending text for context-aware hints,
+        # but only while line numbers still refer to this source (no imports
+        # were expanded, and the error belongs to this file).
+        context_source = None
+        if (source is not None and not (document is not None and document.resolved)
+                and getattr(error, "file", None) in (None, file)):
+            context_source = source
+        result["diagnostics"] = [asdict(diagnostic_from(
+            error, source=context_source, target=target))]
         return result, None
     result["ok"] = True
     result["generated_c_sha256"] = sha256(c.encode("utf-8")).hexdigest()
@@ -970,10 +1329,15 @@ def describe() -> dict[str, Any]:
                 "no_file_path": modules.IMPORT_ERROR,
             },
         },
-        # The surface spellings the parser rewrites to a canonical tag; <elif> is
-        # the only alias with no entry of its own in `tags`, because it is the
-        # same tag as <elseif> under another name.
-        "tag_aliases": dict(sorted(TAG_ALIASES.items())),
+        # The surface spellings the parser rewrites to a canonical tag with
+        # the same attributes; <elif> is the only alias with no entry of its
+        # own in `tags`. <for> shares the <repeat> parser path but has its own
+        # name/from/to attributes, so it is a real tag, not a spelling of
+        # <repeat>: list only aliases whose attribute row matches the canonical
+        # tag's (compiler-table-derived, so it cannot drift).
+        "tag_aliases": dict(sorted(
+            (alias, canonical) for alias, canonical in TAG_ALIASES.items()
+            if ALLOWED.get(alias, ALLOWED.get(canonical)) == ALLOWED.get(canonical))),
         "types": sorted(SCALAR_TYPES),
         # Derived from the same tables as `tags` and the compiler constants;
         # brief() and scripts/build_llms_txt.py read this block instead of
