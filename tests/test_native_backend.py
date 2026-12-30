@@ -457,7 +457,9 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
     def test_function_with_a_stack_value_keeps_its_frame(self):
         source = ('<program><function name="g" params="a:u64, b:u64, c:u64" returns="u64">'
                   '<return value="a + b + c"/></function>'
-                  '<main><print value="g(2, 3, 4)"/></main></program>')
+                  '<function name="h" params="x:u64" returns="u64">'
+                  '<return value="x"/></function>'
+                  '<main><print value="g(2, h(3), 4)"/></main></program>')
         ir = lower(source, target="linux")
         generator = _CodeGen(ir)
         generator.run()

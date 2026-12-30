@@ -1079,7 +1079,7 @@ class LeafDestinationTests(unittest.TestCase):
         source = ('<program>'
                   '<function name="g" params="a:u64,b:u64,c:u64" returns="u64">'
                   '<let name="t" type="u64" value="a * 100"/>'
-                  '<return value="t + b * 10 + c"/></function>'
+                  '<return value="t + (t - t) + b * 10 + c"/></function>'
                   '<function name="f" params="x:u64" returns="u64">'
                   '<let name="a" value="x"/><let name="b" value="3"/>'
                   '<return value="g(a, b, 7) + g(a, b, 2) + g(x + 1, 2, 3)"/></function>'
@@ -1840,13 +1840,13 @@ class SlotMemoryOperandGateTests(unittest.TestCase):
             '<function name="mix" params="a:u64,b:u64" returns="u64">'
             '<let name="x" type="u64" value="a"/>'
             '<let name="w" type="u64" value="b + 7"/>'
-            '<return value="x + w"/></function>'
+            '<return value="x + x + w"/></function>'
             '<onboot><print value="mix(3, 9)"/><halt/></onboot></kernel>')
         linux_source = (
             '<program><function name="mix" params="a:u64,b:u64" returns="u64">'
             '<let name="x" type="u64" value="a"/>'
             '<let name="w" type="u64" value="b + 7"/>'
-            '<return value="x + w"/></function>'
+            '<return value="x + x + w"/></function>'
             '<main><print value="mix(3, 9)"/></main></program>')
         user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
             encoding="utf-8")
@@ -1873,7 +1873,7 @@ class SlotLiteralStoreGateTests(unittest.TestCase):
             '<let name="w" type="u64" value="b + 7"/>'
             '<let name="k" type="u64" value="5"/>'
             '<let name="j" type="u64" value="6"/>'
-            '<return value="x + w + k + j"/></function>'
+            '<return value="x + w + k + j + k"/></function>'
             '<onboot><print value="mix(3, 9)"/><halt/></onboot></kernel>')
         linux_source = (
             '<program><function name="mix" params="a:u64,b:u64" returns="u64">'
@@ -1881,7 +1881,7 @@ class SlotLiteralStoreGateTests(unittest.TestCase):
             '<let name="w" type="u64" value="b + 7"/>'
             '<let name="k" type="u64" value="5"/>'
             '<let name="j" type="u64" value="6"/>'
-            '<return value="x + w + k + j"/></function>'
+            '<return value="x + w + k + j + k"/></function>'
             '<main><print value="mix(3, 9)"/></main></program>')
         user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
             encoding="utf-8")
@@ -2665,7 +2665,7 @@ class U32NormalizeResidualTests(unittest.TestCase):
     a call returning u32."""
 
     CLEAR = bytes.fromhex("89 c0")            # MOV EAX, EAX
-    CALL = ('<function name="f" params="a:u32" returns="u32">'
+    CALL = ('<function name="f" params="a:u32, b:u32, c:u32, d:u32, e:u32" returns="u32">'
             '<let name="t" type="u32" value="a ^ 1"/>'
             '<return value="t"/></function>')
 
@@ -2685,7 +2685,7 @@ class U32NormalizeResidualTests(unittest.TestCase):
         self.assertEqual(image.count(self.CLEAR), 0)
 
     def test_a_u32_call_result_skips_the_clear(self):
-        image = self.body('<let name="c" type="u32" value="f(7)"/>'
+        image = self.body('<let name="c" type="u32" value="f(7, 0, 0, 0, 0)"/>'
                           '<print value="c"/>', self.CALL)
         self.assertEqual(image.count(self.CLEAR), 0)
 
@@ -2697,7 +2697,7 @@ class U32NormalizeResidualTests(unittest.TestCase):
             '<let name="c" type="u32" value="a % 64"/><print value="c"/>'
             '<let name="x" type="u64" value="1234567890123456789"/>'
             '<let name="d" type="u32" value="u32(x &gt;&gt; 63)"/><print value="d"/>'
-            '<let name="e" type="u32" value="f(7)"/><print value="e"/>', self.CALL)
+            '<let name="e" type="u32" value="f(7, 0, 0, 0, 0)"/><print value="e"/>', self.CALL)
         with tempfile.TemporaryDirectory(prefix="htmlk-n235-") as directory:
             observed = run_native(source, Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
