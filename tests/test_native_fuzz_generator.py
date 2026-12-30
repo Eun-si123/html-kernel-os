@@ -153,8 +153,7 @@ class Round2SceneTests(unittest.TestCase):
                                      f"duplicate main-scope <let>: {source}")
 
     def test_generated_programs_compile_on_the_native_backend(self):
-        # Guards against constructs the direct backend cannot lower yet; the
-        # bool-field struct equality repro is excluded in scene_struct.
+        # Guards against constructs the direct backend cannot lower yet.
         generator = fuzz.Generator(random.Random(202612311))
         for index in range(40):
             source = generator.program()
@@ -164,9 +163,12 @@ class Round2SceneTests(unittest.TestCase):
                 except CompileError as error:
                     self.fail(f"case {index} was rejected: {error}\n{source}")
 
-    def test_struct_equality_is_only_generated_for_numeric_structs(self):
+    def test_bool_field_structs_are_compared(self):
+        # PR #471 fixed bool-slot whole-struct ==/!= on the native backend, so
+        # scene_struct compares bool-field structs again (both == and !=, plus
+        # a copy that differs only in its bool slot).
         generator = fuzz.Generator(random.Random(202612311))
-        compared = 0
+        bool_compared = numeric_compared = 0
         for index in range(60):
             decls, _functions, main = generator.scene_struct()
             text = "".join(decls)
@@ -175,12 +177,17 @@ class Round2SceneTests(unittest.TestCase):
                 r'<if test="(?:sp\w+|sq\w+|sa\w*\[\d+\]) (?:==|!=) ', body)
             with self.subTest(index=index):
                 if 'type="bool"' in text:
-                    self.assertIsNone(
+                    self.assertIsNotNone(
                         has_compare,
-                        "bool-field struct equality crashes the native backend")
+                        "bool-field struct equality was not generated")
+                    self.assertIn(' != ', body)
+                    self.assertIn(' == ', body)
+                    bool_compared += 1
                 elif has_compare:
-                    compared += 1
-        self.assertGreater(compared, 0, "numeric structs were never compared")
+                    numeric_compared += 1
+        self.assertGreater(bool_compared, 0,
+                           "bool-field structs were never compared")
+        self.assertGreater(numeric_compared, 0, "numeric structs were never compared")
 
     @unittest.skipUnless(HOST and shutil.which("gcc"), "requires x86-64 Linux and GCC")
     def test_round2_programs_match_the_c_backend(self):

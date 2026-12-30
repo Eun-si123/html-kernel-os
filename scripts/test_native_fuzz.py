@@ -22,6 +22,11 @@ cannot pass by never reaching them. Slice syntax (``a[0:1]``) is deliberately
 not generated: the front end refuses it by design; array and bytes reference
 parameters, indexes and raw prints cover the supported sub-range access.
 
+Round 3 re-enables whole-struct ``==``/``!=`` for structs whose leaves include
+``bool`` fields (the IR now compares bool slots as 64-bit unsigned after PR
+#471), and adds a copy that differs only in its bool slot so the bool-field
+comparison is reached directly.
+
 This is a build-and-execute check of fixed, repository-owned fixtures generated
 in-process; it never runs user input. A mismatch is printed as a minimal source
 with the seed needed to reproduce it.
@@ -386,24 +391,24 @@ class Generator:
         for path in booleans:
             main.append(f'<if test="{p}.{path}"><print value="{rng.randint(1, 30)}"/></if>')
             main.append(f'<if test="not {p}.{path}"><print value="{rng.randint(31, 60)}"/></if>')
-        # Known native-backend defect (reported, not worked around in compiler/):
-        # whole-struct ==/!= over a struct with a bool field lowers a CompareIR
-        # whose operand_type is Type.BOOL, and _emit_compare_operands reads
-        # operand_type.width, raising ValueError. Only all-numeric structs are
-        # compared here so the fuzz run stays green and reports the repro.
-        comparable = not booleans
         main.append(f'<let name="{q}" type="{top.name}" value="{p}"/>')
         for _ in range(rng.randint(1, 2)):
             path, kind = rng.choice(numeric)
             main.append(f'<set name="{q}.{path}" '
                         f'value="{self.typed_arith(kind, pools[kind] + [f"{q}.{path}"], 1)}"/>')
-        if comparable:
-            main.append(f'<if test="{p} == {q}"><print value="61"/></if>')
-            main.append(f'<if test="{p} != {q}"><print value="62"/></if>')
-            main.append(f'<set name="{p}" value="{q}"/>')
-            main.append(f'<if test="{p} == {q}"><print value="63"/></if>')
-        else:
-            main.append(f'<set name="{p}" value="{q}"/>')
+        main.append(f'<if test="{p} == {q}"><print value="61"/></if>')
+        main.append(f'<if test="{p} != {q}"><print value="62"/></if>')
+        if booleans:
+            # A copy whose only difference is its bool slot: whole-struct ==/!=
+            # must compare the bool field too (PR #471).
+            flip_copy = self.fresh("sf")
+            main.append(f'<let name="{flip_copy}" type="{top.name}" value="{p}"/>')
+            main.append(f'<set name="{flip_copy}.{booleans[0]}" '
+                        f'value="not {flip_copy}.{booleans[0]}"/>')
+            main.append(f'<if test="{p} != {flip_copy}"><print value="65"/></if>')
+            main.append(f'<if test="{p} == {flip_copy}"><print value="66"/></if>')
+        main.append(f'<set name="{p}" value="{q}"/>')
+        main.append(f'<if test="{p} == {q}"><print value="63"/></if>')
         for _ in range(rng.randint(1, 2)):
             path, _kind = rng.choice(numeric)
             main.append(f'<print value="u64({p}.{path})"/>')
@@ -456,8 +461,7 @@ class Generator:
         main.append(f'<print value="{consumer}({elem})"/>')
         main.append(f'<set name="{arr}[2]" value="{z}"/>')
         main.append(f'<print value="u64({arr}[2].{path})"/>')
-        if comparable:
-            main.append(f'<if test="{arr}[1] == {elem}"><print value="64"/></if>')
+        main.append(f'<if test="{arr}[1] == {elem}"><print value="64"/></if>')
         return decls, functions, main
 
     def scene_array(self) -> tuple[list[str], list[str], list[str]]:
