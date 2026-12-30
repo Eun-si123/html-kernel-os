@@ -14,6 +14,7 @@ evidence exists; these tests prove:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -224,6 +225,54 @@ class CandidateGradingTests(unittest.TestCase):
         self.assertEqual(report["summary"]["first_attempt_check_pass_rate"], 0.0)
         self.assertEqual(report["summary"]["runtime_oracle_pass_rate"], 0.0)
         self.assertTrue(all(row["status"] == "missing" for row in report["tasks"]))
+
+
+class RelativeCandidatePathTests(unittest.TestCase):
+    """A relative --candidates path must work exactly like an absolute one.
+
+    Regression for the protocol example (docs/M2_USABILITY_EVAL_PROTOCOL.md):
+    the check/run subprocesses use the candidate directory as their cwd, so an
+    unresolved relative path was joined twice and every task failed 0/5 with
+    HK003_FILE / FileNotFoundError.
+    """
+
+    def test_relative_candidates_path_grades_like_an_absolute_one(self):
+        with tempfile.TemporaryDirectory(prefix="htmlk-ux-eval-rel-") as directory:
+            base = Path(directory)
+            htmlk_dir = base / "sessions" / "2026-12-30" / "anon" / "first" / "htmlk"
+            python_dir = base / "sessions" / "2026-12-30" / "anon" / "first" / "python"
+            htmlk_dir.mkdir(parents=True)
+            python_dir.mkdir(parents=True)
+            for task in eval_ux_tasks.TASKS:
+                (htmlk_dir / f"{task['id']}.html").write_text(task["htmlk"], encoding="utf-8")
+                (python_dir / f"{task['id']}.py").write_text(task["python"], encoding="utf-8")
+            rel_htmlk = Path("sessions/2026-12-30/anon/first/htmlk")
+            rel_python = Path("sessions/2026-12-30/anon/first/python")
+            original = Path.cwd()
+            try:
+                os.chdir(base)
+                for language, relative, resolved in (
+                        ("htmlk", rel_htmlk, htmlk_dir),
+                        ("python", rel_python, python_dir)):
+                    with self.subTest(language=language):
+                        report = eval_ux_tasks.evaluate(language, relative, timeout=30)
+                        summary = report["summary"]
+                        self.assertEqual(summary["runtime_oracle_passed"], 5)
+                        self.assertEqual(summary["first_attempt_check_passed"], 5)
+                        self.assertEqual(summary["total_errors"], 0)
+                        self.assertEqual(report["candidates"], str(resolved.resolve()))
+                done = subprocess.run(
+                    [sys.executable, str(SCRIPT), "--language", "htmlk",
+                     "--candidates", str(rel_htmlk), "--out", "report.json"],
+                    cwd=base, capture_output=True, text=True, timeout=120)
+            finally:
+                os.chdir(original)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("5/5 runtime oracle pass", done.stdout)
+            written = json.loads((base / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(written["summary"]["runtime_oracle_passed"], 5)
+            self.assertEqual(written["summary"]["total_errors"], 0)
+            self.assertEqual(written["candidates"], str(htmlk_dir.resolve()))
 
 
 class CliAndRatingsTests(unittest.TestCase):

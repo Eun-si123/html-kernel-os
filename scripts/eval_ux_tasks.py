@@ -238,7 +238,10 @@ def run_python(path: Path, *, cwd: Path, timeout: float) -> dict:
 def grade_candidate(task: dict, language: str, path: Path, *,
                     timeout: float = DEFAULT_TIMEOUT) -> dict:
     """Grade one candidate file against the task's fixed oracle."""
-    path = Path(path)
+    # The check/run subprocesses use the candidate's directory as their cwd, so
+    # the path they receive must be absolute: a relative --candidates path
+    # would otherwise be resolved twice (cwd + relative path) and not found.
+    path = Path(path).resolve()
     row = {
         "id": task["id"],
         "prompt": task["prompt"],
@@ -345,6 +348,8 @@ def evaluate(language: str, candidates: Path | None = None, *, reference: bool =
     if reference == (candidates is not None):
         raise ValueError("pass exactly one of candidates directory or reference mode")
     ratings = ratings or {}
+    if candidates is not None:
+        candidates = Path(candidates).resolve()
     rows = []
     with tempfile.TemporaryDirectory(prefix="htmlk-ux-eval-") as directory:
         for task in TASKS:
