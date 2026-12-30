@@ -3982,12 +3982,23 @@ class BytesStreamAndTinyLoopUnrollN259Tests(unittest.TestCase):
         self.assertEqual([kind for _, kind in branches if kind == "jcc"],
                          ["jcc", "jcc", "jcc"])
         self.assertEqual([kind for _, kind in branches if kind == "jmp"], [])
-        self.assertEqual(list(gen._unrolled_loops.values()), [4])
+        # N2.60 supersedes the scalar unroll of the 1024-byte sum loop with
+        # the SSE2 16-byte reduction; no scalar tiny loop remains to unroll.
+        self.assertEqual(gen._unrolled_loops, {})
+        self.assertEqual([(plan.source, plan.start, plan.count)
+                          for plan in gen._simd_byte_sums.values()],
+                         [("while", 0, 1024)])
         # Add RAX directly into the accumulator home R8 (no MOV R8, RAX).
         self.assertIn(encoded(lambda a: a.alu_rr(_ALU["add"], R8, RAX)), region)
         self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RAX)), region[:40])
-        # Byte loads/stores are named through one SIB memory operand.
-        self.assertIn(b"\x0f\xb6\x84", region)
+        # The sum loop is the baseline SSE2 reduction (PSADBW against zero,
+        # PADDQ accumulation, horizontal MOVQ/PSRLDQ) over 16-byte blocks.
+        self.assertIn(b"\x66\x0f\xef\xc0", region)          # PXOR XMM0, XMM0
+        self.assertIn(b"\xf3\x42\x0f\x6f\x94\x15", region)  # MOVDQU XMM2, [RBP+R10+d]
+        self.assertIn(b"\x66\x0f\xf6\xd0", region)          # PSADBW XMM2, XMM0
+        self.assertIn(b"\x66\x0f\xd4\xca", region)          # PADDQ XMM1, XMM2
+        self.assertIn(b"\x66\x0f\x73\xd9\x08", region)      # PSRLDQ XMM1, 8
+        # Fill-loop byte stores are still named through one SIB memory operand.
         self.assertIn(b"\x88\x84", region)
 
     def test_tiny_counted_while_in_repeat_rotates_and_unrolls(self):
@@ -3996,7 +4007,12 @@ class BytesStreamAndTinyLoopUnrollN259Tests(unittest.TestCase):
         self.assertEqual([kind for _, kind in branches if kind == "jmp"], [])
         self.assertEqual([kind for _, kind in branches if kind == "jcc"],
                          ["jcc", "jcc", "jcc"])
-        self.assertEqual(sorted(gen._unrolled_loops.values()), [4, 4])
+        # N2.60: the fill loop still unrolls 4x; the 64-byte sum loop is the
+        # SSE2 reduction instead of a second unrolled scalar loop.
+        self.assertEqual(sorted(gen._unrolled_loops.values()), [4])
+        self.assertEqual([(plan.source, plan.start, plan.count)
+                          for plan in gen._simd_byte_sums.values()],
+                         [("while", 0, 64)])
         if not HOST:
             return
         with tempfile.TemporaryDirectory(prefix="htmlk-n259-") as directory:
