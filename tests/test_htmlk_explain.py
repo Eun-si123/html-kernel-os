@@ -6,6 +6,12 @@ exact code with the recorded position and hint, and that the fixed example is
 accepted by the same tool (the canonical compiler, or the exact command the
 entry names). They also prove the catalog covers every code the Python tools
 can emit, so a new diagnostic cannot ship without an explanation.
+
+Runtime failure markers (HTMLK_DIVIDE_BY_ZERO, HTMLK_ARRAY_BOUNDS,
+HTMLK_STACK_OVERFLOW, HTMLK_INPUT_ERROR: ...) are not compile-time codes and
+are not in CATALOG: they are checked by actually executing a witness program
+per row on generated C and --native in tests/test_runtime_failures.py, and
+rendered from compiler.diagnostics.RUNTIME_FAILURES.
 """
 from __future__ import annotations
 
