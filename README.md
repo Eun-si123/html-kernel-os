@@ -28,10 +28,15 @@ a daily-use operating system.
 - **Try it, nothing to install:** [open the browser Boot Lab](https://eun-si123.github.io/html-kernel-os/play.html) and click boot.
   Or open the [M5 Live page](https://eun-si123.github.io/html-kernel-os/live/) to edit HTML,
   compile it in the browser and boot the result on a virtual x86-64 CPU.
-- **Try it locally (needs only Python 3):**
+- **Try it locally (needs only Python 3 — no C compiler or linker):**
+
+Run these two commands from the repository root. The first checks the source
+with the real compiler; the second builds it with the direct x86-64 backend
+and runs it as a native Linux ELF:
 
 ```sh
 python3 scripts/htmlk_check.py examples/human-agent-hello.html --target linux
+python3 scripts/htmlk.py run examples/human-agent-hello.html --native
 ```
 
 ```html
@@ -45,7 +50,8 @@ python3 scripts/htmlk_check.py examples/human-agent-hello.html --target linux
 </kernel>
 ```
 
-That program prints `3` three times, then `4294967296`. See the
+That program prints `3` three times, then `4294967296` (one value per line,
+from the `run --native` command above). See the
 [language guide](docs/LANGUAGE_HUMAN_AGENT.md) for the full CLI and syntax.
 
 ## At a glance
@@ -81,6 +87,11 @@ python3 scripts/htmlk.py new hello --out hello.html
 python3 scripts/htmlk.py fmt --check hello.html
 python3 scripts/htmlk.py explain --list
 ```
+
+Run these commands from the repository root. The `Next:` commands that `new`
+prints (for example `python3 scripts/htmlk.py check hello.html --target linux`)
+also use paths relative to the repository root: from another directory, call
+that repository's `scripts/htmlk.py` or change to the repository root first.
 
 `run` launches a generated native Linux binary, never a kernel or an imported
 executable. Native QEMU boot needs the separate ISO builder

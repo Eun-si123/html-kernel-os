@@ -276,7 +276,7 @@ Real local Chromium (headless Chromium + the page's own v86 WASM, 2026-12-13): c
 
 ## M2-UX8 optional local integer annotations (development branch)
 
-Local proof: 267 Python tests, four Node grammar tests, native Linux 6/0, two native kernel QEMU boots (6/0 and 10/0), two Ring3 QEMU boots with four total app executions and frame reclamation. Old explicit and equivalent inferred source produce identical C for all three targets. Exact PR-head CI, merge, public browser and hardware NOT yet verified. [Contract](../LANGUAGE_HUMAN_AGENT.md#m2-ux8-optional-local-integer-type-annotations-development-branch).
+Local proof: 267 Python tests, four Node grammar tests, native Linux 6/0, two native kernel QEMU boots (6/0 and 10/0), two Ring3 QEMU boots with four total app executions and frame reclamation. Old explicit and equivalent inferred source produce identical C for all three targets. Exact PR-head CI, merge, public browser and hardware NOT yet verified. [Contract](../LANGUAGE_HUMAN_AGENT.md#m2-ux8-optional-local-integer-type-annotations-merged-pr-116).
 
 ## M2-UX9 entrypoint lexical scopes and identifier hygiene (development branch)
 

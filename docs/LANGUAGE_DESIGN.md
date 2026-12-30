@@ -81,7 +81,7 @@ Use matched environments and publish counts/methodology; avoid inventing percent
 ## Open design decisions
 
 - Standard-compatible HTML-like tags vs stricter dedicated grammar (browser parsing may silently normalize unexpected structures).
-- Initializer-only local integer inference implemented on M2-UX8 development branch; broader type inference, expression representation and ergonomics evaluation remain open.
+- Initializer-only local integer inference is implemented and merged (M2-UX8, PR #116); broader type inference, expression representation and ergonomics evaluation remain open.
 - C as an intermediate representation vs direct LLVM/native codegen.
 - Ownership/borrow/checking/unsafe semantics and trusted runtime size.
 - Whether to separate kernel-mode and userspace syntax/libraries or have one language with capability-restricted APIs.
@@ -93,11 +93,11 @@ Track decisions in [DECISIONS.md](DECISIONS.md); evaluation gates in [ROADMAP.md
 
 The criticism that deeply nested tags become verbose is materially correct. Real expressions such as `<while test="i &lt; 5" max="8"><set name="i" value="i + 1"/></while>` are safe and explicit, but they require excessive punctuation for a simple operation. **We will not declare Python-level ease or add a second parser based on intuition.**
 
-Three potential improvements, currently **design options, NOT implemented**, are:
+Three potential improvements were proposed in this 2026-11-23 review; each item notes its current status:
 
-1. A pretty-printer and editor language service (completion, cross-tag matching, precise diagnostics), preserving exactly one formal grammar and one lowering path.
-2. An optional *compact syntax* for expressions and statement blocks that lowers to the **same typed AST** as the existing HTML form; no new unsafe semantics or separate runtime. A brace/indentation DSL inside `<script>` is not automatically HTML-compatible, and would require independent parser, escaping and security testing.
-3. A standard library/module layer to make reusable operations short, instead of forcing repeated markup; module boundaries, imports and deterministic builds must be specified first.
+1. A pretty-printer and editor language service (completion, cross-tag matching, precise diagnostics), preserving exactly one formal grammar and one lowering path. **Now shipped:** the canonical formatter `htmlk fmt` (M2-UX17, PR #170), the `check`/`describe`/`explain` diagnostics (M2-UX1, M2-UX18) and the editor LSP (M2-UX5, PR #109; `fmt`/`explain` wired in by PR #186).
+2. **Still NOT implemented.** An optional *compact syntax* for expressions and statement blocks that lowers to the **same typed AST** as the existing HTML form; no new unsafe semantics or separate runtime. A brace/indentation DSL inside `<script>` is not automatically HTML-compatible, and would require independent parser, escaping and security testing.
+3. A standard library/module layer to make reusable operations short, instead of forcing repeated markup; module boundaries, imports and deterministic builds must be specified first. **Now shipped in bounded static form:** `<import>` modules (M2-UX19, PR #206) and the `examples/stdlib/` modules; versioned libraries, a package registry, qualified names and separate compilation remain open.
 
 Before choosing, compare the five already-verified [native learner exercises](../examples/m2-exercises-kernel.html) as equivalent programs in current HTML, a candidate compact syntax and Python: median visible characters, maximum nesting, typo diagnosis, novice time-to-completion, and generated-code/runtime equivalence. Prefer adding **one documented opt-in syntax surface** only if it improves these measurements without doubling language maintenance or weakening M2 safety checks. The C backend is a valid *build-time intermediate representation*; replacing it does not make the syntax more readable or the resulting kernel more complete. Module/struct/unsafe semantics remain unresolved.
 
