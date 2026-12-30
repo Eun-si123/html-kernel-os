@@ -10,7 +10,7 @@ in [STATUS.md](STATUS.md), and the backend rule-by-rule detail is in
 
 **Contract:** [Plain-language goal](#plain-language-goal) · [Engineering requirements](#engineering-requirements) · [Evaluation when expressive language constructs exist](#evaluation-when-expressive-language-constructs-exist-m2) · [Reproducible benchmarking procedure](#reproducible-benchmarking-procedure) · [Milestone gates](#milestone-gates-next-steps) · [References](#references)
 
-**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [N2.20](#n220-a-64-bit-slot-leaf-compares-against-an-immediate-in-place-2026-12-25) · [N2.21](#n221-a-zero-literal-loads-into-rax-with-the-three-byte-xor-idiom-2026-12-25) · [N2.22](#n222-a-self-xorshift-v--v--v--k-is-folded-in-vs-own-home-2026-12-25) · [N2.23](#n223-a-slot-leaf-operand-is-named-by-the-instruction-memory-operand-2026-12-25) · [N2.24](#n224-a-literal-slot-write-is-one-immediate-store-2026-12-26) · [N2.25](#n225-zero-a-register-with-the-32-bit-xor-idiom-2026-12-26) · [N2.26](#n226-zero-registers-and-the-accumulator-with-the-2-byte-32-bit-xor-2026-12-26) · [N2.27](#n227-a-jmp-to-the-very-next-byte-is-not-emitted-2026-12-26) · [N2.28](#n228-a-forwarded-leaf-operand-operates-on-itself-in-rax-2026-12-26) · [N2.29](#n229-addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [N2.30](#n230-a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [N2.31](#n231-a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [N2.32](#n232-a-u32-xor-or-and-or-right-shift-skips-the-trailing-move-eaxeax-2026-12-28) · [N2.33](#n233-an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [N2.34](#n234-a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [N2.35](#n235-three-more-u32-results-skip-the-trailing-move-eaxeax-2026-12-28) · [N2.36](#n236-a-slot-homed-array-element-updates-in-place-2026-12-28) · [N2.37](#n237-a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [N2.38](#n238-a-computed-index-array-element-updates-in-place-2026-12-28) · [N2.39](#n239-a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [N2.40](#n240-a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [N2.41](#n241-a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [N2.42](#n242-a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [N2.43](#n243-the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [N2.44](#n244-the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) · [N2.45](#n245-the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [N2.46](#n246-the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [N2.47](#n247-array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [N2.48](#n248-a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [N2.49](#n249-a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [N2.50](#n250-a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [N2.51](#n251-a-loops-own-test-bounds-its-max-counter-2026-12-29) · [N2.52](#n252-a-read-only-literal-array-stays-in-data-2026-12-30) · [N2.53](#n253-four-small-codegen-trims-2026-12-30) · [N2.54](#n254-the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [N2.55](#n255-a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [N2.56](#n256-bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [N2.57](#n257-consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [N2.58](#n258-bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [N2.59](#n259-direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [N2.60](#n260-sse2-16-byte-psadbw-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [N2.61](#n261--pure-let-temporary-helpers-inline-and-unreachable-inlined-functions-are-dropped-2026-12-30) · [N2.62](#n262--loop-body-and-branch-body-scalar-lets-take-leftover-registers-2026-12-30) · [N2.63](#n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [N2.64](#n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [Compute kernels #443](#compute-kernels-guarded-array-non-inlined-call-and-bytes-streaming-pr-443-2026-12-30) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
+**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29-same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5-whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212-caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213-a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214-shorter-encodings-125-corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215-frame-layout-by-size-class-53-corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216-frame-blocks-by-weighted-access-density-04-corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217-block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218-a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219-leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [N2.20](#n220-a-64-bit-slot-leaf-compares-against-an-immediate-in-place-2026-12-25) · [N2.21](#n221-a-zero-literal-loads-into-rax-with-the-three-byte-xor-idiom-2026-12-25) · [N2.22](#n222-a-self-xorshift-v--v--v--k-is-folded-in-vs-own-home-2026-12-25) · [N2.23](#n223-a-slot-leaf-operand-is-named-by-the-instruction-memory-operand-2026-12-25) · [N2.24](#n224-a-literal-slot-write-is-one-immediate-store-2026-12-26) · [N2.25](#n225-zero-a-register-with-the-32-bit-xor-idiom-2026-12-26) · [N2.26](#n226-zero-registers-and-the-accumulator-with-the-2-byte-32-bit-xor-2026-12-26) · [N2.27](#n227-a-jmp-to-the-very-next-byte-is-not-emitted-2026-12-26) · [N2.28](#n228-a-forwarded-leaf-operand-operates-on-itself-in-rax-2026-12-26) · [N2.29](#n229-addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [N2.30](#n230-a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [N2.31](#n231-a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [N2.32](#n232-a-u32-xor-or-and-or-right-shift-skips-the-trailing-move-eaxeax-2026-12-28) · [N2.33](#n233-an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [N2.34](#n234-a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [N2.35](#n235-three-more-u32-results-skip-the-trailing-move-eaxeax-2026-12-28) · [N2.36](#n236-a-slot-homed-array-element-updates-in-place-2026-12-28) · [N2.37](#n237-a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [N2.38](#n238-a-computed-index-array-element-updates-in-place-2026-12-28) · [N2.39](#n239-a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [N2.40](#n240-a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [N2.41](#n241-a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [N2.42](#n242-a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [N2.43](#n243-the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [N2.44](#n244-the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) · [N2.45](#n245-the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [N2.46](#n246-the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [N2.47](#n247-array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [N2.48](#n248-a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [N2.49](#n249-a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [N2.50](#n250-a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [N2.51](#n251-a-loops-own-test-bounds-its-max-counter-2026-12-29) · [N2.52](#n252-a-read-only-literal-array-stays-in-data-2026-12-30) · [N2.53](#n253-four-small-codegen-trims-2026-12-30) · [N2.54](#n254-the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [N2.55](#n255-a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [N2.56](#n256-bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [N2.57](#n257-consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [N2.58](#n258-bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [N2.59](#n259-direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [N2.60](#n260-sse2-16-byte-psadbw-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [N2.61](#n261--pure-let-temporary-helpers-inline-and-unreachable-inlined-functions-are-dropped-2026-12-30) · [N2.62](#n262--loop-body-and-branch-body-scalar-lets-take-leftover-registers-2026-12-30) · [N2.63](#n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [N2.64](#n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [N2.65](#n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [Compute kernels #443](#compute-kernels-guarded-array-non-inlined-call-and-bytes-streaming-pr-443-2026-12-30) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
 
 ## Plain-language goal / 한국어 설명
 
@@ -1283,6 +1283,77 @@ half. Registers at R12 and above keep the 64-bit XOR. `bitset-sieve` and
 `min-heap`, `monte-carlo-pi`, `rle-roundtrip` and `xoshiro256` −9 B each,
 `fibonacci`, `ring-buffer` and `tiny-cpu` −6 B, `crc32` and `hash-table` −3 B;
 no program grows. No timing claim.
+
+## N2.65 — byte-width TEST, PUSH/POP slot stores, digit XCHG and shared input failure tails (2026-12-31)
+
+Status: **a Linux-only N2 code-size slice behind the existing
+`_compact_immediates` gate, measured in static bytes and instructions; no
+timing claim**. Rule, exactness argument and verification:
+[N2 backend §69](N2_NATIVE_BACKEND.md). Ring3 and kernel emission is
+byte-identical. The rule lives in `compiler/native_x86.py`.
+
+Five Linux-only encoding changes: `TEST r/m64, imm32` with a mask in `0..255`
+becomes byte-width `TEST r/m8, imm8` (`A8 imm8` 2 B on `RAX`, 4 B on a high
+register, instead of 7 B `F7 /0`) because every caller reads only ZF; a small
+literal slot store in `-128..127` becomes `PUSH imm8; POP qword [rbp+disp]`
+(5 B disp8 / 8 B disp32 instead of 8/11 B); the BSS stdout-error marker store
+is `PUSH 1; POP qword [RIP+disp32]` and its load is 32-bit
+(`mov_load_rip_bss32`, 6 B instead of 7 B); the decimal print helpers swap the
+quotient into RAX with the 2-byte accumulator `XCHG RAX, RDX` (`REX.W 92`) and
+multiply from RAX (`IMUL rdx, rax, -10`); and the Linux `<input>` parser shares
+one failure stub per distinct fault helper instead of a 22-byte inline block at
+every failure site.
+
+14 algorithm programs `.text` before -> after:
+
+| workload | bytes | instructions | stack operands |
+| --- | ---: | ---: | ---: |
+| bitset-sieve | 497 -> **479** (−18) | 152 -> 154 (+2) | 19 -> 19 |
+| crc32 | 378 -> **370** (−8) | 116 -> 117 (+1) | 13 -> 13 |
+| fibonacci | 411 -> **400** (−11) | 126 -> 128 (+2) | 17 -> 17 |
+| graph-bfs | 504 -> **494** (−10) | 150 -> 151 (+1) | 21 -> 21 |
+| hash-table | 589 -> **572** (−17) | 162 -> 167 (+5) | 38 -> 38 |
+| memory-pool | 723 -> **709** (−14) | 191 -> 195 (+4) | 52 -> 52 |
+| min-heap | 732 -> **727** (−5) | 193 -> 194 (+1) | 38 -> 38 |
+| monte-carlo-pi | 925 -> **910** (−15) | 266 -> 269 (+3) | 65 -> 65 |
+| ring-buffer | 472 -> **458** (−14) | 138 -> 142 (+4) | 23 -> 23 |
+| rle-roundtrip | 593 -> **585** (−8) | 168 -> 170 (+2) | 29 -> 29 |
+| rule30 | 903 -> **892** (−11) | 264 -> 266 (+2) | 50 -> 50 |
+| sort-search | 568 -> **563** (−5) | 169 -> 170 (+1) | 35 -> 35 |
+| tiny-cpu | 862 -> **828** (−34) | 232 -> 241 (+9) | 57 -> 57 |
+| xoshiro256 | 1,571 -> **1,548** (−23) | 412 -> 418 (+6) | 117 -> 117 |
+| **14 algorithm programs** | **9,728 -> 9,535 (−193)** | **2,739 -> 2,782 (+43)** | **574 -> 574 (0)** |
+
+All 14 algorithm programs keep identical stdout/stderr and exit status before
+vs after (sha256 match). The static instruction count rises by 43 because each
+small slot store is two instructions (`PUSH` + `POP`) instead of one; `.text`
+is 193 B smaller. No timing claim.
+
+Whole Linux corpus (`examples/**`, 63 Linux-compiled programs): `.text`
+**37,348 -> 35,828 B (−1,520 B, −4.07%)**, 63/63 programs smaller, none larger;
+`.data` **4,431 B unchanged**. Largest reductions:
+`examples/input-ok-flag.html` 2,173 -> 1,817 (−356),
+`examples/primes-input.html` 1,357 -> 1,167 (−190),
+`examples/primes-list.html` 1,343 -> 1,153 (−190),
+`examples/quicksort-input.html` 2,008 -> 1,834 (−174),
+`examples/sort-input.html` 1,949 -> 1,775 (−174),
+`examples/algorithms/tiny-cpu.html` 862 -> 828 (−34),
+`examples/algorithms/xoshiro256.html` 1,571 -> 1,548 (−23).
+
+14 compute kernels (`benchmark_compute.function_bytes`): all 14 extractable,
+total **1,195 -> 1,183 B (−12 B)** — `branch` 54 -> 51, `compound` 89 -> 80,
+the other 12 unchanged (`mix` 87, `array` 89, `calls` 61, `phases` 199,
+`dead-stores` 34, `loop-constants` 55, `invariant-prefix` 57, `local-cse` 45,
+`constant-branch` 31, `dyn-array` 173, `noninline` 61, `stream` 160). Ring3
+HKEX: 0 changed; kernel object: 0 changed (all 81 example keys hash-identical
+for `user` and `kernel` targets). Tests: new
+`tests/test_native_n265_encodings.py` (16 tests, 14 subtests), updated
+`tests/test_native_literal_array.py`, `tests/test_native_perf_n2.py`,
+`tests/test_native_small_immediates.py` and `tests/test_native_x86_n29.py`;
+`pytest -q tests/test_native_*.py` 844 passed, 1 skipped, 1,795 subtests
+passed; `scripts/test_native_linux.py` `ALL NATIVE PROOFS PASS`; fuzz seeds
+`20261214` and `20261215` (600 cases each) PASS; dependent modules 71 passed,
+8 skipped plus target parity 44 passed, 3 skipped; `check_docs.py` OK.
 
 ## N2.64 — compact small immediate moves and print digit step (2026-12-31)
 
