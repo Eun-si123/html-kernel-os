@@ -91,6 +91,8 @@ def main():
             ("gp-int81","int $0x81\nud2\n","fault=13"),
             ("pf","movabs $0x0000400000000000,%rax\nmovq $1,(%rax)\n","fault=14"),
             ("nm","fninit\n","fault=7"),
+            ("syscall-insn","syscall\nud2\n","fault=6"),
+            ("sysret-insn","sysretq\nud2\n","fault=13"),
             ("syscall","mov $999,%eax\nint $0x80\n","syscall=999"),
             ("eof-report","mov $2,%eax\nmov $5,%edi\nint $0x80\n","syscall=2"),
             ("bad-frame","xor %rsp,%rsp\n1: pause\njmp 1b\n","bad-frame=0"),
