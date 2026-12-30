@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler.ir import lower  # noqa: E402
+from compiler.ir import ConvertIR, Type, lower  # noqa: E402
 from compiler.language import CompileError  # noqa: E402
 from scripts import test_native_fuzz as fuzz  # noqa: E402
 
@@ -29,7 +29,7 @@ HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
 AUDIT_SEEDS = (202612301, 202612302, 202612303)
 GENERATED_LET = re.compile(r'<let name="((?:t|c)\d+)"')
 FAULT_DIVISOR = re.compile(r"[/%] \((?:v|w|t\d+) - (?:v|w|t\d+)\)")
-SCENE_KINDS = ("struct", "array", "bytes", "switch", "six", "signed", "bool")
+SCENE_KINDS = ("struct", "array", "bytes", "switch", "six", "signed", "bool", "narrowing")
 REQUIRED_COVERAGE = (
     "struct_defs", "struct_locals", "struct_copies", "struct_reads", "struct_writes",
     "struct_arrays", "struct_compares", "struct_param_functions", "struct_return_functions",
@@ -42,6 +42,8 @@ REQUIRED_COVERAGE = (
     "signed_boundary_literals", "signed_negations", "signed_division_ops",
     "bool_lets", "bool_sets", "bool_logic", "bool_not", "bool_compares",
     "bool_param_functions", "bool_return_functions", "bool_param_calls", "bool_return_calls",
+    "narrowing_conversions", "widening_conversions", "narrowing_in_branches",
+    "narrowing_after_branches",
 )
 
 
@@ -142,7 +144,9 @@ class Round2SceneTests(unittest.TestCase):
         self.assertEqual(missing, [], f"Round 2 features never generated: {missing}")
 
     def test_generated_main_scope_let_names_are_unique(self):
-        for seed in (202612311, 7):
+        # 202612335 generated sx33 twice before scene_six's struct local was
+        # renamed off the "sx" prefix (scene_signed owns "sx3" + uid).
+        for seed in (202612311, 202612335, 7):
             generator = fuzz.Generator(random.Random(seed))
             for index in range(60):
                 source = generator.program()
@@ -196,6 +200,60 @@ class Round2SceneTests(unittest.TestCase):
             work = Path(directory)
             for index in range(4):
                 source = generator.program()
+                with self.subTest(index=index):
+                    native, reference = fuzz.build_and_run(source, work)
+                    self.assertEqual(native, reference, f"mismatch\n{source}")
+
+
+class Round4NarrowingSceneTests(unittest.TestCase):
+    """scene_narrowing must cover every 64<->32 cast direction at the edges."""
+
+    def narrowing_programs(self, seed, count):
+        generator = fuzz.Generator(random.Random(seed))
+        return [scene_program(generator, "narrowing") for _ in range(count)]
+
+    def test_narrowing_scene_emits_every_cast_direction(self):
+        # #478 was a u64 -> u32 truncation dropped after a comparison fact;
+        # the scene must generate all four explicit cast pairs, including the
+        # signed ones and the widening pairs that trust u32 canonical form.
+        pairs = set()
+        for source in self.narrowing_programs(202612334, 20):
+            ir = lower(source, target="linux")
+            for expr in ir.expressions():
+                if isinstance(expr, ConvertIR):
+                    pairs.add((expr.source_type, expr.type))
+        self.assertTrue({(Type.U64, Type.U32), (Type.I64, Type.I32),
+                         (Type.U32, Type.U64), (Type.I32, Type.I64)} <= pairs,
+                        f"missing cast directions: {pairs}")
+
+    def test_narrowing_scene_uses_edge_values_and_every_branch_form(self):
+        text = "".join(self.narrowing_programs(202612334, 30))
+        for needle in ("4294967296", "2147483648",
+                       "i64(-4294967296)", "i32(-2147483648)"):
+            self.assertTrue(needle in text, f"edge value {needle} never generated")
+        # Comparisons above 2**32 and at 2**31, with if, if/else, while, for
+        # and switch (the forms whose range facts are merged).
+        for needle in ("&gt; 4294967296", "&gt;= u32(2147483648)",
+                       "<while ", "<else>", "<for ", "<switch "):
+            self.assertTrue(needle in text, f"{needle!r} never generated")
+
+    def test_narrowing_scene_counts_branches_and_after_merge_casts(self):
+        totals = {"narrowing_conversions": 0, "widening_conversions": 0,
+                  "narrowing_in_branches": 0, "narrowing_after_branches": 0}
+        for source in self.narrowing_programs(202612334, 20):
+            counts = fuzz.coverage(lower(source, target="linux"), source)
+            for key in totals:
+                totals[key] += counts[key]
+        for key, value in totals.items():
+            self.assertGreater(value, 0, f"{key} was never generated")
+
+    @unittest.skipUnless(HOST and shutil.which("gcc"), "requires x86-64 Linux and GCC")
+    def test_narrowing_programs_match_the_c_backend(self):
+        generator = fuzz.Generator(random.Random(202612334))
+        with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-test-") as directory:
+            work = Path(directory)
+            for index in range(4):
+                source = scene_program(generator, "narrowing")
                 with self.subTest(index=index):
                     native, reference = fuzz.build_and_run(source, work)
                     self.assertEqual(native, reference, f"mismatch\n{source}")
