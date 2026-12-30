@@ -200,6 +200,44 @@ class SwitchLoweringTests(unittest.TestCase):
         self.assertIn("htmlk_switch_0", names,
                       "the subject is bound in front of the chain")
 
+    def test_a_later_binding_with_the_temporary_name_never_collides(self) -> None:
+        """A <let> written after a complex <switch> may spell htmlk_switch_0."""
+        source = program(
+            '<let name="p" type="Point"/><set name="p.x" value="1"/>'
+            '<switch expr="p.x + 1"><case value="2"><print value="2"/></case>'
+            '<default><print value="0"/></default></switch>'
+            '<let name="htmlk_switch_0" type="u64" value="7"/>'
+            '<print value="htmlk_switch_0"/>')
+        report = check(source, target="linux", file="switch.html")
+        self.assertTrue(report["ok"], report)
+        parsed = parse(source, target="linux")
+        self.assertEqual([node.attrs.get("name") for node in parsed.statements
+                          if node.tag == "let"],
+                         ["p", "htmlk_switch_1", "htmlk_switch_0"])
+        generated = compile_html(source, target="linux")
+        self.assertRegex(generated,
+                         r"(?:u?int64_t|int32_t) htmlk_v_htmlk_switch_1 = ")
+        self.assertIn("uint64_t htmlk_v_htmlk_switch_0 = UINT64_C(7);", generated)
+        lower(source, target="linux")
+        # A name declared before the switch is avoided as before, and a second
+        # complex subject continues past every spelled name.
+        earlier = program(
+            '<let name="p" type="Point"/><set name="p.x" value="1"/>'
+            '<let name="htmlk_switch_0" type="u64" value="5"/>'
+            '<switch expr="p.x + 1"><case value="2"><print value="2"/></case></switch>'
+            '<switch expr="p.x + 2"><case value="3"><print value="3"/></case></switch>'
+            '<print value="htmlk_switch_0"/>')
+        names = [node.attrs.get("name")
+                 for node in parse(earlier, target="linux").statements
+                 if node.tag == "let"]
+        self.assertEqual(names, ["p", "htmlk_switch_0", "htmlk_switch_1", "htmlk_switch_2"])
+        # The kernel target shares the same parser and temporary naming.
+        kernel_source = ('<kernel arch="x86_64"><onboot>'
+                         '<switch expr="1 + 2"><case value="3"><print>three</print></case></switch>'
+                         '<let name="htmlk_switch_0" type="u64" value="7"/>'
+                         '<print value="htmlk_switch_0"/><halt/></onboot></kernel>')
+        self.assertIn("htmlk_v_htmlk_switch_1", compile_html(kernel_source))
+
     def test_a_bare_variable_subject_needs_no_temporary(self) -> None:
         generated = compile_html(kernel('<let name="x" value="1"/>'
                                         '<switch expr="x">'
@@ -697,6 +735,27 @@ class NativeStructTests(unittest.TestCase):
                             self.assertGreater(report["native"]["text_bytes"], 0)
 
     @unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "needs x86-64 Linux")
+    def test_native_checks_and_runs_a_complex_switch_beside_a_spelled_temp_name(self) -> None:
+        source = program(
+            '<let name="p" type="Point"/><set name="p.x" value="1"/>'
+            '<switch expr="p.x + 1"><case value="2"><print value="2"/></case>'
+            '<default><print value="0"/></default></switch>'
+            '<let name="htmlk_switch_0" type="u64" value="7"/>'
+            '<print value="htmlk_switch_0"/>')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "app.html"
+            path.write_text(source, encoding="utf-8")
+            for flags in ((), ("--native",)):
+                with self.subTest(flags=flags):
+                    checked = cli("check", str(path), *flags, "--json")
+                    self.assertEqual(checked.returncode, 0,
+                                     checked.stdout + checked.stderr)
+                    self.assertTrue(json.loads(checked.stdout)["ok"])
+            native = cli("run", str(path), "--native")
+            self.assertEqual((native.returncode, native.stdout, native.stderr),
+                             (0, b"2\n7\n", b""))
+
+    @unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX, "needs x86-64 Linux")
     def test_native_run_copies_parameters_and_addresses_fields(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "app.html"
@@ -849,6 +908,18 @@ class CorpusSourceTests(unittest.TestCase):
 @unittest.skipUnless(HOST_EXECUTES_X86_64_LINUX and GCC,
                      "needs gcc and x86-64 Linux")
 class GeneratedCExecutionTests(unittest.TestCase):
+    def test_complex_switch_runs_beside_a_binding_with_the_temporary_name(self) -> None:
+        source = program(
+            '<let name="p" type="Point"/><set name="p.x" value="1"/>'
+            '<switch expr="p.x + 1"><case value="2"><print value="2"/></case>'
+            '<default><print value="0"/></default></switch>'
+            '<let name="htmlk_switch_0" type="u64" value="7"/>'
+            '<print value="htmlk_switch_0"/>')
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_c(source, Path(directory), "switch_temp_name")
+        self.assertEqual((result.returncode, result.stdout, result.stderr),
+                         (0, b"2\n7\n", b""))
+
     def test_example_generated_c_matches_the_recorded_output(self) -> None:
         source = as_linux(EXAMPLE.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as directory:

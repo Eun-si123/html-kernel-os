@@ -419,6 +419,52 @@ class BoolRefusalTests(unittest.TestCase):
         self.assertIn("is a bool literal, not a name", diagnostic["message"])
         self.assertIn("is_true", diagnostic["hint"])
 
+    def test_a_bool_literal_cannot_name_a_function_parameter(self) -> None:
+        """params="true:bool" is refused, never silently shadowed by the literal."""
+        from compiler.native_x86 import compile_source
+        cases = (
+            ("true bool parameter",
+             '<program><function name="f" params="true:bool" returns="u64">'
+             '<if test="true"><return value="1"/></if>'
+             '<return value="0"/></function>'
+             '<main><print value="f(false)"/></main></program>',
+             "is_true"),
+            ("false bool parameter",
+             '<program><function name="f" params="false:bool" returns="u64">'
+             '<if test="false"><return value="1"/></if>'
+             '<return value="0"/></function>'
+             '<main><print value="f(true)"/></main></program>',
+             "is_false"),
+            ("bool literal after a valid parameter",
+             '<program><function name="f" params="x:u64, false:i32" returns="u64">'
+             '<return value="x"/></function>'
+             '<main><print value="1"/></main></program>',
+             "is_false"),
+            ("bool literal naming a struct parameter",
+             '<program><struct name="P"><field name="x" type="u64"/></struct>'
+             '<function name="f" params="true:P" returns="u64">'
+             '<return value="1"/></function>'
+             '<main><print value="1"/></main></program>',
+             "is_true"),
+        )
+        for label, source, rename in cases:
+            with self.subTest(label=label):
+                diagnostic = diagnose(source)
+                self.assertEqual(diagnostic["code"], "HK202_TYPE")
+                self.assertIn("parameter name", diagnostic["message"])
+                self.assertIn("is a bool literal, not a name", diagnostic["message"])
+                self.assertIn(f"e.g. {rename}", diagnostic["message"])
+                self.assertIn("is_true", diagnostic["hint"])
+                errors = []
+                for call in (lambda: compile_html(source, target="linux"),
+                             lambda: lower(source, target="linux"),
+                             lambda: compile_source(source)):
+                    with self.assertRaises(CompileError) as caught:
+                        call()
+                    errors.append(str(caught.exception))
+                self.assertEqual(len(set(errors)), 1)
+                self.assertIn("is a bool literal, not a name", errors[0])
+
     def test_bool_cannot_name_a_declaration(self) -> None:
         for source, fragment in (
                 ('<program>' + '<function name="bool" params="" returns="bool">'
