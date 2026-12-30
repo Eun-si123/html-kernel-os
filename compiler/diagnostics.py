@@ -641,6 +641,22 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'A bytes print length must be 0..N for a buffer of capacity N: 0 writes '
             'nothing and N writes the whole buffer. The same out-of-range count '
             'exits 66 with HTMLK_ARRAY_BOUNDS at run time when it is not a literal.')
+    if "requires an indexed element" in message:
+        quoted = re.search(r"array '([^']*)'", message)
+        name = quoted.group(1) if quoted else "a"
+        if "use <store>" in message:
+            return "HK203_ARRAY_SCALAR", (
+                f"An array is storage, not one number: '{name}' names the whole array, "
+                f"so <set> cannot assign it. Write one element with <store "
+                f'name="{name}" index="i" value="..."/>; read one element as '
+                f"{name}[i].")
+        return "HK203_ARRAY_SCALAR", (
+            f"An array is storage, not one number: '{name}' names the whole array. Read "
+            f"one element with {name}[i] (write one with <store name=\"{name}\" "
+            f'index="i" value="..."/>); a scalar parameter, <print value=...>, <let>, '
+            f"arithmetic, test=... and <return> each take one element, not the array. "
+            f'Pass the whole array only to a Linux reference parameter '
+            f'(params="a:u64[]").')
     if "requires an indexed byte; use" in message:
         return "HK202_TYPE", (
             'A bytes buffer is not a number: read one unsigned byte (0..255, typed u64) '
@@ -910,6 +926,14 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
                                  "statements but never inside <print>.")
     if "arch" in message and "x86_64" in message:
         return "HK104_ARCH", 'Start with <kernel arch="x86_64">.'
+    if ("user text output allows only printable ASCII" in message
+            or message.startswith("native backend: Ring3 text report")):
+        return "HK214_USER_TEXT", (
+            'A Ring3/browser text <print> is one line of printable ASCII, 95 bytes at '
+            'most (the compiler adds the final LF): remove non-ASCII text such as '
+            'Hangul, tabs and control characters, or split the message into several '
+            '<print> lines (at most eight reports, with the last <print> just before '
+            '<halt/>). Build with --target linux to print any UTF-8 text.')
     if "user target requires" in message or "user output" in message:
         if "final unconditional" in message and _user_missing_halt(ctx.source):
             return "HK210_USER_TARGET", (

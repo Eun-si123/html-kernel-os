@@ -589,7 +589,7 @@ class CompileTimeTests(unittest.TestCase):
                      '<array name="x" type="u64" length="2"/>'
                      '<print value="g(x)"/><halt/>'),
              "array 'x' requires an indexed element; use x[index]",
-             "HK100_COMPILE"),
+             "HK203_ARRAY_SCALAR"),
         ]
         for name, source, expected, code in cases:
             with self.subTest(case=name):
