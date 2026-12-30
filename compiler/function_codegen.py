@@ -78,7 +78,10 @@ def compile_functions(functions: dict[str, FunctionDef],
         ) or "void"
         result_type = _result_type(fn.return_type)
         recursive = linux and fn.recursive and fn.max_depth > 0
-        symbol = f"htmlk_fn_{fn.name}_impl" if recursive else f"htmlk_fn_{fn.name}"
+        # The recursive implementation uses its own prefix, disjoint from the
+        # public htmlk_fn_* namespace, so a user function named {name}_impl
+        # cannot collide with it.
+        symbol = f"htmlk_impl_fn_{fn.name}" if recursive else f"htmlk_fn_{fn.name}"
         code = [f"{'static ' if recursive else ''}{result_type} {symbol}({params}) {{"]
         # Unused parameters are legal, even when GCC uses -Wextra -Werror.
         for param in fn.params:

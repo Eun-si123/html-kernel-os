@@ -1,10 +1,12 @@
 """Generated C from valid comparisons must compile under the canonical -Werror.
 
-GCC's -Wtype-limits and -Wtautological-compare fire on C the compiler emits for
-valid HTML Kernel source: an unsigned value compared against zero, a value
-compared with itself, and a zero-trip loop guard written as ``i < 0``. The C
-backend must keep the comparison's meaning (both operands still evaluated) and
-the canonical ``gcc -Wall -Wextra -Werror`` build must accept its output.
+GCC's -Wtype-limits, -Wtautological-compare and -Wsign-compare fire on C the
+compiler emits for valid HTML Kernel source: an unsigned value compared against
+zero, a value compared with itself, a bitwise mask that fixes an equality such
+as ``(x | 2) == 5``, and a promoted bitwise complement compared with a constant.
+The C backend must keep the comparison's meaning (both operands still
+evaluated) and the canonical ``gcc -Wall -Wextra -Werror`` build must accept its
+output.
 """
 from __future__ import annotations
 
@@ -268,6 +270,140 @@ class ZeroTripLoopCodegenTests(unittest.TestCase):
                         [GCC, *flags, str(source), "-o", str(work / f"{name}.o")],
                         capture_output=True, text=True, timeout=90, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(HOST_CAN_BUILD, "needs a host gcc on Linux")
+class BitwiseMaskComparisonTests(unittest.TestCase):
+    """Bitwise masks that fix a comparison must compile with -Werror.
+
+    GCC rejects ``(x | 2) == 5`` and its siblings under -Wtautological-compare
+    because the mask already fixes the outcome. The C backend decides those from
+    the operands' known bits and emits the constant while still evaluating both
+    operands; adjacent comparisons whose outcome is not fixed keep their value.
+    """
+
+    def test_tautological_bitwise_comparisons_compile_and_run(self):
+        cases = {
+            # The eight -Wtautological-compare triggers.
+            "or_eq_false": '<let name="x" type="u64" value="7"/><if test="(x | 2) == 5"><print value="1"/><else><print value="0"/></else></if>',
+            "or_ne_true": '<let name="x" type="u64" value="7"/><if test="(x | 2) != 5"><print value="1"/><else><print value="0"/></else></if>',
+            "or_one_zero_eq": '<let name="x" type="u64" value="7"/><if test="(x | 1) == 0"><print value="1"/><else><print value="0"/></else></if>',
+            "or_one_zero_ne": '<let name="x" type="u64" value="7"/><if test="(x | 1) != 0"><print value="1"/><else><print value="0"/></else></if>',
+            "and_zero_one_eq": '<let name="x" type="u64" value="7"/><if test="(x & 0) == 1"><print value="1"/><else><print value="0"/></else></if>',
+            "and_zero_one_ne": '<let name="x" type="u64" value="7"/><if test="(x & 0) != 1"><print value="1"/><else><print value="0"/></else></if>',
+            "and_one_two_eq": '<let name="x" type="u64" value="7"/><if test="(x & 1) == 2"><print value="1"/><else><print value="0"/></else></if>',
+            "and_two_four_eq": '<let name="x" type="u64" value="7"/><if test="(x & 2) == 4"><print value="1"/><else><print value="0"/></else></if>',
+        }
+        expected = {
+            "or_eq_false": b"0\n", "or_ne_true": b"1\n",
+            "or_one_zero_eq": b"0\n", "or_one_zero_ne": b"1\n",
+            "and_zero_one_eq": b"0\n", "and_zero_one_ne": b"1\n",
+            "and_one_two_eq": b"0\n", "and_two_four_eq": b"0\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name, body in cases.items():
+                with self.subTest(case=name):
+                    result = run_c(program(body), work, name)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, expected[name], b""))
+
+    def test_more_bitwise_mask_triggers_compile_and_run(self):
+        cases = {
+            "literal_first_eq": ('<let name="x" type="u64" value="7"/><if test="5 == (x | 2)"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "or_full_mask_eq": ('<let name="x" type="u64" value="7"/><if test="(x | 18446744073709551615) == 0"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "nested_or_eq": ('<let name="x" type="u64" value="7"/><if test="((x | 3) | 12) == 0"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "complement_or_eq": ('<let name="x" type="u64" value="7"/><if test="(~x | 1) == 4"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "masked_three_eq_eight": ('<let name="x" type="u64" value="7"/><if test="(x & 3) == 8"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "or_three_eq_eight": ('<let name="x" type="u64" value="7"/><if test="(x | 3) == 8"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "u32_mask_eq": ('<let name="x" type="u32" value="7"/><if test="(x | 2) == 5"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "u32_mask_ne": ('<let name="x" type="u32" value="7"/><if test="(x | 2) != 5"><print value="1"/><else><print value="0"/></else></if>', b"1\n"),
+            "u32_or_one_zero_eq": ('<let name="x" type="u32" value="7"/><if test="(x | 1) == 0"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "u32_and_two_four_eq": ('<let name="x" type="u32" value="7"/><if test="(x & 2) == 4"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            # Masks around an operand the walk cannot see through.
+            "array_element_mask": ('<array name="v" type="u64" length="4"/><let name="i" type="u64" value="1"/><if test="(v[i] | 1) == 0"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "struct_field_mask": ('<let name="p" type="P"/><if test="(p.a | 1) == 0"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "call_mask": ('<let name="x" type="u64" value="7"/><if test="(f(x) | 1) == 0"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            # A narrowing/widening cast keeps known high zero bits.
+            "cast_extension_mask": ('<let name="y" type="u32" value="3"/><if test="(u64(y) | 1) == 0"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            "cast_extension_high": ('<let name="y" type="u32" value="3"/><if test="~u64(y) == 6"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            # Bytes elements are one byte: bits 8..63 are known zero.
+            "bytes_range_true": ('<let name="b" type="bytes" length="4"/><if test="(b[0] | 15) <= 65535"><print value="1"/><else><print value="0"/></else></if>', b"1\n"),
+            "bytes_range_false": ('<let name="b" type="bytes" length="4"/><if test="b[0] == 18446744073709551615"><print value="1"/><else><print value="0"/></else></if>', b"0\n"),
+            # Expanded complement of a promoted byte: GCC warns on this compare.
+            "promoted_complement_compare": ('<let name="b" type="bytes" length="4"/><if test="~u32(u64(b[0])) == 4294967295"><print value="1"/><else><print value="0"/></else></if>', b"1\n"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            pres = {
+                "struct_field_mask": '<struct name="P"><field name="a" type="u64"/></struct>',
+                "call_mask": '<function name="f" params="a:u64" returns="u64"><return value="a"/></function>',
+            }
+            for name, (body, expected) in cases.items():
+                with self.subTest(case=name):
+                    source = program(body, pres.get(name, ""))
+                    result = run_c(source, work, name)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, expected, b""))
+
+    def test_tautological_mask_is_folded_in_generated_c(self):
+        generated = compile_html(program(
+            '<let name="x" type="u64" value="7"/>'
+            '<if test="(x | 2) == 5"><print value="1"/></if>'), target="linux")
+        self.assertIn("(void)(UINT64_C(5)), 0)", generated)
+        self.assertNotIn(" == UINT64_C(5)", generated)
+
+    def test_adjacent_bitwise_comparisons_keep_their_meaning(self):
+        cases = {
+            "or_one_eq_one_even": (0, "(x | 1) == 1", b"1\n"),
+            "or_one_eq_one_odd": (7, "(x | 1) == 1", b"0\n"),
+            "and_zero_eq_zero": (7, "(x & 0) == 0", b"1\n"),
+            "or_one_lt_one": (0, "(x | 1) < 1", b"0\n"),
+            "and_one_gt_one": (7, "(x & 1) > 1", b"0\n"),
+            "and_two_gt_three": (7, "(x & 2) > 3", b"0\n"),
+            "xor_self_ne_zero": (7, "(x ^ x) != 0", b"0\n"),
+            "mul_zero_eq_zero": (7, "(x * 0) == 0", b"1\n"),
+            "mod_one_eq_one": (7, "(x % 1) == 1", b"0\n"),
+            "or_zero_eq_x": (7, "(x | 0) == x", b"1\n"),
+            "and_mask_two_eq_two": (3, "(x & 2) == 2", b"1\n"),
+            "and_mask_two_eq_two_clear": (1, "(x & 2) == 2", b"0\n"),
+            "or_mask_eq_six": (4, "(x | 2) == 6", b"1\n"),
+            "or_mask_eq_six_no": (5, "(x | 2) == 6", b"0\n"),
+            "xor_self_under_mask": (7, "((x ^ x) & 7) <= (x | 1)", b"1\n"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            for name, (value, test, expected) in cases.items():
+                with self.subTest(case=name):
+                    escaped = test.replace("<", "&lt;").replace(">", "&gt;")
+                    body = (f'<let name="x" type="u64" value="{value}"/>'
+                            f'<if test="{escaped}"><print value="1"/><else>'
+                            f'<print value="0"/></else></if>')
+                    result = run_c(program(body), work, name)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, expected, b""))
+
+    def test_folded_comparison_still_checks_operand_faults(self):
+        source = program(
+            '<array name="v" type="u64" length="2"/>'
+            '<let name="i" type="u64" value="9"/>'
+            '<if test="(v[i] | 1) == 0"><print value="1"/></if><print value="0"/>')
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_c(source, Path(directory), "mask_fault")
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (66, b"", b"HTMLK_ARRAY_BOUNDS\n"))
+
+    def test_folded_comparison_keeps_operand_side_effects(self):
+        source = program(
+            '<if test="(noisy() | 1) == 0"><print value="1"/><else>'
+            '<print value="0"/></else></if><print value="7"/>',
+            '<function name="noisy" params="" returns="u64">'
+            '<let name="b" type="bytes" length="2" text="x"/>'
+            '<print value="b" length="1" newline="false"/><return value="7"/></function>')
+        with tempfile.TemporaryDirectory() as directory:
+            result = run_c(source, Path(directory), "mask_side_effect")
+            self.assertEqual((result.returncode, result.stdout, result.stderr),
+                             (0, b"x0\n7\n", b""))
 
 
 if __name__ == "__main__":
