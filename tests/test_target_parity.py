@@ -8,14 +8,16 @@ The repository compiles one checked language into four deliveries:
 * **Browser /live/** — the *same* canonical Python front end inside Pyodide,
   then the bounded typed IR through ``site/live/x86.mjs`` to a real HKEX.
 
-A matrix in ``docs/TARGET_PARITY.md`` claims what each target supports. A
-hand-written claim drifts (LLVM deleted its own target feature matrix for
-exactly that reason), so this test *drives the real front ends* for every cell
-and fails when the document and the emitters disagree. "Not supported" is only
-acceptable as a named, coded refusal — never a silent lowering.
+The matrix itself lives once, in ``compiler/target_matrix.py``:
+``docs/TARGET_PARITY.md`` renders it and this test *drives the real front ends*
+for every cell. A hand-written claim drifts (LLVM deleted its own target
+feature matrix for exactly that reason), so the document, the canonical module
+and the emitters must agree. "Not supported" is only acceptable as a named,
+coded refusal — never a silent lowering.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -30,8 +32,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler import diagnostics, modules, native_x86  # noqa: E402
+from compiler import diagnostics, modules, native_x86, target_matrix  # noqa: E402
 from compiler.htmlk import compile_html  # noqa: E402
+from compiler.target_matrix import (  # noqa: E402
+    BOUNDED_CODES, BOUNDED_REASONS, FEATURES, FEATURE_SUPPORT, REFUSALS,
+    REJECTION_CODES, STATES, TARGETS,
+)
 from compiler.language import CompileError  # noqa: E402
 from scripts import ir_export  # noqa: E402
 from scripts.build_public_browser_compiler import COMPILER_FILES, build  # noqa: E402
@@ -39,82 +45,10 @@ from scripts.build_public_browser_compiler import COMPILER_FILES, build  # noqa:
 PARITY_DOC = ROOT / 'docs/TARGET_PARITY.md'
 WORKER = ROOT / 'site/live/compiler-worker.mjs'
 EDITOR = ROOT / 'site/live/editor.mjs'
-TARGETS = ('linux', 'kernel', 'ring3', 'browser')
-
-#: feature -> target -> support state.
-#: ``full``    — compiles and runs with no extra restriction on that target;
-#: ``bounded`` — compiles, but a documented privilege bound can still refuse a
-#:               program (Ring3/browser only: report budget, ASCII text);
-#: ``none``    — refused with a named diagnostic code, never lowered;
-#: ``ring3``   — accepted only where a Ring3 exit status exists.
-MATRIX = {
-    'int_types': dict.fromkeys(TARGETS, 'full'),
-    'arithmetic': dict.fromkeys(TARGETS, 'full'),
-    'bitwise': dict.fromkeys(TARGETS, 'full'),
-    'logic': dict.fromkeys(TARGETS, 'full'),
-    'branches': dict.fromkeys(TARGETS, 'full'),
-    'branch_chain': dict.fromkeys(TARGETS, 'full'),
-    # M2-UX21: a <switch> is lowered into the same if/else tree while parsing, so
-    # every target — including the browser IR — carries it with no new node.
-    'switch': dict.fromkeys(TARGETS, 'full'),
-    'loops': dict.fromkeys(TARGETS, 'full'),
-    'arrays': dict.fromkeys(TARGETS, 'full'),
-    'functions': dict.fromkeys(TARGETS, 'full'),
-    # M2-UX22 closed the last real language gap: the browser IR schema and
-    # site/live/x86.mjs now carry struct declarations, field reads and writes.
-    # M2-UX26 closed the last struct gap: == / != compare two values of one
-    # declared struct type, and the IR lowers them to per-slot comparisons, so
-    # the browser backend carries them with no new node.
-    'structs': dict.fromkeys(TARGETS, 'full'),
-    # M2-UX28 carries a whole struct value on every target: a struct return, a
-    # by-value struct parameter, a whole copy of a variable, one array element or
-    # a nested member, and one struct array. The typed IR names a block of slots,
-    # so the direct machine code and the browser lower the same value the
-    # generated C copies.
-    'struct_values': dict.fromkeys(TARGETS, 'full'),
-    'struct_equality': dict.fromkeys(TARGETS, 'full'),
-    # M2-UX27: bool is one declared value type of its own on every target. The
-    # C front end, the typed IR, the direct machine code and the browser all
-    # carry one canonical 0/1 slot, so no target needs a second representation.
-    'bool': dict.fromkeys(TARGETS, 'full'),
-    # A module import is a pre-parse resolution step over real files. The
-    # browser editor compiles one in-memory document and has no file system to
-    # resolve, so it refuses the declaration instead of guessing (HK230_IMPORT).
-    'modules': {'linux': 'full', 'kernel': 'full', 'ring3': 'full', 'browser': 'none'},
-    # `htmlk bundle --library` is the other composition route: it rewrites an
-    # application plus its library fragments into one self-contained document
-    # before compiling, so reusable functions reach every target. The browser
-    # workbench compiles one in-memory document of 1..SOURCE_LIMIT UTF-8 bytes
-    # (site/live/editor.mjs), so the browser cell is bounded by that input size
-    # rather than by a missing file system.
-    'library_bundle': {'linux': 'full', 'kernel': 'full', 'ring3': 'full',
-                       'browser': 'bounded'},
-    'text_output': {'linux': 'full', 'kernel': 'full', 'ring3': 'bounded',
-                    'browser': 'bounded'},
-    'numeric_report': {'linux': 'full', 'kernel': 'full', 'ring3': 'bounded',
-                       'browser': 'bounded'},
-    # <halt code> is a Linux process exit status and a Ring3 exit status; the
-    # kernel target has no such channel and refuses it (HK211_TARGET).
-    'halt_code': {'linux': 'full', 'kernel': 'none', 'ring3': 'ring3',
-                  'browser': 'ring3'},
-    # <input> reads the Linux process's stdin/argv; the kernel and Ring3 targets
-    # have no input channel and refuse it by name (HK211_TARGET).
-    'input': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
-              'browser': 'none'},
-    # <read> fills a Linux bytes buffer from stdin; it is Linux-only for the
-    # same reason and refused by name elsewhere (HK211_TARGET).
-    'read': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
-             'browser': 'none'},
-    # bytes buffers are fixed-length Linux stack byte storage; the kernel, Ring3
-    # and browser targets have no Linux output channel and refuse them by name.
-    'bytes': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
-              'browser': 'none'},
-    # Bounded recursion (max_depth, 4 MiB shared stack budget, exit 68) is a
-    # Linux-only feature; other targets refuse cycles and max_depth by name.
-    'recursion': {'linux': 'full', 'kernel': 'none', 'ring3': 'none',
-                  'browser': 'none'},
-    'diagnostics': dict.fromkeys(TARGETS, 'full'),
-}
+#: The canonical matrix is compiler/target_matrix.py (FEATURE_SUPPORT); this
+#: test only re-derives it through the real front ends and compares it with
+#: docs/TARGET_PARITY.md. Keep the local alias short for the table-driven loops.
+MATRIX = FEATURE_SUPPORT
 
 DECLARATIONS = {
     'functions': ('<function name="twice" params="x:u64" returns="u64">'
@@ -260,10 +194,11 @@ def compile_browser_hkex(source: str) -> bytes:
 
 
 class MatrixDocumentTests(unittest.TestCase):
-    """The document and this test carry one matrix; neither may drift."""
+    """docs/TARGET_PARITY.md renders one matrix: compiler.target_matrix."""
 
     ROW = re.compile(r'^\|\s*`?([a-z_]+)`?\s*\|(.+)\|\s*$')
-    CELLS = {'full', 'bounded', 'none', 'ring3'}
+    HEADER = re.compile(r'^\|\s*기능\s*\|(.+)\|\s*$')
+    CELLS = set(STATES)
 
     def documented(self) -> dict[str, dict[str, str]]:
         text = PARITY_DOC.read_text(encoding='utf-8')
@@ -278,14 +213,27 @@ class MatrixDocumentTests(unittest.TestCase):
             found[match.group(1)] = dict(zip(TARGETS, cells))
         return found
 
+    def documented_header(self) -> list[str] | None:
+        for line in PARITY_DOC.read_text(encoding='utf-8').splitlines():
+            match = self.HEADER.match(line.strip())
+            if match:
+                return [cell.strip().strip('`') for cell in match.group(1).split('|')]
+        return None
+
     def test_document_exists_and_covers_every_feature(self):
         self.assertTrue(PARITY_DOC.is_file(), 'docs/TARGET_PARITY.md is missing')
-        self.assertEqual(set(self.documented()), set(MATRIX),
-                         'the document and the test must list the same features')
+        self.assertEqual(set(self.documented()), set(FEATURE_SUPPORT),
+                         'the document and compiler/target_matrix.py must list '
+                         'the same features')
 
-    def test_document_cells_match_the_tested_matrix(self):
+    def test_document_header_lists_the_canonical_targets_in_order(self):
+        # documented() zips columns by TARGETS position; the header pins that
+        # order so a reordered document cannot silently pass with swapped cells.
+        self.assertEqual(self.documented_header(), list(TARGETS))
+
+    def test_document_cells_match_the_canonical_matrix(self):
         documented = self.documented()
-        for feature, cells in MATRIX.items():
+        for feature, cells in FEATURE_SUPPORT.items():
             with self.subTest(feature=feature):
                 self.assertEqual(documented.get(feature), cells)
 
@@ -295,6 +243,232 @@ class MatrixDocumentTests(unittest.TestCase):
                       'tests/test_target_parity.py', 'HK230_IMPORT', 'HK211_TARGET',
                       'HK210_USER_TARGET', 'HK214_USER_TEXT', 'HK203_ARRAY_SCALAR'):
             self.assertIn(token, text)
+
+
+class TargetMatrixModuleTests(unittest.TestCase):
+    """compiler/target_matrix.py is the single source of truth for the table."""
+
+    def test_module_is_dependency_free(self):
+        # diagnostics.py (and the browser bundle) must be able to import it
+        # without a cycle: the module declares its own constants and imports
+        # nothing at all.
+        source = (ROOT / 'compiler/target_matrix.py').read_text(encoding='utf-8')
+        tree = ast.parse(source)
+        imported = [node for node in ast.walk(tree)
+                    if isinstance(node, (ast.Import, ast.ImportFrom))
+                    and getattr(node, 'module', None) != '__future__']
+        self.assertEqual(imported, [])
+        self.assertIs(target_matrix.FEATURE_SUPPORT, FEATURE_SUPPORT)
+
+    def test_every_row_covers_exactly_the_four_targets_and_known_states(self):
+        self.assertEqual(TARGETS, ('linux', 'kernel', 'ring3', 'browser'))
+        self.assertEqual(FEATURES, tuple(FEATURE_SUPPORT))
+        self.assertEqual(len(FEATURES), 24)
+        self.assertEqual(set(STATES), {'full', 'bounded', 'none', 'ring3'})
+        for feature, cells in FEATURE_SUPPORT.items():
+            with self.subTest(feature=feature):
+                self.assertEqual(tuple(cells), TARGETS)
+                self.assertTrue(set(cells.values()) <= set(STATES))
+        # Every state the table claims is actually used somewhere.
+        used = {state for cells in FEATURE_SUPPORT.values()
+                for state in cells.values()}
+        self.assertEqual(used, set(STATES))
+
+    def test_target_support_returns_the_whole_table(self):
+        table = target_matrix.target_support()
+        self.assertEqual(table['targets'], list(TARGETS))
+        self.assertEqual(table['states'], STATES)
+        self.assertEqual(table['features'], FEATURE_SUPPORT)
+        self.assertEqual(table['refusals'], REFUSALS)
+        self.assertEqual(table['bounded_codes'],
+                         {cell: list(codes) for cell, codes in BOUNDED_CODES.items()})
+        self.assertEqual(table['aliases'], target_matrix.ALIASES)
+        self.assertEqual(table['aliases']['ring3'], 'user')
+        self.assertIn('not a compiler target', table['aliases']['browser'])
+        # The result is a copy: mutating it cannot change the canonical table.
+        table['features']['bytes']['linux'] = 'none'
+        self.assertEqual(FEATURE_SUPPORT['bytes']['linux'], 'full')
+
+    def test_target_support_answers_one_column_and_one_cell(self):
+        for column in TARGETS:
+            with self.subTest(column=column):
+                self.assertEqual(target_matrix.target_support(column),
+                                 {name: cells[column]
+                                  for name, cells in FEATURE_SUPPORT.items()})
+        self.assertEqual(target_matrix.target_support('linux', 'bytes'), 'full')
+        self.assertEqual(target_matrix.target_support('kernel', 'bytes'), 'none')
+        self.assertEqual(target_matrix.target_support('ring3', 'text_output'),
+                         'bounded')
+        self.assertEqual(target_matrix.target_support('browser', 'numeric_report'),
+                         'bounded')
+        self.assertEqual(target_matrix.target_support('ring3', 'halt_code'), 'ring3')
+        self.assertEqual(target_matrix.target_support('browser', 'halt_code'), 'ring3')
+        self.assertEqual(target_matrix.target_support('browser', 'modules'), 'none')
+
+    def test_user_is_the_compiler_alias_of_the_ring3_column(self):
+        self.assertEqual(target_matrix.canonical_target('user'), 'ring3')
+        self.assertEqual(target_matrix.canonical_target('ring3'), 'ring3')
+        self.assertEqual(target_matrix.canonical_target('LINUX'), 'linux')
+        self.assertEqual(target_matrix.canonical_target('browser'), 'browser')
+        self.assertEqual(target_matrix.target_support('user'),
+                         target_matrix.target_support('ring3'))
+        for feature in FEATURES:
+            with self.subTest(feature=feature):
+                self.assertEqual(target_matrix.support(feature, 'user'),
+                                 target_matrix.support(feature, 'ring3'))
+        # The alias never invents a fifth column, and an unknown target fails
+        # loudly instead of returning a wrong row.
+        for bad in ('', 'ring0', 'wasm', 'user2', 'browser/x'):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    target_matrix.canonical_target(bad)
+        with self.assertRaises(ValueError):
+            target_matrix.support('no_such_feature', 'linux')
+
+    def test_refusals_cover_exactly_the_none_cells(self):
+        none_cells = {f'{feature}.{column}'
+                      for feature, cells in FEATURE_SUPPORT.items()
+                      for column, state in cells.items() if state == 'none'}
+        self.assertEqual(set(REFUSALS), none_cells)
+        self.assertEqual(len(REFUSALS), 14)
+        for key, code in REFUSALS.items():
+            feature, column = key.split('.')
+            with self.subTest(cell=key):
+                self.assertEqual(FEATURE_SUPPORT[feature][column], 'none')
+                self.assertEqual(target_matrix.refusal_code(feature, column), code)
+                self.assertIn(code, REJECTION_CODES)
+        # Accepted cells have no refusal code.
+        self.assertIsNone(target_matrix.refusal_code('bytes', 'linux'))
+        self.assertIsNone(target_matrix.refusal_code('halt_code', 'ring3'))
+
+    def test_bounded_cells_name_their_codes_and_reasons(self):
+        bounded = {f'{feature}.{column}'
+                   for feature, cells in FEATURE_SUPPORT.items()
+                   for column, state in cells.items() if state == 'bounded'}
+        self.assertEqual(set(BOUNDED_CODES), bounded)
+        self.assertEqual(set(BOUNDED_REASONS), bounded)
+        for cell, codes in BOUNDED_CODES.items():
+            with self.subTest(cell=cell):
+                for code in codes:
+                    self.assertIn(code, REJECTION_CODES)
+        # #484's dedicated text-bound code names the Ring3/browser text cells.
+        self.assertIn('HK214_USER_TEXT', BOUNDED_CODES['text_output.ring3'])
+        self.assertIn('HK214_USER_TEXT', BOUNDED_CODES['text_output.browser'])
+        # The browser bundle bound is the editor input size, refused before
+        # compiling (no HK code).
+        self.assertEqual(BOUNDED_CODES['library_bundle.browser'], ())
+        self.assertIn('4096', BOUNDED_REASONS['library_bundle.browser'])
+
+    def test_the_catalog_names_the_dedicated_codes_from_484(self):
+        for code in ('HK211_TARGET', 'HK230_IMPORT', 'HK210_USER_TARGET',
+                     'HK214_USER_TEXT', 'HK203_ARRAY_SCALAR'):
+            self.assertIn(code, REJECTION_CODES)
+        used = set(REFUSALS.values()) | {code for codes in BOUNDED_CODES.values()
+                                         for code in codes}
+        self.assertTrue(used <= set(REJECTION_CODES))
+        # HK203_ARRAY_SCALAR is not a per-target cell: it refuses an array name
+        # where one scalar value belongs on every target.
+        self.assertNotIn('HK203_ARRAY_SCALAR', set(REFUSALS.values()))
+        self.assertEqual(set(REJECTION_CODES),
+                         {'HK211_TARGET', 'HK230_IMPORT', 'HK210_USER_TARGET',
+                          'HK214_USER_TEXT', 'HK203_ARRAY_SCALAR'})
+
+
+class RefusalWitnessTests(unittest.TestCase):
+    """Every `none` cell in REFUSALS is refused by the real front end with its code."""
+
+    def refusal_source(self, feature: str, column: str) -> tuple[str, str, str]:
+        """Return (source, compiler target, file) that triggers the cell's refusal."""
+        if feature == 'modules':
+            # The browser editor compiles one in-memory document (editor://).
+            return ('<program><import path="./lib/math.html"/><main>'
+                    '<print>ok</print><halt/></main></program>',
+                    'user', 'editor://htmlk-program.html')
+        target = target_matrix.COMPILER_TARGET[column]
+        if feature == 'halt_code':
+            source = wrap('', target).replace('<halt/>', '<halt code="3"/>')
+            return source, target, 'fixture.html'
+        if feature == 'read':
+            # <read> goes first so the refusal names <read> itself.
+            body = ('<read into="buf" count="n" mode="line"/>'
+                    '<let name="buf" type="bytes" length="8"/>'
+                    '<let name="n" type="u64" value="0"/>'
+                    '<print value="n"/>')
+            return wrap(body, target), target, 'fixture.html'
+        return (wrap(BODIES[feature], target, DECLARATIONS.get(feature, '')),
+                target, 'fixture.html')
+
+    def test_every_refused_cell_reports_its_canonical_code(self):
+        for key, code in REFUSALS.items():
+            feature, column = key.split('.')
+            if column == 'browser' and feature != 'modules':
+                # input/read/bytes/recursion on browser go through the same
+                # target="user" gate as ring3, which the ring3 witness already
+                # drives. Only the browser-only modules refusal has its own path.
+                continue
+            source, target, file = self.refusal_source(feature, column)
+            with self.subTest(cell=key, target=target):
+                result = check(source, target, file=file)
+                self.assertFalse(result['ok'], f'{key} compiled but is refused')
+                diagnostic = result['diagnostics'][0]
+                self.assertEqual(diagnostic['code'], code)
+                self.assertIn(code, REJECTION_CODES)
+                self.assertIsNotNone(diagnostic['hint'])
+
+
+class CapabilityTargetParityTests(unittest.TestCase):
+    """The scattered capability target lists agree with the canonical matrix."""
+
+    def setUp(self):
+        self.capabilities = diagnostics.capabilities()
+
+    def columns_in(self, state: str, feature: str) -> list[str]:
+        return [column for column in TARGETS
+                if FEATURE_SUPPORT[feature][column] == state]
+
+    def compiler_names(self, columns: list[str]) -> list[str]:
+        return [target_matrix.COMPILER_TARGET[column] for column in columns
+                if column in target_matrix.COMPILER_TARGET]
+
+    def test_linux_only_lists_match_the_full_cells(self):
+        for feature in ('bytes', 'read', 'input', 'recursion'):
+            with self.subTest(feature=feature):
+                self.assertEqual(self.capabilities[feature]['targets'],
+                                 self.columns_in('full', feature))
+                self.assertEqual(self.capabilities[feature]['targets'], ['linux'])
+        # The four Linux-only rows all name the same column set.
+        sets = {tuple(self.capabilities[f]['targets'])
+                for f in ('bytes', 'read', 'input', 'recursion')}
+        self.assertEqual(len(sets), 1)
+
+    def test_recursion_bounded_targets_are_the_refused_compiler_targets(self):
+        self.assertEqual(
+            self.capabilities['recursion']['bounded_targets'],
+            self.compiler_names(self.columns_in('none', 'recursion')))
+        self.assertEqual(self.capabilities['recursion']['bounded_targets'],
+                         ['kernel', 'user'])
+
+    def test_halt_code_targets_are_the_cells_with_an_exit_status(self):
+        accepted = [column for column in TARGETS
+                    if FEATURE_SUPPORT['halt_code'][column] in ('full', 'ring3')]
+        self.assertEqual(self.capabilities['halt_code']['targets'],
+                         self.compiler_names(accepted))
+        self.assertEqual(self.capabilities['halt_code']['targets'],
+                         ['linux', 'user'])
+
+    def test_print_bounds_follow_the_bounded_report_cells(self):
+        bounded = [column for column in TARGETS
+                   if FEATURE_SUPPORT['text_output'][column] != 'full']
+        self.assertEqual(bounded, ['ring3', 'browser'])
+        self.assertEqual(
+            self.capabilities['print']['newline_false_targets'],
+            self.columns_in('full', 'text_output'))
+        self.assertEqual(
+            self.capabilities['print']['newline_false_targets'],
+            self.columns_in('full', 'numeric_report'))
+        # stream="stderr" is a Linux-only channel like the Linux-only rows.
+        self.assertEqual(self.capabilities['print']['stderr_targets'],
+                         self.capabilities['input']['targets'])
 
 
 class LanguageParityTests(unittest.TestCase):
