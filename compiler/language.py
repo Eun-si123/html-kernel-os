@@ -1934,6 +1934,182 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                  and isinstance(item.op, (ast.USub, ast.UAdd))
                  and isinstance(item.operand, ast.Constant)))
 
+    def same_pure_expression(a: ast.AST, b: ast.AST) -> bool:
+        """True when two operands are the same side-effect-free expression."""
+        if ast.dump(a) != ast.dump(b):
+            return False
+        return not any(side_effect(part) for part in ast.walk(a))
+
+    def contains_invert(item: ast.AST) -> bool:
+        return any(isinstance(part, ast.UnaryOp) and isinstance(part.op, ast.Invert)
+                   for part in ast.walk(item))
+
+    def literal_operand(item: ast.AST, typ: str) -> bool:
+        """True when a constant unsigned operand is emitted as a plain literal.
+
+        Div/mod and shifts emit helper calls whose value GCC does not fold, and
+        signed casts emit range helpers, so those comparisons still need the
+        bit-mask decision. Literal-only C comparisons are accepted unwarned and
+        keep their direct spelling.
+        """
+        if constant_integer(item, typ) is None:
+            return False
+        if isinstance(item, ast.Constant):
+            return True
+        if isinstance(item, ast.UnaryOp):
+            return (isinstance(item.op, (ast.UAdd, ast.Invert))
+                    and literal_operand(item.operand, typ))
+        if isinstance(item, ast.BinOp):
+            return (type(item.op) in (ast.Add, ast.Sub, ast.Mult,
+                                     ast.BitAnd, ast.BitOr, ast.BitXor)
+                    and literal_operand(item.left, typ)
+                    and literal_operand(item.right, typ))
+        if (isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+                and item.func.id in unsigned and len(item.args) == 1
+                and not item.keywords):
+            return literal_operand(item.args[0], typ)
+        return False
+
+    def unsigned_bit_masks(item: ast.AST, typ: str) -> tuple[int, int] | None:
+        """Known-1 and known-0 bit masks for one unsigned comparison operand.
+
+        Walks constants, bitwise operators, complements and shifts to learn
+        which bits of the operand's value are fixed. Every value the operand
+        can take has a 1 at each bit in ``ones`` and a 0 at each bit in
+        ``zeros``; any other bit may hold either value. An operand shape the
+        walk does not model (a call, index, field, arithmetic, cast, ...)
+        simply has no known bits, so a mask applied around it is still known.
+        """
+        if typ not in unsigned:
+            return None
+        bits = width(typ)
+        full = (1 << bits) - 1
+        constant = constant_integer(item, typ)
+        if constant is not None:
+            value = constant & full
+            return value, full ^ value
+        if isinstance(item, ast.Name):
+            return 0, 0
+        if (isinstance(item, ast.Subscript) and isinstance(item.value, ast.Name)
+                and is_bytes_kind(types.get(item.value.id, ""))):
+            # A bytes element is one byte: every bit above bit 7 is 0.
+            return 0, full & ~0xFF
+        if (isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
+                and item.func.id in INT_TYPES and len(item.args) == 1
+                and not item.keywords):
+            # An explicit unsigned cast truncates (u64 -> u32) or zero-extends
+            # (u32 -> u64); anything else (signed casts, ...) has no known bit.
+            target = item.func.id
+            if target not in unsigned:
+                return 0, 0
+            inner_type = kind(item.args[0])
+            inner_in_unsigned = inner_type in unsigned
+            inner = (unsigned_bit_masks(item.args[0], inner_type)
+                     if inner_in_unsigned else None) or (0, 0)
+            out_bits = width(target)
+            out_mask = (1 << out_bits) - 1
+            inner_ones = inner[0] & out_mask
+            inner_zeros = inner[1] & out_mask
+            if inner_in_unsigned and out_bits > width(inner_type):
+                # Zero-extension from a narrower unsigned operand.
+                inner_zeros |= out_mask ^ ((1 << width(inner_type)) - 1)
+            if width(typ) > out_bits:
+                # Zero-extension to a wider comparison type.
+                inner_zeros |= full ^ out_mask
+            return inner_ones & full, inner_zeros & full
+        if isinstance(item, ast.UnaryOp):
+            if isinstance(item.op, ast.UAdd):
+                return unsigned_bit_masks(item.operand, typ)
+            if isinstance(item.op, ast.Invert):
+                inner = unsigned_bit_masks(item.operand, typ) or (0, 0)
+                ones, zeros = inner
+                return zeros & full, ones & full
+            return 0, 0
+        if not isinstance(item, ast.BinOp):
+            return 0, 0
+        op = type(item.op)
+        if op in (ast.BitAnd, ast.BitOr, ast.BitXor):
+            l_ones, l_zeros = unsigned_bit_masks(item.left, typ) or (0, 0)
+            r_ones, r_zeros = unsigned_bit_masks(item.right, typ) or (0, 0)
+            if op is ast.BitOr:
+                # A known 1 on either side stays 1; a 0 needs both sides 0.
+                return l_ones | r_ones, l_zeros & r_zeros
+            if op is ast.BitAnd:
+                # A known 0 on either side stays 0; a 1 needs both sides 1.
+                return l_ones & r_ones, l_zeros | r_zeros
+            if same_pure_expression(item.left, item.right):
+                # A value XOR itself is 0 (this is also what makes
+                # ``(x ^ x) & mask <= ...`` fold).
+                return 0, full
+            # XOR needs both sides known, and yields 1 exactly when they differ.
+            known = (l_ones | l_zeros) & (r_ones | r_zeros)
+            ones = ((l_ones & r_zeros) | (l_zeros & r_ones)) & known
+            zeros = ((l_ones & r_ones) | (l_zeros & r_zeros)) & known
+            return ones, zeros
+        if op in (ast.LShift, ast.RShift):
+            ones, zeros = unsigned_bit_masks(item.left, typ) or (0, 0)
+            shift = constant_integer(item.right, typ)
+            if shift is None:
+                # An unknown count can move any bit anywhere.
+                return 0, 0
+            if shift >= bits:
+                # htmlk_shl_*/htmlk_shr_* return 0 for a count at or past width.
+                return 0, full
+            if op is ast.LShift:
+                # The shifted-in low bits are 0.
+                return ((ones << shift) & full,
+                        ((zeros << shift) | ((1 << shift) - 1)) & full)
+            # A logical right shift brings in 0 high bits.
+            high = full ^ (full >> shift)
+            return (ones >> shift) & full, ((zeros >> shift) | high) & full
+        # Other arithmetic has no bit the walk can vouch for.
+        return 0, 0
+
+    def fixed_unsigned_comparison(left_item: ast.AST, right_item: ast.AST,
+                                  typ: str, operator: type) -> int | None:
+        """Decide one unsigned comparison its bit masks already fix.
+
+        Returns 1 or 0 when every value the two operands can take makes the
+        comparison true or false, otherwise None. Equality is decided by a bit
+        known 1 on one side and 0 on the other (or both sides fully fixed);
+        ordered comparisons use the interval that lies between the known-1
+        low bound and the not-known-0 high bound. A comparison of two literal
+        constants keeps its direct C spelling: GCC accepts those unwarned and
+        existing generated output stays unchanged.
+        """
+        if literal_operand(left_item, typ) and literal_operand(right_item, typ):
+            return None
+        left = unsigned_bit_masks(left_item, typ)
+        right = unsigned_bit_masks(right_item, typ)
+        if left is None or right is None:
+            return None
+        l_ones, l_zeros = left
+        r_ones, r_zeros = right
+        bits = width(typ)
+        full = (1 << bits) - 1
+        differ = bool((l_ones & r_zeros) | (l_zeros & r_ones))
+        if operator in (ast.Eq, ast.NotEq):
+            if differ:
+                return 0 if operator is ast.Eq else 1
+            if ((l_ones | l_zeros) == full and (r_ones | r_zeros) == full):
+                return 1 if operator is ast.Eq else 0
+            return None
+        l_lo, l_hi = l_ones, full ^ l_zeros
+        r_lo, r_hi = r_ones, full ^ r_zeros
+        if operator is ast.Lt:
+            always_true, always_false = l_hi < r_lo, l_lo >= r_hi
+        elif operator is ast.LtE:
+            always_true, always_false = l_hi <= r_lo, l_lo > r_hi
+        elif operator is ast.Gt:
+            always_true, always_false = l_lo > r_hi, l_hi <= r_lo
+        else:
+            always_true, always_false = l_lo >= r_hi, l_hi < r_lo
+        if always_true:
+            return 1
+        if always_false:
+            return 0
+        return None
+
     def seq_block(decls: list[str], text: str) -> str:
         if not decls:
             return text
@@ -2176,6 +2352,26 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                     constant = 1 if operator in (ast.GtE, ast.LtE) else 0
                     evaluated = left if operator in (ast.Lt, ast.GtE) else right
                     result = f"((void)({evaluated}), {constant})"
+                elif operand_type in unsigned:
+                    # A bitwise mask can fix the outcome of a comparison, e.g.
+                    # (x | 2) == 5 is always false. GCC's -Wtautological-compare
+                    # rejects the direct C compare under -Werror, so decide it
+                    # from the operands' known bits and keep both evaluations.
+                    folded = fixed_unsigned_comparison(
+                        item.left, item.comparators[0], operand_type, operator)
+                    if folded is not None:
+                        result = f"((void)({left}), (void)({right}), {folded})"
+                    elif not ordered and (
+                            contains_invert(item.left) or
+                            contains_invert(item.comparators[0])):
+                        # GCC's -Wsign-compare also warns when a promoted bitwise
+                        # complement is compared with a constant. Bind such an
+                        # operand to a temporary so the compare sees a value.
+                        if contains_invert(item.left):
+                            left = seq_temp(decls, operand_type, left)
+                        if contains_invert(item.comparators[0]):
+                            right = seq_temp(decls, operand_type, right)
+                        result = f"({left} {ops[operator]} {right})"
             return seq_block(decls, result)
         if isinstance(item, ast.BoolOp):
             op = " && " if isinstance(item.op, ast.And) else " || "

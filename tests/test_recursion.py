@@ -357,6 +357,71 @@ class SharedBudgetAndFrameEstimateTests(unittest.TestCase, PairMixin):
                 self.check_both(source, stdout=b"0\n")
 
 
+class RecursiveSymbolNamespaceTests(unittest.TestCase, PairMixin):
+    """The recursive implementation symbol must not collide with user names.
+
+    A recursive function ``x`` used to emit ``static htmlk_fn_x_impl``, which
+    collided with the public symbol ``htmlk_fn_x_impl`` of a user function named
+    ``x_impl``. The implementation now lives under its own ``htmlk_impl_fn_*``
+    prefix, disjoint from the public ``htmlk_fn_*`` namespace.
+    """
+
+    REPRO = (
+        '<function name="x" params="n:u64" returns="u64">'
+        '<if test="n == 0"><return value="1"/></if>'
+        '<return value="n * x(n - 1)"/></function>'
+        '<function name="x_impl" params="n:u64" returns="u64">'
+        '<return value="n + 1000"/></function>'
+    )
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_recursive_x_with_user_x_impl_matches_both_backends(self):
+        source = program(self.REPRO,
+                         '<print value="x(3)"/><print value="x_impl(1)"/><halt/>')
+        self.check_both(source, stdout=b"6\n1001\n")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_both_recursive_and_similar_user_names_match_both_backends(self):
+        functions = (
+            '<function name="x" params="n:u64" returns="u64">'
+            '<if test="n == 0"><return value="1"/></if>'
+            '<return value="n * x(n - 1)"/></function>'
+            '<function name="x_impl" params="n:u64" returns="u64">'
+            '<if test="n == 0"><return value="0"/></if>'
+            '<return value="n + x_impl(n - 1)"/></function>'
+            '<function name="impl_fn_x" params="n:u64" returns="u64">'
+            '<return value="n + 500"/></function>'
+        )
+        source = program(functions,
+                         '<print value="x(3)"/><print value="x_impl(3)"/>'
+                         '<print value="impl_fn_x(1)"/><halt/>')
+        self.check_both(source, stdout=b"6\n6\n501\n")
+
+    def test_generated_c_uses_a_disjoint_implementation_symbol(self):
+        generated = compile_html(
+            program(self.REPRO, '<print value="x(3)"/><print value="x_impl(1)"/><halt/>'),
+            target="linux")
+        self.assertIn("static uint64_t htmlk_impl_fn_x(", generated)
+        self.assertIn("uint64_t htmlk_fn_x_impl(uint64_t htmlk_v_n) {", generated)
+        self.assertNotIn("static uint64_t htmlk_fn_x_impl(", generated)
+
+    def test_both_recursive_functions_use_distinct_implementation_symbols(self):
+        functions = (
+            '<function name="x" params="n:u64" returns="u64">'
+            '<if test="n == 0"><return value="1"/></if>'
+            '<return value="n * x(n - 1)"/></function>'
+            '<function name="x_impl" params="n:u64" returns="u64">'
+            '<if test="n == 0"><return value="0"/></if>'
+            '<return value="n + x_impl(n - 1)"/></function>'
+        )
+        generated = compile_html(
+            program(functions, '<print value="x(3)"/><print value="x_impl(3)"/><halt/>'),
+            target="linux")
+        self.assertIn("static uint64_t htmlk_impl_fn_x(", generated)
+        self.assertIn("static uint64_t htmlk_impl_fn_x_impl(", generated)
+        self.assertNotIn("htmlk_fn_x_impl_impl", generated)
+
+
 class BoundaryAndDiagnosticTests(unittest.TestCase):
     def compile_error(self, source: str, target: str = "linux") -> CompileError:
         with self.assertRaises(CompileError) as raised:
