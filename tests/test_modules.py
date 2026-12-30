@@ -283,6 +283,7 @@ class ModulePathTests(unittest.TestCase):
             '    <print value="1"/><halt/>\n  </onboot>\n</kernel>\n')
         self.assertEqual(error.code, modules.IMPORT_ERROR)
         self.assertIn("direct child of the <kernel>", str(error))
+        self.assertIn("inside <onboot>", str(error))
         self.assertEqual((error.line, error.column), (3, 5))
 
     def test_unknown_attributes_and_a_bare_path_are_refused(self):
@@ -652,3 +653,92 @@ class ModuleLayoutTests(unittest.TestCase):
             modules.prepare(source, path=str(path))
         self.assertEqual(caught.exception.code, modules.IMPORT_ERROR)
         self.assertIn("duplicate attributes", str(caught.exception))
+
+    def test_an_import_outside_the_root_names_the_top_level_not_None(self):
+        source = ('<import path="./lib/math.html"/>\n'
+                  '<kernel arch="x86_64">\n'
+                  '  <onboot><print value="1"/><halt/></onboot>\n'
+                  '</kernel>\n')
+        path = self.root / "outside-root.html"
+        path.write_text(source, encoding="utf-8")
+        with self.assertRaises(modules.ModuleError) as caught:
+            modules.prepare(source, path=str(path))
+        error = caught.exception
+        self.assertEqual(error.code, modules.IMPORT_ERROR)
+        self.assertIn("direct child of the <kernel>", str(error))
+        self.assertIn("top level of the file", str(error))
+        self.assertNotIn("<None>", str(error))
+        self.assertEqual((error.line, error.column), (1, 1))
+        report = check(source, target="linux", file=str(path))
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["diagnostics"][0]["code"], modules.IMPORT_ERROR)
+        self.assertNotIn("<None>", report["diagnostics"][0]["message"])
+
+
+class ModuleBomTests(unittest.TestCase):
+    """A UTF-8 BOM is refused as an encoding marker, never as stray text."""
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        tree(self.root, {"lib/math.html": LIB, "app.html": APP})
+
+    def tearDown(self):
+        self._temp.cleanup()
+
+    def test_prepare_refuses_a_bom_with_an_actionable_hint(self):
+        with self.assertRaises(modules.ModuleError) as caught:
+            modules.prepare("\ufeff" + APP, path=str(self.root / "app.html"))
+        error = caught.exception
+        self.assertEqual(error.code, "HK002_UTF8")
+        self.assertIn("UTF-8 BOM", str(error))
+        self.assertIn("UTF-8 BOM", error.hint or "")
+        self.assertEqual((error.line, error.column), (1, 1))
+        self.assertNotIn("only allowed inside <print>", str(error))
+
+    def test_check_and_fmt_refuse_a_program_with_a_bom(self):
+        raw = b"\xef\xbb\xbf" + APP.encode("utf-8")
+        (self.root / "bom.html").write_bytes(raw)
+        for command in (["check", "bom.html", "--json"],
+                        ["fmt", "--json", "bom.html"]):
+            with self.subTest(command=command[0]):
+                if command[0] == "check":
+                    done = subprocess.run([sys.executable, str(CHECK), *command[1:]],
+                                          cwd=self.root, capture_output=True, text=True,
+                                          timeout=60)
+                    diagnostic = json.loads(done.stdout)["diagnostics"][0]
+                else:
+                    done = run(*command, cwd=self.root)
+                    diagnostic = json.loads(done.stdout)["files"][0]["diagnostics"][0]
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertEqual(diagnostic["code"], "HK002_UTF8")
+                self.assertIn("UTF-8 BOM", diagnostic["message"])
+                self.assertIn("UTF-8 BOM", diagnostic["hint"])
+        human = run("check", "bom.html", cwd=self.root)
+        self.assertEqual(human.returncode, 1)
+        self.assertIn("UTF-8 BOM", human.stderr)
+        self.assertNotIn("HK105_TEXT", human.stderr)
+        self.assertEqual((self.root / "bom.html").read_bytes(), raw)
+
+    def test_an_imported_module_with_a_bom_is_refused_at_the_import(self):
+        raw = b"\xef\xbb\xbf" + LIB.encode("utf-8")
+        (self.root / "lib" / "math.html").write_bytes(raw)
+        report = check(APP, target="linux", file=str(self.root / "app.html"))
+        self.assertFalse(report["ok"])
+        diagnostic = report["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], modules.PATH_ERROR)
+        self.assertIn("UTF-8 BOM", diagnostic["message"])
+        self.assertIn("UTF-8 BOM", diagnostic["hint"])
+        self.assertIn("math.html", diagnostic["message"])
+        self.assertEqual((diagnostic["line"], diagnostic["column"]), (2, 3))
+        self.assertNotIn("only allowed inside <print>", diagnostic["message"])
+        self.assertEqual((self.root / "lib" / "math.html").read_bytes(), raw)
+
+    def test_a_module_file_checked_alone_with_a_bom_is_refused(self):
+        (self.root / "lib" / "bom-lib.html").write_bytes(b"\xef\xbb\xbf" + LIB.encode("utf-8"))
+        done = subprocess.run([sys.executable, str(CHECK), "lib/bom-lib.html", "--json"],
+                              cwd=self.root, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 1)
+        diagnostic = json.loads(done.stdout)["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "HK002_UTF8")
+        self.assertIn("UTF-8 BOM", diagnostic["hint"])

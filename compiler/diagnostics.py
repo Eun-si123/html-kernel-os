@@ -101,6 +101,10 @@ class Diagnostic:
 
 
 def hint_for(message: str) -> tuple[str, str | None]:
+    if "UTF-8 BOM" in message:
+        # A BOM is valid UTF-8 but not HTMLK source; name the encoding marker
+        # and the save option that removes it (HK002 is the input-encoding code).
+        return "HK002_UTF8", modules.BOM_HINT
     if ("recursive function calls" in message
             or "max_depth is only supported on the Linux target" in message):
         return "HK211_TARGET", (
