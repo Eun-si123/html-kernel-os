@@ -29,6 +29,27 @@ HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
 AUDIT_SEEDS = (202612301, 202612302, 202612303)
 GENERATED_LET = re.compile(r'<let name="((?:t|c)\d+)"')
 FAULT_DIVISOR = re.compile(r"[/%] \((?:v|w|t\d+) - (?:v|w|t\d+)\)")
+SCENE_KINDS = ("struct", "array", "bytes", "switch", "six", "signed", "bool")
+REQUIRED_COVERAGE = (
+    "struct_defs", "struct_locals", "struct_copies", "struct_reads", "struct_writes",
+    "struct_arrays", "struct_compares", "struct_param_functions", "struct_return_functions",
+    "struct_param_calls", "struct_return_calls",
+    "arrays", "array_loads", "array_stores", "array_ref_functions", "array_ref_calls",
+    "bytes_buffers", "bytes_stores", "bytes_prints", "bytes_ref_functions", "bytes_ref_calls",
+    "switches", "switch_cases", "switch_defaults", "switch_negative_cases",
+    "switch_call_subjects",
+    "six_param_functions", "six_arg_calls",
+    "signed_boundary_literals", "signed_negations", "signed_division_ops",
+    "bool_lets", "bool_sets", "bool_logic", "bool_not", "bool_compares",
+    "bool_param_functions", "bool_return_functions", "bool_param_calls", "bool_return_calls",
+)
+
+
+def scene_program(generator: fuzz.Generator, kind: str) -> str:
+    decls, functions, main = getattr(generator, f"scene_{kind}")()
+    body = "".join(main)
+    return (f"<program>{''.join(decls)}{''.join(functions)}<main>"
+            f'<let name="v" value="7"/>{body}<halt/></main></program>')
 
 
 class GeneratorScopeTests(unittest.TestCase):
@@ -93,6 +114,84 @@ class GeneratorScopeTests(unittest.TestCase):
         self.assertEqual(native, reference)
         self.assertEqual(native[0], 65)
         self.assertIn(b"HTMLK_DIVIDE_BY_ZERO", native[2])
+
+
+class Round2SceneTests(unittest.TestCase):
+    def test_every_scene_program_passes_the_checker(self):
+        for kind in SCENE_KINDS:
+            generator = fuzz.Generator(random.Random(202612311))
+            for index in range(12):
+                source = scene_program(generator, kind)
+                with self.subTest(kind=kind, index=index):
+                    try:
+                        lower(source, target="linux")
+                    except CompileError as error:
+                        self.fail(f"scene {kind} case {index} was rejected: {error}\n{source}")
+
+    def test_scenes_exercise_every_round2_feature(self):
+        generator = fuzz.Generator(random.Random(202612311))
+        totals = {key: 0 for key in REQUIRED_COVERAGE}
+        for index in range(80):
+            source = generator.program()
+            with self.subTest(index=index):
+                ir = lower(source, target="linux")
+            counts = fuzz.coverage(ir, source)
+            for key in totals:
+                totals[key] += counts[key]
+        missing = [key for key, value in totals.items() if value == 0]
+        self.assertEqual(missing, [], f"Round 2 features never generated: {missing}")
+
+    def test_generated_main_scope_let_names_are_unique(self):
+        for seed in (202612311, 7):
+            generator = fuzz.Generator(random.Random(seed))
+            for index in range(60):
+                source = generator.program()
+                main = source[source.index("<main>") + 6:source.index("</main>")]
+                names = re.findall(r'<let name="([^"]+)"', main)
+                with self.subTest(seed=seed, index=index):
+                    self.assertEqual(len(names), len(set(names)),
+                                     f"duplicate main-scope <let>: {source}")
+
+    def test_generated_programs_compile_on_the_native_backend(self):
+        # Guards against constructs the direct backend cannot lower yet; the
+        # bool-field struct equality repro is excluded in scene_struct.
+        generator = fuzz.Generator(random.Random(202612311))
+        for index in range(40):
+            source = generator.program()
+            with self.subTest(index=index):
+                try:
+                    fuzz.compile_source(source)
+                except CompileError as error:
+                    self.fail(f"case {index} was rejected: {error}\n{source}")
+
+    def test_struct_equality_is_only_generated_for_numeric_structs(self):
+        generator = fuzz.Generator(random.Random(202612311))
+        compared = 0
+        for index in range(60):
+            decls, _functions, main = generator.scene_struct()
+            text = "".join(decls)
+            body = "".join(main)
+            has_compare = re.search(
+                r'<if test="(?:sp\w+|sq\w+|sa\w*\[\d+\]) (?:==|!=) ', body)
+            with self.subTest(index=index):
+                if 'type="bool"' in text:
+                    self.assertIsNone(
+                        has_compare,
+                        "bool-field struct equality crashes the native backend")
+                elif has_compare:
+                    compared += 1
+        self.assertGreater(compared, 0, "numeric structs were never compared")
+
+    @unittest.skipUnless(HOST and shutil.which("gcc"), "requires x86-64 Linux and GCC")
+    def test_round2_programs_match_the_c_backend(self):
+        generator = fuzz.Generator(random.Random(202612311))
+        with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-test-") as directory:
+            work = Path(directory)
+            for index in range(4):
+                source = generator.program()
+                with self.subTest(index=index):
+                    native, reference = fuzz.build_and_run(source, work)
+                    self.assertEqual(native, reference, f"mismatch\n{source}")
 
 
 if __name__ == "__main__":
