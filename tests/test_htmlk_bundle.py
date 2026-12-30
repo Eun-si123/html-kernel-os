@@ -54,6 +54,32 @@ class BundleTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError,"recursive"):
             bundle(source,[lib.replace("square(x) + square(y)","sum_squares(x, y)")],target="user")
 
+    def test_missing_or_symlinked_library_error_names_that_library(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out = root / "bundle.html"
+            missing = root / "missing-lib.html"
+            result = cli("bundle", APP, "--library", missing, "--out", out,
+                         "--json")
+            self.assertEqual(result.returncode, 1)
+            report = json.loads(result.stdout)
+            diagnostic, = report["diagnostics"]
+            self.assertEqual(report["file"], str(missing))
+            self.assertEqual(diagnostic["code"], "HK003_FILE")
+            self.assertIn(str(missing), diagnostic["message"])
+            self.assertFalse(out.exists())
+            link = root / "link.html"
+            link.symlink_to(LIB)
+            linked = cli("bundle", APP, "--library", link, "--out", out, "--json")
+            self.assertEqual(linked.returncode, 1)
+            linked_report = json.loads(linked.stdout)
+            linked_diagnostic, = linked_report["diagnostics"]
+            self.assertEqual(linked_report["file"], str(link))
+            self.assertEqual(linked_diagnostic["code"], "HK003_FILE")
+            self.assertIn(str(link), linked_diagnostic["message"])
+            self.assertIn("symlink", linked_diagnostic["hint"])
+            self.assertFalse(out.exists())
+
     def test_fail_closed_cli_and_never_clobber(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
