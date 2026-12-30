@@ -67,8 +67,9 @@ int main(void){
                0x10U,0U,0x2000U,0x2000U,64U));
     assert(!ok(16U,HTMLK_M4_USER_BASE,0x2bU,0x3002U,HTMLK_M4_USER_STACK-16U,
                0x33U,0U,0x2000U,0x2000U,64U));
-    assert(!ok(16U,HTMLK_M4_USER_BASE,0x2bU,0x4002U,HTMLK_M4_USER_STACK-16U,
-               0x33U,0U,0x2000U,0x2000U,64U));
+    /* NT (bit 14) is CPL3-settable with POPFQ: owned user state for retirement. */
+    assert(ok(16U,HTMLK_M4_USER_BASE,0x2bU,0x4002U,HTMLK_M4_USER_STACK-16U,
+              0x33U,0U,0x2000U,0x2000U,64U));
     assert(!ok(16U,HTMLK_M4_USER_BASE,0x2bU,0x20002U,HTMLK_M4_USER_STACK-16U,
                0x33U,0U,0x2000U,0x2000U,64U));
     assert(!ok(16U,HTMLK_M4_USER_BASE,0x2bU,0x2U,HTMLK_M4_USER_BASE+4096U,
