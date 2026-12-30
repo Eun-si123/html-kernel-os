@@ -406,7 +406,16 @@ class _Assembler:
                       + b"\x89" + self._modrm(3, src, dst))
 
     def xchg_rr(self, first: int, second: int) -> None:
-        """XCHG r64, r64 (87 /r): swap two 64-bit registers, no flags."""
+        """XCHG r64, r64: swap two 64-bit registers, no flags.
+
+        A pair naming RAX uses the one-byte accumulator opcode (REX.W 90+rd,
+        2 B) instead of the 3-byte 87 /r form (N2.65); both swap the same 64
+        bits and touch no flag.
+        """
+        if first == RAX or second == RAX:
+            other = second if first == RAX else first
+            self.code += self._rex(1, 0, 0, other) + bytes([0x90 | (other & 7)])
+            return
         self.code += (self._rex(1, second, 0, first) + b"\x87"
                       + self._modrm(3, second, first))
 
@@ -504,9 +513,33 @@ class _Assembler:
                       + self._frame_operand(src, disp))
 
     def mov_store_imm32(self, disp: int, value: int) -> None:
-        """MOV qword [rbp + disp32], sign-extended imm32."""
+        """MOV qword [rbp + disp], sign-extended imm32.
+
+        Under the Linux compact-immediate gate a value in ``-128..127`` is
+        written with ``PUSH imm8; POP qword [rbp+disp]`` (N2.65): PUSH
+        sign-extends the byte to 64 bits, POP stores it into the slot and
+        restores RSP, and neither instruction touches the flags. That is 5 B
+        for a disp8 slot (2 + 3) instead of the 8-byte ``REX.W C7 /0`` form,
+        and 8 B instead of 11 B for a disp32 slot. The pushed word lives at
+        ``[rsp-8]``, below the allocated frame, so the POP cannot overlap the
+        slot it writes.
+        """
+        if self._compact_immediates and -128 <= value <= 127:
+            self.push_imm(value)
+            self.pop_frame(disp)
+            return
         self.code += (self._rex(1, 0, 0, RBP) + b"\xC7"
                       + self._frame_operand(0, disp) + self._i32(value))
+
+    def pop_frame(self, disp: int) -> None:
+        """POP qword [rbp + disp] (8F /0): load a slot from the stack top.
+
+        POP r/m64 is 64-bit by default in long mode, so no REX prefix is
+        needed; the frame operand keeps the disp8 form when the slot allows
+        it (3 B) and disp32 otherwise (6 B). The POP advances RSP by eight,
+        undoing the matching PUSH, and no flag is written.
+        """
+        self.code += b"\x8F" + self._frame_operand(0, disp)
 
     def mov_load_indexed(self, dst: int, index: int, disp: int) -> None:
         """MOV dst, [rbp + index*8 + disp32] (array element load)."""
@@ -666,11 +699,27 @@ class _Assembler:
         self.code += b"\x00\x00\x00\x00"
 
     def mov_store_rip_bss_imm32(self, value: int, offset: int) -> None:
-        """MOV qword [RIP + disp32], sign-extended imm32 (11 B, N2.56)."""
+        """MOV qword [RIP + disp32], sign-extended imm32 (11 B, N2.56).
+
+        Under the Linux compact-immediate gate a value in ``-128..127`` uses
+        ``PUSH imm8; POP qword [RIP+disp32]`` (8 B: 2 + 6) instead, same value
+        and flags untouched (N2.65). The disp32 is the last field of the POP,
+        so its RIP-relative fixup needs no trailing-byte addend.
+        """
+        if self._compact_immediates and -128 <= value <= 127:
+            self.push_imm(value)
+            self.pop_rip_bss(offset)
+            return
         self.code += b"\x48\xC7" + self._modrm(0, 0, 5)
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset,
                                    addend=4))
         self.code += b"\x00\x00\x00\x00" + self._i32(value)
+
+    def pop_rip_bss(self, offset: int) -> None:
+        """POP qword [RIP + disp32] (8F /0, mod=00 rm=101) onto a .bss word."""
+        self.code += b"\x8F\x05"
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
 
     def lea_rip_bss(self, dst: int, offset: int) -> None:
         """LEA r64, [RIP + disp32] of one Linux .bss address."""
@@ -717,7 +766,23 @@ class _Assembler:
                 and self._last_logic_flags == (self.position(), reg))
 
     def test_imm(self, reg: int, value: int) -> None:
-        """TEST r/m64, imm32 (F7 /0) — AND's flags without writing a result."""
+        """TEST r/m64, imm32 (F7 /0) — AND's flags without writing a result.
+
+        Under the Linux compact-immediate gate a mask in ``0..255`` is tested
+        on the low byte only: ``TEST r/m8, imm8`` (``TEST AL, imm8`` for RAX)
+        sets ZF from ``(operand & mask) == 0`` exactly as the 64-bit form
+        does, because the mask has no bit above bit 7 (N2.65). SF and PF then
+        describe the 8-bit result, and every caller consumes only ZF through
+        JE/JNE. The byte form is 2 B for RAX and 4 B for a high register
+        instead of 7 B. A mask outside ``0..255`` keeps the 64-bit form.
+        """
+        if self._compact_immediates and 0 <= value <= 255:
+            if reg == RAX:
+                self.code += b"\xA8" + bytes([value])
+            else:
+                self.code += (self._byte_rex(0, reg) + b"\xF6"
+                              + self._modrm(3, 0, reg & 7) + bytes([value]))
+            return
         self.code += (self._rex(1, 0, 0, reg) + b"\xF7"
                       + self._modrm(3, 0, reg) + self._i32(value))
 
@@ -6799,6 +6864,11 @@ class _CodeGen:
         halt_code = self._entry_halt_code()
         if halt_code == 1:
             asm.mov_ri(RDI, 1, bits=32)
+        elif self._optimize_operands:
+            # BSS_STDOUT_ERROR is only ever the qword 0 or 1 (zero .bss, or
+            # the failed-write store), so its low 32-bit load is the same
+            # value in one byte less (N2.65).
+            asm.mov_load_rip_bss32(RDI, BSS_STDOUT_ERROR)
         else:
             asm.mov_load_rip_bss(RDI, BSS_STDOUT_ERROR)
         if halt_code > 1:
@@ -11009,8 +11079,8 @@ class _CodeGen:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
-            asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.xchg_rr(RAX, RDX)             # RAX = quotient, RDX = old x
+            asm.imul_imm(RDX, RAX, -10)       # -10*q, so one LEA makes the digit
             asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
             asm.mov_byte_reg(RSI, RCX)
@@ -11051,8 +11121,8 @@ class _CodeGen:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
-            asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.xchg_rr(RAX, RDX)             # RAX = quotient, RDX = old x
+            asm.imul_imm(RDX, RAX, -10)       # -10*q, so one LEA makes the digit
             asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
             asm.mov_byte_reg(RSI, RCX)
@@ -11134,8 +11204,8 @@ class _CodeGen:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
-            asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.xchg_rr(RAX, RDX)             # RAX = quotient, RDX = old x
+            asm.imul_imm(RDX, RAX, -10)       # -10*q, so one LEA makes the digit
             asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
             asm.mov_byte_reg(RSI, RCX)
@@ -11177,8 +11247,8 @@ class _CodeGen:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
-            asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.xchg_rr(RAX, RDX)             # RAX = quotient, RDX = old x
+            asm.imul_imm(RDX, RAX, -10)       # -10*q, so one LEA makes the digit
             asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
             asm.mov_byte_reg(RSI, RCX)
@@ -11319,7 +11389,21 @@ class _CodeGen:
         asm.mov_rr(RBP, RSP)
         asm.add_ri32(RSP, -64)
 
+        fail_stubs: dict[str, int] = {}
+
         def fail(helper_name: str) -> None:
+            if self._optimize_operands:
+                # One shared failure tail per fault helper (N2.65): a site
+                # jumps to its stub instead of repeating the 22-byte block
+                # (nonfatal return or fatal call + UD2) inline. The stub
+                # starts with a load and a TEST, so no flag, register or
+                # memory value from the site is read before it is set.
+                stub = fail_stubs.get(helper_name)
+                if stub is None:
+                    stub = asm.label()
+                    fail_stubs[helper_name] = stub
+                asm.jmp(stub)
+                return
             fatal = asm.label()
             asm.mov_load(RAX, -24)               # nonfatal
             asm.alu_rr(_ALU["test"], RAX, RAX)
@@ -11545,6 +11629,20 @@ class _CodeGen:
         asm.mov_ri(RDX, 1, bits=32)             # ok = true
         asm.leave()
         asm.ret()
+        if self._optimize_operands:
+            for helper_name, stub in fail_stubs.items():
+                fatal = asm.label()
+                asm.bind(stub)
+                asm.mov_load(RAX, -24)               # nonfatal
+                asm.alu_rr(_ALU["test"], RAX, RAX)
+                asm.jcc(CONDITIONS["e"], fatal)
+                self._zero_reg_gated(RAX)     # value = 0
+                self._zero_reg_gated(RDX)     # ok = false
+                asm.leave()
+                asm.ret()
+                asm.bind(fatal)
+                asm.call(self._helper(helper_name))
+                asm.ud2()
 
     # -- Linux <read> helpers --------------------------------------------
     def _emit_read_line(self) -> None:

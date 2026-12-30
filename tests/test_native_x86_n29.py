@@ -398,7 +398,9 @@ class MaskedCompareTests(unittest.TestCase):
         source = program('<let name="v" type="u64" value="6"/>'
                          '<repeat times="3"><if test="(v &amp; 1) == 0"><print value="v"/></if></repeat>')
         image = compile_source(source)
-        self.assertIn(encoding(lambda asm: asm.test_imm(R12, 1)), image.text)
+        # N2.65: a mask in 0..255 is tested on the low byte (TEST r12b, 1).
+        self.assertIn(bytes.fromhex("41 f6 c4 01"), image.text)
+        self.assertNotIn(encoding(lambda asm: asm.test_imm(R12, 1)), image.text)
         self.assertNotIn(encoding(lambda asm: asm.alu_imm(4, RAX, 1)), image.text)  # AND RAX, 1
 
     def test_a_mask_outside_imm32_keeps_the_and(self):

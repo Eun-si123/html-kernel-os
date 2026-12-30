@@ -26,10 +26,11 @@ class ArrayAddressTests(unittest.TestCase):
         # One access per element does not earn a register home (N2.7), so each
         # element is still reached through its own fixed slot displacement.
         # N2.19 loads the printed element straight into RDI; N2.24 stores the
-        # literal straight into its slot as an immediate.
+        # literal straight into its slot as an immediate (N2.65: PUSH imm8;
+        # POP qword [rbp-8] for a small value).
         source=program('<array name="a" type="u64" length="4"/><store name="a" index="3" value="123"/><print value="a[2]"/>')
         image=compile_source(source)
-        self.assertIn(bytes.fromhex('48 c7 45 f8 7b 00 00 00'),image.text)  # a[3] at rbp-8 = 123
+        self.assertIn(bytes.fromhex('6a 7b 8f 45 f8'),image.text)  # a[3] at rbp-8 = 123 (N2.65)
         self.assertIn(bytes.fromhex('48 8b 7d f0'),image.text)      # a[2] at rbp-16 into RDI
         self.assertEqual(image.elf,compile_source(source).elf)
 
