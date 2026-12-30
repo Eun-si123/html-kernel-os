@@ -9,15 +9,16 @@
 <link rel="canonical" href="https://eun-si123.github.io/html-kernel-os/play.html">
 <title>Boot Lab — HTML Kernel OS</title>
 <link rel="icon" href="./assets/cpu.svg" type="image/svg+xml">
-<link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/newsreader.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/dm-sans.woff2">
 <script src="./navigation.js" defer></script>
 <link rel="stylesheet" href="./styles.css?v=20261225-panels1">
 <link rel="stylesheet" href="./play.css?v=20261225-panels1">
 <script type="module" src="./play.js?v=20261212-workbench1"></script>
+<link rel="stylesheet" href="./native-atlas.css">
 </head>
 <body id="top">
 <a class="skip-link" href="#main">본문으로 이동</a>
-<div class="shell">
+<div class="shell atlas-system atlas-tool">
   <header class="topbar">
     <a class="brand" href="./index.html" aria-label="HTML Kernel OS 홈">HTMLK</a>
     <nav class="nav" id="site-nav" aria-label="주 메뉴">
@@ -41,12 +42,12 @@
         <p class="eyebrow">HTMLK / 커널 부팅</p>
         <h1 id="lab-title" lang="en">Boot Lab</h1>
         <p class="lede">HTMLK로 만든 x86-64 커널을 브라우저에서 부팅하고 BIOS 화면과 커널 출력을 비교하세요.</p>
-        <div class="actions">
+        <div class="actions"><a class="atlas-primary" href="#session">부팅 세션 시작하기 <span aria-hidden="true">↓</span></a>
           <a class="text-link" href="#catalog">이미지 목록 <img src="./assets/arrow-down.svg" alt="" width="18" height="18"></a>
           <a class="text-link" href="#scope">검증 범위 <img src="./assets/arrow-down.svg" alt="" width="18" height="18"></a>
         </div>
       </div>
-      <img class="lab-art" src="./assets/glass.webp" width="900" height="450" alt="">
+      <div class="atlas-workflow" aria-label="작업 단계"><a class="atlas-step" href="#session"><small>01</small><strong>Select</strong><span>Kernel ISO</span></a><a class="atlas-step" href="#session"><small>02</small><strong>Boot</strong><span>SeaBIOS / Limine</span></a><a class="atlas-step" href="#screen_container"><small>03</small><strong>Inspect</strong><span>VGA / COM1</span></a></div>
     </section>
 
     <section class="section" id="session" aria-labelledby="workbench-title">

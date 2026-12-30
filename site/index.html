@@ -10,14 +10,15 @@
 <link rel="canonical" href="https://eun-si123.github.io/html-kernel-os/">
 <title>HTMLK — HTML Kernel OS</title>
 <link rel="icon" href="./assets/cpu.svg" type="image/svg+xml">
-<link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/newsreader.woff2">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="./assets/dm-sans.woff2">
 <script src="./navigation.js" defer></script>
 <link rel="stylesheet" href="./styles.css?v=20261225-panels1">
 <script src="./app.js" defer></script>
+<link rel="stylesheet" href="./native-atlas.css">
 </head>
 <body id="top">
 <a class="skip-link" href="#main">본문으로 이동</a>
-<div class="shell home">
+<div class="shell home atlas-system">
   <header class="topbar">
     <a class="brand" href="./index.html" aria-label="HTML Kernel OS 홈">HTMLK</a>
     <nav class="nav" id="site-nav" aria-label="주 메뉴">
@@ -36,36 +37,63 @@
   </header>
 
   <main id="main">
-    <section class="intro" aria-labelledby="intro-title">
-      <div class="scene">
-        <picture>
-          <source media="(max-width: 700px)" srcset="./assets/monolith-sm.webp">
-          <img src="./assets/monolith.webp" alt="" fetchpriority="high" width="1923" height="818">
-        </picture>
-        <pre class="sample" role="group" aria-label="hello.html"><code>&lt;program&gt;
-  &lt;main&gt;
-    &lt;let name="answer" value="42"/&gt;
-    &lt;print value="answer"/&gt;
-    &lt;halt/&gt;
-  &lt;/main&gt;
-&lt;/program&gt;</code><span class="sample-out">→ 42</span></pre>
-      </div>
-      <div class="intro-copy">
-        <p class="eyebrow"><span lang="en">HTMLK · HTML Kernel Language</span></p>
-        <h1 id="intro-title" lang="en">More<br>than<br>markup.</h1>
-        <p class="thesis">HTMLK는 HTML과 닮은 태그로 쓴 프로그램을 실제 컴파일러가 x86‑64 기계어로 바꾸는 실험적 시스템 언어입니다. 커널 로직까지 이 언어로 쓴 OS를 직접 부팅하는 것이 목표입니다.</p>
-        <p class="scope">지금은 QEMU와 브라우저에서 부팅을 검증한 데모 커널입니다. 일상용 OS가 아니며 실제 PC에서는 아직 시험하지 않았습니다.</p>
-        <div class="actions">
-          <a class="pill" href="./live/#author">코드 작성하기 <img src="./assets/arrow-right.svg" alt="" width="18" height="18"></a>
-          <a class="text-link" href="./play.html">Boot Lab에서 부팅</a>
+    <section class="atlas-intro" aria-labelledby="intro-title">
+      <div class="atlas-lead">
+        <div>
+          <p class="atlas-kicker"><span></span> HTML KERNEL LANGUAGE <i>·</i> EXPERIMENTAL</p>
+          <h1 id="intro-title">태그에서 커널까지<span>.</span></h1>
         </div>
-        <a class="targets" href="#pipeline" aria-label="세 타깃의 빌드 경로">
-          <img src="./assets/terminal.svg" alt="" width="18" height="18"> Linux ELF <img src="./assets/stack.svg" alt="" width="18" height="18"> Ring 3 <img src="./assets/cpu.svg" alt="" width="18" height="18"> Kernel
-        </a>
+        <div class="atlas-summary">
+          <p>HTML과 닮은 문법에서 x86‑64 기계어를 직접 생성합니다. 소스를 작성하고, 실제 실행 파일을 만들고, 브라우저의 가상 PC에서 부팅해 보세요.</p>
+          <div class="atlas-actions">
+            <a class="atlas-primary" href="./play.html">커널 부팅하기 <span aria-hidden="true">↗</span></a>
+            <a class="atlas-secondary" href="./live/#author">코드 작성하기 <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
       </div>
-      <a class="down" href="#explore" aria-label="프로젝트 둘러보기"><img src="./assets/arrow-down.svg" alt="" width="18" height="18"></a>
+      <figure class="atlas-figure">
+        <div class="atlas-caption"><span><strong>FIG. 01</strong> · SOURCE TO NATIVE EXECUTION</span><span>HTMLK / X86‑64</span></div>
+        <div class="atlas-map">
+          <svg class="atlas-traces" viewBox="0 0 1120 455" preserveAspectRatio="none" aria-hidden="true"><defs><marker id="atlas-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0 L6 3 L0 6Z" fill="#7FAEFF"/></marker></defs><g fill="none" stroke="#6C94D1" stroke-width="1.5" opacity=".8"><path d="M245 189 H301 Q323 189 323 212 V237 H418" marker-end="url(#atlas-arrow)"/><path d="M615 237 H670 Q694 237 694 212 V173 H744" marker-end="url(#atlas-arrow)"/><path d="M615 290 H664 V383 H747" stroke-dasharray="4 5"/></g><g fill="#7FAEFF"><circle cx="245" cy="189" r="3"/><circle cx="615" cy="237" r="3"/><circle cx="615" cy="290" r="3"/></g><g fill="none" stroke="#6176a2" opacity=".45"><path d="M20 38 H64 M20 38 V82 M1100 38 H1056 M1100 38 V82 M20 417 H64 M20 417 V373 M1100 417 H1056 M1100 417 V373"/></g></svg>
+          <div class="atlas-source"><div class="atlas-source-head"><span>01</span><span>examples/framebuffer-kernel.html</span></div>
+            <pre><code>&lt;kernel arch=&quot;x86_64&quot;&gt;
+  &lt;onboot&gt;
+    &lt;print&gt;HTML KERNEL ON-SCREEN&lt;/print&gt;
+    &lt;print&gt;THE DISPLAY IS DRAWN BY THE BOOTED CPU&lt;/print&gt;
+    &lt;let name=&quot;answer&quot; type=&quot;u64&quot; value=&quot;6 * 7&quot;/&gt;
+    &lt;print value=&quot;answer&quot;/&gt;
+    &lt;print&gt;VIDEO PASS&lt;/print&gt;
+    &lt;halt/&gt;
+  &lt;/onboot&gt;
+&lt;/kernel&gt;</code></pre><div class="atlas-source-foot">HTMLK / KERNEL SOURCE</div>
+          </div>
+          <div class="atlas-object">
+            <div class="atlas-object-label"><span>02</span> NATIVE COMPILER</div>
+            <div class="atlas-chip"><div class="atlas-chip-title"><span>ELF64</span><small>ET_REL · x86‑64</small></div><div class="atlas-byte-grid" role="img" aria-label="실제 생성된 프레임버퍼 커널 오브젝트 .text 섹션의 첫 128바이트"><span class="byte-cell" style="--tone:0.333" aria-hidden="true">55</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:0.537" aria-hidden="true">89</span><span class="byte-cell" style="--tone:0.898" aria-hidden="true">E5</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:0.506" aria-hidden="true">81</span><span class="byte-cell" style="--tone:0.769" aria-hidden="true">C4</span><span class="byte-cell" style="--tone:0.941" aria-hidden="true">F0</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:0.729" aria-hidden="true">BA</span><span class="byte-cell" style="--tone:0.976" aria-hidden="true">F9</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.690" aria-hidden="true">B0</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.933" aria-hidden="true">EE</span><span class="byte-cell" style="--tone:0.729" aria-hidden="true">BA</span><span class="byte-cell" style="--tone:0.984" aria-hidden="true">FB</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.690" aria-hidden="true">B0</span><span class="byte-cell" style="--tone:0.502" aria-hidden="true">80</span><span class="byte-cell" style="--tone:0.933" aria-hidden="true">EE</span><span class="byte-cell" style="--tone:0.729" aria-hidden="true">BA</span><span class="byte-cell" style="--tone:0.973" aria-hidden="true">F8</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.690" aria-hidden="true">B0</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.933" aria-hidden="true">EE</span><span class="byte-cell" style="--tone:0.729" aria-hidden="true">BA</span><span class="byte-cell" style="--tone:0.976" aria-hidden="true">F9</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.690" aria-hidden="true">B0</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.933" aria-hidden="true">EE</span><span class="byte-cell" style="--tone:0.729" aria-hidden="true">BA</span><span class="byte-cell" style="--tone:0.984" aria-hidden="true">FB</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.690" aria-hidden="true">B0</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.933" aria-hidden="true">EE</span><span class="byte-cell" style="--tone:0.729" aria-hidden="true">BA</span><span class="byte-cell" style="--tone:0.980" aria-hidden="true">FA</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.690" aria-hidden="true">B0</span><span class="byte-cell" style="--tone:0.780" aria-hidden="true">C7</span><span class="byte-cell" style="--tone:0.933" aria-hidden="true">EE</span><span class="byte-cell" style="--tone:0.729" aria-hidden="true">BA</span><span class="byte-cell" style="--tone:0.988" aria-hidden="true">FC</span><span class="byte-cell" style="--tone:0.012" aria-hidden="true">03</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.690" aria-hidden="true">B0</span><span class="byte-cell" style="--tone:0.043" aria-hidden="true">0B</span><span class="byte-cell" style="--tone:0.933" aria-hidden="true">EE</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:0.553" aria-hidden="true">8D</span><span class="byte-cell" style="--tone:0.208" aria-hidden="true">35</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.725" aria-hidden="true">B9</span><span class="byte-cell" style="--tone:0.086" aria-hidden="true">16</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.541" aria-hidden="true">8A</span><span class="byte-cell" style="--tone:0.024" aria-hidden="true">06</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:0.776" aria-hidden="true">C6</span><span class="byte-cell" style="--tone:0.910" aria-hidden="true">E8</span><span class="byte-cell" style="--tone:0.502" aria-hidden="true">80</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:0.788" aria-hidden="true">C9</span><span class="byte-cell" style="--tone:0.059" aria-hidden="true">0F</span><span class="byte-cell" style="--tone:0.522" aria-hidden="true">85</span><span class="byte-cell" style="--tone:0.929" aria-hidden="true">ED</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:0.553" aria-hidden="true">8D</span><span class="byte-cell" style="--tone:0.208" aria-hidden="true">35</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.725" aria-hidden="true">B9</span><span class="byte-cell" style="--tone:0.153" aria-hidden="true">27</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.541" aria-hidden="true">8A</span><span class="byte-cell" style="--tone:0.024" aria-hidden="true">06</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:0.776" aria-hidden="true">C6</span><span class="byte-cell" style="--tone:0.910" aria-hidden="true">E8</span><span class="byte-cell" style="--tone:0.380" aria-hidden="true">61</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.000" aria-hidden="true">00</span><span class="byte-cell" style="--tone:0.282" aria-hidden="true">48</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:0.788" aria-hidden="true">C9</span><span class="byte-cell" style="--tone:0.059" aria-hidden="true">0F</span><span class="byte-cell" style="--tone:0.522" aria-hidden="true">85</span><span class="byte-cell" style="--tone:0.929" aria-hidden="true">ED</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span><span class="byte-cell" style="--tone:1.000" aria-hidden="true">FF</span></div><div class="atlas-chip-footer"><span>.text / 317 B</span><span>object / 1,512 B</span></div></div>
+            <div class="atlas-object-detail">명령어가 이미 기계어로 변환된<br>오브젝트 · 링커가 필요한 단계</div>
+          </div>
+          <div class="atlas-boot">
+            <div class="atlas-boot-head"><span>03</span> KERNEL EXECUTION <small>V86 / BIOS</small></div>
+            <div class="atlas-run-record">
+              <span class="atlas-run-label">BOOT ARTIFACT</span>
+              <p class="atlas-run-filename">html-kernel-video.iso</p>
+              <dl class="atlas-run-data">
+                <div><dt>환경</dt><dd>v86 · BIOS</dd></div>
+                <div><dt>계산 결과</dt><dd><code>42</code></dd></div>
+                <div><dt>실제 출력</dt><dd><code>VIDEO PASS</code></dd></div>
+              </dl>
+              <a class="atlas-run-open" href="./play.html">Boot Lab에서 직접 실행 <span aria-hidden="true">↗</span></a>
+              <a class="atlas-run-evidence" href="./assets/boot-frame.png">원본 프레임버퍼 기록 ↗</a>
+            </div>
+            <p class="atlas-boot-note">공개 Boot Lab의 별도 ISO 부팅 기록. 위 오브젝트와 동일한 ISO로 검증한 것은 아닙니다.</p>
+          </div>
+          <div class="atlas-other"><span>또 다른 타깃</span><a href="#pipeline">Linux ELF ↗</a><a href="#pipeline">Ring 3 HKEX ↗</a></div>
+          <div class="atlas-map-index">A—01 <span>HTMLK / DIRECT NATIVE BACKEND</span></div>
+        </div>
+        <figcaption class="atlas-figure-footer"><span>개념도 · 실제 생성된 .text 바이트 및 공개 Boot Lab 부팅 기록.</span><a href="https://github.com/Eun-si123/html-kernel-os/blob/main/scripts/test_boot.py">검증 코드 보기 ↗</a></figcaption>
+      </figure>
+      <div class="atlas-status"><a href="#pipeline">빌드 타깃 살펴보기 ↓</a><span>QEMU·브라우저에서 부팅 검증 · 실제 PC 미검증</span><a href="#explore">프로젝트 둘러보기 ↓</a></div>
     </section>
-
     <section class="explore" id="explore" aria-label="프로젝트 둘러보기">
       <a href="#pipeline">
         <span>01</span><img src="./assets/arrow-up-right.svg" alt="" width="18" height="18">
@@ -136,7 +164,7 @@ Native code, not a browser.</code></pre>
       <div class="cmd">
         <p>저장소 루트에서 검사 및 빌드</p>
         <pre tabindex="0"><code><span class="cmd-comment"># 문법과 타입 검사 (Python 3)</span>
-python3 scripts/htmlk_check.py examples/human-agent-hello.html --target linux
+python3 scripts/htmlk_check.py examples/human-agent-human-agent-program.html --target linux
 
 <span class="cmd-comment"># C를 거쳐 커널 ISO 빌드 (Limine, gcc, xorriso 필요)</span>
 python3 scripts/build_boot.py --out build/html-kernel.iso
@@ -154,7 +182,7 @@ python3 scripts/build_boot.py --source examples/kernel.html --out build/native.i
       <div class="editor">
         <div class="editor-header">
           <div class="tabs" role="tablist" aria-label="코드 선택">
-            <button class="tab active" type="button" id="tab-html" role="tab" aria-controls="panel-html" aria-selected="true" data-tab="html">human-agent-hello.html</button>
+            <button class="tab active" type="button" id="tab-html" role="tab" aria-controls="panel-html" aria-selected="true" data-tab="html">human-agent-human-agent-program.html</button>
             <button class="tab" type="button" id="tab-c" role="tab" aria-controls="panel-c" aria-selected="false" data-tab="c" tabindex="-1">생성된 C</button>
           </div>
           <span>읽기 전용</span>
@@ -203,7 +231,7 @@ void kernel_main(void) {
   for (;;) __asm__ volatile ("hlt");
 }</code></pre>
         </div>
-        <div class="editor-footer"><span>examples/human-agent-hello.html · Linux 출력 · 3 3 3 4294967296</span><button type="button" id="copy-code" aria-live="polite">코드 복사</button></div>
+        <div class="editor-footer"><span>examples/human-agent-human-agent-program.html · Linux 출력 · 3 3 3 4294967296</span><button type="button" id="copy-code" aria-live="polite">코드 복사</button></div>
       </div>
     </section>
 
