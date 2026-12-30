@@ -1028,8 +1028,11 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 count = int(node.attrs["times"])
                 temp = f"htmlk_loop_{loop_id}"
                 loop_id += 1
+                # A zero trip count is a constant false condition: writing
+                # `temp < UINT64_C(0)` would trip GCC -Werror=type-limits.
+                guard = f"{temp} < UINT64_C({count})" if count else "0"
                 lines.append(f"{pad}for (uint64_t {temp} = 0;"
-                             f" {temp} < UINT64_C({count}); ++{temp}) {{")
+                             f" {guard}; ++{temp}) {{")
                 index = None
                 if node.source_tag == "for":
                     work_done += multiplier * count
@@ -1048,8 +1051,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         fail(node, "runtime statement budget exceeded")
                     temp = f"htmlk_loop_{loop_id}"
                     loop_id += 1
+                    guard = (f"{temp} < UINT64_C({count}) && ({test})"
+                             if count else "0")
                     lines.append(f"{pad}for (uint64_t {temp} = 0;"
-                                 f" {temp} < UINT64_C({count}) && ({test}); ++{temp}) {{")
+                                 f" {guard}; ++{temp}) {{")
                     block(node.children, indent + 1, multiplier * count)
                 else:
                     # Linux <while> without max=: run until the guard is false.
