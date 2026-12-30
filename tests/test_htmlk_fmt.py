@@ -552,6 +552,46 @@ class CliTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 1)
         self.assertIn(fmt.FMT_ERROR, refused.stderr)
 
+    def test_compile_failure_keeps_the_compilers_own_hint(self):
+        # `fmt` is not a second diagnostic layer: a source that parses but does
+        # not compile must report the same code, position and hint as `check`.
+        # Only the library-application shape (`undefined function`) gets the
+        # bundle/--fragment advice; every real mistake keeps its real repair.
+        cases = {
+            "invalid expression": (
+                '<program><main><print value="Hello, world!"/>'
+                '<halt/></main></program>', "HK201_EXPR",
+                "Use a typed expression in quotes"),
+            "undefined variable": (
+                '<program><main><let name="count" value="3"/>'
+                '<print value="cuont"/><halt/></main></program>',
+                "HK100_COMPILE", None),
+            "boolean in number": (
+                '<program><main><let name="x" value="1"/>'
+                '<let name="big" value="x &gt; 3"/>'
+                '<print value="big"/><halt/></main></program>',
+                "HK202_TYPE", "A comparison is a condition"),
+        }
+        for label, (source, code, hint_part) in cases.items():
+            with self.subTest(case=label):
+                checked = cli("check", "--json", "-", stdin=source)
+                self.assertEqual(checked.returncode, 1)
+                expected = json.loads(checked.stdout)["diagnostics"][0]
+                formatted = cli("fmt", "--json", "-", stdin=source)
+                self.assertEqual(formatted.returncode, 1)
+                entry = json.loads(formatted.stdout)["files"][0]
+                self.assertEqual(entry["diagnostics"][0], expected)
+                self.assertEqual(entry["diagnostics"][0]["code"], code)
+                self.assertNotIn("htmlk bundle", entry["diagnostics"][0]["hint"] or "")
+                if hint_part is None:
+                    self.assertIsNone(entry["diagnostics"][0]["hint"])
+                else:
+                    self.assertIn(hint_part, entry["diagnostics"][0]["hint"])
+                human = cli("fmt", "-", stdin=source)
+                self.assertEqual(human.returncode, 1)
+                self.assertIn(code, human.stderr)
+                self.assertNotIn("htmlk bundle", human.stderr)
+
     def test_fragment_and_target_flags(self):
         app = ROOT / "examples/libraries-app.html"
         strict = cli("fmt", "--json", app)
