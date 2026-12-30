@@ -2293,7 +2293,9 @@ class LeaDisplacementFoldTests(unittest.TestCase):
             '<let name="j" type="u64" value="i + 2"/>'
             '<print value="j"/></for>')
         image = compile_source(source)
-        self.assertIn(encoded(lambda a: a.lea_disp(RAX, RBX, 2)), image.text)
+        # N2.62 gives the loop-body ``j`` the leftover register R12, so the
+        # destination form still folds ``i + 2`` into one LEA, now into R12.
+        self.assertIn(encoded(lambda a: a.lea_disp(R12, RBX, 2)), image.text)
         self.check(image, b"2\n3\n4\n5\n")
 
 

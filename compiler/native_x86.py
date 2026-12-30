@@ -2140,6 +2140,171 @@ def _register_locals(statements: tuple, params: tuple = (),
     return homes
 
 
+def _nested_let_homes(statements: tuple, occupied: set[int],
+                      pool: tuple[int, ...] = LOCAL_REGISTERS) -> dict[int, int]:
+    """Give loop- and branch-body ``<let>`` scalars a leftover register home (N2.62).
+
+    ``_register_locals`` only sees top-level declarations, so a scalar declared
+    inside an ``<if>``, ``<repeat>`` or ``<while>`` body always lived in a stack
+    slot: every read was a load and every iteration wrote it back, even when a
+    register of the frame's pool stayed unused for the whole body. This pass
+    runs after every other home is placed and only uses pool registers that no
+    scalar, array element, loop counter, pooled constant or array view took
+    (``occupied``), so it never changes an existing allocation.
+
+    Statements are numbered in pre-order. A nested binding starts at its own
+    declaration and ends at the last statement that reads or writes it. A
+    binding declared before a loop and reached inside it is live across the
+    loop's back edge, so its end extends to the loop's last position; a binding
+    declared inside the loop body is re-created each iteration and keeps its
+    within-iteration interval. Intervals are coloured among the nested bindings
+    themselves in weighted read order, so disjoint blocks may reuse one register.
+    """
+    positions: dict[int, int] = {}
+    subtree_end: dict[int, int] = {}
+    total = 0
+
+    def number(nodes) -> None:
+        nonlocal total
+        for node in nodes:
+            position = total
+            total += 1
+            positions[id(node)] = position
+            if isinstance(node, IfIR):
+                number(node.body)
+                number(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                number(node.body)
+            subtree_end[id(node)] = total - 1
+
+    number(statements)
+    starts: dict[int, int] = {}
+    copy_source: dict[int, int] = {}
+    declared: list[int] = []
+
+    def walk_declarations(nodes, *, nested: bool) -> None:
+        for node in nodes:
+            if isinstance(node, LetIR) and nested and isinstance(node.binding.type, Type):
+                starts[node.binding.id] = positions[id(node)]
+                declared.append(node.binding.id)
+                if isinstance(node.value, VarIR):
+                    copy_source[node.binding.id] = node.value.binding.id
+            if isinstance(node, IfIR):
+                walk_declarations(node.body, nested=True)
+                walk_declarations(node.alternative, nested=True)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                walk_declarations(node.body, nested=True)
+
+    walk_declarations(statements, nested=False)
+    if not starts:
+        return {}
+    free = [reg for reg in pool if reg not in occupied]
+    if not free:
+        return {}
+    ends = starts.copy()
+    reads: dict[int, int] = {}
+
+    def note_expr(expr: ExprIR, weight: int, position: int) -> None:
+        if isinstance(expr, VarIR) and expr.binding.id in starts:
+            key = expr.binding.id
+            reads[key] = reads.get(key, 0) + weight
+            ends[key] = max(ends[key], position)
+        for child in expr.children():
+            note_expr(child, weight, position)
+
+    def note_node(node) -> None:
+        if not isinstance(node, StmtIR):
+            for key in ends:
+                ends[key] = total
+            return
+        position = positions[id(node)]
+        weight = max(1, node.weight)
+        if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
+            if node.value is not None:
+                note_expr(node.value, weight, position)
+            if isinstance(node, SetIR) and node.binding.id in starts:
+                ends[node.binding.id] = max(ends[node.binding.id], position)
+        elif isinstance(node, PrintBytesIR):
+            note_expr(node.length, weight, position)
+        elif isinstance(node, InputIR):
+            if node.ok is not None and node.ok.id in ends:
+                ends[node.ok.id] = max(ends[node.ok.id], position)
+        elif isinstance(node, ArrayDeclIR):
+            if node.count is not None and node.count.id in ends:
+                ends[node.count.id] = max(ends[node.count.id], position)
+        elif isinstance(node, ReadIR):
+            for binding_id in (node.count.id,
+                               node.eof.id if node.eof is not None else None):
+                if binding_id in ends:
+                    ends[binding_id] = max(ends[binding_id], position)
+        elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+            note_expr(node.index, weight, position)
+            note_expr(node.value, weight, position)
+        elif isinstance(node, IfIR):
+            note_expr(node.test, weight, position)
+            for child in node.body:
+                note_node(child)
+            for child in node.alternative:
+                note_node(child)
+        elif isinstance(node, (RepeatIR, WhileIR)):
+            if isinstance(node, WhileIR):
+                note_expr(node.test, weight, position)
+            for child in node.body:
+                note_node(child)
+        elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
+                                   BreakIR, ContinueIR, HaltIR)):
+            for key in ends:
+                ends[key] = total
+
+    for node in statements:
+        note_node(node)
+
+    loops: list[tuple[int, int]] = []
+
+    def collect_loops(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, IfIR):
+                collect_loops(node.body)
+                collect_loops(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                loops.append((positions[id(node)], subtree_end[id(node)]))
+                collect_loops(node.body)
+
+    collect_loops(statements)
+    changed = True
+    while changed:
+        changed = False
+        for key, start in starts.items():
+            end = ends[key]
+            for loop_start, loop_end in loops:
+                if start <= loop_start <= end and end < loop_end:
+                    end = loop_end
+                    changed = True
+            ends[key] = end
+
+    order_index = {key: index for index, key in enumerate(declared)}
+    intervals: dict[int, list[tuple[int, int, int]]] = {reg: [] for reg in free}
+    candidates = [key for key in starts if reads.get(key, 0) >= 2]
+    candidates.sort(key=lambda key: (-reads[key], order_index[key]))
+    homes: dict[int, int] = {}
+    for key in candidates:
+        start, end = starts[key], ends[key]
+        source = copy_source.get(key)
+        if source is not None and source in homes and ends[source] == start:
+            reg = homes[source]
+            if all(end < s0 or start > e0
+                   for s0, e0, other in intervals[reg] if other != source):
+                homes[key] = reg
+                intervals[reg].append((start, end, key))
+                continue
+        for reg in free:
+            if all(end < s0 or start > e0 for s0, e0, _ in intervals[reg]):
+                homes[key] = reg
+                intervals[reg].append((start, end, key))
+                break
+    return homes
+
+
 def _array_element_homes(
         statements: tuple, taken: set[int],
         pool: tuple[int, ...] = ARRAY_REGISTERS,
@@ -3085,6 +3250,19 @@ def _make_frame(statements: tuple, params: tuple = (),
             registers.update(aliases)
     constants = (_constant_pool_homes(statements, taken, inline_functions, whole_pool)
                  if register_locals else None)
+    if register_locals and registers is not None:
+        # Nested <let> scalars take only the pool registers no other home used.
+        occupied = set(registers.values())
+        for homes in (elements or {}).values():
+            occupied.update(reg for reg in homes if reg is not None)
+        occupied.update((counters or {}).values())
+        occupied.update((constants or {}).values())
+        for pair in (views or {}).values():
+            occupied.update(pair)
+        nested = _nested_let_homes(statements, occupied, scalar_pool)
+        if nested:
+            registers = dict(registers)
+            registers.update(nested)
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
     top = 0
@@ -9509,7 +9687,12 @@ class _CodeGen:
                 if form == "zero":
                     asm.mov_store_imm32(slot, 0)
                 elif form == "shift":
-                    asm.mem_shift_imm(slot, op, value)
+                    # A zero shift leaves the slot unchanged and an overshift
+                    # clears it, exactly like the register-home branch below.
+                    if value >= 64:
+                        asm.mov_store_imm32(slot, 0)
+                    elif value:
+                        asm.mem_shift_imm(slot, op, value)
                 elif form == "imm":
                     if value == 1 and digits[op] in (0, 5):
                         asm.mem_inc_dec(slot, digits[op] == 0)
