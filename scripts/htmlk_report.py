@@ -46,10 +46,17 @@ def toolchain_error(tool: str) -> UsageError:
         "checking or describing source never needs one.")
 
 
-def diagnostic_for(error: Exception) -> Diagnostic:
+def diagnostic_for(error: Exception, *, source: str | None = None,
+                   target: str | None = None) -> Diagnostic:
+    """The one diagnostic a failing command reports.
+
+    `source` and `target` let context-aware hints name what the reader wrote
+    (a typo close to a declared name, the tag on that line), exactly as
+    `check` does; callers that do not have the source keep the old defaults.
+    """
     if isinstance(error, UsageError):
         return Diagnostic("error", error.code, str(error), None, None, error.hint)
-    return diagnostic_from(error)
+    return diagnostic_from(error, source=source, target=target)
 
 
 def source_digest(source: str | None) -> str | None:
@@ -64,11 +71,16 @@ def failure_report(source: str | None, *, target: str | None, file: str | None,
     A module diagnostic reports the file it is actually about, so `file` in the
     document and the `file:line:column` a reader opens both name that file.
     """
+    # Only read context hints from this source while the error's line and
+    # column still refer to it (an imported module reports its own file).
+    context_source = (source if getattr(error, "file", None) in (None, file)
+                      else None)
     return {
         "schema_version": 1, "ok": False,
         "file": getattr(error, "file", None) or file, "target": target,
         "source_sha256": source_digest(source), "generated_c_sha256": None,
-        "diagnostics": [asdict(diagnostic_for(error))],
+        "diagnostics": [asdict(diagnostic_for(
+            error, source=context_source, target=target))],
     }
 
 
