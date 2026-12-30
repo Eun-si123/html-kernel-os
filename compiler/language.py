@@ -880,6 +880,11 @@ class KernelParser(HTMLParser):
             for part in parent.attrs.get("params", "").split(","):
                 if part.strip():
                     used.add(part.split(":")[0].strip())
+        # A declaration written after this <switch> in the same block has not
+        # been parsed yet, so also avoid every name in that internal shape
+        # that the source text spells anywhere.
+        used.update(re.findall(r"(?<![A-Za-z0-9_])htmlk_switch_[0-9]+",
+                               "\n".join(self.source_lines)))
         while True:
             name = f"htmlk_switch_{self.switch_counter}"
             self.switch_counter += 1
@@ -1166,6 +1171,9 @@ class KernelParser(HTMLParser):
                            "name:u32/u64/i32/i64, name:bool, name:StructName or name:u64[]")
                 if len(bits) != 2 or not NAME.fullmatch(bits[0]) or keyword.iskeyword(bits[0]):
                     fail(fn, entered)
+                if bits[0] in BOOL_LITERALS:
+                    fail(fn, f"parameter name {bits[0]!r} is a bool literal, not a name; "
+                             f"rename it, e.g. is_{bits[0]}")
                 declared = bits[1]
                 if declared == BYTES_TYPE:
                     if self.target != "linux":
