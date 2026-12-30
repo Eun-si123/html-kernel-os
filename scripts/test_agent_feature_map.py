@@ -43,6 +43,20 @@ class FeatureContractTests(unittest.TestCase):
                           "m2-static-modules", "native-x86-kernel-object",
                           "m2-flat-branch-chains", "m2-switch-and-struct-members"})
 
+    def test_shared_regression_edit_routes_every_owner_without_claiming_source_or_pass(self):
+        path = "tests/test_htmlk_fmt.py"
+        report = summarize(validate(self.real), [path])
+        owners = [item for item in self.real["features"] if path in item["regressions"]]
+        self.assertEqual([item["feature"] for item in report["affectedFeatures"]],
+                         [owner["id"] for owner in owners])
+        self.assertTrue(report["affectedFeatures"])
+        for item in report["affectedFeatures"]:
+            self.assertEqual(item["changedSource"], [])
+            self.assertEqual(item["changedRegressionTests"], [path])
+            self.assertEqual(item["review"], "review-changed-regression-without-mapped-source")
+            self.assertEqual((item["automatedEvidence"], item["fieldStatus"]),
+                             ("not-run", "not-run"))
+
     def test_kernel_window_maps_heap_paging_and_its_qemu_oracles(self):
         report = summarize(validate(self.real), ["boot/kernel_vm.c"])
         self.assertEqual([item["feature"] for item in report["affectedFeatures"]],
