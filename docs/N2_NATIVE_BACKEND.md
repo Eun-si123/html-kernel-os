@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -5988,3 +5988,120 @@ immediate form is the ten-byte `MOVABS` convert, only on the Linux
 `_optimize_operands` path, only outside `<function>` bodies; `.data` grows by
 one 8-byte word per distinct pooled literal. Ring3 and kernel images are
 byte-identical.
+
+## 68. N2.64 — compact small immediate moves and print digit step (2026-12-31)
+
+One Linux-only change (PR #476), behind the existing `_compact_immediates`
+gate, so Ring3 and kernel emission is byte-identical. Two independent pieces:
+a small immediate move uses `PUSH imm8; POP r64`, and the decimal print
+helpers shorten their per-digit step.
+
+- **Small immediate moves** (`_compact_immediates`, Linux only): an immediate
+  in `-128..127` is materialised with `PUSH imm8; POP r64` (3 B for a low
+  register, 4 B with REX) instead of `MOV r32, imm32` (5/6 B) for
+  non-negative values or `REX.W C7 /0` (7 B) for negative ones. `PUSH imm8`
+  sign-extends to 64 bits, so the negative range loads the same 64-bit value
+  the `C7` form did; both `PUSH` and `POP` leave the flags untouched, exactly
+  like `MOV`. `RSP` is never the destination (the stack pointer is what the
+  pair moves). A 32-bit move (`bits=32`) of a negative value keeps its
+  zero-extending `MOV` form because `PUSH` would sign-extend. Values outside
+  `-128..127` keep their existing forms (`MOV r32, imm32` for `0..2**32-1`,
+  `C7` for wider negatives, `MOVABS`/`.data` word for MOVABS-only literals
+  from N2.63). The assembler's `push_imm`/`pop` encoders are reused; Ring3 and
+  kernel assemblers are created without the gate and their images stay
+  byte-identical.
+- **Decimal print helper digit step**: `print_u64`, `print_u64_raw`,
+  `eprint_u64` and `eprint_u64_raw` keep the original digit in RCX and compute
+  `x + (-10*q) + '0'` with one `IMUL rdx, rdx, -10` and one
+  `LEA rcx, [rcx+rdx+0x30]` (plus `MOV [rsi], cl`), replacing the R9
+  `IMUL 10` + `SUB` + `ADD` + `MOV [rsi], r9b` sequence: 2 B and 1 instruction
+  shorter per digit.
+
+### 68.1 Size (compute kernels, algorithm corpus and whole Linux corpus)
+
+14 algorithm programs (`.text`) before -> after.
+
+| program | bytes | instructions | stack refs |
+| --- | ---: | ---: | ---: |
+| bitset-sieve | 510 -> **497** (-13) | 148 -> 152 (+4) | 19 -> 19 |
+| crc32 | 389 -> **378** (-11) | 113 -> 116 (+3) | 13 -> 13 |
+| fibonacci | 430 -> **411** (-19) | 119 -> 126 (+7) | 17 -> 17 |
+| graph-bfs | 525 -> **504** (-21) | 142 -> 150 (+8) | 21 -> 21 |
+| hash-table | 608 -> **589** (-19) | 155 -> 162 (+7) | 38 -> 38 |
+| memory-pool | 740 -> **723** (-17) | 185 -> 191 (+6) | 52 -> 52 |
+| min-heap | 579 -> **566** (-13) | 149 -> 153 (+4) | 38 -> 38 |
+| monte-carlo-pi | 950 -> **925** (-25) | 256 -> 266 (+10) | 65 -> 65 |
+| ring-buffer | 483 -> **472** (-11) | 135 -> 138 (+3) | 23 -> 23 |
+| rle-roundtrip | 618 -> **593** (-25) | 158 -> 168 (+10) | 29 -> 29 |
+| rule30 | 944 -> **903** (-41) | 246 -> 264 (+18) | 50 -> 50 |
+| sort-search | 502 -> **487** (-15) | 142 -> 147 (+5) | 35 -> 35 |
+| tiny-cpu | 879 -> **862** (-17) | 226 -> 232 (+6) | 57 -> 57 |
+| xoshiro256 | 1,618 -> **1,571** (-47) | 391 -> 412 (+21) | 117 -> 117 |
+| **TOTAL (14 programs)** | **9,775 -> 9,481 (-294)** | **2,565 -> 2,677 (+112)** | **574 -> 574 (0)** |
+
+All 14 algorithm programs keep identical stdout/stderr and exit status
+before vs after (sha256 match). Static instruction count rises by 112 because
+each compact immediate is two instructions (`PUSH` + `POP`) instead of one;
+`.text` is 294 B smaller. Process-launch timings on the 14 algorithms are
+unchanged within noise (medians ~60–100 ms, launch dominated).
+
+Whole Linux corpus (`examples/**`, 63 Linux-compiled programs): `.text`
+total **38,594 -> 37,101 B (-1,493 B)**, 63/63 programs smaller, 0 larger;
+`.data` **4,393 B unchanged**. Largest reductions: `examples/input-ok-flag.html`
+2,236 -> 2,173 (-63), `examples/quicksort-input.html` 2,069 -> 2,008 (-61),
+`examples/sort-input.html` 2,002 -> 1,949 (-53), `examples/primes-input.html`
+1,406 -> 1,357 (-49), `examples/primes-list.html` 1,392 -> 1,343 (-49),
+`examples/algorithms/xoshiro256.html` 1,618 -> 1,571 (-47),
+`examples/read-line-words-upper.html` 939 -> 894 (-45),
+`examples/switch-structs-kernel.html` 742 -> 699 (-43),
+`examples/algorithms/rule30.html` 944 -> 903 (-41),
+`examples/elseif-kernel.html` 494 -> 455 (-39),
+`examples/signed-bits-kernel.html` 696 -> 659 (-37),
+`examples/division-kernel.html` 660 -> 624 (-36),
+`examples/read-lines-count.html` 728 -> 693 (-35),
+`examples/user-programs/html-struct-report.html` 545 -> 510 (-35),
+`examples/read-arg-upper.html` 593 -> 559 (-34).
+
+14 compute kernels (`benchmark_compute.function_bytes`): all 14 extractable
+(no data fixup introduced; stack-only change) and smaller, total
+**1,241 -> 1,195 B (-46 B)**: `mix` 89 -> 87, `branch` 56 -> 54, `array`
+91 -> 89, `calls` 63 -> 61, `compound` 91 -> 89, `phases` 215 -> 199,
+`dead-stores` 36 -> 34, `loop-constants` 59 -> 55, `invariant-prefix` 59 -> 57,
+`local-cse` 47 -> 45, `constant-branch` 33 -> 31, `dyn-array` 177 -> 173,
+`noninline` 63 -> 61, `stream` 162 -> 160.
+
+Ring3 HKEX and kernel objects: **0 changed** — all 81 example keys (including
+error keys) hash-identical to baseline for `user` and `kernel` targets.
+
+### 68.2 Correctness evidence
+
+- New `tests/test_native_small_immediates.py` (15 tests): the `-128..127`
+  boundaries, low/high registers, `bits=32`, `RSP` exclusion, the non-compact
+  assembler, Ring3/kernel byte invariance, the print digit encodings, and
+  execution parity for unsigned/signed boundaries.
+- Updated `tests/test_native_backend.py`,
+  `tests/test_native_branch_relaxation.py`, `tests/test_native_literal_array.py`,
+  `tests/test_native_nested_let_homes.py` and `tests/test_native_perf_n2.py`
+  for the new encodings and the push/pop pair.
+- `python3 -m pytest -q tests/test_native_*.py` — **810 tests OK (1 skipped)**;
+  `python3 scripts/test_native_linux.py` — `ALL NATIVE PROOFS PASS`.
+- `python3 scripts/test_native_fuzz.py --cases 600 --seed 20261214` and
+  `--seed 20261215` — PASS (every compared program matched the C backend,
+  including 138/133 agreed runtime faults).
+- Dependent modules `tests.test_target_parity`, `test_algorithm_examples`,
+  `test_benchmark_compute`, `test_benchmark_disasm`, `test_benchmark_native`,
+  `test_tiny_cpu_example`, `test_bitset_rle_examples`,
+  `test_graph_heap_examples`, `test_system_structure_examples` — **80 tests
+  OK (3 skipped)**.
+- GitHub CI (`Validate prototype` run `52794228873`): full compiler, kernel and
+  site validation success; CodeQL (4 languages) + gate, Change scope, Agent
+  standards integrity, Dependency review, Gitleaks all success.
+
+### 68.3 Not claimed
+
+This is a code-size slice: there is no timing claim; process-launch timings are
+unchanged within noise and static instruction count rises by 112. Only
+immediates in `-128..127` on the Linux `_compact_immediates` path convert;
+`bits=32` negative moves, `RSP` destinations and out-of-range values keep
+their existing forms. Ring3 and kernel images are byte-identical. The
+QEMU Ring3 opt-in test was skipped in the local sandbox.

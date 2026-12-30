@@ -262,11 +262,17 @@ restored and read back (defined x87 control/status/tag fields, occupied
 x87 data registers, MXCSR and all 256 XMM bytes). CR0 and CR4 are
 restored and checked. The same exact owned-frame fault path also
 accepts genuine x87 #MF in this optional mode. The original integer
-mode still rejects floating-point instructions with #NM. SSE #XM
-remains fail-stop: a divide-by-zero with MXCSR mask cleared ran through
-to the sentinel on local QEMU 10.2.1 TCG instead of generating #XM.
-The current account lacks read/write access to /dev/kvm, so no real
-#XM recovery claim or KVM/bare-metal claim is made.
+mode still rejects floating-point instructions with #NM. Since #477
+(2026-12-31) `htmlk_fxstate_begin()` keeps `CR4.OSXMMEXCPT` (bit 10)
+clear — with a CR4 readback that fails closed if the bit cannot be kept
+clear — so an unmasked SIMD exception is delivered as `#UD` (vector 6)
+and retired for the owning task by the dual fault policy, matching the
+single-user shell, instead of the fail-stop `#XM` (vector 19) the bit
+previously enabled. TCG never raises `#XM` (a divide-by-zero with MXCSR
+mask cleared runs through to its `ud2` sentinel and retires as `#UD`),
+the current account lacks read/write access to /dev/kvm, and real
+`#XM` delivery was not exercised, so no real-hardware `#XM` recovery or
+KVM/bare-metal claim is made.
 
 ```sh
 python3 scripts/test_m5_fxstate.py
