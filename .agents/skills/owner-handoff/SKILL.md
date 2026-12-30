@@ -1,11 +1,13 @@
 ---
 name: owner-handoff
-description: Resume interrupted work or coordinate concurrent agents without overwriting work.
+description: Resume interrupted work, delegate a scoped task or coordinate concurrent agents without overwriting work.
 ---
 
 # owner-handoff
 
 Inspect live branch, HEAD, worktree, PRs and ownership before resuming. Use isolated branches/worktrees when practical. Never reset, clean, stash or overwrite another worker's state. Record a compact checkpoint for substantial tasks: target, branch/HEAD, changed files, committed/uncommitted state, tests actually run, failures, blockers and next safe step. Revalidate checkpoints against live state. Avoid PR churn or idle work just to meet a schedule.
+
+A delegate may lack your conversation or loaded skills. When delegation is authorized, pass the current goal, authority limits, relevant corrections and pointers to applicable local rules and evidence. Relay changes to affected workers. Verify pending effects and returned work against the current task before integration.
 
 When context grows, keep pointers to acceptance, the canonical spec, commits, exact test evidence and open decisions. Preserve corrections that invalidate earlier assumptions, uncertain side effects and the last consequential pending action’s target/operation ID, observed state and next discriminating check. On resume, re-open canonical acceptance and relevant pinned guidance, and recheck the latest user constraints, decisive evidence and live state before acting on a summary. Drop stale exploration and start fresh when useful.
 
@@ -15,6 +17,6 @@ For cross-client overlap checks, use the project preflight with an existing auth
 
 For a multi-session coding loop, preserve acceptance evidence and compact progress checkpoints in the existing tracker/git history; re-read the actual state at session start. Do not accept a completion flag without a matching observable check. For event-triggered work, deduplicate by stable event identity, revalidate ownership and resume from durable state rather than starting duplicate side effects. These are design checks, not authority to create workers, webhooks or new tracking files.
 
-Before ending or after context loss, compare the original authorized outcome with the remaining scope, not only the last subtask. Record any deferred requirement, exact blocking evidence, owner/next action and revisit trigger in the existing tracker. Re-read unresolved high-priority work before selecting routine tasks; advance an independent ready slice while blocked when authorized. Do not label unfinished work complete or let a new session silently discard it.
+Before ending or after context loss, compare the full authorized request as amended with the remaining scope, not only the last subtask. Record any deferred requirement, exact blocking evidence, owner/next action and revisit trigger in the existing tracker. Re-read unresolved high-priority work before selecting routine tasks; advance an independent ready slice while blocked when authorized. Do not label unfinished work complete or let a new session silently discard it.
 
 Carry material conflict sources, decision, rationale, impact and unresolved choices in the existing handoff; redact restricted content. Revalidate changed instructions and authority before resuming or delegating affected work.
