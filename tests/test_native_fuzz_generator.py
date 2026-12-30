@@ -1,0 +1,99 @@
+"""Regression tests for the native differential fuzz generator's scoping.
+
+The generator used to hand one ``names`` list to nested loop and branch
+bodies, so a <let> declared inside a block stayed visible to sibling
+statements after the block and the checker rejected roughly a quarter of all
+generated programs. Typed u32/i32 <let> names were also reused within a
+scope, and the unguarded division arm used literal-zero divisors that the
+checker rejects at compile time, so the runtime fault-parity path was rarely
+reached. These tests pin the scoping, naming and zero-divisor behaviour.
+"""
+from pathlib import Path
+import platform
+import random
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from compiler.ir import lower  # noqa: E402
+from compiler.language import CompileError  # noqa: E402
+from scripts import test_native_fuzz as fuzz  # noqa: E402
+
+HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
+AUDIT_SEEDS = (202612301, 202612302, 202612303)
+GENERATED_LET = re.compile(r'<let name="((?:t|c)\d+)"')
+FAULT_DIVISOR = re.compile(r"[/%] \((?:v|w|t\d+) - (?:v|w|t\d+)\)")
+
+
+class GeneratorScopeTests(unittest.TestCase):
+    def test_nested_blocks_do_not_mutate_the_outer_name_list(self):
+        generator = fuzz.Generator(random.Random(202612301))
+        outer = ["v", "w"]
+        for kind in ("branch", "loop"):
+            inner_lets = 0
+            for _ in range(200):
+                before = list(outer)
+                if kind == "branch":
+                    text = generator.branch(outer, 1)
+                else:
+                    text = generator.loop(outer, 1)
+                self.assertEqual(outer, before,
+                                 f"{kind} leaked a <let> into the outer name list")
+                inner_lets += text.count('<let name="t')
+            self.assertGreater(inner_lets, 0,
+                               f"{kind} never generated a <let> in its body")
+
+    def test_generated_let_names_are_unique_within_a_program(self):
+        for seed in AUDIT_SEEDS:
+            generator = fuzz.Generator(random.Random(seed))
+            total = 0
+            for index in range(50):
+                names = GENERATED_LET.findall(generator.program())
+                total += len(names)
+                with self.subTest(seed=seed, index=index):
+                    self.assertEqual(len(names), len(set(names)))
+            self.assertGreater(total, 0, f"seed {seed} generated no local lets")
+
+    def test_audit_seed_programs_pass_the_checker(self):
+        for seed in AUDIT_SEEDS:
+            generator = fuzz.Generator(random.Random(seed))
+            for index in range(120):
+                source = generator.program()
+                with self.subTest(seed=seed, index=index):
+                    try:
+                        lower(source, target="linux")
+                    except CompileError as error:
+                        self.fail(f"seed {seed} case {index} was rejected by the "
+                                  f"checker: {error}\n{source}")
+
+    def test_fault_arm_uses_a_variable_zero_divisor(self):
+        generator = fuzz.Generator(random.Random(7))
+        self.assertIn(generator.zero_divisor(["v", "w"]), ("(v - v)", "(w - w)"))
+
+    def test_generator_emits_fault_arms(self):
+        generator = fuzz.Generator(random.Random(202612301))
+        matches = sum(len(FAULT_DIVISOR.findall(generator.program()))
+                      for _ in range(100))
+        self.assertGreater(matches, 0, "no unguarded zero-divisor arm was generated")
+
+    @unittest.skipUnless(HOST and shutil.which("gcc"), "requires x86-64 Linux and GCC")
+    def test_zero_divisor_faults_at_runtime_on_both_backends(self):
+        generator = fuzz.Generator(random.Random(7))
+        divisor = generator.zero_divisor(["v"])
+        source = (f'<program><main><let name="v" value="5"/>'
+                  f'<print value="v / {divisor}"/><halt/></main></program>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-test-") as directory:
+            native, reference = fuzz.build_and_run(source, Path(directory))
+        self.assertEqual(native, reference)
+        self.assertEqual(native[0], 65)
+        self.assertIn(b"HTMLK_DIVIDE_BY_ZERO", native[2])
+
+
+if __name__ == "__main__":
+    unittest.main()
