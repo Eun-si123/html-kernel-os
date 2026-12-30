@@ -67,7 +67,12 @@ class EncodingTests(unittest.TestCase):
         self.assertIn(11400714819323198485, frame.constants)
         home = frame.constants[11400714819323198485]
         entry = gen.asm.code[:gen.entry_size]
-        self.assertEqual(entry.count(encoding(lambda a: a.mov_ri(home, 11400714819323198485))), 1)
+        # N2.63: the entry's pooled wide literal is loaded once from its
+        # .data word with a 7-byte RIP-relative load instead of a 10-byte MOVABS.
+        self.assertEqual(entry.count(encoding(lambda a: a.mov_load_rip_data(
+            home, gen._wide_const(11400714819323198485)))), 1)
+        self.assertNotIn(encoding(lambda a: a.mov_ri(home, 11400714819323198485)),
+                         entry)
 
     def test_only_cold_parameter_yields_home_under_pressure(self):
         root = Path(__file__).resolve().parents[1]

@@ -728,6 +728,23 @@ class _Assembler:
         self.code += (self._rex(1, dst, 0, RBP) + b"\x0F\xAF"
                       + self._frame_operand(dst, disp))
 
+    def alu_r64_rip(self, opcode: int, dst: int, data: int, addend: int = 0) -> None:
+        """ALU r64, [RIP + disp32] on a Linux .data word (N2.63).
+
+        ``opcode`` is the r64, r/m64 direction (03/0B/23/2B/33/3B): the
+        destination is the register field and the memory operand is the
+        literal's pooled .data word. Naming the word directly replaces the
+        ten-byte ``MOVABS RCX`` plus three-byte register ALU with one
+        seven-byte instruction.
+        """
+        self.code += self._rex(1, dst, 0, 0) + bytes([opcode])
+        self.code += self._rip_operand(dst, data, addend)
+
+    def imul_r64_rip(self, dst: int, data: int, addend: int = 0) -> None:
+        """IMUL r64, [RIP + disp32] (REX.W 0F AF /r) on a .data word (N2.63)."""
+        self.code += self._rex(1, dst, 0, 0) + b"\x0F\xAF"
+        self.code += self._rip_operand(dst, data, addend)
+
     def _rip_operand(self, reg_field: int, data: int, addend: int) -> bytes:
         """MOD=00, R/M=101: [RIP + disp32] with a Linux .data fixup (N2.55)."""
         self._fixups.append(_Fixup(len(self.code) + 1, "ripdata_linux", None, data, addend))
@@ -2637,6 +2654,18 @@ def _wide_literal(value: int) -> bool:
     if value >= 2 ** 63:
         value -= 2 ** 64
     return not -2 ** 31 <= value < 2 ** 31
+
+
+def _rip_literal(value: int) -> bool:
+    """True when only the ten-byte MOVABS can name this literal as a register.
+
+    On the Linux optimize path a value in ``0 .. 2**32-1`` uses the five/six-
+    byte ``MOV r32, imm32`` (zero-extending) and one in ``-2**31 .. 2**31-1``
+    the seven-byte ``C7 /0`` form. A RIP-relative .data word is seven bytes for
+    a load or an ALU/MUL memory operand, so it only wins where the immediate
+    form is the ten-byte ``MOVABS``: below ``-2**31`` or at/above ``2**32``.
+    """
+    return value < -2 ** 31 or value >= 2 ** 32
 
 
 def _constant_pool_homes(statements: tuple, taken: set[int],
@@ -6516,6 +6545,10 @@ class _CodeGen:
         self._compare_left_slot: int | None = None
         # Position right after RAX was zeroed, or None (see ``_emit_zero_accumulator``).
         self._rax_zero_at: tuple[int, int] | None = None
+        # True while a language <function> body is being emitted. A function
+        # region must not reference .data (benchmark_compute.function_bytes
+        # extracts it alone), so MOVABS-only literals keep MOVABS there (N2.63).
+        self._function_region = False
         self._literal_forward_lets: set[int] = set()
         # Caller-saved registers a surrounding lowering is holding a value in
         # while a nested expression is emitted (see ``_reserve_scratch``).
@@ -6614,9 +6647,23 @@ class _CodeGen:
         for function in self.program.functions:
             if self._optimize_operands and function.name not in self._live_functions:
                 continue
-            self._emit_function(function)
+            self._function_region = True
+            try:
+                self._emit_function(function)
+            finally:
+                self._function_region = False
         self._emit_helpers()
         self.asm.relax_branches()
+
+    def _allow_rip_literal(self) -> bool:
+        """True when a MOVABS-only literal may be a .data memory operand (N2.63).
+
+        Entry and helper code may name the pooled .data word directly; a
+        language function body keeps MOVABS because the compute-kernel
+        extraction (``benchmark_compute.function_bytes``) accepts no data
+        fixup inside its function region.
+        """
+        return self._optimize_operands and not self._function_region
 
     # -- program and functions -------------------------------------------
     def _emit_entry(self) -> None:
@@ -6932,7 +6979,10 @@ class _CodeGen:
         if not frame.constants:
             return
         for value, reg in sorted(frame.constants.items(), key=lambda item: item[1]):
-            self.asm.mov_ri(reg, value)
+            if self._allow_rip_literal() and _rip_literal(value):
+                self.asm.mov_load_rip_data(reg, self._wide_const(value))
+            else:
+                self.asm.mov_ri(reg, value)
 
     def _emit_stmts(self, statements, frame: _Frame) -> None:
         # A slot literal store (N2.24) leaves RAX without the value, so the
@@ -8674,6 +8724,8 @@ class _CodeGen:
                 if home is None:
                     if value == 0:
                         self._emit_zero_accumulator()
+                    elif self._allow_rip_literal() and _rip_literal(value):
+                        asm.mov_load_rip_data(RAX, self._wide_const(value))
                     else:
                         asm.mov_ri(RAX, value)
                 else:
@@ -8684,6 +8736,8 @@ class _CodeGen:
             if home is None:
                 if expr.value == 0:
                     self._emit_zero_accumulator()
+                elif self._allow_rip_literal() and _rip_literal(expr.value):
+                    asm.mov_load_rip_data(RAX, self._wide_const(expr.value))
                 else:
                     asm.mov_ri(RAX, expr.value)
             else:
@@ -9032,6 +9086,10 @@ class _CodeGen:
             if home is not None:
                 if reg != home:
                     asm.mov_rr(reg, home)
+            elif self._allow_rip_literal() and _rip_literal(expr.value):
+                # N2.63: a value only MOVABS can name is read from its pooled
+                # .data word with a seven-byte RIP-relative load.
+                asm.mov_load_rip_data(reg, self._wide_const(expr.value))
             elif expr.value == 0 and self._optimize_operands:
                 # The 32-bit XOR zero idiom (2 B, 3 B with REX) is one byte
                 # shorter than the 64-bit form and zero-extends to the same
@@ -9349,6 +9407,8 @@ class _CodeGen:
             return False
         if value == 0:
             self.asm.zero_r32(dst)
+        elif self._allow_rip_literal() and _rip_literal(value):
+            self.asm.mov_load_rip_data(dst, self._wide_const(value))
         else:
             self.asm.mov_ri(dst, value)
         return True
@@ -9418,6 +9478,16 @@ class _CodeGen:
         immediate = self._signed_imm32(operand) if isinstance(operand, LiteralIR) else None
         source = home
         if immediate is None and source is None:
+            if (self._allow_rip_literal() and isinstance(operand, LiteralIR)
+                    and _rip_literal(operand.value)):
+                # N2.63: the literal's .data word is the instruction's memory
+                # operand (7 B ALU, 8 B IMUL) instead of MOVABS RCX + reg ALU.
+                data = self._wide_const(operand.value)
+                if op is BinaryOp.MUL:
+                    asm.imul_r64_rip(dst, data)
+                else:
+                    asm.alu_r64_rip(_ALU_RM[_BINARY_ALU[op]], dst, data)
+                return
             if not self._emit_leaf(operand, frame, RCX):  # pragma: no cover
                 raise AssertionError("an operand checked as a leaf was not one")
             source = RCX
@@ -9733,6 +9803,13 @@ class _CodeGen:
                     self._emit_alu_imm(digits[op], dst, value)
             else:
                 if form == "literal":
+                    if self._allow_rip_literal() and _rip_literal(value):
+                        data = self._wide_const(value)
+                        if op is BinaryOp.MUL:
+                            asm.imul_r64_rip(dst, data)
+                        else:
+                            asm.alu_r64_rip(_ALU_RM[_BINARY_ALU[op]], dst, data)
+                        continue
                     asm.mov_ri(RCX, value)
                     value = RCX
                 if op is BinaryOp.MUL:
@@ -9795,6 +9872,15 @@ class _CodeGen:
                         asm.alu_r64_rmem(_ALU_RM[_BINARY_ALU[expr.op]], RAX, slot)
                     self._normalize_binary(expr)
                     return
+                if (self._allow_rip_literal() and isinstance(expr.left, LiteralIR)
+                        and _rip_literal(expr.left.value)):
+                    data = self._wide_const(expr.left.value)
+                    if expr.op is BinaryOp.MUL:
+                        asm.imul_r64_rip(RAX, data)
+                    else:
+                        asm.alu_r64_rip(_ALU_RM[_BINARY_ALU[expr.op]], RAX, data)
+                    self._normalize_binary(expr)
+                    return
             if source is None:
                 if not self._emit_leaf(expr.left, frame, RCX):  # pragma: no cover
                     raise AssertionError("an operand checked as a leaf was not one")
@@ -9825,6 +9911,22 @@ class _CodeGen:
             return
         if immediate is not None and expr.op is BinaryOp.MUL:
             asm.imul_imm(RAX, RAX, immediate)
+            self._normalize_binary(expr)
+            return
+        if (self._optimize_operands
+                and (expr.op in _BINARY_ALU or expr.op is BinaryOp.MUL)
+                and not self._is_forwarded_leaf(expr.right, frame)
+                and isinstance(expr.right, LiteralIR)
+                and self._homed_operand(expr.right, frame) is None
+                and self._allow_rip_literal()
+                and _rip_literal(expr.right.value)):
+            # N2.63: a MOVABS-only literal the right operand cannot pool or
+            # home is named as the instruction's .data memory operand.
+            data = self._wide_const(expr.right.value)
+            if expr.op is BinaryOp.MUL:
+                asm.imul_r64_rip(RAX, data)
+            else:
+                asm.alu_r64_rip(_ALU_RM[_BINARY_ALU[expr.op]], RAX, data)
             self._normalize_binary(expr)
             return
         if (self._optimize_operands
@@ -10099,6 +10201,12 @@ class _CodeGen:
                         if slot is not None:
                             asm.alu_r64_rmem(_ALU_RM["cmp"], left_reg, slot)
                             return table[expr.op]
+                    if (source is None and self._allow_rip_literal()
+                            and isinstance(expr.right, LiteralIR)
+                            and _rip_literal(expr.right.value)):
+                        asm.alu_r64_rip(_ALU_RM["cmp"], left_reg,
+                                        self._wide_const(expr.right.value))
+                        return table[expr.op]
                     if source is None:
                         if not self._emit_leaf(expr.right, frame, RCX):  # pragma: no cover
                             raise AssertionError("an operand checked as a leaf was not one")
@@ -10143,6 +10251,11 @@ class _CodeGen:
                 slot = self._slot_operand(expr.right, frame)
                 if slot is not None:
                     asm.alu_r64_rmem(_ALU_RM["cmp"], RAX, slot)
+                    return table[expr.op]
+                if (self._allow_rip_literal() and isinstance(expr.right, LiteralIR)
+                        and _rip_literal(expr.right.value)):
+                    asm.alu_r64_rip(_ALU_RM["cmp"], RAX,
+                                    self._wide_const(expr.right.value))
                     return table[expr.op]
             if source is None:
                 source = self._emit_right_operand(expr.right, frame)
@@ -11209,8 +11322,12 @@ class _CodeGen:
             asm.alu_imm(1, R9, 2)                # flags |= DIGITS
             asm.test_imm(R9, 8)
             asm.jcc(CONDITIONS["ne"], after)
-            asm.mov_ri(R11, 1844674407370955161)  # UINT64_MAX // 10
-            asm.alu_rr(_ALU["cmp"], R8, R11)
+            if self._allow_rip_literal():
+                asm.alu_r64_rip(_ALU_RM["cmp"], R8,
+                                self._wide_const(1844674407370955161))
+            else:
+                asm.mov_ri(R11, 1844674407370955161)  # UINT64_MAX // 10
+                asm.alu_rr(_ALU["cmp"], R8, R11)
             asm.jcc(CONDITIONS["b"], multiply)
             asm.jcc(CONDITIONS["a"], overflow)
             asm.cmp_ri32(RCX, 5)
@@ -11291,8 +11408,11 @@ class _CodeGen:
             range_fault()
             asm.bind(not_negative)
             ok = asm.label()
-            asm.mov_ri(R11, limit)
-            asm.alu_rr(_ALU["cmp"], R8, R11)
+            if self._allow_rip_literal() and _rip_literal(limit):
+                asm.alu_r64_rip(_ALU_RM["cmp"], R8, self._wide_const(limit))
+            else:
+                asm.mov_ri(R11, limit)
+                asm.alu_rr(_ALU["cmp"], R8, R11)
             asm.jcc(CONDITIONS["be"], ok)
             range_fault()
             asm.bind(ok)
@@ -11303,13 +11423,26 @@ class _CodeGen:
             neg_label, checked = asm.label(), asm.label()
             asm.test_imm(R9, 1)
             asm.jcc(CONDITIONS["ne"], neg_label)
-            asm.mov_ri(R11, positive)
-            asm.jmp(checked)
-            asm.bind(neg_label)
-            asm.mov_ri(R11, negative)
+            compared = (self._allow_rip_literal() and _rip_literal(positive)
+                        and _rip_literal(negative))
+            if compared:
+                # N2.63: compare against each arm's .data word in place; the
+                # CMP flags survive the JMP to the shared Jcc below.
+                asm.alu_r64_rip(_ALU_RM["cmp"], R8,
+                                self._wide_const(positive))
+                asm.jmp(checked)
+                asm.bind(neg_label)
+                asm.alu_r64_rip(_ALU_RM["cmp"], R8,
+                                self._wide_const(negative))
+            else:
+                asm.mov_ri(R11, positive)
+                asm.jmp(checked)
+                asm.bind(neg_label)
+                asm.mov_ri(R11, negative)
             asm.bind(checked)
             ok = asm.label()
-            asm.alu_rr(_ALU["cmp"], R8, R11)
+            if not compared:
+                asm.alu_rr(_ALU["cmp"], R8, R11)
             asm.jcc(CONDITIONS["be"], ok)
             range_fault()
             asm.bind(ok)
