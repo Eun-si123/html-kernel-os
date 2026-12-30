@@ -80,7 +80,7 @@
       <details id="grammar-guide" class="fold-panel">
         <summary>HTMLK 문법 검색 <span>태그와 속성</span></summary>
         <div class="fold-body"><p>컴파일러 정의에서 추출한 태그와 속성입니다. 표현식과 타깃별 제약은 컴파일할 때 검사합니다.</p>
-          <p>브라우저에서는 파일 하나만 컴파일할 수 있습니다. <code>&lt;import&gt;</code>를 사용하면 <code>HK230_IMPORT</code> 오류가 발생합니다. 여러 파일은 로컬에서 <code>htmlk check</code> 또는 <code>htmlk build</code>로 처리하세요.</p>
+          <p>브라우저에서는 파일 하나만 컴파일할 수 있습니다. <code>&lt;import&gt;</code>를 사용하면 <code>HK230_IMPORT</code> 오류가 발생합니다. 여러 파일은 로컬에서 <code>python3 scripts/htmlk.py check</code> 또는 <code>python3 scripts/htmlk.py build</code>로 처리하세요.</p>
           <label for="grammar-search">태그·속성·허용 위치 검색 <input id="grammar-search" type="search" placeholder="예: print, value, main" autocomplete="off"></label>
           <p id="grammar-status" role="status" aria-live="polite">문법 목록 대기 중</p>
           <ul id="grammar-list" class="grammar-list" aria-label="HTMLK 태그와 속성"></ul>

@@ -148,6 +148,11 @@ def catalog() -> dict:
             "templates": entries}
 
 
+def cli_command(*args: str) -> str:
+    """A command that works from any directory (absolute repository script)."""
+    return " ".join(("python3", str(ROOT / "scripts" / "htmlk.py"), *args))
+
+
 def render_catalog(document: dict) -> str:
     """Short human listing with the values each template prints."""
     width = max(len(entry["id"]) for entry in document["templates"])
@@ -157,8 +162,8 @@ def render_catalog(document: dict) -> str:
         values = " ".join(entry["expected_values"])
         lines.append(f"  {entry['id']:<{width}}  {entry['title']:<22} "
                      f"[{targets}] prints: {values}")
-    lines.append(f"Create one: python3 scripts/htmlk.py new "
-                 f"{document['default']} --out {document['default']}.html")
+    lines.append("Create one: " + cli_command(
+        "new", document["default"], "--out", document["default"] + ".html"))
     lines.append("Checking a template with the real compiler is not a QEMU boot "
                  "or a measured usability study.")
     return "\n".join(lines)
@@ -168,15 +173,15 @@ def next_commands(out: Path, starter: Starter) -> dict:
     """Exact commands this created file can use; no claim of a native boot."""
     primary = "linux" if "linux" in starter.targets else starter.targets[0]
     commands = {
-        "check": f"python3 scripts/htmlk.py check {out} --target {primary}",
-        "run": f"python3 scripts/htmlk.py run {out}",
+        "check": cli_command("check", str(out), "--target", primary),
+        "run": cli_command("run", str(out)),
     }
     if "user" in starter.targets:
-        commands["build"] = (f"python3 scripts/htmlk.py build {out} "
-                             f"--target user --out app.hke")
+        commands["build"] = cli_command("build", str(out),
+                                        "--target", "user", "--out", "app.hke")
     elif "linux" in starter.targets:
-        commands["build"] = (f"python3 scripts/htmlk.py build {out} "
-                             f"--target linux --out app.elf")
+        commands["build"] = cli_command("build", str(out),
+                                        "--target", "linux", "--out", "app.elf")
     if "kernel" in starter.targets:
         commands["kernel_note"] = ("kernel ISO: scripts/build_boot.py; "
                                    "htmlk.py never builds or runs a kernel")

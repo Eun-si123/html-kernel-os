@@ -203,6 +203,22 @@ class SiteTests(unittest.TestCase):
         self.assertIn("./vendor/v86.wasm", script)
         self.assertIn("물리 PC에서의 동작은 검증하지 않았습니다", html)
 
+    def test_small_site_fixes_keep_accessibility_and_commands_truthful(self):
+        home = (SITE / "index.html").read_text(encoding="utf-8")
+        live = (SITE / "live/index.html").read_text(encoding="utf-8")
+        script = (SITE / "play.js").read_text(encoding="utf-8")
+        self.assertNotIn('aria-live="polite" aria-live="polite"', home)
+        self.assertEqual(home.count('id="copy-code" aria-live="polite"'), 1)
+        self.assertIn("<code>python3 scripts/htmlk.py check</code>", live)
+        self.assertIn("<code>python3 scripts/htmlk.py build</code>", live)
+        self.assertNotIn("<code>htmlk check</code>", live)
+        self.assertNotIn("<code>htmlk build</code>", live)
+        demo = script[script.index("function useDemo()"):
+                      script.index("function onSerialByte")]
+        self.assertIn("start.textContent = '부팅 시작';", demo)
+        stop = script[script.index("stop.addEventListener('click'"):]
+        self.assertIn("start.textContent = '다시 부팅';", stop)
+
     def test_editorial_layout_preserves_functionality_and_accessibility(self):
         home = (SITE / "index.html").read_text(encoding="utf-8")
         lab = (SITE / "play.html").read_text(encoding="utf-8")

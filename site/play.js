@@ -244,6 +244,7 @@ import V86 from './vendor/libv86.mjs';
       latestEvent.textContent = '이벤트 대기 중';
       output.textContent = 'COM1 출력 대기 중';
       liveTag.textContent = '대기 중';
+      start.textContent = '부팅 시작';
       setStatus('새 이미지를 선택했습니다. 부팅 시작을 누르세요.');
     }
     currentDemo = demos[selection.value];

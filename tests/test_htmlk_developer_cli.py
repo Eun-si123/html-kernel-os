@@ -153,17 +153,66 @@ class HtmlkDeveloperCliTests(unittest.TestCase):
         self.assertEqual(cli("run", EXAMPLE, "--target", "kernel").returncode, 2)
 
     def test_native_help_names_the_no_toolchain_fact_and_the_kernel_link_step(self):
-        """The `--native` help must not imply the direct backend needs gcc."""
+        """Each command's `--native` help states exactly what that command makes."""
+        combined = []
         for command in ("check", "build", "run"):
             with self.subTest(command=command):
                 result = cli(command, "--help")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 # argparse wraps help text, so compare on normalized spaces.
                 text = " ".join(result.stdout.decode().split())
+                combined.append(text)
                 self.assertIn("--native", text)
-                self.assertIn("relocatable kernel object", text)
-                self.assertIn("It needs no C toolchain", text)
-                self.assertIn("scripts/build_boot.py", text)
+                self.assertIn("needs no C toolchain", text)
+        check_text, build_text, run_text = combined
+        self.assertIn("encode this --target in memory", check_text)
+        self.assertIn("relocatable kernel object", check_text)
+        self.assertIn("Writes no artifact", check_text)
+        self.assertIn("relocatable kernel object", build_text)
+        self.assertIn("scripts/build_boot.py", build_text)
+        self.assertIn("Linux ELF form", run_text)
+        self.assertNotIn("relocatable kernel object", run_text)
+        self.assertNotIn("scripts/build_boot.py", run_text)
+        self.assertNotIn("--target", run_text)
+
+    def test_top_level_help_lists_every_command_and_describes_each(self):
+        top = " ".join(cli("--help").stdout.decode().split())
+        self.assertIn("check, bundle, describe, fmt, explain, run, build, "
+                      "starters and new", top)
+        for description in (
+                "Check HTMLK source with the canonical compiler (writes no artifact)",
+                "Run a Linux userspace HTMLK program on the host",
+                "Build a Linux ELF or Ring3 HKEX image, or a kernel object with --native",
+                "Combine explicitly selected function libraries",
+                "Discover actual accepted grammar and limits",
+                "List compiler-verified starter templates",
+                "Create a checked starter source file",
+                "Canonical layout for HTMLK source",
+                "Explain one diagnostic code"):
+            self.assertIn(description, top)
+        brief = " ".join(cli("describe", "--help").stdout.decode().split())
+        self.assertIn("four patterns", brief)
+        self.assertNotIn("three patterns", brief)
+
+    def test_build_overwrite_refusal_names_the_destination_not_the_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            dest = work / "program"
+            dest.write_bytes(b"KEEP_EXISTING_DATA")
+            result = cli("build", EXAMPLE, "--native", "--out", dest, "--json")
+            self.assertEqual(result.returncode, 1)
+            report = json.loads(result.stdout)
+            diagnostic, = report["diagnostics"]
+            self.assertEqual(diagnostic["code"], "HK006_DEST")
+            self.assertEqual(report["file"], str(dest))
+            self.assertIn(str(dest), diagnostic["message"])
+            self.assertIn("never replaced", diagnostic["hint"])
+            self.assertEqual(dest.read_bytes(), b"KEEP_EXISTING_DATA")
+            human = cli("build", EXAMPLE, "--native", "--out", dest)
+            self.assertEqual((human.returncode, human.stdout), (1, b""))
+            self.assertIn(str(dest).encode() + b": error HK006_DEST", human.stderr)
+            self.assertNotIn(b"Confirm the input file", human.stderr)
+            self.assertEqual(dest.read_bytes(), b"KEEP_EXISTING_DATA")
 
     def test_invalid_source_produces_no_artifact(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -294,8 +343,11 @@ class HtmlkDeveloperCliTests(unittest.TestCase):
                          "--json")
             self.assertEqual(result.returncode, 1)
             self.assertEqual(existing.read_text(), "MINE")
-            diagnostic, = json.loads(result.stdout)["diagnostics"]
+            report = json.loads(result.stdout)
+            diagnostic, = report["diagnostics"]
             self.assertEqual(diagnostic["code"], "HK006_DEST")
+            self.assertEqual(report["file"], str(existing))
+            self.assertIn(str(existing), diagnostic["message"])
             self.assertIn("never replaced", diagnostic["hint"])
 
     def test_toolchain_hint_names_the_generated_c_path_and_the_native_escape(self):

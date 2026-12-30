@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -162,9 +163,52 @@ class StarterCliTests(unittest.TestCase):
             self.assertEqual(data["targets"], ["linux", "user"])
             self.assertEqual(data["expected_values"], ["42"])
             self.assertIn("check", data["next_commands"])
+            for name in ("check", "run", "build"):
+                tokens = shlex.split(data["next_commands"][name])
+                self.assertEqual(tokens[:2], ["python3", str(CMD)])
+                self.assertIn(str(out), tokens)
             for target in ("linux", "user"):
                 checked = cli("check", out, "--target", target, "--json")
                 self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_next_commands_work_from_another_working_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            out = work / "hello.html"
+            result = cli("new", "hello", "--out", out, "--json", cwd=work)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            commands = json.loads(result.stdout)["next_commands"]
+            for name in ("check", "run", "build"):
+                tokens = shlex.split(commands[name])
+                self.assertTrue(Path(tokens[1]).is_absolute())
+                self.assertEqual(Path(tokens[1]), CMD)
+                self.assertIn(str(out), tokens)
+            checked = subprocess.run(
+                [sys.executable, *shlex.split(commands["check"])[1:]],
+                cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=60)
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    @unittest.skipUnless(GCC, "needs a host gcc for the emitted run/build commands")
+    def test_emitted_run_and_build_commands_work_outside_the_repository(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            out = work / "hello.html"
+            result = cli("new", "hello", "--out", out, "--json", cwd=work)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            commands = json.loads(result.stdout)["next_commands"]
+            ran = subprocess.run(
+                [sys.executable, *shlex.split(commands["run"])[1:]],
+                cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=60)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertEqual(ran.stdout, b"42\n")
+            built = subprocess.run(
+                [sys.executable, *shlex.split(commands["build"])[1:]],
+                cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, timeout=60)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            self.assertTrue((work / "app.hke").read_bytes().startswith(b"HKEX"))
 
     def test_new_defaults_to_the_hello_template(self):
         with tempfile.TemporaryDirectory() as temp:

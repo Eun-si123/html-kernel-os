@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""HTML Kernel Language developer CLI: check, describe, fmt, explain, run and build.
+"""HTML Kernel Language developer CLI: check, bundle, describe, fmt, explain, run, build, starters and new.
 
 All builds use the real shared compiler. 'run' executes a *Linux userspace*
 binary on the host; it NEVER boots or runs a kernel on the host.
 
 `--native` (accepted by check, build and run) selects the direct x86-64
-backend in ``compiler/native_x86.py`` instead of generated C: a static Linux
-ELF64 executable, a Ring3 ``HKEX`` image or a relocatable kernel object,
-encoded byte by byte in this repository with no C compiler, assembler or
-linker on the path (Issue #118 N2/N3/N4). It either succeeds or fails closed:
-a command that was asked for ``--native`` never falls back to C.
+backend in ``compiler/native_x86.py`` instead of generated C, with no C
+compiler, assembler or linker on the path (Issue #118 N2/N3/N4). `build
+--native` writes a static Linux ELF64 executable, a Ring3 ``HKEX`` image or a
+relocatable kernel object; `check --native` encodes those same bytes in memory
+without writing an artifact; `run --native` executes only the Linux ELF64
+executable. It either succeeds or fails closed: a command that was asked for
+``--native`` never falls back to C.
 """
 from __future__ import annotations
 
@@ -166,6 +168,22 @@ def native_artifact(source: str, *, target: str, tempdir: Path,
                       "generated_c_sha256": None, "native": facts}
 
 
+def library_source_error(error: Exception, path: str) -> Exception:
+    """A selected --library could not be read; name that library, not the app."""
+    message = f"library {path}: {error}"
+    if isinstance(error, UnicodeError):
+        return UsageError(
+            "HK002_UTF8", message,
+            "Save the library as valid UTF-8 without replacing invalid bytes.")
+    if isinstance(error, OSError):
+        return UsageError(
+            "HK003_FILE", message,
+            "Confirm the library file exists and is readable.")
+    if isinstance(error, ValueError):
+        return ValueError(message)
+    return error
+
+
 def result_error(error: Exception, *, target: str | None, json_mode: bool,
                  file: str | None = None, source: str | None = None) -> int:
     """Report a failure through the one version-1 schema and human renderer.
@@ -216,23 +234,38 @@ def atomic_copy(src: Path, dst: Path, *, overwrite: bool) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
+    command_help = {
+        "check": "Check HTMLK source with the canonical compiler (writes no artifact)",
+        "run": "Run a Linux userspace HTMLK program on the host",
+        "build": "Build a Linux ELF or Ring3 HKEX image, or a kernel object with --native",
+    }
+    native_help = {
+        "check": "Use the direct x86-64 backend instead of generated C to encode "
+                 "this --target in memory: a static Linux ELF, a Ring3 HKEX "
+                 "image, or a relocatable kernel object. Writes no artifact; it "
+                 "needs no C toolchain.",
+        "run": "Use the direct x86-64 backend instead of generated C to run the "
+               "Linux ELF form of this program on the host (run accepts no target "
+               "and never executes kernel or Ring3 artifacts). It needs no C "
+               "toolchain.",
+        "build": "Use the direct x86-64 backend instead of generated C: a static "
+                 "Linux ELF (--target linux), a Ring3 HKEX image (--target user), "
+                 "or a relocatable kernel object (--target kernel; regenerated and "
+                 "linked into a bootable ISO by scripts/build_boot.py). It needs "
+                 "no C toolchain.",
+    }
     for cmd in ("check", "run", "build"):
-        p = sub.add_parser(cmd)
+        p = sub.add_parser(cmd, help=command_help[cmd])
         p.add_argument("source", help="UTF-8 HTML Kernel Language source file")
         p.add_argument("--json", action="store_true", help="Machine-readable result")
-        p.add_argument(
-            "--native", action="store_true",
-            help="Use the direct x86-64 backend instead of generated C: a static "
-                 "Linux ELF, a Ring3 HKEX image, or a relocatable kernel object. "
-                 "It needs no C toolchain; a kernel object is regenerated and "
-                 "linked into a bootable ISO by scripts/build_boot.py")
+        p.add_argument("--native", action="store_true", help=native_help[cmd])
         if cmd == "run":
             p.add_argument("program_args", nargs="*", metavar="ARG",
                            help="Arguments passed to the Linux program as argv[1]... "
                                 "(read with <input arg=\"1\" .../>)")
         if cmd in ("check", "build"):
             p.add_argument("--target", choices=("kernel", "linux", "user"),
-                           default="linux" if cmd == "check" else "linux")
+                           default="linux")
         if cmd == "build":
             p.add_argument("--out", required=True, type=Path, help="Output file")
             p.add_argument("--force", action="store_true", help="Overwrite existing output")
@@ -251,7 +284,7 @@ def main() -> int:
     desc.add_argument("--json", action="store_true")
     desc.add_argument("--brief", action="store_true",
                       help="Short pre-flight sheet: limits, capabilities (bytes, <read>, "
-                           "<input>, <print> newline) and three patterns inside them")
+                           "<input>, <print> newline) and four patterns inside them")
     lister = sub.add_parser(
         "starters", help="List compiler-verified starter templates for a first program")
     lister.add_argument("--json", action="store_true")
@@ -365,23 +398,36 @@ def main() -> int:
             if "-" in [args.source, *args.library]:
                 raise ValueError("bundle requires explicit regular source files, not stdin")
             if args.out.exists() or args.out.is_symlink():
-                raise FileExistsError("refusing to overwrite existing bundle destination")
+                return result_error(
+                    destination_error(FileExistsError(
+                        "refusing to overwrite existing bundle destination " +
+                        str(args.out))),
+                    target=args.target, json_mode=args.json, file=str(args.out))
             source = read_source(args.source)
-            libraries = [read_source(path) for path in args.library]
+            libraries = []
+            for path in args.library:
+                try:
+                    libraries.append(read_source(path))
+                except (OSError, UnicodeError, ValueError) as error:
+                    return result_error(library_source_error(error, path),
+                                        target=args.target, json_mode=args.json,
+                                        file=path, source=source)
             combined = bundle(source, libraries, target=args.target)
             with tempfile.TemporaryDirectory(prefix="htmlk-bundle-") as temp:
                 artifact = Path(temp) / "bundle.html"
                 artifact.write_bytes(combined.encode("utf-8"))
-                atomic_copy(artifact, args.out, overwrite=False)
+                try:
+                    atomic_copy(artifact, args.out, overwrite=False)
+                except (FileExistsError, FileNotFoundError) as error:
+                    return result_error(destination_error(error),
+                                        target=args.target, json_mode=args.json,
+                                        file=str(args.out))
             report = {"schema_version": 1, "ok": True, "target": args.target,
                       "artifact": str(args.out), "library_count": len(libraries),
                       "sha256": hashlib.sha256(combined.encode("utf-8")).hexdigest()}
             print(json.dumps(report, sort_keys=True) if args.json else
                   f"Bundled {args.out} ({len(libraries)} libraries, {args.target})")
             return 0
-        except (FileExistsError, FileNotFoundError) as error:
-            return result_error(destination_error(error), target=args.target,
-                                json_mode=args.json, file=args.source, source=source)
         except (OSError, UnicodeError, ValueError) as error:
             return result_error(error, target=args.target, json_mode=args.json,
                                 file=args.source, source=source)
@@ -405,8 +451,11 @@ def main() -> int:
         source = read_source(args.source)
         if args.command == "build":
             if args.out.is_symlink() or (args.out.exists() and not args.force):
-                raise FileExistsError("refusing to overwrite existing destination " +
-                                      str(args.out))
+                return result_error(
+                    destination_error(FileExistsError(
+                        "refusing to overwrite existing destination " +
+                        str(args.out))),
+                    target=target, json_mode=args.json, file=str(args.out))
         document = modules.prepare(source, path=args.source)
         source = document.text
         with tempfile.TemporaryDirectory(prefix="htmlk-cli-") as root:
@@ -418,7 +467,11 @@ def main() -> int:
                 artifact, codegen = generated_c_artifact(
                     source, target=target, tempdir=Path(root))
             if args.command == "build":
-                atomic_copy(artifact, args.out, overwrite=args.force)
+                try:
+                    atomic_copy(artifact, args.out, overwrite=args.force)
+                except (FileExistsError, FileNotFoundError) as error:
+                    return result_error(destination_error(error), target=target,
+                                        json_mode=args.json, file=str(args.out))
                 report = {
                     "schema_version": 1, "ok": True, "target": target,
                     "artifact": str(args.out), "bytes": args.out.stat().st_size,
