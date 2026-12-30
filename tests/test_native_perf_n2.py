@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 import platform
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1796,7 +1797,10 @@ class SlotLiteralStoreTests(unittest.TestCase):
             '<print value="a"/><print value="b"/><print value="c"/><print value="d"/>'
             '<print value="e"/><print value="f"/>')
         image = compile_source(source)
-        self.assertIn(bytes.fromhex("48 b8"), image.text)  # MOVABS keeps the wide literal
+        # N2.63: entry code names the MOVABS-only literal through its pooled
+        # .data word (7-byte RIP-relative load) and still stores it to the slot.
+        self.assertIn(struct.pack("<Q", 5000000000), image.data)
+        self.assertNotIn(bytes.fromhex("48 b8"), image.text)
         self.check(image, b"1\n2\n3\n4\n5\n5000000000\n")
 
     def test_a_static_array_element_literal_store_is_an_immediate(self):
