@@ -167,7 +167,9 @@ int main(void) {
     gp.frame.already_terminated=false;
     assert(htmlk_m5_bad_gp_stack_owned(&gp));
     gp.error_code=1U;assert(!htmlk_m5_bad_gp_stack_owned(&gp));gp.error_code=0U;
-    gp.error_code=4U;assert(!htmlk_m5_bad_gp_stack_owned(&gp));gp.error_code=0U;
+    /* Word 0x0004 is the architected CPL3 #GP(selector) for selector 0x4..0x7
+     * (LDT index 0, TI=1) when no LDT exists; it retires only the task. */
+    gp.error_code=4U;assert(htmlk_m5_bad_gp_stack_owned(&gp));gp.error_code=0U;
     gp.error_word_address+=8U;
     assert(!htmlk_m5_bad_gp_stack_owned(&gp));gp.error_word_address-=8U;
     gp.error_word_address-=8U;
@@ -198,19 +200,20 @@ int main(void) {
     gp.frame.saved_main_rsp=UINT64_C(0xffff800000300000);
     assert(!htmlk_m5_bad_gp_stack_owned(NULL));
 
-    /* M5-E3-P: a real CPL3 #GP(selector) word is admitted only in its
-     * architectural 16-bit selector form (EXT=0, IDT=0, index != 0) and
-     * stays fatal for every other non-zero error word. */
+    /* M5-E3-P: a real CPL3 #GP(selector) word is admitted in its
+     * architectural 16-bit selector form (EXT=0, IDT=0, any TI and index,
+     * including word 0x0004 for LDT index 0) and stays fatal for every other
+     * non-zero error word. */
     gp.error_code=0U;
     assert(htmlk_m5_bad_gp_stack_owned(&gp));
-    const uint64_t selector_errors[] = {0x8U,0x10U,0x14U,0x18U,0x28U,
+    const uint64_t selector_errors[] = {0x4U,0x8U,0x10U,0x14U,0x18U,0x28U,
                                         0xfff8U};
     for (unsigned i=0;i<sizeof(selector_errors)/sizeof(selector_errors[0]);++i) {
         gp.error_code=selector_errors[i];
         assert(htmlk_m5_gp_selector_error(selector_errors[i]));
         assert(htmlk_m5_bad_gp_stack_owned(&gp));
     }
-    const uint64_t fatal_error_words[] = {0U,1U,3U,4U,5U,6U,7U,0x2bU,
+    const uint64_t fatal_error_words[] = {0U,1U,3U,5U,6U,7U,0x2bU,
                                           0x10000U,UINT64_C(0xffffffffffffffff)};
     for (unsigned i=0;i<sizeof(fatal_error_words)/sizeof(fatal_error_words[0]);++i) {
         assert(!htmlk_m5_gp_selector_error(fatal_error_words[i]));
@@ -271,7 +274,9 @@ int main(void) {
     assert(!GOOD(0U,0x10U)); assert(!GOOD(6U,0x10U));
     assert(!GOOD(14U,0x10U)); assert(GOOD(13U,0x10U));
     assert(GOOD(13U,0x18U)); assert(GOOD(13U,0xfff8U));
-    assert(!GOOD(13U,1U)); assert(!GOOD(13U,4U));
+    assert(GOOD(13U,4U)); /* selector 0x4..0x7: LDT index 0, TI=1 */
+    assert(!GOOD(13U,1U)); assert(!GOOD(13U,5U));
+    assert(!GOOD(13U,6U)); assert(!GOOD(13U,7U));
     assert(!GOOD(13U,0x10000U));
     /* M5-E3-U: the CPL3 `int n` IDT index form is user-origin, so the strict
      * #GP policy must admit it for every architected vector as well. */

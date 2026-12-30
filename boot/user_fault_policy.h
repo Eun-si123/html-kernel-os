@@ -33,23 +33,23 @@ bool htmlk_m5_bad_fpu_stack_owned(const struct htmlk_m5_bad_noerr_owner *ctx);
 bool htmlk_m5_bad_trap_stack_owned(unsigned vector,
                                    const struct htmlk_m5_bad_noerr_owner *ctx);
 /* A CPL3 #GP does not always carry error word 0. A user segment-register
- * load against the kernel GDT raises #GP(selector) with a legacy 16-bit
- * selector error word instead. Only that architectural form is admitted:
- * bits 3..15 hold a non-zero selector index and EXT/IDT stay clear. Every
- * other non-zero error word (external events, IDT-bit forms, non-16-bit
- * values) remains fail-stop. */
+ * load raises #GP(selector) with a legacy 16-bit selector error word
+ * instead. Only that architectural form is admitted: a 16-bit non-zero
+ * word with EXT and IDT clear, any TI bit and any selector index. Index 0
+ * with TI=1 (selector 0x4..0x7, no LDT) is architected CPL3 state and the
+ * CPU reports it as word 0x0004. Every other non-zero error word
+ * (external events, IDT-bit forms, non-16-bit values) remains fail-stop. */
 bool htmlk_m5_gp_selector_error(uint64_t error);
 /* Header-inline copies of the three architected CPL3 #GP error-word forms.
  * The dual runtime (`boot/user_dual.c`) is built without `user_fault_policy.c`,
  * so the single shared classifier lives here as inline code and the exported
  * functions below (and their host UBSan proof) delegate to it. Identical
- * classification: error 0, legacy selector (EXT=0, IDT=0, non-zero index, any
- * TI/RPL), or a CPL3 `int n` IDT gate index (16-bit, low bits 0b010, vector
- * 0..255). Every other word stays fail-stop. */
+ * classification: error 0, legacy selector (16-bit, EXT=0, IDT=0, any index
+ * and TI, including word 0x4), or a CPL3 `int n` IDT gate index (16-bit, low
+ * bits 0b010, vector 0..255). Every other word stays fail-stop. */
 static inline bool htmlk_m5_gp_selector_error_inline(uint64_t error) {
-    return (error & ~UINT64_C(0xffff)) == 0 &&
-           (error & UINT64_C(0x3)) == 0 &&
-           (error & UINT64_C(0xfff8)) != 0;
+    return error != 0U && (error & ~UINT64_C(0xffff)) == 0 &&
+           (error & UINT64_C(0x3)) == 0;
 }
 static inline bool htmlk_m5_gp_idt_error_inline(uint64_t error) {
     return (error & ~UINT64_C(0xffff)) == 0 &&

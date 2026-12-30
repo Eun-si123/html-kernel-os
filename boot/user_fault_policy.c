@@ -131,12 +131,14 @@ bool htmlk_m5_bad_trap_stack_owned(unsigned vector,
     return bad_rsp_owner_valid(&owner);
 }
 
-/* #GP(selector) error word: bits 3..15 hold a 13-bit selector index and
- * bits 0..2 are EXT/IDT/TI. A CPL3 segment-register load can only present
- * a GDT/LDT selector form, so require EXT=0, IDT=0 and a non-zero index;
- * QEMU and hardware clear the low three bits of this error word. Anything
- * else (external-event bit, IDT bit, index 0, non-16-bit value) is never
- * produced by a user instruction and stays fail-stop. */
+/* #GP(selector) error word: bits 15:3 hold a 13-bit selector index and
+ * bits 2:0 are TI/IDT/EXT. A CPL3 segment-register load can only present
+ * a GDT/LDT selector form, so require a non-zero 16-bit word with EXT=0
+ * and IDT=0; TI and the index may be anything. Index 0 with TI=1 (LDT
+ * selector 0x4..0x7, no LDT) is architected CPL3 state and the CPU pushes
+ * word 0x0004. Anything else (external-event bit, IDT bit, word 0,
+ * non-16-bit value) is never produced by a user instruction and stays
+ * fail-stop. */
 bool htmlk_m5_gp_selector_error(uint64_t error) {
     return htmlk_m5_gp_selector_error_inline(error);
 }
