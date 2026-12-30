@@ -1,0 +1,25 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <let name="buf" type="bytes" length="1024"/>
+    <let name="v" type="u64" value="x"/>
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; 1024" max="1024">
+      <store name="buf" index="i" value="(v ^ (v &gt;&gt; 7)) + i"/>
+      <set name="v" value="v * 5 + 1"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <let name="s" type="u64" value="0"/>
+    <repeat times="8">
+      <let name="k" type="u64" value="0"/>
+      <while test="k &lt; 1024" max="1024">
+        <set name="s" value="s + buf[k]"/>
+        <set name="k" value="k + 1"/>
+      </while>
+    </repeat>
+    <return value="s ^ v"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>

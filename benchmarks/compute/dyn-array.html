@@ -1,0 +1,27 @@
+<program>
+  <function name="mix" params="x:u64" returns="u64">
+    <array name="a" type="u64" length="64"/>
+    <let name="v" type="u64" value="x"/>
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; 64" max="64">
+      <store name="a" index="i" value="(v ^ (v &gt;&gt; 17)) * 3 + i"/>
+      <set name="v" value="v * 5 + 1"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <let name="j" type="u64" value="v % 64"/>
+    <repeat times="64">
+      <let name="t" type="u64" value="a[j]"/>
+      <set name="v" value="t ^ (t &gt;&gt; 7)"/>
+      <store name="a" index="j" value="v + 1"/>
+      <set name="j" value="j + ((v &amp; 7) + 1)"/>
+      <if test="j &gt;= 64">
+        <set name="j" value="j - 64"/>
+      </if>
+    </repeat>
+    <return value="v"/>
+  </function>
+  <main>
+    <print value="mix(20261212)"/>
+    <halt/>
+  </main>
+</program>

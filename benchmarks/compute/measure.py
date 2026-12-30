@@ -92,16 +92,17 @@ def compiled_sizes(workload: str) -> dict[str, int | None]:
     compiled function symbol.
     """
     text = (bench.FIX / f"{workload}.html").read_text(encoding="utf-8")
-    helpers = ("step",) if workload == "calls" else ()
-    sizes: dict[str, int | None] = {"direct": len(bench.function_bytes(text, helpers=helpers))}
+    helpers = bench.WORKLOAD_HELPERS.get(workload, ())
+    external = bench.WORKLOAD_EXTERNAL.get(workload, ())
+    exact = bench.function_bytes(text, helpers=helpers, external_helpers=external)
+    sizes: dict[str, int | None] = {"direct": len(exact)}
     tools = {name: shutil.which(name) for name in ("gcc", "g++", "rustc")}
     with tempfile.TemporaryDirectory(prefix="htmlk-size-") as temp:
         work = Path(temp)
         asm = work / "direct.S"
         asm.write_text(".text\n.globl htmlk_fn_mix\n.type htmlk_fn_mix,@function\n"
                        "htmlk_fn_mix:\n"
-                       + ".byte " + ",".join(str(byte) for byte in
-                                             bench.function_bytes(text, helpers=helpers)) + "\n"
+                       + ".byte " + ",".join(str(byte) for byte in exact) + "\n"
                        ".size htmlk_fn_mix,.-htmlk_fn_mix\n"
                        ".section .note.GNU-stack,\"\",@progbits\n")
         bench.command([tools["gcc"], "-c", asm, "-o", work / "direct.o"])
@@ -112,10 +113,10 @@ def compiled_sizes(workload: str) -> dict[str, int | None]:
         objects = {"direct": work / "direct.o", "gcc": work / "gcc.o"}
         if tools["g++"]:
             bench.command([tools["g++"], "-std=c++20", *bench.FLAGS,
-                           "-c", bench.FIX / "mix.cpp", "-o", work / "g++.o"])
+                           "-c", bench.FIX / f"{workload}.cpp", "-o", work / "g++.o"])
             objects["g++"] = work / "g++.o"
         if tools["rustc"]:
-            bench.command([tools["rustc"], *bench.RUST_FLAGS, bench.FIX / "mix.rs",
+            bench.command([tools["rustc"], *bench.RUST_FLAGS, bench.FIX / f"{workload}.rs",
                            "-o", work / "rustc.o"])
             objects["rustc"] = work / "rustc.o"
         sizes.update(symbol_size(objects))

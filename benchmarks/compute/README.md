@@ -317,3 +317,69 @@ python3 scripts/bench_disasm.py --out /tmp/disasm.json
   The kernel section above is the computation comparison; see
   [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md#n5--whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14)
   for the 2026-12-14 results and limits.
+
+## Runtime-guarded array, non-inlined call and bytes-streaming kernels (2026-12-30)
+
+Three more fixed workloads extend the same driver, oracle validation, ABBA
+order and function-only extraction to measurement categories the earlier
+kernels could not reach. They add no compiler change and claim no timing table
+here: CI checks extraction and correctness only, and any local timing is a
+descriptive shared-host observation, not a performance threshold.
+
+```sh
+for workload in dyn-array noninline stream; do
+  taskset -c 2 python3 scripts/benchmark_compute.py --htmlk-only \
+    --workload "$workload" --calls 50000 --trials 9 --out "/tmp/$workload.json"
+done
+```
+
+- **`dyn-array`** fills a 64-entry `u64` array in a provably bounded loop, then
+  runs 64 rounds of a data-dependent indexed load and store (`a[j]`) where `j`
+  advances by `1..8` and wraps with `if j >= 64: j -= 64`. The compiler's
+  interval proof does not cover that wrap, so both dynamic accesses keep the
+  emitted runtime guard (`CMP/JAE` to the `fault_array_bounds` helper) while the
+  fill accesses are proven and unguarded. The C++ and Rust references use the
+  same unbounded-by-language index into a local array.
+- **`noninline`** computes the exact arithmetic of `calls` (`step(v, v >> 17)
+  = (v ^ (v >> 17)) * 3 + 0x9e3779b97f4a7c15`, 64 times) but `step` has a
+  leading `<let>`, so it is not the single-return expression the emitter
+  inlines. Each round is a real `call`/`ret` into a framed helper, which the
+  `calls` fixture cannot measure because its `step` is inlined. The C++
+  reference marks `step` `noinline` and the Rust reference `#[inline(never)]`;
+  GCC on the generated C is still free to inline it, which is a legitimate
+  compiler advantage rather than an equivalent instruction count.
+- **`stream`** fills a 1024-byte `<bytes>` buffer in a provably bounded loop,
+  then sums its bytes sequentially in eight passes. The buffer and pass count
+  are sized so a 50,000-call default run stays comparable to the other kernels;
+  the 64 KiB × 64-round whole-program case remains in the history above. The
+  reference compilers' `-O2`/`opt-level=2` may vectorize these byte loops,
+  which is again a real optimization advantage and is recorded as such, not
+  hidden.
+
+A recursive fixture is deliberately not included. A recursive HTMLK function's
+prologue tests the process-wide depth counter in `R14`, which the emitted
+entry code (`_start`) initialises to zero. The extracted function region is
+linked into the shared C driver without that entry code, so a recursive
+function is not a self-contained region and its guard would read whatever the
+driver left in `R14`. The non-inlined call measures call/frame overhead without
+that hidden entry dependency.
+
+### Guarded extraction rule
+
+`function_bytes(..., external_helpers=...)` is the only change to the
+extraction contract. A rel32 branch or call from inside the extracted region
+to an outside label is accepted only when that label is the compiler's own
+`fault_array_bounds` helper (the sole name in `EXTERNAL_HELPERS`) and the
+workload declares it. Its relative displacement is resolved to the helper's
+real address in the emitted ELF, so the extracted bytes still equal the ELF
+`.text` slice byte for byte. A declared helper must actually be referenced
+from the region, and every other outside target (print, input, divide, data)
+is still refused. The timing driver passes only in-range values — for
+`dyn-array` the index is bounded by the fixture's own wrap logic — so the
+trap path is never taken during a timed trial, and every trial's checksum is
+still verified against the independent oracle.
+
+The guard is real, not an ignorable fixup: a negative fixture whose index is
+the raw argument (`a[x]` called with 64) traps on its original Linux ELF with
+`HTMLK_ARRAY_BOUNDS` on stderr and exit status 66
+(`test_guarded_kernel_traps_out_of_range_index`).
