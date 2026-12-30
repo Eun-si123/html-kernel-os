@@ -31,6 +31,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 | How are AI commits credited safely? | [AGENT_COMMIT_IDENTITY.md](AGENT_COMMIT_IDENTITY.md) |
 | Where are durable non-secret agent lessons kept? | [AGENT_MEMORY.md](AGENT_MEMORY.md) |
 | Which tests guard which feature? | [agent-evals/README.md](../agent-evals/README.md) |
+| How is Issue #104's M2-UX4 usability evidence defined and measured (NOT RUN)? | [M2_USABILITY_EVAL_PROTOCOL.md](M2_USABILITY_EVAL_PROTOCOL.md) |
 | How is this documentation maintained? | [DOCUMENTATION_GUIDE.md](DOCUMENTATION_GUIDE.md) · [templates/](templates/STATUS_CHANGE.md) · [archive/README.md](archive/README.md) |
 
 ## Start here
@@ -80,9 +81,22 @@ The long feature-by-feature narratives that used to live in `README.md`,
 | [M2_BROWSER_COMPILER_C.md](M2_BROWSER_COMPILER_C.md) | M2-UX7-A real Python HTMLK compiler in browser WebAssembly (Pyodide). |
 | [M2_BROWSER_HKEX.md](M2_BROWSER_HKEX.md) | M2-UX7-C/D/E in-browser HTMLK → x86-64 HKEX, verified listing and guest execution. |
 | [M2_TCC_NATIVE_PROOF.md](M2_TCC_NATIVE_PROOF.md) | M2-UX7-B1 experimental TinyCC HKEX backend with byte-exact HTML proof. |
-| [M2_WEB_EDITOR.md](M2_WEB_EDITOR.md) | M2-UX4 local HTMLK source authoring in M5 Live. |
+| [M2_WEB_EDITOR.md](M2_WEB_EDITOR.md) | M2-UX4 (browser editor, PR #108) local HTMLK source authoring in M5 Live. |
+| [M2_USABILITY_EVAL_PROTOCOL.md](M2_USABILITY_EVAL_PROTOCOL.md) | Issue #104 M2-UX4 (usability evidence, **NOT RUN**): five-task protocol, identical HTMLK/Python baseline rules, metrics and deterministic verifier. |
 | [AGENT_LANGUAGE_COMPARISON.md](AGENT_LANGUAGE_COMPARISON.md) | Near-limit diagnostics, `describe --brief` and the five-language model comparison pilot (with all limitations). |
 | [RESEARCH_IMPROVEMENTS_20261213.md](RESEARCH_IMPROVEMENTS_20261213.md) | External research that informed the next improvements and the published-site check. |
+
+### Naming note: `M2-UX4`
+
+Two different things are called `M2-UX4`. The merged PR #108 browser source
+editor is documented as `M2-UX4` in [M2_WEB_EDITOR.md](M2_WEB_EDITOR.md),
+[STATUS.md](STATUS.md) and [ROADMAP.md](ROADMAP.md); this map writes it
+**M2-UX4 (browser editor, PR #108)**. The Issue #104 gate, `M2-UX4 — real
+usability evidence`, is **NOT RUN**: matched human and blinded coding-agent
+sessions following
+[M2_USABILITY_EVAL_PROTOCOL.md](M2_USABILITY_EVAL_PROTOCOL.md) have not been
+recorded yet, and neither the shipped editor nor the deterministic verifier in
+`scripts/eval_ux_tasks.py` is a substitute for those sessions.
 
 ## Kernel M3 — memory and interrupts (opt-in bounded slices)
 
