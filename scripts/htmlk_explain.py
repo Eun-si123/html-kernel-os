@@ -354,7 +354,7 @@ CATALOG: tuple[Entry, ...] = (
         fix=("Read the message and caret from `htmlk check`: they name the rule. "
              "Common shapes are shown below; the specific code for a classified "
              "problem (tag, attribute, expression, type, limit) is listed in "
-             "`htmlk explain --list`."),
+             "`python3 scripts/htmlk.py explain --list`."),
         failing=Example(
             kind="source",
             description="A statement after <halt/> is unreachable and rejected.",
@@ -1130,8 +1130,11 @@ CATALOG: tuple[Entry, ...] = (
         fix=("Install the x86-64 C toolchain with binutils and put it on PATH, or "
              "add `--native` to build and run linux and user artifacts without "
              "one. A kernel ISO still needs the toolchain in "
-             "`scripts/build_boot.py`; keep working meanwhile with `htmlk "
-             "check`, `htmlk describe`, `htmlk fmt` and `htmlk explain`."),
+             "`scripts/build_boot.py`; keep working meanwhile with "
+             "`python3 scripts/htmlk.py check`, "
+             "`python3 scripts/htmlk.py describe`, "
+             "`python3 scripts/htmlk.py fmt` and "
+             "`python3 scripts/htmlk.py explain`."),
         failing=Example(
             kind="command",
             description="The same valid source, with no gcc on PATH.",
@@ -1700,7 +1703,8 @@ def run(args: argparse.Namespace) -> int:
     if args.list and args.code:
         return _fail(json_mode, UsageError(
             EXPLAIN_ERROR, "explain takes one code or --list, not both",
-            "Run `htmlk explain HK101`, or `htmlk explain --list` to see them all."))
+            "Run `python3 scripts/htmlk.py explain HK101`, or "
+            "`python3 scripts/htmlk.py explain --list` to see them all."))
     if args.list:
         document = catalog_document()
         print(json.dumps(document, ensure_ascii=False, sort_keys=True)
@@ -1709,7 +1713,8 @@ def run(args: argparse.Namespace) -> int:
     if not args.code:
         return _fail(json_mode, UsageError(
             EXPLAIN_ERROR, "explain needs a diagnostic code or --list",
-            "Run `htmlk explain HK101`, or `htmlk explain --list` to see them all."))
+            "Run `python3 scripts/htmlk.py explain HK101`, or "
+            "`python3 scripts/htmlk.py explain --list` to see them all."))
     try:
         entry = resolve(args.code)
     except UsageError as error:
