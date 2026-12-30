@@ -129,6 +129,32 @@ class ExecutionTests(unittest.TestCase):
                 '<print value="v"/>')
         self.assertEqual(self.execute(program(body)), (0, b"11400714819323198484\n0\n", b""))
 
+    def test_memory_homed_shift_by_zero_and_overshift(self):
+        # Five hotter top-level scalars fill the callee-saved pool, so ``w``
+        # stays in a memory slot and takes the scalar-update slot path. A
+        # literal shift by 0 must leave the slot unchanged, and a shift by 64
+        # must clear it, instead of failing in mem_shift_imm.
+        hot = "".join(f'<let name="a{i}" value="{i + 1}"/>' for i in range(5))
+        prints = "".join(f'<print value="a{i}"/>' * 15 for i in range(5))
+        body = (hot + '<let name="w" value="1"/>'
+                '<set name="w" value="(w &lt;&lt; 0)"/><print value="w"/>'
+                '<set name="w" value="(w &gt;&gt; 0)"/><print value="w"/>'
+                '<set name="w" value="(w &lt;&lt; 5)"/><print value="w"/>'
+                '<set name="w" value="(w &lt;&lt; 64)"/><print value="w"/>'
+                '<set name="w" value="(w &gt;&gt; 64)"/><print value="w"/>'
+                '<set name="w" value="(w | 8)"/>'
+                '<set name="w" value="(w &gt;&gt; 63)"/><print value="w"/>'
+                + prints)
+        expected_numbers = [1, 1, 32, 0, 0, 0]
+        for i in range(5):
+            expected_numbers += [i + 1] * 15
+        expected = "".join(f"{n}\n" for n in expected_numbers).encode()
+        entry = lower(program(body), target="linux").entry
+        w = next(node.binding.id for node in entry
+                 if getattr(getattr(node, "binding", None), "name", None) == "w")
+        self.assertNotIn(w, _make_frame(entry, register_locals=True).registers)
+        self.assertEqual(self.execute(program(body)), (0, expected, b""))
+
     def test_four_homes_and_nested_inline_calls(self):
         fn = ('<function name="f" params="a:u64,b:u64,c:u64,d:u64" returns="u64">'
               '<return value="a + b * c + d"/></function>'
