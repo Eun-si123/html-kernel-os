@@ -82,7 +82,7 @@ observed progress lives only in [docs/STATUS.md](docs/STATUS.md).
 python3 scripts/htmlk.py check examples/human-agent-hello.html --target user --json
 python3 scripts/htmlk.py run examples/human-agent-hello.html --native
 python3 scripts/htmlk.py build examples/human-agent-hello.html --target linux --out build/my-program
-python3 scripts/htmlk.py starters          # five checked starter templates
+python3 scripts/htmlk.py starters          # six checked starter templates
 python3 scripts/htmlk.py new hello --out hello.html
 python3 scripts/htmlk.py fmt --check hello.html
 python3 scripts/htmlk.py explain --list
