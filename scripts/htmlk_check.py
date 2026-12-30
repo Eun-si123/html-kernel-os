@@ -41,6 +41,10 @@ def read_source(path: str) -> str:
         data = file.read_bytes()
     if len(data) > MAX_SOURCE_BYTES:
         raise ValueError(too_big)
+    if data.startswith(modules.UTF8_BOM_BYTES):
+        # Valid UTF-8, but the invisible BOM is not HTMLK source; say so
+        # instead of letting the parser call it stray text at 1:1.
+        raise ValueError("line 1, column 1: " + modules.BOM_MESSAGE)
     return data.decode("utf-8", errors="strict")
 
 

@@ -361,6 +361,30 @@ def format_source(source: str, *, target: str | None = None,
                      module_files=document.modules)
 
 
+def _duplicate_argument(files: list[str]) -> tuple[str, str] | None:
+    """Return the first two arguments that resolve to one existing file.
+
+    Every file is read before anything is written, so the same path given
+    twice (directly, as another spelling, through a symlink or hard link)
+    would format once and then fail its own stale-hash check, leaving a
+    partial write. Identify files by (device, inode) when they exist and by
+    their resolved path otherwise, and refuse before any read or write.
+    """
+    seen: dict[object, str] = {}
+    for path in files:
+        if path == "-":
+            continue
+        try:
+            info = os.stat(path)
+            key: object = (info.st_dev, info.st_ino)
+        except OSError:
+            key = os.path.normcase(os.path.realpath(path))
+        if key in seen:
+            return seen[key], path
+        seen[key] = path
+    return None
+
+
 def write_atomic(path: Path, text: str, *, expected_sha256: str) -> None:
     """Replace one regular file atomically, and only if it is still the file read.
 
@@ -444,6 +468,14 @@ def run(args: argparse.Namespace) -> int:
             "standard input is available only for a single preview",
             "Use a real file path with --check or --write; stdin cannot be "
             "verified against a file or replaced."))
+    duplicate = _duplicate_argument(files)
+    if duplicate is not None:
+        first, second = duplicate
+        return _fail(args, _usage_error(
+            f"duplicate file argument: {first} and {second} are the same file",
+            "Pass each file once. fmt checks every file before writing, so a "
+            "repeated path would collide with its own first write; nothing "
+            "was formatted or written."))
 
     records: list[dict[str, Any]] = []
     plans: list[Formatted | None] = []

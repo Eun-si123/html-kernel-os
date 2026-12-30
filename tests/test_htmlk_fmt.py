@@ -12,6 +12,7 @@ from dataclasses import asdict
 import glob
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -351,6 +352,72 @@ class CliTests(unittest.TestCase):
         result = cli("fmt", "--check", ROOT / "examples/human-agent-hello.html")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("already formatted", result.stdout)
+
+    def test_duplicate_file_arguments_are_refused_before_anything_is_written(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = self.write(temp, "app.html", MESSY)
+            before = path.read_bytes()
+            result = cli("fmt", "--write", path, path)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(fmt.FMT_ERROR, result.stderr)
+            self.assertIn("duplicate file argument", result.stderr)
+            self.assertIn("same file", result.stderr)
+            self.assertEqual(path.read_bytes(), before)
+            document = json.loads(cli("fmt", "--write", "--json", path, path).stdout)
+            self.assertFalse(document["ok"])
+            self.assertEqual(document["diagnostics"][0]["code"], fmt.FMT_ERROR)
+            self.assertEqual(document["diagnostics"][0]["severity"], "error")
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_another_spelling_or_link_of_one_file_is_also_a_duplicate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = self.write(temp, "app.html", MESSY)
+            before = path.read_bytes()
+            spelled = str(Path(temp) / "." / "app.html")
+            result = cli("fmt", "--write", path, spelled)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("same file", result.stderr)
+            self.assertEqual(path.read_bytes(), before)
+            link = Path(temp) / "link.html"
+            link.symlink_to(path)
+            linked = cli("fmt", "--write", path, link)
+            self.assertEqual(linked.returncode, 1)
+            self.assertIn("same file", linked.stderr)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertTrue(link.is_symlink())
+            hard = Path(temp) / "hard.html"
+            os.link(path, hard)
+            hardlinked = cli("fmt", "--write", path, hard)
+            self.assertEqual(hardlinked.returncode, 1)
+            self.assertIn("same file", hardlinked.stderr)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(hard.read_bytes(), before)
+
+    def test_distinct_files_still_format_together(self):
+        with tempfile.TemporaryDirectory() as temp:
+            one = self.write(temp, "one.html", MESSY)
+            other_source = MESSY.replace("items", "other")
+            two = self.write(temp, "two.html", other_source)
+            result = cli("fmt", "--write", one, two)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(one.read_text(encoding="utf-8"),
+                             fmt.canonical_layout(MESSY))
+            self.assertEqual(two.read_text(encoding="utf-8"),
+                             fmt.canonical_layout(other_source))
+
+    def test_a_utf8_bom_is_refused_with_a_bom_hint_and_never_rewritten(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "bom.html"
+            raw = b"\xef\xbb\xbf" + MESSY.encode("utf-8")
+            path.write_bytes(raw)
+            result = cli("fmt", "--write", path)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("UTF-8 BOM", result.stderr)
+            self.assertNotIn("HK105_TEXT", result.stderr)
+            self.assertEqual(path.read_bytes(), raw)
+            entry = json.loads(cli("fmt", "--json", path).stdout)["files"][0]
+            self.assertEqual(entry["diagnostics"][0]["code"], "HK002_UTF8")
+            self.assertIn("UTF-8 BOM", entry["diagnostics"][0]["hint"])
 
     def test_write_formats_in_place_and_later_check_passes(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -56,6 +56,16 @@ MAX_PATH_BYTES = 200
 MODULE_SUFFIX = ".html"
 ROOT_TAGS = ("kernel", "program")
 DECLARATIONS = ("function", "import")
+# A UTF-8 BOM (U+FEFF, the bytes EF BB BF) is valid UTF-8 but not HTMLK source:
+# it is invisible, so the parser would only report stray text at 1:1. Refuse it
+# with an honest message and the repair that removes it instead of guessing.
+UTF8_BOM = "\ufeff"
+UTF8_BOM_BYTES = b"\xef\xbb\xbf"
+BOM_MESSAGE = ("the source starts with a UTF-8 BOM (byte order mark); save it "
+               "as UTF-8 without BOM")
+BOM_HINT = ("Remove the UTF-8 BOM (the bytes EF BB BF at the start of the file): "
+            "save the file as plain UTF-8 without BOM (VS Code: 'UTF-8', not "
+            "'UTF-8 with BOM'; Notepad: 'UTF-8'), then run the command again.")
 
 _LOCATION = re.compile(r"^line (?P<line>[0-9]+), column (?P<column>[0-9]+): "
                        r"(?P<message>.*)$", re.S)
@@ -376,10 +386,20 @@ def _validate(scan_result: Scan, text: str, display: str,
                       f"inside <{decl.parent}>", IMPORT_ERROR,
                       "Put every import directly in the module file.")
         elif decl.depth != 1 or decl.parent not in ROOT_TAGS:
-            _fail(text, display, decl,
-                  f"an <import> must be a direct child of the <kernel> or "
-                  f"<program> root, not inside <{decl.parent}>", IMPORT_ERROR,
-                  "Move the import out of <onboot>/<main> and out of any function.")
+            if decl.parent is None:
+                # Outside every element: there is no enclosing tag to name, so
+                # say where the declaration really sits instead of <None>.
+                message = ("an <import> must be a direct child of the <kernel> "
+                           "or <program> root, not outside it at the top level "
+                           "of the file")
+                hint = ("Put the import inside <kernel> or <program>, before "
+                        "<onboot>/<main>.")
+            else:
+                message = ("an <import> must be a direct child of the <kernel> "
+                           f"or <program> root, not inside <{decl.parent}>")
+                hint = ("Move the import out of <onboot>/<main> and out of any "
+                        "function.")
+            _fail(text, display, decl, message, IMPORT_ERROR, hint)
 
 
 def _target(decl: ImportDecl, text: str, display: str, state: _State) -> str:
@@ -424,6 +444,10 @@ def _read(target: str, decl: ImportDecl, text: str, display: str) -> str:
         _fail(text, display, decl,
               f"module {decl.path!r} exceeds {MAX_SOURCE_BYTES} bytes",
               LIMIT_ERROR, "Split the module or reduce its source.")
+    if data.startswith(UTF8_BOM_BYTES):
+        _fail(text, display, decl,
+              f"module {decl.path!r} starts with a UTF-8 BOM (byte order mark); "
+              "save the module as UTF-8 without BOM", PATH_ERROR, BOM_HINT)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -535,6 +559,12 @@ def prepare(source: str, *, path: str | Path | None = None,
     an editor buffer, standard input or the in-memory browser compiler - an
     import cannot be resolved and is refused instead of silently ignored.
     """
+    if source.startswith(UTF8_BOM):
+        # The file's own encoding, not a module graph problem: refuse it before
+        # parsing, when the stray U+FEFF would otherwise read as loose text.
+        raise ModuleError("line 1, column 1: " + BOM_MESSAGE,
+                          code="HK002_UTF8", hint=BOM_HINT,
+                          source_text=source, line=1, column=1)
     found = scan(source)
     fragment = found.fragment
     if fragment and not fragment_ok:
