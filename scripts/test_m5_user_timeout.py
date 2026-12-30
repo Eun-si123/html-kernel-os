@@ -153,6 +153,34 @@ def main()->None:
         build(source,masked_iso,work,cache,'--user-timeout-mask')
         negative_cpu(masked_iso,TIMER,cpu=CPU,masked=True)
         print('M5-E2 MASKED REAL TIMER -> INFINITE CPL3 APP CANNOT RETURN; HOST TIMEOUT NEGATIVE PASS')
+        # CPL3 POPFQ may set RFLAGS.NT. The timeout resume validator still
+        # rejects an NT=1 IRQ frame (an NT task is never resumed), but its
+        # owner proof must treat NT as user state and retire the task instead
+        # of fail-stopping the shell (before: QEMU exit, prompt lost).
+        nt_root=work/'romfs-nt-spin'
+        shutil.copytree(ROOT/'examples/romfs',nt_root)
+        nt_asm=work/'nt-spin.S'
+        nt_asm.write_text('.section .text\n.global htmlk_user_program_start\n'
+                          'htmlk_user_program_start:\n'
+                          'pushfq\norq $0x4000,(%rsp)\npopfq\n'
+                          '1: pause\njmp 1b\n'
+                          '.section .note.GNU-stack,"",@progbits\n')
+        build_user_image(nt_asm,nt_root/'nt-spin.hke')
+        nt_iso=work/'nt-spin.iso'
+        build(source,nt_iso,work,cache,'--romfs-root',str(nt_root))
+        nt_trace=(b'M5_RUN_START /nt-spin.hke\n'
+                  b'M5_C_ROMFS_PROGRAM_LOADED\nM5_C_USER_PAGES_READY\n'+TIMER+
+                  b'M5_E3_USER_IRQ_FRAME_INVALID\n'
+                  b'M5_E2_CPL3_TIMEOUT\nM5_E2_TIMEOUT_FRAMES_RECLAIMED\n'
+                  b'M5_ERR_USER_TIMEOUT\nM5_PROMPT> ')
+        log,uart=exercise(nt_iso,[
+            (b'run /nt-spin.hke\r',nt_trace),
+            (b'run /apps/hello.hke\r',GOOD_TRACE),
+            (b'exit\r',b'M5_CONSOLE_EXIT\n'+HTML)],HTML,cpu=CPU)
+        assert log.count(nt_trace)==1 and log.count(GOOD_TRACE)==1,log
+        assert b'M3_EXCEPTION' not in log and b'M5_E2_UNTRUSTED' not in log,log
+        assert uart.count(b'M5_ERR_USER_TIMEOUT')==1,uart
+        print('M5-E2 CPL3 RFLAGS.NT=1 SPIN -> OWNED IRQ FRAME RETIRED -> PROMPT -> VALID RUN PASS')
         # Integration gap: merged M5-E1 #77/#78 and M5-E2 #79 passed in
         # isolation. Prove one REAL guest can handle x2APIC timeout,
         # CPU faults and illegal syscall *while the timer is configured*,

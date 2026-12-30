@@ -46,6 +46,19 @@ bits must have the exact hardware frame on the appropriate RSP0/IST2 stack,
 active CR3, CPL3 selectors and valid owner state before retirement; other
 faults are fail-stop. Kernel faults are not swallowed.
 
+The retirement RFLAGS proof (`htmlk_m5_user_retire_rflags_inline()` in
+`boot/user_fault_policy.h`, shared with the single-user shell) requires IF,
+reserved bit 1, IOPL 0 and VM 0, but admits NT (bit 14): CPL3 `POPFQ` can set
+NT, so `pushfq; orq $0x4000,(%rsp); popfq; ud2` is self-inflicted user state.
+The INT80/IRQ provenance check (`frame_owned`) uses the same predicate.
+Before this rule an NT=1 fault fail-stopped the whole batch (`M3_EXCEPTION
+V=06`, exit 45) and an NT=1 syscall or timer tick failed it as a forged origin
+(`M5_DUAL_SYSCALL_ORIGIN` / `M5_DUAL_IRQ_ORIGIN`, exit 57); the healthy peer
+never ran. Resumption (`resumable`) still rejects NT, so an NT=1 task that
+reaches a syscall or timer tick is retired (`syscall=` / `bad-frame=0`) rather
+than resumed; `scripts/test_m5_dual_hkex.py`
+pins the `nt-*` offenders in both slots.
+
 Retirement switches away from the old address space before scrubbing and
 returning all six frames, retains the peer's saved frame, and never
 resumes the retired task. When both tasks retire, the timer is masked

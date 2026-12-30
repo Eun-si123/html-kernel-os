@@ -90,6 +90,58 @@ def recover_syscall_instruction_fault(work: Path, cache: Path, source: Path) -> 
     print('M5 F-3 REAL QEMU: CPL3 SYSCALL with EFER.SCE clear -> M5_E_USER_UD -> RECLAIM -> HEALTHY RERUN PASS')
 
 
+NT_PREFIX = 'pushfq\norq $0x4000,(%rsp)\npopfq\n'
+NT_FAULTS = (
+    # name, CPL3 body after setting RFLAGS.NT, guest marker
+    ('nt-gp', 'cli\n', b'M5_E_USER_GP_0\n'),
+    ('nt-pf', 'movabsq $0x0000400000000000,%rax\nmovq $0x12,(%rax)\nud2\n',
+     b'M5_E_USER_PF_7\n'),
+    ('nt-bp', 'int3\nud2\n', b'M5_E_USER_BP\n'),
+)
+
+
+def recover_nt_flag_faults(work: Path, cache: Path, source: Path) -> None:
+    """CPL3 POPFQ can set RFLAGS.NT (bit 14). A later #UD/#GP/#PF/#BP saves
+    NT=1 in the CPU frame; it is still owned user state, so only the task is
+    retired and the live shell runs a healthy program afterwards.
+
+    Before the fix every retirement gate rejected NT and the first such fault
+    fail-stopped the whole shell (`M3_EXCEPTION V=06`, QEMU exit 45). Uses its
+    own minimal ROMFS root for the same 16-file cap reason as F-1.
+    """
+    from build_user_image import build as build_user_image
+    image_root = work / 'romfs-nt-flag'
+    shutil.copytree(ROOT / 'examples/romfs', image_root)
+    build_user_image(ROOT / 'examples/user-programs/fault-nt.S',
+                     image_root / 'nt-ud.hke')
+    for name, body, _ in NT_FAULTS:
+        asm = work / (name + '.S')
+        asm.write_text('.section .text\n.global htmlk_user_program_start\n'
+                       'htmlk_user_program_start:\n' + NT_PREFIX + body +
+                       '.section .note.GNU-stack,"",@progbits\n')
+        build_user_image(asm, image_root / (name + '.hke'))
+    iso = work / 'nt-flag.iso'
+    build(source, iso, work, cache, '--romfs-root', str(image_root))
+    cases = (('nt-ud', b'M5_E_USER_UD\n'),) + tuple(
+        (name, marker) for name, _, marker in NT_FAULTS)
+    commands = []
+    for name, _ in cases:
+        commands.append((b'run /' + name.encode() + b'.hke\r',
+                         b'M5_ERR_USER_FAULT'))
+        commands.append((b'run /apps/hello.hke\r', APP_TRACE))
+    commands.append((b'exit\r', b'M5_CONSOLE_EXIT\n' + HTML))
+    trace, uart = exercise(iso, commands, HTML)
+    for _, marker in cases:
+        assert trace.count(marker) == 1, (marker, trace)
+    assert trace.count(b'M5_E_FAULT_FRAMES_RECLAIMED\n') == len(cases), trace
+    assert trace.count(b'M5_ERR_USER_FAULT\n') == len(cases), trace
+    assert trace.count(b'M5_RUN_DONE\n') == len(cases), trace
+    assert b'M3_EXCEPTION' not in trace, trace
+    assert uart.count(b'M5_ERR_USER_FAULT\n') == len(cases), uart
+    assert uart.count(b'M5_C_USER_VALUE=2026\n') == len(cases), uart
+    print('M5 NT REAL QEMU: CPL3 RFLAGS.NT=1 + #UD/#GP(0)/#PF7/#BP -> RECLAIM -> HEALTHY RERUN PASS')
+
+
 def recover_invalid_syscall_and_reexecute(work: Path, cache: Path,
                                          source: Path, app_source: Path,
                                          label: str) -> None:
@@ -188,6 +240,7 @@ def main():
 
         recover_gp_selector_ldt_index_zero(work,cache,source)
         recover_syscall_instruction_fault(work,cache,source)
+        recover_nt_flag_faults(work,cache,source)
         recover_invalid_syscall_and_reexecute(work,cache,source,
             ROOT/'examples/user-programs/bad-syscall.S','invalid-id')
         recover_invalid_syscall_and_reexecute(work,cache,source,

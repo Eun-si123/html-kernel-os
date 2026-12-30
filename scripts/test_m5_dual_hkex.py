@@ -18,6 +18,7 @@ PREFIX = "M3_TSS_IST_READY\nM3_IDT_READY\n"
 READY = PREFIX + "M5_DUAL_TWO_HKEX_READY\n"
 END = "M5_DUAL_ALL_RECLAIMED\n" + HTML
 ENTER = ".text\nmov $0x1234,%rdi\nxor %eax,%eax\nint $0x80\n"
+NT = "pushfq\norq $0x4000,(%rsp)\npopfq\n"
 
 def app(value, code):
     return (ENTER + f"movabs ${value},%rdi\nmov $2,%eax\nint $0x80\n"
@@ -96,6 +97,15 @@ def main():
             ("syscall","mov $999,%eax\nint $0x80\n","syscall=999"),
             ("eof-report","mov $2,%eax\nmov $5,%edi\nint $0x80\n","syscall=2"),
             ("bad-frame","xor %rsp,%rsp\n1: pause\njmp 1b\n","bad-frame=0"),
+            # CPL3 POPFQ may set RFLAGS.NT; an NT=1 saved frame is owned user
+            # state for retirement (fault=...). Resumption still rejects NT,
+            # so an NT=1 syscall or timer tick retires instead of resuming.
+            ("nt-ud",NT+"ud2\n","fault=6"),
+            ("nt-gp",NT+"outb %al,$0xe9\n","fault=13"),
+            ("nt-pf",NT+"movabs $0x0000400000000000,%rax\nmovq $1,(%rax)\n","fault=14"),
+            ("nt-db",NT+".byte 0xf1\nud2\n","fault=1"),
+            ("nt-report",NT+"mov $2,%eax\nmov $5,%edi\nint $0x80\nud2\n","syscall=2"),
+            ("nt-spin",NT+"1: pause\njmp 1b\n","bad-frame=0"),
         ):
             for offender in (0,1):
                 make_asm(work,root,"a",ENTER+body if offender==0 else app(101,0))
