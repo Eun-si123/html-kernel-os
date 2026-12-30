@@ -8,8 +8,15 @@ page being read-only.
 The M5 loader now checks CPUID extended NX support, enables EFER.NXE if
 needed and sets bit 63 only on the private stack leaf PTE. The loaded
 code page stays read-only/executable, and the stack stays readable/writable.
-The old EFER setting is restored after the common trusted return restores
-the supervisor address space. Other M4 paths are unchanged.
+Since #477 (2026-12-31) `user_enable_nx()` also forces `EFER.SCE`
+(bit 0) clear for the whole Ring3 lifetime — `(EFER | NXE) & ~SCE`, read
+back to confirm `NXE = 1` and `SCE = 0`, and fail closed with
+`M5_C_EFER_NOT_ACTIVE` on mismatch — so a CPL3 `syscall`/`sysret` cannot
+bypass the IDT gates when a firmware handoff left `SCE` set; the dual
+batch does the same with `M5_DUAL_SCE_ACTIVE`. The exact previous EFER
+setting is restored after the common trusted return restores the
+supervisor address space (also when `SCE` was the only bit changed).
+Other M4 paths are unchanged.
 
 On a CPU advertising no NX, the loader retains the old executable-stack
 behavior for compatibility; **that configuration has no NX guarantee**.
