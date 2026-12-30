@@ -74,11 +74,19 @@ BOOL_ORDER = "bool values are compared with == and != only"
 BOOL_NAME = "is a bool literal, not a name"
 BOOL_ARRAY = "is not an array element type"
 BOOL_CONVERSION = "conversion requires an integer; a bool is a condition"
-# Runtime contract for bounded Linux recursion. compiler/native_x86.py owns the
-# backend constant STACK_OVERFLOW_EXIT and the generated C emits exit(68); this
-# module stays free of native_x86 so the browser compiler bundle (which ships
-# diagnostics.py but not native_x86.py) can import it unchanged. Tests pin both
-# backends and this published value together.
+# Runtime failure contract: the stderr marker and Linux exit status a checked
+# program produces when it traps at run time. The generated C path in
+# compiler/htmlk.py and the direct x86-64 backend in compiler/native_x86.py
+# write the same bytes and exits; 65/66 are inline literals in both backends
+# and 67/68 have named constants there (INPUT_ERROR_EXIT, STACK_OVERFLOW_EXIT).
+# This module is imported by the browser compiler bundle, which ships
+# diagnostics.py without native_x86.py, so native_x86 is read lazily in
+# runtime_failures() and these literals are the fallback.
+# tests/test_runtime_failures.py runs a witness per RUNTIME_FAILURES row on the
+# generated C path and --native and pins the generated C text to this table.
+DIVIDE_BY_ZERO_EXIT = 65
+ARRAY_BOUNDS_EXIT = 66
+INPUT_ERROR_EXIT = 67
 STACK_OVERFLOW_EXIT = 68
 def _array_limit_hint(over: str) -> str:
     """The array limit, the headroom, and the two shapes that stay inside it."""
@@ -1249,6 +1257,220 @@ def target_privileges() -> dict[str, dict[str, Any]]:
     }
 
 
+RUNTIME_FAILURES: tuple[dict[str, Any], ...] = (
+    {
+        "marker": "HTMLK_DIVIDE_BY_ZERO",
+        "title": "Integer division or remainder by zero at run time",
+        "linux_exit": DIVIDE_BY_ZERO_EXIT,
+        "kernel_exit": 35,
+        "kernel_evidence": "docs",
+        "evidence": "tested",
+        "causes": (
+            "a computed divisor or remainder operand evaluated to 0 (x / d or "
+            "x % d with d == 0); a zero divisor written as a literal is refused "
+            "at compile time with HK100_COMPILE",
+        ),
+        "fix": (
+            "Guard the divisor before the division: wrap it in "
+            "<if test=\"d != 0\"> ... </if> and give d == 0 a defined value "
+            "(for example 0), or use a nonzero literal. HTMLK never defines "
+            "x / 0 as 0: every backend stops with this marker and Linux exit 65."
+        ),
+        "related_hk": ("HK100_COMPILE",),
+        "docs": ("docs/M2_LANGUAGE_CONTRACT.md", "docs/N2_NATIVE_BACKEND.md",
+                 "docs/N4_NATIVE_BACKEND.md"),
+    },
+    {
+        "marker": "HTMLK_ARRAY_BOUNDS",
+        "title": "Array, bytes or reference-buffer index out of bounds at run time",
+        "linux_exit": ARRAY_BOUNDS_EXIT,
+        "kernel_exit": 37,
+        "kernel_evidence": "docs",
+        "evidence": "tested",
+        "causes": (
+            "a computed array, struct-array or bytes index is at or above the "
+            "length, or a signed i32/i64 index is negative",
+            "a bytes <print> length or <read> content exceeded the buffer "
+            "capacity, or a reference parameter was indexed past its capacity",
+        ),
+        "fix": (
+            "Check the index before the access with a condition "
+            "(<if test=\"i &lt; length\"> ... </if>), prefer an unsigned u64 "
+            "index so a negative value cannot occur, and keep bytes lengths "
+            "within 0..N. A literal out-of-range index is refused at compile "
+            "time with HK301_BOUNDS."
+        ),
+        "related_hk": ("HK301_BOUNDS", "HK202_TYPE"),
+        "docs": ("docs/M2_LANGUAGE_CONTRACT.md", "docs/M2_SYNTAX_BOUNDARY.md",
+                 "docs/N2_NATIVE_BACKEND.md"),
+    },
+    {
+        "marker": "HTMLK_STACK_OVERFLOW",
+        "title": "Bounded Linux recursion exceeded its max_depth",
+        "linux_exit": STACK_OVERFLOW_EXIT,
+        "kernel_exit": None,
+        "kernel_evidence": None,
+        "evidence": "tested",
+        "causes": (
+            "direct or mutual recursion nested more active calls than "
+            "max_depth=\"N\" (default min(16384, 4194304 // frame_size))",
+            "a recursion group exceeded the shared 4194304-byte (4 MiB) stack "
+            "budget; stdout buffered before the trap is flushed first",
+        ),
+        "fix": (
+            "Add a base case that is always reached, raise max_depth=\"N\" only "
+            "while max_depth * frame_size stays within 4194304 bytes, or rewrite "
+            "the computation as a bounded loop. The kernel and Ring3 targets "
+            "refuse recursion with HK211_TARGET."
+        ),
+        "related_hk": ("HK211_TARGET", "HK301_BOUNDS"),
+        "docs": ("docs/M2_SYNTAX_BOUNDARY.md", "docs/M2_LANGUAGE_CONTRACT.md",
+                 "docs/N2_NATIVE_BACKEND.md"),
+    },
+    {
+        "marker": "HTMLK_INPUT_ERROR: EOF",
+        "title": "No input token or line is left on stdin",
+        "linux_exit": INPUT_ERROR_EXIT,
+        "kernel_exit": None,
+        "kernel_evidence": None,
+        "evidence": "tested",
+        "causes": (
+            "<input .../> or <read ... mode=\"line|word\"/> without ok= or eof= "
+            "reached the end of stdin before a token or content byte (an empty "
+            "pipe, /dev/null, or fewer tokens than reads)",
+        ),
+        "fix": (
+            "Pass the tokens the program reads on stdin, add ok=\"flag\" to "
+            "<input> (a failure stores 0 and sets flag false instead of exiting "
+            "67), or add eof=\"done\" to <read>."
+        ),
+        "related_hk": ("HK211_TARGET",),
+        "docs": ("docs/M2_LANGUAGE_CONTRACT.md", "docs/M2_SYNTAX_BOUNDARY.md",
+                 "docs/N2_NATIVE_BACKEND.md"),
+    },
+    {
+        "marker": "HTMLK_INPUT_ERROR: MISSING_ARG",
+        "title": "A required argv[k] argument was not passed",
+        "linux_exit": INPUT_ERROR_EXIT,
+        "kernel_exit": None,
+        "kernel_evidence": None,
+        "evidence": "tested",
+        "causes": (
+            "<input arg=\"k\"/> or <read arg=\"k\"/> asked for argv[k] but the "
+            "program was run with fewer than k arguments (k is 1-based; the "
+            "program name is argv[0])",
+        ),
+        "fix": (
+            "Pass the argument the program reads (argv[1] is the first argument "
+            "after the program name), read from stdin instead, or add "
+            "ok=\"flag\" to <input arg=\"k\"/> so a missing argument stores 0 "
+            "and sets flag false."
+        ),
+        "related_hk": ("HK211_TARGET",),
+        "docs": ("docs/M2_LANGUAGE_CONTRACT.md", "docs/M2_SYNTAX_BOUNDARY.md",
+                 "docs/N2_NATIVE_BACKEND.md"),
+    },
+    {
+        "marker": "HTMLK_INPUT_ERROR: INVALID_TOKEN",
+        "title": "Input text is not a decimal integer token",
+        "linux_exit": INPUT_ERROR_EXIT,
+        "kernel_exit": None,
+        "kernel_evidence": None,
+        "evidence": "tested",
+        "causes": (
+            "the stdin token or argv[k] is not a decimal integer: it contains a "
+            "non-digit character, has no digits, or is an empty argument",
+        ),
+        "fix": (
+            "Pass a plain decimal token such as 42 or -7 (optional leading '-', "
+            "then digits only), or add ok=\"flag\" to <input> so a bad token "
+            "stores 0 and sets flag false instead of exiting 67."
+        ),
+        "related_hk": ("HK211_TARGET",),
+        "docs": ("docs/M2_LANGUAGE_CONTRACT.md", "docs/M2_SYNTAX_BOUNDARY.md",
+                 "docs/N2_NATIVE_BACKEND.md"),
+    },
+    {
+        "marker": "HTMLK_INPUT_ERROR: OUT_OF_RANGE",
+        "title": "Input value or line does not fit the declared size",
+        "linux_exit": INPUT_ERROR_EXIT,
+        "kernel_exit": None,
+        "kernel_evidence": None,
+        "evidence": "tested",
+        "causes": (
+            "the integer token is valid but does not fit the declared type "
+            "(u32/u64 reject a sign, bool accepts only 0 or 1, i32 is "
+            "-2147483648..2147483647, i64 is -9223372036854775808.."
+            "9223372036854775807)",
+            "a <read> line, word or argv[k] is longer than the bytes buffer "
+            "capacity",
+        ),
+        "fix": (
+            "Match the declared type to the value's range (for example "
+            "type=\"u64\" instead of \"u32\"), add ok=\"flag\" to <input> so an "
+            "out-of-range token stores 0 and sets flag false, or enlarge the "
+            "bytes buffer capacity for <read>."
+        ),
+        "related_hk": ("HK211_TARGET",),
+        "docs": ("docs/M2_LANGUAGE_CONTRACT.md", "docs/M2_SYNTAX_BOUNDARY.md",
+                 "docs/N2_NATIVE_BACKEND.md"),
+    },
+)
+
+# The direct backend constants each RUNTIME_FAILURES row is read from when
+# compiler/native_x86.py is importable (every CLI and test run; the browser
+# bundle falls back to the frozen values above). 65/66 have no named constant
+# in native_x86.py (inline literals in both backends), so those rows keep the
+# published Linux exit and tests/test_runtime_failures.py executes them.
+_NATIVE_RUNTIME_SOURCES = {
+    "HTMLK_DIVIDE_BY_ZERO": ("DIVIDE_BY_ZERO_MESSAGE", None),
+    "HTMLK_ARRAY_BOUNDS": ("ARRAY_BOUNDS_MESSAGE", None),
+    "HTMLK_STACK_OVERFLOW": ("STACK_OVERFLOW_MESSAGE", "STACK_OVERFLOW_EXIT"),
+    "HTMLK_INPUT_ERROR: EOF": ("INPUT_EOF_MESSAGE", "INPUT_ERROR_EXIT"),
+    "HTMLK_INPUT_ERROR: MISSING_ARG": ("INPUT_MISSING_ARG_MESSAGE", "INPUT_ERROR_EXIT"),
+    "HTMLK_INPUT_ERROR: INVALID_TOKEN": ("INPUT_INVALID_TOKEN_MESSAGE", "INPUT_ERROR_EXIT"),
+    "HTMLK_INPUT_ERROR: OUT_OF_RANGE": ("INPUT_OUT_OF_RANGE_MESSAGE", "INPUT_ERROR_EXIT"),
+}
+
+
+def _native_runtime_module() -> Any | None:
+    """compiler.native_x86 on demand, or None in the browser compiler bundle."""
+    try:
+        from . import native_x86
+    except ImportError:
+        return None
+    return native_x86
+
+
+def runtime_failures() -> list[dict[str, Any]]:
+    """RUNTIME_FAILURES with markers and exits read from native_x86 constants.
+
+    compiler/native_x86.py owns the direct backend's fault messages and exit
+    constants; when that module is importable its values replace the frozen
+    literals of RUNTIME_FAILURES, so the published catalog cannot disagree
+    with the direct backend. The browser compiler bundle ships diagnostics.py
+    without native_x86.py and keeps the frozen literals. Every row's Linux
+    exit and stderr marker is executed on generated C and --native by
+    tests/test_runtime_failures.py; kernel_exit rows carry "docs" evidence
+    because this table does not boot QEMU.
+    """
+    native = _native_runtime_module()
+    rows: list[dict[str, Any]] = []
+    for row in RUNTIME_FAILURES:
+        item = {key: (list(value) if isinstance(value, tuple) else value)
+                for key, value in row.items()}
+        source = _NATIVE_RUNTIME_SOURCES.get(row["marker"])
+        if native is not None and source is not None:
+            message_name, exit_name = source
+            message = getattr(native, message_name, None)
+            if isinstance(message, bytes):
+                item["marker"] = message.decode("ascii").rstrip("\n")
+            if exit_name is not None and hasattr(native, exit_name):
+                item["linux_exit"] = getattr(native, exit_name)
+        rows.append(item)
+    return rows
+
+
 def capabilities() -> dict[str, Any]:
     """Compiler-table-derived summary of the value, text and input features.
 
@@ -1258,10 +1480,13 @@ def capabilities() -> dict[str, Any]:
     `privileges` is read from compiler.ir.PRIVILEGES, so the describe sheet,
     the brief and site/llms.txt follow the compiler instead of hand-copied
     prose. The Linux-only target list is the compiler's own rule (the
-    *_LINUX_ONLY diagnostics refuse these features on kernel/Ring3).
+    *_LINUX_ONLY diagnostics refuse these features on kernel/Ring3), and
+    `runtime_failures` is the RUNTIME_FAILURES table with markers and Linux
+    exits read from compiler.native_x86 when that module is importable.
     """
     return {
         "privileges": target_privileges(),
+        "runtime_failures": runtime_failures(),
         "scalar_types": sorted(SCALAR_TYPES),
         "storage_types": [BYTES_TYPE],
         "bytes": {

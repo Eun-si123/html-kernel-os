@@ -25,6 +25,16 @@ Codes are grouped by what the reader has to change:
   target   the target-specific output contract
   tooling  the command, its arguments, or the host toolchain
   editor   the editor protocol connection
+
+Runtime failure markers (`HTMLK_DIVIDE_BY_ZERO`, `HTMLK_ARRAY_BOUNDS`,
+`HTMLK_STACK_OVERFLOW`, `HTMLK_INPUT_ERROR: EOF|MISSING_ARG|INVALID_TOKEN|OUT_OF_RANGE`)
+are not compile-time codes: they are the stderr lines a compiled program writes
+when it traps. They are explained from `compiler.diagnostics.RUNTIME_FAILURES`,
+the same table `describe --json` publishes as `capabilities.runtime_failures`,
+and render as `kind: "runtime_failure"` documents. Every runtime row is
+verified by executing a witness program on generated C and `--native` in
+`tests/test_runtime_failures.py` (kernel/QEMU exit values are documentation
+evidence only, marked `kernel_evidence: "docs"`).
 """
 from __future__ import annotations
 
@@ -44,7 +54,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler.diagnostics import check  # noqa: E402
+from compiler.diagnostics import check, runtime_failures  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_explain (tests, libraries)
     from scripts.htmlk_report import (UsageError, failure_report, render_human,
@@ -113,6 +123,23 @@ class Entry:
     fixed: Example
     related: tuple[str, ...] = ()
     docs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class RuntimeFailure:
+    """One row of compiler.diagnostics.RUNTIME_FAILURES: a runtime stderr marker."""
+
+    marker: str
+    title: str
+    exit_code: int
+    kernel_exit: int | None
+    kernel_evidence: str | None
+    evidence: str
+    causes: tuple[str, ...]
+    fix: str
+    related_hk: tuple[str, ...]
+    docs: tuple[str, ...]
+    variants: tuple[str, ...] = ()
 
 
 EXPLAIN_DOC = "docs/LANGUAGE_HUMAN_AGENT.md#m2-ux18-error-catalog-htmlk-explain-issue-104"
@@ -206,14 +233,19 @@ CATALOG: tuple[Entry, ...] = (
         title="Unknown diagnostic code",
         category="tooling",
         meaning=(
-            "`htmlk explain` only knows the codes in this catalog. An unknown "
-            "token is refused with the closest known codes, so an agent does not "
-            "receive an invented explanation."),
+            "`htmlk explain` knows the compile-time codes in this catalog and "
+            "the runtime failure markers in compiler.diagnostics.RUNTIME_FAILURES. "
+            "An unknown token is refused with the closest known codes, so an "
+            "agent does not receive an invented explanation."),
         causes=("a code that does not exist, such as HK999",
                 "a truncated code such as HK1 or HK10",
-                "a code spelled without the 'HK' prefix"),
+                "a code misspelled without 'HK', and not a runtime marker such as "
+                "HTMLK_ARRAY_BOUNDS"),
         fix=("Run `python3 scripts/htmlk.py explain --list` and pass one of those "
-             "codes. A prefix such as HK101, hk102 or HK210 also resolves."),
+             "codes. A prefix such as HK101, hk102 or HK210 also resolves, and a "
+             "runtime failure marker resolves when written as it appears on "
+             "stderr: HTMLK_ARRAY_BOUNDS, HTMLK_ARRAY_BOUNDS/66 or "
+             "HTMLK_INPUT_ERROR: EOF."),
         failing=Example(
             kind="command",
             description="A code that is not in the catalog.",
@@ -1264,8 +1296,106 @@ def _codes() -> dict[str, Entry]:
     return {entry.code: entry for entry in CATALOG}
 
 
-def resolve(token: str) -> Entry:
-    """Resolve an exact code, a lowercase code, or a numeric prefix (HK101)."""
+_RUNTIME_PREFIXES = ("HTMLK_", "HK_")
+_INPUT_MARKER_PREFIX = "HTMLK_INPUT_ERROR"
+RUNTIME_VERIFIED_BY = "tests/test_runtime_failures.py"
+
+
+def _runtime_failures() -> list[RuntimeFailure]:
+    """The runtime failure catalog from compiler.diagnostics.RUNTIME_FAILURES."""
+    return [
+        RuntimeFailure(
+            marker=row["marker"], title=row["title"],
+            exit_code=row["linux_exit"], kernel_exit=row["kernel_exit"],
+            kernel_evidence=row["kernel_evidence"], evidence=row["evidence"],
+            causes=tuple(row["causes"]), fix=row["fix"],
+            related_hk=tuple(row["related_hk"]), docs=tuple(row["docs"]))
+        for row in runtime_failures()
+    ]
+
+
+def _without_runtime_prefix(text: str) -> str:
+    for prefix in _RUNTIME_PREFIXES:
+        if text.startswith(prefix):
+            return text[len(prefix):]
+    return text
+
+
+def _input_family(rows: list[RuntimeFailure]) -> RuntimeFailure:
+    """The umbrella HTMLK_INPUT_ERROR document covering its four stderr kinds."""
+    parts = [row for row in rows
+             if row.marker.startswith(_INPUT_MARKER_PREFIX + ":")]
+    return RuntimeFailure(
+        marker=_INPUT_MARKER_PREFIX,
+        title="An <input> or <read> operation failed on Linux (four stderr kinds)",
+        exit_code=parts[0].exit_code, kernel_exit=None, kernel_evidence=None,
+        evidence=parts[0].evidence,
+        causes=tuple(f"{part.marker.split(': ', 1)[1]}: {part.causes[0]}"
+                     for part in parts),
+        fix=("Pass the input the program reads (stdin tokens, or argv[k] with "
+             "arg=\"k\", 1-based), add ok=\"flag\" to <input> or eof=\"done\" "
+             "to <read> so a failed read stores 0 and sets the flag false instead "
+             "of exiting 67, and enlarge the bytes buffer when a <read> line, "
+             "word or argument is longer than its capacity."),
+        related_hk=parts[0].related_hk, docs=parts[0].docs,
+        variants=tuple(part.marker for part in parts))
+
+
+def _resolve_runtime(token: str) -> RuntimeFailure | None:
+    """Resolve a runtime marker alias, or None when token is not one.
+
+    Accepted spellings (case-insensitive): the exact stderr marker
+    (HTMLK_ARRAY_BOUNDS, HTMLK_INPUT_ERROR: EOF), the same without the HTMLK_ or
+    HK_ prefix (ARRAY_BOUNDS, INPUT_ERROR EOF), the umbrella HTMLK_INPUT_ERROR,
+    and any of these with the Linux exit status after a slash
+    (HTMLK_ARRAY_BOUNDS/66).
+    """
+    text = " ".join(token.strip().upper().split())
+    if not text:
+        return None
+    text = text.replace("_ERROR ", "_ERROR: ").replace("_ERROR:", "_ERROR: ")
+    text = " ".join(text.split())
+    exit_code: int | None = None
+    marker_text = text
+    if "/" in text:
+        marker_text, _, tail = text.partition("/")
+        marker_text = marker_text.strip()
+        if not tail.strip().isdigit():
+            return None
+        exit_code = int(tail.strip())
+    rows = _runtime_failures()
+    family = _input_family(rows)
+    if (_without_runtime_prefix(marker_text)
+            == _without_runtime_prefix(_INPUT_MARKER_PREFIX)):
+        if exit_code is not None and exit_code != family.exit_code:
+            raise UsageError(
+                EXPLAIN_ERROR,
+                f"runtime marker {_INPUT_MARKER_PREFIX} exits {family.exit_code} "
+                f"on Linux, not {exit_code}",
+                "Run `python3 scripts/htmlk.py explain HTMLK_INPUT_ERROR` for "
+                "the four kinds it covers.")
+        return family
+    hit = next((row for row in rows if row.marker.upper() == marker_text), None)
+    if hit is None:
+        hit = next((row for row in rows if _without_runtime_prefix(row.marker.upper())
+                    == _without_runtime_prefix(marker_text)), None)
+    if hit is None:
+        return None
+    if exit_code is not None and exit_code != hit.exit_code:
+        kernel = (f" (kernel QEMU test exit {hit.kernel_exit}, documented)"
+                  if hit.kernel_exit is not None else "")
+        raise UsageError(
+            EXPLAIN_ERROR,
+            f"runtime marker {hit.marker} exits {hit.exit_code} on Linux, "
+            f"not {exit_code}",
+            f"Run `python3 scripts/htmlk.py explain {hit.marker.split(': ', 1)[0]}` "
+            f"without the /N suffix; {hit.marker} exits {hit.exit_code} on Linux{kernel}.")
+    return hit
+
+
+def resolve(token: str) -> Entry | RuntimeFailure:
+    """Resolve an exact code, a lowercase code, a numeric prefix (HK101), or a
+    runtime failure marker such as HTMLK_ARRAY_BOUNDS or HTMLK_ARRAY_BOUNDS/66."""
     text = token.strip().upper()
     known = _codes()
     if text in known:
@@ -1274,7 +1404,11 @@ def resolve(token: str) -> Entry:
         matches = [entry for entry in CATALOG if entry.code.startswith(text + "_")]
         if len(matches) == 1:
             return matches[0]
-    candidates = get_close_matches(text, sorted(known), n=3, cutoff=0.4)
+    runtime = _resolve_runtime(token)
+    if runtime is not None:
+        return runtime
+    runtime_names = [row.marker for row in _runtime_failures()] + [_INPUT_MARKER_PREFIX]
+    candidates = get_close_matches(text, sorted(known) + runtime_names, n=3, cutoff=0.4)
     prefix = [entry.code for entry in CATALOG if entry.code.startswith(text[:4])]
     details = []
     if candidates:
@@ -1284,6 +1418,8 @@ def resolve(token: str) -> Entry:
     hint = "Run `python3 scripts/htmlk.py explain --list` for every code"
     if details:
         hint += "; " + "; ".join(details)
+    hint += (". A runtime failure marker also resolves: pass a stderr marker such as "
+             "HTMLK_ARRAY_BOUNDS, HTMLK_ARRAY_BOUNDS/66 or HTMLK_INPUT_ERROR: EOF")
     raise UsageError(EXPLAIN_ERROR, f"unknown diagnostic code {token!r}", hint + ".")
 
 
@@ -1297,11 +1433,63 @@ def catalog_document() -> dict[str, Any]:
                    "category": entry.category,
                    "has_source_example": entry.failing.kind == "source"}
                   for entry in CATALOG],
+        "runtime_failures": [
+            {"code": row.marker, "title": row.title, "exit_code": row.exit_code,
+             "kernel_exit": row.kernel_exit, "evidence": row.evidence,
+             "kernel_evidence": row.kernel_evidence}
+            for row in _runtime_failures()
+        ],
     }
 
 
-def explain_document(entry: Entry) -> dict[str, Any]:
-    """The version-1 explanation document for one code."""
+def runtime_failure_document(failure: RuntimeFailure) -> dict[str, Any]:
+    """The version-1 explanation document for one runtime stderr marker.
+
+    Runtime failures are not compile-time diagnostic codes: a compiled program
+    writes them to stderr and exits. `verified_by` names the test that executes
+    a witness per row on generated C and --native instead of compiling a
+    failing example.
+    """
+    meaning = (
+        f"{failure.marker} is a runtime failure marker, not a compile-time HK "
+        f"code: the compiled program writes it to stderr and exits "
+        f"{failure.exit_code} on Linux. The generated C path and the --native "
+        f"backend emit the same marker and exit status.")
+    if failure.kernel_exit is not None:
+        meaning += (
+            f" On the kernel target the same marker is followed by a halt and "
+            f"QEMU test exit {failure.kernel_exit} (documentation evidence only; "
+            f"this catalog does not boot QEMU).")
+    if failure.kernel_evidence is None and "INPUT" in failure.marker:
+        meaning += " The kernel and Ring3 targets refuse <input> and <read> with HK211_TARGET instead."
+    if failure.kernel_evidence is None and failure.marker == "HTMLK_STACK_OVERFLOW":
+        meaning += " The kernel and Ring3 targets refuse recursion with HK211_TARGET instead."
+    document = {
+        "schema_version": SCHEMA_VERSION,
+        "ok": True,
+        "kind": "runtime_failure",
+        "code": failure.marker,
+        "title": failure.title,
+        "exit_code": failure.exit_code,
+        "kernel_exit": failure.kernel_exit,
+        "kernel_evidence": failure.kernel_evidence,
+        "evidence": failure.evidence,
+        "meaning": meaning,
+        "causes": list(failure.causes),
+        "fix": failure.fix,
+        "related": list(failure.related_hk),
+        "docs": list(failure.docs),
+        "verified_by": RUNTIME_VERIFIED_BY,
+    }
+    if failure.variants:
+        document["variants"] = list(failure.variants)
+    return document
+
+
+def explain_document(entry: Entry | RuntimeFailure) -> dict[str, Any]:
+    """The version-1 explanation document for one code or runtime marker."""
+    if isinstance(entry, RuntimeFailure):
+        return runtime_failure_document(entry)
     return {
         "schema_version": SCHEMA_VERSION,
         "ok": True,
@@ -1351,6 +1539,19 @@ def render_catalog(document: dict[str, Any]) -> str:
     lines.append("Every example is checked against the real compiler by "
                  "tests/test_htmlk_explain.py; a passing explanation is not a "
                  "native boot or usability study.")
+    runtime = document.get("runtime_failures", [])
+    if runtime:
+        runtime_width = max(len(item["code"]) for item in runtime)
+        lines.extend(["", f"Runtime failures ({len(runtime)}) — stderr markers from "
+                           "compiled Linux programs:"])
+        for item in runtime:
+            lines.append(f"  {item['code']:<{runtime_width}}  exit "
+                         f"{item['exit_code']}  {item['title']}")
+        lines.append("Explain one: " + HTMLK_COMMAND +
+                     " explain HTMLK_ARRAY_BOUNDS (or HTMLK_ARRAY_BOUNDS/66)")
+        lines.append("Every runtime row is checked by executing a witness on generated C "
+                     "and --native in tests/test_runtime_failures.py; kernel exits "
+                     "are documentation evidence only.")
     return "\n".join(lines)
 
 
@@ -1385,6 +1586,33 @@ def render_entry(entry: Entry) -> str:
     lines.extend(["", "Both examples are verified against the real tool by "
                       "tests/test_htmlk_explain.py; an accepted example proves "
                       "acceptance, not a native boot."])
+    return "\n".join(lines)
+
+
+def render_runtime_failure(failure: RuntimeFailure) -> str:
+    """Human explanation of one runtime stderr marker."""
+    marker_line = failure.marker
+    if failure.variants:
+        marker_line += "  (kinds: " + ", ".join(failure.variants) + ")"
+    lines = [f"{marker_line}  {failure.title}  [runtime failure]", "",
+             f"Linux exit status: {failure.exit_code}  (stderr marker: {failure.marker})"]
+    if failure.kernel_exit is not None:
+        lines.append(f"Kernel QEMU test exit: {failure.kernel_exit}  "
+                     f"(evidence: {failure.kernel_evidence})")
+    lines.append("")
+    lines.append(_wrap(runtime_failure_document(failure)["meaning"]))
+    lines.extend(["", "Why it happens:"])
+    for cause in failure.causes:
+        lines.extend(_wrap_block("- " + cause, "  "))
+    lines.append("")
+    lines.extend(_wrap_block(failure.fix, "Fix: "))
+    if failure.related_hk:
+        lines.extend(["", "Related codes: " + ", ".join(failure.related_hk)])
+    if failure.docs:
+        lines.extend(["", "Docs: " + ", ".join(failure.docs)])
+    lines.extend(["", "Verified by executing a witness program on generated C and "
+                      "--native in " + RUNTIME_VERIFIED_BY + "; a kernel exit is "
+                      "documentation evidence only."])
     return "\n".join(lines)
 
 
@@ -1803,6 +2031,11 @@ def run(args: argparse.Namespace) -> int:
         entry = resolve(args.code)
     except UsageError as error:
         return _fail(json_mode, error)
+    if isinstance(entry, RuntimeFailure):
+        document = runtime_failure_document(entry)
+        print(json.dumps(document, ensure_ascii=False, sort_keys=True)
+              if json_mode else render_runtime_failure(entry))
+        return 0
     document = explain_document(entry)
     print(json.dumps(document, ensure_ascii=False, sort_keys=True)
           if json_mode else render_entry(entry))
@@ -1812,7 +2045,8 @@ def run(args: argparse.Namespace) -> int:
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Arguments shared by `htmlk explain` and `scripts/htmlk_explain.py`."""
     parser.add_argument("code", nargs="?",
-                        help="Diagnostic code, e.g. HK101_TAG or the prefix HK101")
+                        help="Diagnostic code (HK101_TAG or HK101) or runtime "
+                             "marker (HTMLK_ARRAY_BOUNDS, HTMLK_ARRAY_BOUNDS/66)")
     parser.add_argument("--list", action="store_true",
                         help="List every documented code instead of one explanation")
     parser.add_argument("--json", action="store_true",
