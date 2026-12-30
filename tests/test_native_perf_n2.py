@@ -3677,9 +3677,9 @@ class CodegenTrimN256Tests(unittest.TestCase):
                       + b"\x0f\x05", image.text)
         self.assertNotIn(xchg + encoded(lambda a: a.alu_rr(_ALU["test"], RDX, RDX)),
                          image.text)
-        # The failed-write marker is one MOV qword [RIP+disp32], imm32 (1).
-        self.assertIn(b"\x48\xc7\x05", image.text)
-        self.assertIn(b"\x01\x00\x00\x00\xc3", image.text)
+        # The failed-write marker is PUSH 1; POP qword [RIP+disp32] (N2.65).
+        self.assertIn(b"\x6a\x01\x8f\x05", image.text)
+        self.assertNotIn(b"\x48\xc7\x05", image.text)
 
     def test_an_indexed_for_loop_tests_its_counter_at_the_bottom(self):
         source = native_program(

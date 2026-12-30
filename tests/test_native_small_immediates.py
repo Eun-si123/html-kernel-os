@@ -164,8 +164,9 @@ class SmallImmediateEncodingTests(unittest.TestCase):
 class PrintDigitStepTests(unittest.TestCase):
     def test_print_helpers_use_one_imul_and_one_lea_per_digit(self) -> None:
         image = compile_source(native_program('<print value="12345"/>'))
-        # IMUL rdx, rdx, -10 ; LEA rcx, [rcx + rdx + 0x30] ; MOV [rsi], cl
-        self.assertIn(bytes.fromhex("48 6b d2 f6"), image.text)
+        # XCHG rax, rdx (N2.65) ; IMUL rdx, rax, -10 ; LEA rcx, [rcx + rdx + 0x30]
+        self.assertIn(bytes.fromhex("48 92"), image.text)
+        self.assertIn(bytes.fromhex("48 6b d0 f6"), image.text)
         self.assertIn(bytes.fromhex("48 8d 4c 11 30"), image.text)
         self.assertIn(bytes.fromhex("88 0e"), image.text)
         self.assertNotIn(bytes.fromhex("44 88 0e"), image.text)
@@ -173,7 +174,8 @@ class PrintDigitStepTests(unittest.TestCase):
     def test_stderr_print_helper_takes_the_same_step(self) -> None:
         image = compile_source(native_program(
             '<print value="99" stream="stderr"/>'))
-        self.assertIn(bytes.fromhex("48 6b d2 f6"), image.text)
+        self.assertIn(bytes.fromhex("48 92"), image.text)
+        self.assertIn(bytes.fromhex("48 6b d0 f6"), image.text)
         self.assertIn(bytes.fromhex("48 8d 4c 11 30"), image.text)
 
     def test_raw_and_signed_print_helpers_take_the_same_step(self) -> None:
@@ -184,7 +186,8 @@ class PrintDigitStepTests(unittest.TestCase):
                      '<print value="s" stream="stderr"/>'):
             with self.subTest(body=body):
                 image = compile_source(native_program(body))
-                self.assertIn(bytes.fromhex("48 6b d2 f6"), image.text)
+                self.assertIn(bytes.fromhex("48 92"), image.text)
+                self.assertIn(bytes.fromhex("48 6b d0 f6"), image.text)
                 self.assertIn(bytes.fromhex("48 8d 4c 11 30"), image.text)
 
 
