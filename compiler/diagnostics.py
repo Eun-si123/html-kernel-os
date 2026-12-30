@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from .htmlk import compile_html
-from . import modules
+from . import ir, modules
 from .language import (
     ALLOWED, CHILDREN, REQUIRED, TAG_ALIASES, INT_TYPES, SCALAR_TYPES,
     CompileError,
@@ -1206,17 +1206,38 @@ def _anchored(error: CompileError, document, file: str) -> CompileError:
         hint=getattr(error, "hint", None), line=line, column=column)
 
 
+def target_privileges() -> dict[str, dict[str, Any]]:
+    """Target privileges read from the typed IR's canonical PRIVILEGES table.
+
+    The describe sheet, `--brief --json` and site/llms.txt publish the same
+    ring, ABI, allowed I/O and report bounds the IR lowers against, so the
+    machine-readable contract cannot drift from a hand-copied table.
+    """
+    return {
+        target.value: {
+            "ring": privilege.ring,
+            "abi": privilege.abi,
+            "io": list(privilege.io),
+            "report_budget": privilege.report_budget,
+            "text_byte_limit": privilege.text_byte_limit,
+        }
+        for target, privilege in ir.PRIVILEGES.items()
+    }
+
+
 def capabilities() -> dict[str, Any]:
     """Compiler-table-derived summary of the value, text and input features.
 
     Every tag spelling, attribute list, mode, type option and bound below is
     read from the language.py tables and constants (ALLOWED, REQUIRED,
-    SCALAR_TYPES, INPUT_KIND, READ_MODES, BYTES_TEXT_ESCAPES, MAX_*), so the
-    describe sheet, the brief and site/llms.txt follow the compiler instead of
-    hand-copied prose. The Linux-only target list is the compiler's own rule
-    (the *_LINUX_ONLY diagnostics refuse these features on kernel/Ring3).
+    SCALAR_TYPES, INPUT_KIND, READ_MODES, BYTES_TEXT_ESCAPES, MAX_*), and
+    `privileges` is read from compiler.ir.PRIVILEGES, so the describe sheet,
+    the brief and site/llms.txt follow the compiler instead of hand-copied
+    prose. The Linux-only target list is the compiler's own rule (the
+    *_LINUX_ONLY diagnostics refuse these features on kernel/Ring3).
     """
     return {
+        "privileges": target_privileges(),
         "scalar_types": sorted(SCALAR_TYPES),
         "storage_types": [BYTES_TYPE],
         "bytes": {

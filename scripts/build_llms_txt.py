@@ -73,6 +73,18 @@ def render() -> str:
     schema = describe()
     caps = schema["capabilities"]
     limits = schema["limits"]
+    privileges = caps["privileges"]
+    privilege_lines = []
+    for target in schema["supported_targets"]:
+        entry = privileges[target]
+        report_budget = ("none" if entry["report_budget"] is None
+                         else entry["report_budget"])
+        text_byte_limit = ("none" if entry["text_byte_limit"] is None
+                           else entry["text_byte_limit"])
+        privilege_lines.append(
+            f"  - `{target}`: ring={entry['ring']}, abi={entry['abi']}, "
+            f"io={'; '.join(entry['io'])}, report_budget={report_budget}, "
+            f"text_byte_limit={text_byte_limit}")
     bytes_caps = caps["bytes"]
     read_caps = caps["read"]
     input_caps = caps["input"]
@@ -98,6 +110,8 @@ def render() -> str:
     lines += [
         f"- Dialect: {schema['dialect']} ({schema['syntax']})",
         f"- Targets: {', '.join(schema['supported_targets'])}",
+        "- Target privileges (from compiler.ir.PRIVILEGES):",
+        *privilege_lines,
         f"- Scalar value types: {', '.join(caps['scalar_types'])}",
         f"- Storage types: {', '.join(caps['storage_types'])} "
         f"(fixed-length byte buffer, {'/'.join(bytes_caps['targets'])} only)",

@@ -13,6 +13,7 @@ prints one number"). These tests pin the fix:
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler import diagnostics, native_x86  # noqa: E402
+from compiler import diagnostics, ir, native_x86  # noqa: E402
 from compiler.diagnostics import brief, describe, render_brief  # noqa: E402
 from compiler.language import (  # noqa: E402
     ALLOWED, CHILDREN, INPUT_KIND, MAX_BYTES_DECLS, MAX_BYTES_LENGTH,
@@ -131,6 +132,60 @@ class GeneratedSummaryTests(unittest.TestCase):
         self.assertEqual(schema["limits"]["bytes_length"], probe)
         self.assertIn(f"length 1..{probe}", text)
         self.assertIn(f"length 1..{probe}", summary)
+
+    def test_describe_privileges_are_derived_from_the_ir_privileges_table(self):
+        schema = describe()
+        published = schema["capabilities"]["privileges"]
+        self.assertEqual(set(published), set(schema["supported_targets"]))
+        for target, privilege in ir.PRIVILEGES.items():
+            with self.subTest(target=target.value):
+                entry = published[target.value]
+                self.assertEqual(entry, {
+                    "ring": privilege.ring,
+                    "abi": privilege.abi,
+                    "io": list(privilege.io),
+                    "report_budget": privilege.report_budget,
+                    "text_byte_limit": privilege.text_byte_limit,
+                })
+                self.assertEqual(list(entry),
+                                 ["ring", "abi", "io", "report_budget",
+                                  "text_byte_limit"])
+        # The CLI JSON publishes the same block the typed IR owns.
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "htmlk_check.py"),
+             "--describe", "--json"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["capabilities"]["privileges"],
+                         published)
+        # It is read live from ir.PRIVILEGES: a changed privilege appears in
+        # describe(), brief() and the generated llms.txt without a second edit.
+        original = ir.PRIVILEGES[ir.Target.RING3]
+        ir.PRIVILEGES[ir.Target.RING3] = replace(
+            original, ring="ring3-probe", report_budget=17)
+        try:
+            changed = describe()
+            sheet = brief()
+            summary = build_llms_txt.render()
+        finally:
+            ir.PRIVILEGES[ir.Target.RING3] = original
+        self.assertEqual(
+            changed["capabilities"]["privileges"]["user"]["ring"],
+            "ring3-probe")
+        self.assertEqual(
+            changed["capabilities"]["privileges"]["user"]["report_budget"], 17)
+        self.assertEqual(sheet["capabilities"], changed["capabilities"])
+        self.assertIn("ring=ring3-probe", summary)
+        self.assertIn("report_budget=17", summary)
+        # The committed summary lists every target's derived privilege terms.
+        committed = SITE_LLMS.read_text(encoding="utf-8")
+        for target, privilege in ir.PRIVILEGES.items():
+            with self.subTest(summary=target.value):
+                self.assertIn(f"`{target.value}`:", committed)
+                self.assertIn(f"ring={privilege.ring}", committed)
+                self.assertIn(f"abi={privilege.abi}", committed)
+                for item in privilege.io:
+                    self.assertIn(item, committed)
 
     def test_brief_carries_the_same_capabilities_and_limits_as_describe(self):
         schema = describe()
