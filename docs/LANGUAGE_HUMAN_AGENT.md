@@ -1001,7 +1001,7 @@ can be copied without touching its fields:
 </function>
 <let name="a" type="Point" value="make(i64(3), i64(4))"/>
 <let name="b" type="Point" value="a"/>
-<set name="c" value="b"/>
+<let name="c" type="Point" value="b"/>
 <array name="pts" type="Point" length="2"/>
 <set name="pts[0]" value="a"/>
 <let name="t" type="Point" value="pts[0]"/>
@@ -1018,7 +1018,9 @@ straight into a struct parameter. The generated C
 copies the canonical aggregate (`struct htmlk_struct_Point`), and since M2-UX28
 the typed IR, the direct N2/N3/N4 backends and the browser backend carry the same
 value as one block of 8-byte slots, so Linux, kernel, Ring3 and `/live/` all run
-it: check the direct path with `htmlk check --native`.
+it: check the direct path with `htmlk check --native`. A runnable whole program is
+[examples/user-programs/html-struct-values-report.html](../examples/user-programs/html-struct-values-report.html),
+which prints `7`, `7`, `14`, `1`, `struct values`.
 
 [Struct equality](M2_STRUCT_EQUALITY.md) ·
 [Implementation, limits and the one gap](M2_LANGUAGE_CONTRACT.md).

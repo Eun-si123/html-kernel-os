@@ -117,13 +117,13 @@ Three ideas were worth adopting and one was not:
 `htmlk describe --brief` (also `--json`) prints a one-screen sheet from the compiler's
 own constants: 64-element arrays, 16 arrays, 64 iteration loops, 20 000 steps, 16 384
 output bytes, the four integer types plus `bool`, the condition/not-a-number boundary, the three
-entrypoints, and **three patterns that the test suite compiles and runs** (array with a
+entrypoints, and **four patterns that the test suite compiles and runs** (array with a
 bounded `for` → `12`; a flag from a comparison → `1`; two-word bitset for 128 flags →
-`1`).
+`1`; a `<function>` helper → `6`).
 
 Tests: `tests/test_agent_diagnostics.py` (18 tests) compiles every refusal above,
 asserts the code, the count in the message and a fragment of the hint, runs the
-brief's three patterns on the direct x86-64 backend, and pins two hints that other
+brief's four patterns on the direct x86-64 backend, and pins two hints that other
 catalog entries record so the generic advice cannot drift silently.
 
 ## 5. The comparison pilot

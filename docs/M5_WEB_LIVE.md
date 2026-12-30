@@ -46,7 +46,7 @@ python3 -m unittest tests.test_live_pages
 
 The QEMU acceptance test intentionally uses the **exact ISO built for Pages** (with `--test-exit`, to allow deterministic VM completion via the QEMU debugexit device). Two complete genuine x86-64 BIOS boots each exercise real COM1 input, help, ROMFS listing/read, missing path rejection, two independently started user programs, their full-width numeric output, six-frame reclamation, status 7 and HTML kernel completion. The HTML app source and kernel source SHA-256 are recorded in the manifest and verified by the test.
 
-The site is static. It **cannot** compile arbitrary user-edited HTML directly in the browser yet; that would require safely implementing the entire language compiler/linker/boot-image build pipeline in WebAssembly or a trusted separate build service, which this release does not claim. The existing x86-64 v86 WASM interpreter/emulator is not the native compiler.
+The site is static. Its `/live/` browser compiler already compiles edited HTMLK source in the browser: Pyodide runs the canonical Python compiler in a Web Worker and `site/live/x86.mjs` lowers the typed IR to an x86-64 HKEX image, which the guest runs from an in-memory ROMFS slot ([M2_BROWSER_HKEX.md](M2_BROWSER_HKEX.md)). What the static site **cannot** do is build a **new ISO** file in the browser; a new boot ISO requires the local toolchain ([M5_WEB_LOCAL_ISO.md](M5_WEB_LOCAL_ISO.md)). The x86-64 v86 WASM interpreter/emulator is not the compiler.
 
 ## Deliberate compatibility/security boundary
 
