@@ -726,6 +726,18 @@ class DocumentationTests(unittest.TestCase):
                                  ({"document root"} if "document root" in parents else set()),
                                  expected)
 
+    def test_documented_function_print_rule_is_bytes_only(self):
+        text = DOC.read_text(encoding="utf-8")
+        row = next(line for line in text.splitlines()
+                   if line.startswith("| `<print>` |"))
+        self.assertIn('`function` only for bytes <print value="buf" length="n"/>',
+                      row)
+        self.assertIn("text/numeric <print> belong in <main>/<onboot>", row)
+        self.assertIn(
+            "Inside `<function>`, only the raw-bytes form\n"
+            "`<print value=\"buf\" length=\"n\"/>` is accepted",
+            text.replace("\r\n", "\n"))
+
     def test_documented_limits_match_the_compiler(self):
         text = DOC.read_text(encoding="utf-8")
         limits = describe()["limits"]

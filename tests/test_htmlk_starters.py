@@ -91,6 +91,29 @@ class StarterCatalogTests(unittest.TestCase):
                 for value in starter.expected:
                     self.assertRegex(value, r"^-?[0-9]+$")
 
+    def test_total_starter_comment_states_the_no_main_short_form_rule(self):
+        _, source = starters.read(starters.find("total"))
+        comment = source.splitlines()[0]
+        self.assertTrue(comment.startswith("<!--") and comment.endswith("-->"),
+                        comment)
+        self.assertIn("no <main>", comment)
+        self.assertIn("do not mix this short form with <main> or <function>",
+                      comment)
+        # The rule the comment states is the compiler's own: adding <main> or a
+        # <function> to these direct statements is refused.
+        mixed_main = source.replace(
+            "</program>", '<main><print value="0"/></main></program>')
+        mixed_function = source.replace(
+            "</program>", '<function name="f" params="" returns="u64">'
+                          '<return value="1"/></function></program>')
+        for label, mixed in (("main", mixed_main), ("function", mixed_function)):
+            with self.subTest(mixed_with=label):
+                report = check(mixed, target="linux", file="total-mixed.html")
+                self.assertFalse(report["ok"])
+                self.assertEqual(
+                    report["diagnostics"][0]["message"],
+                    "implicit program statements cannot mix with <main> or <function>")
+
     def test_shipped_template_tampering_is_reported_not_repaired(self):
         broken = starters.STARTERS[0]
         with self.assertRaises(starters.UsageError) as raised:
