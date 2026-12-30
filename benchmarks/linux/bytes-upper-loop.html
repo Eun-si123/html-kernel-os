@@ -1,0 +1,22 @@
+<program>
+  <main>
+    <let name="text" type="bytes" length="65536"/>
+    <let name="round" type="u64" value="0"/>
+    <while test="round &lt; 64">
+      <let name="i" type="u64" value="0"/>
+      <while test="i &lt; 65536">
+        <store name="text" index="i" value="97 + (i % 26)"/>
+        <set name="i" value="i + 1"/>
+      </while>
+      <let name="j" type="u64" value="0"/>
+      <while test="j &lt; 65536">
+        <store name="text" index="j" value="text[j] - 32"/>
+        <set name="j" value="j + 1"/>
+      </while>
+      <set name="round" value="round + 1"/>
+    </while>
+    <print value="text[0]"/>
+    <print value="text[65535]"/>
+    <halt/>
+  </main>
+</program>
