@@ -380,6 +380,17 @@ class _Assembler:
             result += self._sib(3, index, RBP)
         return result + (struct.pack("<b", disp) if short else self._i32(disp))
 
+    def _scaled_frame_operand(self, reg: int, disp: int, index: int,
+                              scale: int) -> bytes:
+        """Encode [rbp + index*scale + disp] for a byte element (N2.59)."""
+        if scale not in (1, 2, 4, 8) or index == RSP:
+            raise NativeBackendError("native backend: invalid scaled frame operand")
+        short = self._compact_frame and -128 <= disp <= 127
+        mod = 1 if short else 2
+        result = (self._modrm(mod, reg, 4)
+                  + self._sib({1: 0, 2: 1, 4: 2, 8: 3}[scale], index, RBP))
+        return result + (struct.pack("<b", disp) if short else self._i32(disp))
+
     # -- data movement ---------------------------------------------------
     def mov_rr(self, dst: int, src: int, bits: int = 64) -> None:
         """MOV r/m64, r64 (or the 32-bit form, which zero-extends dst)."""
@@ -538,6 +549,16 @@ class _Assembler:
         """MOV byte [rbp + disp32], src8 for a static bytes buffer element."""
         self.code += (self._byte_rex(r=src, b=0) + b"\x88"
                       + self._frame_operand(src, disp))
+
+    def mov_byte_store_indexed_disp(self, index: int, scale: int, disp: int,
+                                    src: int) -> None:
+        """MOV byte [rbp + index*scale + disp], src8 (N2.59).
+
+        The element address is part of the store's own memory operand, so a
+        bytes store with a register index needs no LEA into RCX first.
+        """
+        self.code += (self._byte_rex(r=src, b=RBP, x=index) + b"\x88"
+                      + self._scaled_frame_operand(src, disp, index, scale))
 
     def mov_r32_data(self, reg: int, data: int) -> None:
         """MOV r32, <absolute address of data blob> with a build-time fixup."""
@@ -879,14 +900,14 @@ class _Assembler:
 
     # -- N2.13: byte-granular boolean accumulation -----------------------
     @staticmethod
-    def _byte_rex(r: int = 0, b: int = 0) -> bytes:
+    def _byte_rex(r: int = 0, b: int = 0, x: int = 0) -> bytes:
         """REX for an 8-bit operand pair.
 
         Registers 0-3 have a legacy byte encoding that needs no prefix;
         SPL/BPL/SIL/DIL (4-7) and R8B-R15B (8-15) exist only with REX, so any
         operand above 3 forces the prefix even when it carries no bit.
         """
-        value = 0x40 | ((r >> 3) << 2) | (b >> 3)
+        value = 0x40 | ((r >> 3) << 2) | ((x >> 3) << 1) | (b >> 3)
         if value == 0x40 and r < 4 and b < 4:
             return b""
         return bytes([value])
@@ -1014,6 +1035,18 @@ class _Assembler:
             raise NativeBackendError("native backend: unsupported byte load base")
         self.code += (self._rex(0, dst, 0, base) + b"\x0F\xB6"
                       + self._modrm(0, dst, base & 7))
+
+    def movzx_load_indexed_disp(self, dst: int, index: int, scale: int,
+                                disp: int) -> None:
+        """MOVZX r32, byte [rbp + index*scale + disp] (N2.59).
+
+        A bytes load with a register index reads the frame buffer through its
+        own memory operand instead of forming the address in RAX with a LEA.
+        The destination is written only after the effective address is formed,
+        so ``dst`` and ``index`` may be the same register (RAX).
+        """
+        self.code += (self._rex(0, dst, index, RBP) + b"\x0F\xB6"
+                      + self._scaled_frame_operand(dst, disp, index, scale))
 
     def mov_byte_load(self, dst: int, base: int) -> None:
         """MOV r8, [base] (ModRM mod=00; base must not be RSP/RBP/R12/R13)."""
@@ -3498,12 +3531,19 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
     ``max(0, B - start) <= M`` the counter check can never fire before the
     loop test fails, and the loop is emitted without it (Linux only).
 
-    Returns ``(proven, entered)``. ``entered`` is the subset whose entry
-    value is strictly below the bound (N2.58), so the first evaluation of
-    the test is known true and the loop can be rotated to test at the bottom.
+    Returns ``(proven, entered, unrolled)``. ``entered`` is the subset whose
+    entry value is strictly below the bound (N2.58), so the first evaluation
+    of the test is known true and the loop can be rotated to test at the
+    bottom. ``unrolled`` maps a loop to a repeat factor (N2.59) for the
+    provably-entered loops with a tiny, branch-free body whose trip count is
+    exactly divisible by that factor.
     """
     proven: set[int] = set()
     entered: set[int] = set()
+    unrolled: dict[int, int] = {}
+    # Estimated IR nodes a loop body may have and still be duplicated. Bounds
+    # the code-size cost of unrolling a hot loop.
+    UNROLL_MAX_COST = 12
 
     def writes_scalar(nodes, binding_id: int) -> int:
         """Count writes to one scalar binding anywhere in ``nodes``.
@@ -3592,6 +3632,35 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
                     return True
         return False
 
+    def unroll_factor(node: WhileIR, trip: int) -> int:
+        """Duplicate a tiny, branch-free counted loop body (N2.59).
+
+        With the increment still inside every copy, one back edge and one
+        compare serve each group of copies, so the hot loop issues fewer
+        instructions per element and fewer taken branches. Only plain
+        let/set/store statements qualify (no calls, branches, nested loops or
+        control transfer), the body's estimated IR size is capped, and the
+        trip count must be an exact multiple so no copy ever crosses the
+        bound.
+        """
+        def expr_cost(expr) -> int:
+            return 1 + sum(expr_cost(child) for child in expr.children())
+
+        cost = 0
+        for statement in node.body:
+            if isinstance(statement, (LetIR, SetIR)):
+                cost += 1 + expr_cost(statement.value)
+            elif isinstance(statement, StoreIR):
+                cost += 1 + expr_cost(statement.index) + expr_cost(statement.value)
+            else:
+                return 1
+            if cost > UNROLL_MAX_COST:
+                return 1
+        for factor in (4, 2):
+            if trip >= 4 * factor and trip % factor == 0:
+                return factor
+        return 1
+
     def consider(node: WhileIR, facts: dict[int, int]) -> None:
         test = node.test
         if not isinstance(test, CompareIR) or test.op is not CompareOp.LT:
@@ -3646,6 +3715,12 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
             proven.add(id(node))
             if start < bound:
                 entered.add(id(node))
+        else:
+            return
+        if start < bound:
+            factor = unroll_factor(node, bound - start)
+            if factor > 1:
+                unrolled[id(node)] = factor
 
     def scan(nodes, facts: dict[int, int]) -> dict[int, int]:
         facts = dict(facts)
@@ -3669,9 +3744,24 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
                 facts = ({} if changed is None else
                          {k: v for k, v in facts.items() if k not in changed})
             elif isinstance(node, RepeatIR):
-                changed = written_bindings((node,))
-                facts = ({} if changed is None else
-                         {k: v for k, v in facts.items() if k not in changed})
+                # N2.59: scan the repeat body once so loops nested inside a
+                # positive repeat are classified too. On the second and later
+                # iterations a binding written by the body no longer holds the
+                # value it had before the repeat, so its pre-repeat fact is
+                # dropped for every multi-iteration repeat (a constant let at
+                # the head of the body is still seen by the in-body scan).
+                if node.count <= 0:
+                    continue
+                if node.index is not None:
+                    facts.pop(node.index.id, None)
+                changed = written_bindings(node.body)
+                if node.count > 1:
+                    facts = ({} if changed is None else
+                             {k: v for k, v in facts.items() if k not in changed})
+                facts = scan(node.body, facts)
+                if node.count > 1:
+                    facts = ({} if changed is None else
+                             {k: v for k, v in facts.items() if k not in changed})
             elif isinstance(node, ArrayDeclIR):
                 if node.count is not None:
                     facts.pop(node.count.id, None)
@@ -3684,7 +3774,7 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
         return facts
 
     scan(statements, {})
-    return frozenset(proven), frozenset(entered)
+    return frozenset(proven), frozenset(entered), unrolled
 
 
 def _discardable_scalar_value(expr: ExprIR) -> bool:
@@ -5857,12 +5947,14 @@ class _CodeGen:
         self._exact_u32: frozenset[int] = frozenset()
         self._proven_loop_counters: frozenset[int] = frozenset()
         self._entered_loop_counters: frozenset[int] = frozenset()
+        self._unrolled_loops: dict[int, int] = {}
         if self._optimize_operands:
             proven: set[int] = set()
             bounded_shifts: set[int] = set()
             exact_u32: set[int] = set()
             proven_loop_counters: set[int] = set()
             entered_loop_counters: set[int] = set()
+            unrolled_loops: dict[int, int] = {}
 
             def optimize_body(body):
                 body = _prune_constant_branches(body)
@@ -5871,9 +5963,10 @@ class _CodeGen:
                 body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32,
                                                        proven_loop_counters)
                 proven.update(unguarded)
-                redundant, entered = _redundant_loop_counters(body)
+                redundant, entered, unrolled = _redundant_loop_counters(body)
                 proven_loop_counters.update(redundant)
                 entered_loop_counters.update(entered)
+                unrolled_loops.update(unrolled)
                 return body
 
             program = _replace_ir(program, entry=optimize_body(program.entry),
@@ -5885,6 +5978,7 @@ class _CodeGen:
             self._exact_u32 = frozenset(exact_u32)
             self._proven_loop_counters = frozenset(proven_loop_counters)
             self._entered_loop_counters = frozenset(entered_loop_counters)
+            self._unrolled_loops = unrolled_loops
         self._static_arrays, self.bss_size = _static_array_layout(self.program)
         self.asm = _Assembler(compact_frame=self._optimize_operands,
                               compact_immediates=self._optimize_operands,
@@ -6934,9 +7028,9 @@ class _CodeGen:
                      or (expr.bounds is BoundsRule.RUNTIME_CHECKED
                          and id(expr) in self._unguarded))):
             # The index already lives in a register and needs no guard, so
-            # address the stack buffer directly without copying through RAX.
-            asm.lea_scaled_disp(RAX, RBP, index_reg, 1, frame.slot(binding.id))
-            asm.movzx_load_base(RAX, RAX)
+            # read the stack buffer through [rbp + index + disp] directly:
+            # no address copy through RAX and no guard (N2.59).
+            asm.movzx_load_indexed_disp(RAX, index_reg, 1, frame.slot(binding.id))
             return
         self._emit_expr(expr.index, frame)
         if expr.bounds is BoundsRule.RUNTIME_CHECKED:
@@ -6944,8 +7038,12 @@ class _CodeGen:
                 self._guard_index(capacity)
         elif expr.bounds is not BoundsRule.STATIC_IN_RANGE:  # pragma: no cover
             raise NativeBackendError("native backend: unknown bytes bounds rule")
-        asm.lea_scaled_disp(RAX, RBP, RAX, 1, frame.slot(binding.id))
-        asm.movzx_load_base(RAX, RAX)
+        if self._optimize_operands:
+            # N2.59: the byte load names [rbp + index + disp] itself.
+            asm.movzx_load_indexed_disp(RAX, RAX, 1, frame.slot(binding.id))
+        else:
+            asm.lea_scaled_disp(RAX, RBP, RAX, 1, frame.slot(binding.id))
+            asm.movzx_load_base(RAX, RAX)
 
     def _emit_bytes_store(self, node: StoreIR, frame: _Frame) -> None:
         """Store the low 8 bits of one u64 value into a bytes buffer byte."""
@@ -6997,8 +7095,12 @@ class _CodeGen:
                 asm.alu8_mem_imm(5, RCX, value.right.value & 0xFF)
                 return
             self._emit_expr(node.value, frame)
-            asm.lea_scaled_disp(RCX, RBP, index_reg, 1, base)
-            asm.mov_byte_reg(RCX, RAX)
+            if self._optimize_operands:
+                # N2.59: the byte store names [rbp + index + disp] itself.
+                asm.mov_byte_store_indexed_disp(index_reg, 1, base, RAX)
+            else:
+                asm.lea_scaled_disp(RCX, RBP, index_reg, 1, base)
+                asm.mov_byte_reg(RCX, RAX)
             return
         self._emit_expr(node.index, frame)
         if node.bounds is BoundsRule.RUNTIME_CHECKED:
@@ -7009,8 +7111,11 @@ class _CodeGen:
         asm.push(RAX)
         self._emit_expr(node.value, frame)
         asm.pop(RCX)
-        asm.lea_scaled_disp(RCX, RBP, RCX, 1, base)
-        asm.mov_byte_reg(RCX, RAX)
+        if self._optimize_operands:
+            asm.mov_byte_store_indexed_disp(RCX, 1, base, RAX)
+        else:
+            asm.lea_scaled_disp(RCX, RBP, RCX, 1, base)
+            asm.mov_byte_reg(RCX, RAX)
 
     def _emit_read(self, node: ReadIR, frame: _Frame) -> None:
         """``<read into=... count=... mode=... eof=.../>`` or ``... arg="k"/>``.
@@ -7654,9 +7759,13 @@ class _CodeGen:
                 # the entry test is known true. Test at the bottom where the
                 # comparison already branches back: the head CMP/Jcc and the
                 # unconditional JMP collapse into one CMP and one Jcc.
+                # N2.59: a tiny body whose trip count divides by the repeat
+                # factor is emitted that many times per bottom test.
+                factor = self._unrolled_loops.get(id(node), 1)
                 asm.bind(head)
                 self._loops.append((advance, end))
-                self._emit_stmts(node.body, frame)
+                for _ in range(factor):
+                    self._emit_stmts(node.body, frame)
                 self._loops.pop()
                 asm.bind(advance)
                 self._emit_condition_branch(node.test, frame, head, when_true=True)
@@ -8983,6 +9092,13 @@ class _CodeGen:
                 if other is not None:
                     ops.append(("slot", expr.op, other))
                     return True
+            if not ops and expr.op in _BINARY_ALU and dst != RAX:
+                # N2.59: ``x = x op <expression>``. With the chain just the
+                # destination itself, the right side is evaluated into RAX
+                # while the home still holds the old value, then applied in
+                # place: the result never has to be copied out of RAX.
+                ops.append(("eval", expr.op, rhs))
+                return True
             return False
 
         if not plan(node.value) or not ops:
@@ -9000,12 +9116,12 @@ class _CodeGen:
             # every step that has no exact memory-destination form.
             return False
         asm = self.asm
-        # No RAX forwarding fact survives a store to this home.
-        self._forward = None
         digits = {BinaryOp.ADD: 0, BinaryOp.OR: 1, BinaryOp.AND: 4,
                   BinaryOp.SUB: 5, BinaryOp.XOR: 6}
         for form, op, value in ops:
             if slot is not None:
+                # No RAX forwarding fact survives a store to this slot.
+                self._forward = None
                 if form == "zero":
                     asm.mov_store_imm32(slot, 0)
                 elif form == "shift":
@@ -9021,6 +9137,15 @@ class _CodeGen:
                 else:  # "reg"
                     asm.mem_alu_rr(_ALU[_BINARY_ALU[op]], slot, value)
                 continue
+            if form == "eval":
+                # Evaluate with the current forwarding fact intact: a value
+                # just stored in RAX (e.g. a <for> index) is read directly.
+                self._emit_expr(value, frame)
+                self._forward = None
+                asm.alu_rr(_ALU[_BINARY_ALU[op]], dst, RAX)
+                continue
+            # No RAX forwarding fact survives a store to this home.
+            self._forward = None
             if form == "lea":
                 asm.lea_scaled_disp(dst, dst, dst, op, value)
             elif form == "zero":

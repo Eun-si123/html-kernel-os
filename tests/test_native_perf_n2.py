@@ -3928,3 +3928,135 @@ class LoopTestFoldAndRotateN258Tests(unittest.TestCase):
         gen.run()
         self.assertEqual(gen._proven_loop_counters, frozenset())
         self.assertEqual(gen._entered_loop_counters, frozenset())
+
+
+class BytesStreamAndTinyLoopUnrollN259Tests(unittest.TestCase):
+    """N2.59: bytes loads/stores with a register index name
+    ``[rbp + index + disp]`` in one instruction, a tiny provably-entered
+    counted ``<while>`` inside a positive ``<repeat>`` is classified, rotated
+    and unrolled, and ``x = x + <expression>`` updates the home in place.
+
+    The 64-byte program fills ``buf[i] = i`` and sums it four times with a
+    reset ``k`` inside each repeat (8,064); the non-divisible program sums
+    0..36 (666); the reset-every-iteration repeat sums 0..7 four times (112);
+    the counter declared outside the repeat runs only on the first iteration
+    (0+1+2+3 = 6).
+    """
+
+    def _stream(self) -> str:
+        return native_program(
+            '<print value="mix(0)"/>',
+            '<function name="mix" params="x:u64" returns="u64">'
+            '<let name="buf" type="bytes" length="64"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 64" max="64">'
+            '<store name="buf" index="i" value="i + x"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<let name="s" type="u64" value="0"/>'
+            '<repeat times="4"><let name="k" type="u64" value="0"/>'
+            '<while test="k &lt; 64" max="64">'
+            '<set name="s" value="s + buf[k]"/>'
+            '<set name="k" value="k + 1"/></while></repeat>'
+            '<return value="s"/></function>')
+
+    def test_scaled_frame_byte_load_and_store_encodings(self):
+        self.assertEqual(encoded(lambda a: a.movzx_load_indexed_disp(RAX, R8, 1, -132)),
+                         bytes.fromhex("42 0f b6 84 05 7c ff ff ff"))
+        self.assertEqual(encoded(lambda a: a.movzx_load_indexed_disp(RAX, R8, 1, -64)),
+                         bytes.fromhex("42 0f b6 44 05 c0"))
+        # RAX as both destination and index needs no REX prefix.
+        self.assertEqual(encoded(lambda a: a.movzx_load_indexed_disp(RAX, RAX, 1, -132)),
+                         bytes.fromhex("0f b6 84 05 7c ff ff ff"))
+        # R12 is a normal SIB index through REX.X.
+        self.assertEqual(encoded(lambda a: a.movzx_load_indexed_disp(RAX, R12, 1, -132)),
+                         bytes.fromhex("42 0f b6 84 25 7c ff ff ff"))
+        self.assertEqual(encoded(lambda a: a.mov_byte_store_indexed_disp(R8, 1, -132, RAX)),
+                         bytes.fromhex("42 88 84 05 7c ff ff ff"))
+        self.assertEqual(encoded(lambda a: a.mov_byte_store_indexed_disp(R8, 1, -64, RAX)),
+                         bytes.fromhex("42 88 44 05 c0"))
+
+    def test_stream_loop_rotates_unrolls_and_updates_the_home_in_place(self):
+        source = (ROOT / "benchmarks" / "compute" / "stream.html").read_text(encoding="utf-8")
+        gen = generated(source)
+        region, branches = function_region(gen, "mix")
+        self.assertEqual([kind for _, kind in branches if kind == "jcc"],
+                         ["jcc", "jcc", "jcc"])
+        self.assertEqual([kind for _, kind in branches if kind == "jmp"], [])
+        self.assertEqual(list(gen._unrolled_loops.values()), [4])
+        # Add RAX directly into the accumulator home R8 (no MOV R8, RAX).
+        self.assertIn(encoded(lambda a: a.alu_rr(_ALU["add"], R8, RAX)), region)
+        self.assertNotIn(encoded(lambda a: a.mov_rr(R8, RAX)), region[:40])
+        # Byte loads/stores are named through one SIB memory operand.
+        self.assertIn(b"\x0f\xb6\x84", region)
+        self.assertIn(b"\x88\x84", region)
+
+    def test_tiny_counted_while_in_repeat_rotates_and_unrolls(self):
+        gen = generated(self._stream())
+        _, branches = function_region(gen, "mix")
+        self.assertEqual([kind for _, kind in branches if kind == "jmp"], [])
+        self.assertEqual([kind for _, kind in branches if kind == "jcc"],
+                         ["jcc", "jcc", "jcc"])
+        self.assertEqual(sorted(gen._unrolled_loops.values()), [4, 4])
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n259-") as directory:
+            observed = run_native(self._stream(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"8064\n", b""))
+
+    def test_a_repeat_with_a_reset_counter_gets_the_factor_two_unroll(self):
+        source = native_program(
+            '<let name="buf" type="bytes" length="8"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 8" max="8">'
+            '<store name="buf" index="i" value="i"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<let name="s" type="u64" value="0"/>'
+            '<repeat times="4"><let name="k" type="u64" value="0"/>'
+            '<while test="k &lt; 8" max="8">'
+            '<set name="s" value="s + buf[k]"/>'
+            '<set name="k" value="k + 1"/></while></repeat>'
+            '<print value="s"/>')
+        gen = generated(source)
+        self.assertEqual(sorted(gen._unrolled_loops.values()), [2, 2])
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n259-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"112\n", b""))
+
+    def test_a_repeat_does_not_assume_the_counter_restarts(self):
+        source = native_program(
+            '<let name="k" type="u64" value="0"/>'
+            '<let name="s" type="u64" value="0"/>'
+            '<repeat times="3"><while test="k &lt; 4" max="8">'
+            '<set name="s" value="s + k"/><set name="k" value="k + 1"/></while></repeat>'
+            '<print value="s"/>')
+        gen = generated(source)
+        self.assertEqual(gen._entered_loop_counters, frozenset())
+        self.assertEqual(gen._unrolled_loops, {})
+        entry = [item for item in gen.asm.branches if item[0] < gen.entry_size]
+        self.assertEqual(sum(1 for _, kind in entry if kind == "jmp"), 1)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n259-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"6\n", b""))
+
+    def test_a_non_divisible_trip_count_is_not_unrolled(self):
+        source = native_program(
+            '<let name="i" type="u64" value="0"/>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="i &lt; 37" max="37">'
+            '<set name="s" value="s + i"/><set name="i" value="i + 1"/></while>'
+            '<print value="s"/>')
+        gen = generated(source)
+        self.assertEqual(gen._unrolled_loops, {})
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n259-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"666\n", b""))
