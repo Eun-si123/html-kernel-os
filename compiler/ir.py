@@ -1831,9 +1831,13 @@ class _Lowerer:
         right = self._struct_operand(item.comparators[0], node, struct_name)
         pos = _pos(node)
         op = CompareOp.EQ if equal else CompareOp.NE
+        # A bool slot is canonical 0/1, so it compares like a bool-vs-bool
+        # comparison above: as one 64-bit unsigned slot.  Type.BOOL has no
+        # integer width, which the direct backends read from operand_type.
         slots = tuple(CompareIR(Type.BOOL, pos, op,
                                 left(field, slot, type_),
-                                right(field, slot, type_), type_)
+                                right(field, slot, type_),
+                                Type.U64 if type_ is Type.BOOL else type_)
                       for slot, (field, type_) in
                       enumerate(self.structs[struct_name].fields))
         if len(slots) == 1:
