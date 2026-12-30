@@ -33,12 +33,18 @@ static const uint64_t *frames;
 static uint64_t space_handle;
 static volatile bool syscall_seen;
 static volatile bool user_exited;
+/* One active app; kernel and handlers use -mgeneral-regs-only.
+ * FXSAVE64 preserves full-width x87 pointers plus legacy XMM/MXCSR.
+ * The older x87 path remains for CPUs not advertising FXSR and SSE.
+ * Do not enable OSXSAVE or AVX, nor claim isolation of those states. */
+__attribute__((noreturn)) static void reject(const char *s);
 #ifdef HTMLK_M5_USER_LOADER
 static volatile bool user_reported;
 /* NX is only applied when the CPU advertises it. Keep unsupported
  * emulators compatible, without claiming their stack is non-executable. */
 static bool user_stack_nx;
 static uint64_t user_saved_efer;
+static bool user_efer_guarded;
 static bool user_enable_nx(void) {
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d)
@@ -49,24 +55,33 @@ static bool user_enable_nx(void) {
     if ((d & (1U << 20)) == 0) return false;
     __asm__ volatile("rdmsr" : "=a"(a),"=d"(d) : "c"(0xc0000080U));
     user_saved_efer = ((uint64_t)d << 32) | a;
-    if ((a & (1U << 11)) == 0)
-        __asm__ volatile("wrmsr" :: "a"(a | (1U << 11)), "d"(d),
+    user_efer_guarded = false;
+    /* M5 F-3: enable EFER.NXE for the NX stack and force EFER.SCE (bit 0)
+     * clear. If the firmware/bootloader handoff leaves SCE set, a CPL3
+     * SYSCALL/SYSRET pair bypasses the IDT gates and enters ring 0 on the
+     * user RSP; STAR/LSTAR are inert once SCE is clear. The exact previous
+     * EFER is restored with the X87/NX teardown after the app returns. */
+    const uint32_t guarded = (a | (1U << 11)) & ~1U;
+    if (guarded != a) {
+        __asm__ volatile("wrmsr" :: "a"(guarded), "d"(d),
                          "c"(0xc0000080U) : "memory");
+        user_efer_guarded = true;
+    }
+    uint32_t check_lo,check_hi;
+    __asm__ volatile("rdmsr" : "=a"(check_lo),"=d"(check_hi)
+                     : "c"(0xc0000080U));
+    if (check_lo != guarded || check_hi != d)
+        reject("M5_C_EFER_NOT_ACTIVE\n");
     return true;
 }
 static void user_restore_nx(void) {
-    if (user_stack_nx && (user_saved_efer & (UINT64_C(1) << 11)) == 0)
+    if (user_efer_guarded)
         __asm__ volatile("wrmsr" :: "a"((uint32_t)user_saved_efer),
                          "d"((uint32_t)(user_saved_efer >> 32)),
                          "c"(0xc0000080U) : "memory");
     user_stack_nx = false;
+    user_efer_guarded = false;
 }
-
-/* One active app; kernel and handlers use -mgeneral-regs-only.
- * FXSAVE64 preserves full-width x87 pointers plus legacy XMM/MXCSR.
- * The older x87 path remains for CPUs not advertising FXSR and SSE.
- * Do not enable OSXSAVE or AVX, nor claim isolation of those states. */
-__attribute__((noreturn)) static void reject(const char *s);
 struct htmlk_fx_area { uint8_t bytes[512]; };
 static struct htmlk_fx_area saved_fx __attribute__((aligned(16)));
 static const struct htmlk_fx_area initial_fx __attribute__((aligned(16))) = {

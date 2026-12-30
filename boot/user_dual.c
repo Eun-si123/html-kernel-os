@@ -446,8 +446,16 @@ bool htmlk_m5_dual_run(const struct limine_memmap_response *map,
     if(a<0x80000001U) fail("M5_DUAL_NX_REQUIRED\n");
     __asm__ volatile("cpuid":"=a"(a),"=b"(b),"=c"(c),"=d"(d):"a"(0x80000001U),"c"(0U));
     if(!(d&(1U<<20))) fail("M5_DUAL_NX_REQUIRED\n");
-    old_efer=rdmsr(0xc0000080U);wrmsr(0xc0000080U,old_efer|(1U<<11));
-    if (!(rdmsr(0xc0000080U)&(1U<<11))) fail("M5_DUAL_NX_NOT_ACTIVE\n");
+    /* M5 F-3: enable EFER.NXE for the NX stack and force EFER.SCE (bit 0)
+     * clear for the whole batch. With SCE set, a CPL3 SYSCALL/SYSRET pair
+     * bypasses the IDT gates and enters ring 0 on the user RSP; STAR/LSTAR
+     * are inert once SCE is clear. old_efer is restored and checked below. */
+    old_efer=rdmsr(0xc0000080U);
+    const uint64_t guarded_efer=(old_efer|(1U<<11))&~1ULL;
+    wrmsr(0xc0000080U,guarded_efer);
+    const uint64_t active_efer=rdmsr(0xc0000080U);
+    if (!(active_efer&(1U<<11))) fail("M5_DUAL_NX_NOT_ACTIVE\n");
+    if (active_efer&1U) fail("M5_DUAL_SCE_ACTIVE\n");
     __asm__ volatile("mov %%cr0,%0":"=r"(old_cr0));
 #ifdef HTMLK_M5_DUAL_FXSTATE
     if (loaded_fx!=-1 || !htmlk_fxstate_begin()) fail("M5_DUAL_FXSTATE_UNSUPPORTED\n");

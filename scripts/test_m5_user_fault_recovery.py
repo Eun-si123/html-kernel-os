@@ -63,6 +63,33 @@ def recover_gp_selector_ldt_index_zero(work: Path, cache: Path, source: Path) ->
     print('M5 F-1 REAL QEMU: CPL3 #GP(selector word 0x0004) -> M5_E_USER_GP_SEL -> RECLAIM -> HEALTHY RERUN PASS')
 
 
+def recover_syscall_instruction_fault(work: Path, cache: Path, source: Path) -> None:
+    """F-3: CPL3 SYSCALL with EFER.SCE forced clear raises #UD (vector 6),
+    never an IDT-bypassing ring 0 entry, and retires only the active task.
+
+    Uses its own minimal ROMFS root for the same 16-file cap reason as F-1.
+    """
+    from build_user_image import build as build_user_image
+    image_root = work / 'romfs-efer-sce'
+    shutil.copytree(ROOT / 'examples/romfs', image_root)
+    build_user_image(ROOT / 'examples/user-programs/fault-syscall.S',
+                     image_root / 'fault-syscall.hke')
+    iso = work / 'efer-sce.iso'
+    build(source, iso, work, cache, '--romfs-root', str(image_root))
+    trace, uart = exercise(iso, [
+        (b'run /fault-syscall.hke\r', b'M5_ERR_USER_FAULT'),
+        (b'run /apps/hello.hke\r', APP_TRACE),
+        (b'exit\r', b'M5_CONSOLE_EXIT\n' + HTML)], HTML)
+    assert trace.count(b'M5_E_USER_UD\n') == 1, trace
+    assert trace.count(b'M5_E_FAULT_FRAMES_RECLAIMED\n') == 1, trace
+    assert trace.count(b'M5_ERR_USER_FAULT\n') == 1, trace
+    assert trace.count(b'M5_RUN_DONE\n') == 1, trace
+    assert b'M3_EXCEPTION' not in trace, trace
+    assert uart.count(b'M5_ERR_USER_FAULT\n') == 1, uart
+    assert uart.count(b'M5_C_USER_VALUE=2026\n') == 1, uart
+    print('M5 F-3 REAL QEMU: CPL3 SYSCALL with EFER.SCE clear -> M5_E_USER_UD -> RECLAIM -> HEALTHY RERUN PASS')
+
+
 def recover_invalid_syscall_and_reexecute(work: Path, cache: Path,
                                          source: Path, app_source: Path,
                                          label: str) -> None:
@@ -160,6 +187,7 @@ def main():
         print('M5-E1 MUTATED USER IMAGE CHANGES REAL CPL3 SYSCALL OUTPUT')
 
         recover_gp_selector_ldt_index_zero(work,cache,source)
+        recover_syscall_instruction_fault(work,cache,source)
         recover_invalid_syscall_and_reexecute(work,cache,source,
             ROOT/'examples/user-programs/bad-syscall.S','invalid-id')
         recover_invalid_syscall_and_reexecute(work,cache,source,

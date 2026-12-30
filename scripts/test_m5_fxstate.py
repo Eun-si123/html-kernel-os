@@ -138,6 +138,9 @@ def main():
         # a healthy peer that retains and checks its own extended state.
         for name,body,vector,cpu in (
             ("mf","fninit\nfnstcw -8(%rsp)\nandw $0xfffe,-8(%rsp)\nfldcw -8(%rsp)\nfldz\nfldz\nfdivp\nfwait\n",16,CPU),
+            # F-2: with CR4.OSXMMEXCPT kept clear an unmasked SIMD FP
+            # exception must never become #XM (vector 19, fail-stop).
+            ("xm","movl $0x1f00,-8(%rsp)\nldmxcsr -8(%rsp)\nxorps %xmm0,%xmm0\ndivps %xmm0,%xmm0\nud2\n",6,CPU),
             ("avx","vpxor %xmm0,%xmm0,%xmm0\n",6,"max,+x2apic"),
         ):
             make_asm(work,root,"a",ENTER+body+report(999)+finish())

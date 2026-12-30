@@ -48,7 +48,12 @@ bool htmlk_fxstate_begin(void) {
     if((old_cr4&((1ULL<<18)|(1ULL<<22))) || (rdmsr(0xc0000080U)&(1ULL<<14)))
         return false;
     const uint64_t cr0=(old_cr0&~12ULL)|0x22U; /* clear EM/TS, set MP/NE */
-    const uint64_t cr4=old_cr4|(1ULL<<9)|(1ULL<<10)|(1ULL<<16);
+    /* M5 F-2: keep CR4.OSXMMEXCPT (bit 10) clear so an unmasked SSE
+     * exception is delivered as #UD (vector 6, retired for the owning
+     * task by the dual fault policy) instead of #XM (vector 19), which
+     * has no CPL3 user-fault path and fail-stops real hardware. This
+     * matches the single-user shell (boot/user_probe.c). */
+    const uint64_t cr4=(old_cr4|(1ULL<<9)|(1ULL<<16))&~(1ULL<<10);
     write_cr0(cr0);write_cr4(cr4);
     if(read_cr0()!=cr0 || read_cr4()!=cr4)return false;
     htmlk_fxstate_save(&kernel);
