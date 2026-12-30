@@ -5331,3 +5331,91 @@ a future caller passing an arbitrary 64-bit length would need the subtract
 form back. The 32-bit count load assumes the count stays at most 0x10000. The
 loop-if fold skips masked tests, and the unread-let rule is limited to
 discardable scalar values in the same function.
+
+## 62. N2.58 — bare constant bounds fold into loop tests, provably-entered count-up `<while>` loops test at the bottom, and one-LEA buffer addressing (2026-12-30)
+
+Three Linux-only trims, each gated on `_optimize_operands`, so Ring3 and
+kernel emission is byte-identical.
+
+- **A bare loop-invariant constant folds into a test compare**
+  (`_substitute_test_operand`, `_rewrite_test_constants`,
+  `_propagate_loop_constants`). N2.57 folded constants only inside an
+  arithmetic operand of a loop-if test; a direct `v < length` bound stayed a
+  slot compare. A bare `VarIR` operand whose binding is a known constant that
+  encodes as a signed `imm32` is now substituted too, and `<while test=...>`
+  itself is rewritten with the same facts (the loop's own writes are already
+  filtered out of the fact set by `scan`, so only loop-invariant bindings
+  qualify). `i < length` becomes `CMP R12, 9` and, when nothing else reads
+  `length`, its store disappears. Masked equality `(v & mask) == c` still
+  keeps its `TEST` shape, and non-`imm32` constants keep the variable operand.
+- **A provably-entered count-up `<while v < B max=M>` tests at the bottom**
+  (`_redundant_loop_counters` now returns `(proven, entered)`; `_emit_while`).
+  N2.50/N2.54 already proved the `max=` counter redundant for an unsigned
+  `v < B` loop with a constant entry value, a constant bound, no `continue`
+  and a single unconditional `v = v + 1`. When `start < B` the first test is
+  known true as well, so the loop is emitted as body then
+  `CMP; Jcc head` instead of the head `CMP; Jcc end` plus the unconditional
+  `JMP head` at the bottom: one instruction and one 2-byte jump fewer per
+  loop, with the same number of test evaluations. `start == B` (zero trips)
+  and any loop with `continue` keep the head-tested shape. `break`, `return`
+  and `halt` leave exactly as before.
+- **`out_bytes` adds the buffered count to the buffer address with one LEA**
+  (`_Assembler.lea_bss_base`): `MOV EDI, addr` (5 B) plus `ADD RDI, R8`
+  (3 B) becomes `LEA RDI, [R8 + addr32]` (7 B), using the existing absolute
+  `.bss` fixup (`absbss`) in the displacement. Applies once per Linux image
+  (all 14 algorithm programs and 11 compute programs).
+
+### 62.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**2,875 instructions / 10,380 bytes → 2,829 instructions / 10,254 bytes
+(−46 insns, −126 B, −1.60 % instructions, −1.21 % bytes)**. `.data` stays
+1,854 B. Per program (instructions / bytes): `bitset-sieve` 154/528 →
+152/528, `crc32` 119/400 → 115/389, `fibonacci` 124/436 → 121/431,
+`graph-bfs` 151/538 → 150/537, `hash-table` 179/653 → 175/639, `memory-pool`
+208/757 → 204/743, `min-heap` 175/624 → 171/613, `monte-carlo-pi` 303/1,071
+→ 302/1,070, `ring-buffer` 145/497 → 141/483, `rle-roundtrip` 175/629 →
+171/618, `rule30` 273/1,001 → 267/978, `sort-search` 157/555 → 151/540,
+`tiny-cpu` 259/952 → 257/947, `xoshiro256` 453/1,739 → 452/1,738. Whole
+images of the 11 compute programs: **1,169 instructions / 3,959 bytes →
+1,158 / 3,948 (−11 insns, −11 B)** from the `out_bytes` LEA alone; their fixed
+`function_bytes` kernels stay **256 / 879** and `.data` stays 88 B / 1,854 B
+total. Ring3 and kernel images are byte-identical (0 mismatches over the 160
+corpus keys).
+
+### 62.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 721 tests OK
+  (1 skipped). New `LoopTestFoldAndRotateN258Tests` (7): a while bound folds
+  to `CMP R12, 37` with no imm32 store and still prints 666, an if test inside
+  a `<for>` folds a bare bound to `CMP RBX, 5` and prints 6, a provably
+  entered count-up loop emits only its bottom conditional branch (no `JMP`),
+  a zero-trip loop and a `continue` loop keep the head test and print 0 and 1,
+  `out_bytes` contains the `LEA RDI, [R8 + disp32]` form and no `ADD RDI, R8`,
+  and a gate-off kernel records no proven/entered loop. Four existing shape
+  tests were updated for the new shape: the while-fusion fixture now uses a
+  zero-trip loop, the loop back-edge test expects zero `JMP`s, and the two
+  register-vs-slot compare tests keep a runtime `<input>` bound so they still
+  exercise the slot-leaf path.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py` — PASS (857 cases).
+- `python3 scripts/test_native_frame_order.py` — PASS (200 cases).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 0 mismatches vs N2.57 (all 160 corpus keys, including
+  the expected-error keys).
+- `python3 scripts/check_docs.py` — OK (23 documents).
+- `python3 -m unittest discover -s tests` — the 515 failures/errors from the
+  missing sanitizer spec files in this environment are identical to the
+  unmodified `main` baseline (same test names, 0 new).
+
+### 62.3 Not claimed
+
+No timing is claimed. The rotation applies only to unsigned `<` count-up
+loops that `_redundant_loop_counters` proves and whose entry value is
+strictly below the bound; `<=` loops (e.g. `bitset-sieve`'s `m <= limit`),
+loops with `continue`, and loops whose bound or counter is not a compile-time
+constant keep the existing shape. The bare-constant fold only affects test
+comparisons and only for signed-`imm32` values; masked tests and array
+indices are untouched. The `out_bytes` LEA still assumes the buffered count is
+at most `IO_BUFFER_BYTES` (0x10000) and that the absolute 32-bit `.bss`
+address fits with `R8` as the SIB-free base.

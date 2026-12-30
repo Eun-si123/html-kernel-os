@@ -1026,8 +1026,11 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
             self.assertNotIn(bytes.fromhex("0f92"), fused.text)
 
     def test_a_while_test_is_fused_into_its_exit_branch_too(self):
+        # N2.58 rotates a provably-entered count-up loop to a bottom test, so
+        # use a loop that may run zero times (entry value already 3): its test
+        # stays a head exit branch and still shows the _branch_if_false fusion.
         source = program(
-            '<let name="i" type="u64" value="0"/>'
+            '<let name="i" type="u64" value="3"/>'
             '<while test="i &lt; 3" max="3"><set name="i" value="i + 1"/></while>'
             '<print value="i"/>')
         fused = compile_source(source)

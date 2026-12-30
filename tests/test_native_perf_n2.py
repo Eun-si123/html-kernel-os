@@ -936,14 +936,14 @@ class LeafLetHomeTests(unittest.TestCase):
 class LeafDestinationTests(unittest.TestCase):
     """N2.19: a leaf value goes straight to its destination, never via RAX."""
 
-    def check(self, image, expected: bytes) -> None:
+    def check(self, image, expected: bytes, stdin: bytes = b"") -> None:
         if not HOST:
             return
         with tempfile.TemporaryDirectory(prefix="htmlk-n219-") as directory:
             binary = Path(directory) / "native"
             image.write(binary)
-            observed = subprocess.run([str(binary)], capture_output=True, timeout=20,
-                                      check=False)
+            observed = subprocess.run([str(binary)], input=stdin, capture_output=True,
+                                      timeout=20, check=False)
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                          (0, expected, b""))
 
@@ -1048,9 +1048,11 @@ class LeafDestinationTests(unittest.TestCase):
         self.check(image, b"7\n7\n116\n116\n3\n3\n")
 
     def test_a_homed_compare_uses_the_leaf_right_in_place(self):
+        # N2.58 folds a compile-time constant bound into its immediate; keep a
+        # runtime bound (an <input> value) so the right operand stays a leaf.
         source = native_program(
             '<let name="a" type="u64" value="3"/>'
-            '<let name="b" type="u64" value="9"/>'
+            '<input name="b" type="u64"/>'
             '<let name="i" type="u64" value="0"/>'
             '<let name="n" type="u64" value="0"/>'
             '<while test="i &lt; b" max="10"><if test="a &lt;= i"><set name="n" value="n + 1"/></if>'
@@ -1061,7 +1063,7 @@ class LeafDestinationTests(unittest.TestCase):
         # names the slot directly and compares R12 in place, never through RAX.
         self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["cmp"], R12, -8)), image.text)
         self.assertNotIn(encoded(lambda a: a.mov_rr(RAX, R12)), image.text)
-        self.check(image, b"6\n")
+        self.check(image, b"6\n", stdin=b"9\n")
 
     def test_print_loads_a_leaf_straight_into_rdi(self):
         source = native_program(
@@ -1708,8 +1710,10 @@ class SlotMemoryOperandTests(unittest.TestCase):
         self.check(image, b"1\n", stdin=b"3\n")
 
     def test_a_register_homed_left_compare_names_the_slot(self):
+        # N2.58 folds a compile-time constant bound into its immediate; keep a
+        # runtime bound (an <input> value) so the right operand stays a slot.
         source = native_program(
-            '<let name="a" type="u64" value="3"/><let name="b" type="u64" value="9"/>'
+            '<let name="a" type="u64" value="3"/><input name="b" type="u64"/>'
             '<let name="i" type="u64" value="0"/><let name="n" type="u64" value="0"/>'
             '<while test="i &lt; b" max="10"><if test="a &lt;= i">'
             '<set name="n" value="n + 1"/></if><set name="i" value="i + 1"/></while>'
@@ -1722,7 +1726,7 @@ class SlotMemoryOperandTests(unittest.TestCase):
         home = frame.registers[i_id]
         image = compile_source(source)
         self.assertIn(encoded(lambda a: a.alu_r64_rmem(_ALU_RM["cmp"], home, slot)), image.text)
-        self.check(image, b"6\n")
+        self.check(image, b"6\n", stdin=b"9\n")
 
     def test_signed_and_unsigned_arithmetic_results_agree(self):
         source = (
@@ -3613,10 +3617,12 @@ class CodegenMicroTrimN255Tests(unittest.TestCase):
             '<set name="i" value="i + 1"/></while>'
             '<print value="s"/>')
         gen = generated(source)
-        # Only the loop back-edge is an unconditional jump: the guard is one
-        # conditional branch straight to the loop end, not a branch over a JMP.
+        # The guard is one conditional branch straight to the loop end, not a
+        # branch over a JMP. N2.58 also rotates this provably-entered count-up
+        # loop, so its back edge is the bottom Jcc and no unconditional jump
+        # remains at all.
         entry = [item for item in gen.asm.branches if item[0] < gen.entry_size]
-        self.assertEqual(sum(1 for _, kind in entry if kind == "jmp"), 1)
+        self.assertEqual(sum(1 for _, kind in entry if kind == "jmp"), 0)
         if not HOST:
             return
         with tempfile.TemporaryDirectory(prefix="htmlk-n254-") as directory:
@@ -3810,3 +3816,115 @@ class RangeChainAndHelperTrimN257Tests(unittest.TestCase):
             observed = run_native(source, Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                          (0, b"0\n1\n2\n", b""))
+
+
+class LoopTestFoldAndRotateN258Tests(unittest.TestCase):
+    """N2.58: bare loop-invariant constants fold into test compares, a
+    provably-entered count-up <while> tests its bound at the bottom, and
+    out_bytes adds the buffered count to the buffer address in one LEA.
+
+    The constant-bound program sums 0..36; the if-bound program sums p over
+    0..2 with p <= 5; the rotated loop sums 0..3; the zero-trip loop assigns
+    nothing; the continue loop skips i == 2 so only i == 0 and 1 add.
+    """
+
+    @staticmethod
+    def _bound_program() -> str:
+        return native_program(
+            '<let name="limit" type="u64" value="37"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="i &lt; limit" max="64">'
+            '<set name="s" value="s + i"/><set name="i" value="i + 1"/></while>'
+            '<print value="s"/>')
+
+    def test_a_while_bound_constant_folds_to_an_immediate(self):
+        image = compile_source(self._bound_program())
+        self.assertIn(encoded(lambda a: a.cmp_ri32(R12, 37)), image.text)
+        # The folded bound leaves no 4-byte immediate store in the code.
+        self.assertNotIn((37).to_bytes(4, "little"), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n258-") as directory:
+            observed = run_native(self._bound_program(), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"666\n", b""))
+
+    def test_an_if_test_inside_a_loop_folds_a_bare_constant_bound(self):
+        source = native_program(
+            '<let name="limit" type="u64" value="5"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<for name="p" from="0" to="3">'
+            '<if test="p &lt;= limit"><set name="n" value="n + p"/></if></for>'
+            '<print value="n"/>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.cmp_ri32(RBX, 5)), image.text)
+        self.assertNotIn((5).to_bytes(4, "little"), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n258-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"6\n", b""))
+
+    def test_a_provably_entered_count_up_while_tests_at_the_bottom(self):
+        gen = generated(self._bound_program())
+        entry = [item for item in gen.asm.branches if item[0] < gen.entry_size]
+        # Rotated: the single conditional branch is the bottom back edge and
+        # no unconditional jump remains in the entry body.
+        self.assertEqual([kind for _, kind in entry if kind == "jmp"], [])
+        self.assertEqual([kind for _, kind in entry if kind == "jcc"], ["jcc"])
+
+    def test_a_while_that_may_run_zero_times_keeps_the_head_test(self):
+        source = native_program(
+            '<let name="i" type="u64" value="4"/>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="i &lt; 4" max="4"><set name="s" value="i"/>'
+            '<set name="i" value="i + 1"/></while><print value="s"/>')
+        gen = generated(source)
+        entry = [item for item in gen.asm.branches if item[0] < gen.entry_size]
+        self.assertEqual(sum(1 for _, kind in entry if kind == "jmp"), 1)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n258-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n", b""))
+
+    def test_a_while_with_continue_is_not_rotated(self):
+        source = native_program(
+            '<let name="i" type="u64" value="0"/>'
+            '<let name="s" type="u64" value="0"/>'
+            '<while test="i &lt; 4" max="8">'
+            '<if test="i == 2"><continue/></if>'
+            '<set name="s" value="s + i"/><set name="i" value="i + 1"/></while>'
+            '<print value="s"/>')
+        gen = generated(source)
+        entry = [item for item in gen.asm.branches if item[0] < gen.entry_size]
+        self.assertEqual(sum(1 for _, kind in entry if kind == "jmp"), 1)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n258-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"1\n", b""))
+
+    def test_out_bytes_forms_the_buffer_address_with_one_lea(self):
+        gen = generated(native_program('<print value="1"/>'))
+        code = bytes(gen.asm.code)
+        start = gen.asm._labels[gen._helper_labels["out_bytes"]]
+        region = code[start:start + 110]
+        # LEA RDI, [R8 + disp32] replaces MOV EDI, addr plus ADD RDI, R8.
+        self.assertIn(b"\x49\x8D\xB8", region)
+        self.assertNotIn(encoded(lambda a: a.alu_rr(_ALU["add"], RDI, R8)), region)
+
+    def test_the_gate_off_kernel_keeps_its_unrotated_while(self):
+        source = ('<kernel arch="x86_64"><onboot>'
+                  '<let name="i" value="0"/><let name="s" value="0"/>'
+                  '<while test="i &lt; 4" max="4"><set name="s" value="s + i"/>'
+                  '<set name="i" value="i + 1"/></while>'
+                  '<print value="s"/><halt/></onboot></kernel>')
+        gen = _CodeGen(lower(source, target="kernel"), kernel=True)
+        gen.run()
+        self.assertEqual(gen._proven_loop_counters, frozenset())
+        self.assertEqual(gen._entered_loop_counters, frozenset())
