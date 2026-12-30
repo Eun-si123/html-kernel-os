@@ -5,16 +5,29 @@ Prefer realistic negative tests and observable results over adding success-looki
 ## Prototype checks (current)
 
 ```sh
+python3 .agents/check_standards.py .
+python3 scripts/check_docs.py
+python3 scripts/roadmap.py --check
+python3 scripts/agent_feature_map.py validate
 python3 -m unittest discover -s tests -v
 python3 -m unittest discover -s scripts -p 'test_*.py' -v
-python3 scripts/agent_feature_map.py validate
-python3 scripts/roadmap.py --check
-python3 scripts/check_docs.py
 python3 compiler/htmlk.py examples/kernel.html --out build/kernel.c
 gcc -std=c11 -ffreestanding -fno-stack-protector -fno-pie -Wall -Wextra -Werror -c build/kernel.c -o build/kernel.o
 ```
 
-A feature map's `impact` report only suggests regression files; it never runs them.
+CI (`.github/workflows/ci.yml`) classifies each PR into one lane: `docs` (Markdown-only), `site-verification`, `site-static` (`site/`-only), or `full-validation` (all other changes, including QEMU proofs). Passing the `docs` or `site-static` lane never validates compiler or kernel changes. A feature map's `impact` report only suggests regression files; it never runs them.
+
+## Direct native backend (N2–N4), target parity, and M5 proofs
+
+```sh
+python3 -m unittest tests.test_target_parity tests.test_agent_docs_sync tests.test_m2_release_status -v
+python3 scripts/test_native_linux.py    # N2 direct Linux ELF vs generated-C oracle
+python3 scripts/test_native_ring3.py    # N3 direct Ring 3 HKEX in BIOS QEMU vs C/HKEX oracle
+python3 scripts/test_native_kernel.py   # N4 direct kernel object linked & booted in BIOS QEMU
+python3 scripts/test_native_fuzz.py     # differential fuzzing across generated C and N2
+```
+
+For M5 interactive shell, ROMFS, dual-HKEX, HTML user programs, and Ring 3 fault/timeout proofs, run the per-slice `scripts/test_m5_*.py` harnesses indexed in [docs/README.md](README.md) and [CODEMAP.md](../CODEMAP.md).
 
 ## Native boot evidence (new M1 pipeline)
 
@@ -98,7 +111,7 @@ The [ROADMAP.md](ROADMAP.md) IDs M0–M6 define feature gates; actual status liv
 
 ## Native performance evidence
 
-Follow [PERFORMANCE.md](PERFORMANCE.md): compare equivalent checked-output native programs against C++ and Rust on the same CPU and compiler optimization level, recording toolchain versions, code size and repeated timing distributions. A `-O2` compiler object passing is **not** speed evidence. QEMU output proves boot functionality only, not native-machine speed. Current performance evidence: **NOT RUN**.
+Follow [PERFORMANCE.md](PERFORMANCE.md): compare equivalent checked-output native programs against C++ and Rust on the same CPU and compiler optimization level, recording toolchain versions, code size and repeated timing distributions. A `-O2` compiler object passing is **not** speed evidence. QEMU output proves boot functionality only, not native-machine speed. Current performance evidence: **exploratory build/launch, fixed-kernel, and 14-program measurements exist in [PERFORMANCE.md](PERFORMANCE.md) (through N2.62); steady-state CPU throughput parity and kernel performance remain NOT BENCHMARKED**.
 
 ## Critical failure cases
 

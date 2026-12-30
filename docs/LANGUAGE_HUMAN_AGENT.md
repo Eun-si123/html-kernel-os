@@ -45,10 +45,9 @@ read-only Ring3 HKEX program. Its numeric output is 3, 3, 3, 4294967296.
 
 This is **HTML-shaped language syntax**, NOT standard browser HTML. The
 compiler interprets tags as typed instructions, lowers to freestanding C,
-and uses GCC/native linking to obtain real CPU instructions. The
-`<kernel><onboot>` naming currently also applies to Linux and Ring3 targets
-for grammar reuse; human-readable aliases and simpler entrypoints are a
-separate, not-yet-implemented design question. Nor do tags alone remove
+and uses GCC/native linking to obtain real CPU instructions. `<kernel><onboot>` works on all three native targets for grammar reuse, while
+Linux and Ring3 programs can also use the `<program><main>` aliases shipped in
+M2-UX3 below (the kernel target refuses `<program><main>`). Nor do tags alone remove
 systems-programming complexity.
 
 ## M2-UX3: write a program, not a kernel (merged PR #107)

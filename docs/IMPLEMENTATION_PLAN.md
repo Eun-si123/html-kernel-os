@@ -1,6 +1,6 @@
 # HTML Kernel OS — 실행 중심 개발 계획 (2026-11-22)
 
-> 이 문서는 [창립자 인터뷰 1~20](INTERVIEW_DECISIONS.md)을 실행 가능한 검증 단계로 바꾸는 **계획**이다. 실제 구현 증거는 [STATUS](STATUS.md)에 기록한다. 기존 [M0–M6](ROADMAP.md) 마일스톤 ID와 부팅 완료 기준은 유지한다.
+> **역사적 실행 계획 (2026-11-22 기준):** 이 문서는 [창립자 인터뷰 1~20](INTERVIEW_DECISIONS.md)을 P0–P5 작업 흐름으로 정리한 초기 실행 계획이다. 현재 구현 상태, N2–N4 직접 백엔드, 최신 검증 증거는 [STATUS.md](STATUS.md)를, 현재 우선순위(`M5 — NEXT`)와 완료 기준은 [ROADMAP.md](ROADMAP.md)를 정본으로 삼는다.
 
 ## 개발의 목적과 첫 성공
 
