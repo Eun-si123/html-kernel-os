@@ -541,11 +541,14 @@ class BrowserBundleTests(unittest.TestCase):
                          'site/live/compiler-worker.mjs and '
                          'scripts/build_public_browser_compiler.py disagree')
 
-    def test_modules_py_is_published_because_diagnostics_imports_it(self):
+    def test_modules_and_ir_are_published_because_diagnostics_imports_them(self):
         self.assertIn('modules.py', COMPILER_FILES)
         self.assertIn('modules.py', self.worker_files())
         source = (ROOT / 'compiler/diagnostics.py').read_text(encoding='utf-8')
-        self.assertIn('from . import modules', source)
+        self.assertIn('from . import ir, modules', source)
+        supplemental = (ROOT / 'scripts/build_public_browser_compiler.py').read_text(
+            encoding='utf-8')
+        self.assertIn("'compiler/ir.py': ('ir.py', 'compiler/ir.py')", supplemental)
 
     def test_published_manifest_matches_the_worker_contract(self):
         with tempfile.TemporaryDirectory() as directory:
