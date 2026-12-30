@@ -27,6 +27,14 @@ Round 3 re-enables whole-struct ``==``/``!=`` for structs whose leaves include
 #471), and adds a copy that differs only in its bool slot so the bool-field
 comparison is reached directly.
 
+Round 4 adds ``scene_narrowing``: 64<->32-bit conversions (u64 -> u32,
+i64 -> i32, u32 -> u64, i32 -> i64) inside and right after if / if-else,
+while, for, switch and guard-return tests over values above 2**32, at or
+above 2**31 and negative values. It targets the range-fact merge that let a
+narrowing conversion skip its truncation in #478; ``coverage()`` counts the
+narrowing and widening conversions, the narrowing ones nested in branch or
+loop bodies, and those that follow a merged block.
+
 This is a build-and-execute check of fixed, repository-owned fixtures generated
 in-process; it never runs user input. A mismatch is printed as a minimal source
 with the seed needed to reproduce it.
@@ -49,9 +57,10 @@ if str(ROOT) not in sys.path:
 from compiler.htmlk import compile_html  # noqa: E402
 from compiler.ir import (  # noqa: E402
     ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
-    BinaryOp, BoolOpIR, BytesType, CallIR, CompareIR, FieldIR, LetIR, LiteralIR, NotIR,
-    PrintBytesIR, SetFieldIR, SetIR, StoreIR, StructDeclIR, StructType, Type, UnaryIR,
-    UnaryOp, lower,
+    BinaryOp, BoolOpIR, BytesType, CallIR, CallStmtIR, CompareIR, ConvertIR, FieldIR,
+    IfIR, LetIR, LiteralIR, NotIR, PrintBytesIR, PrintValueIR, RepeatIR, ReturnIR,
+    SetFieldIR, SetIR, StoreIR, StructDeclIR, StructType, Type, UnaryIR, UnaryOp,
+    WhileIR, lower,
 )
 from compiler.language import CompileError  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
@@ -79,6 +88,8 @@ COVERAGE_KEYS = (
     "signed_boundary_literals", "signed_negations", "signed_division_ops",
     "bool_lets", "bool_sets", "bool_logic", "bool_not", "bool_compares",
     "bool_param_functions", "bool_return_functions", "bool_param_calls", "bool_return_calls",
+    "narrowing_conversions", "widening_conversions", "narrowing_in_branches",
+    "narrowing_after_branches",
 )
 INT_BOUNDARY_LITERALS = frozenset((-(2 ** 63), 2 ** 63 - 1, -(2 ** 31), 2 ** 31 - 1))
 
@@ -761,7 +772,10 @@ class Generator:
             functions.append(
                 f'<function name="{fn}" params="p:{sname},a:u64,b:u64,c:u64,d:u64,e:u64" returns="u64">'
                 f'<return value="p.x + p.y + a + b + c + d + e"/></function>')
-            sp = self.fresh("sx")
+            # Not "sx": scene_signed names its i32 high value "sx3" + uid,
+            # so a "sx" + uid name would collide at uid 33 (sx33, seed
+            # 202612335 case 225).
+            sp = self.fresh("sxs")
             main.append(f'<let name="{sp}" type="{sname}"/>')
             main.append(f'<set name="{sp}.x" value="v + {rng.randint(1, 9)}"/>')
             main.append(f'<set name="{sp}.y" value="v ^ {rng.randint(1, 15)}"/>')
@@ -883,7 +897,240 @@ class Generator:
         main.append(f'<if test="{hold}"><print value="86"/></if>')
         return [], functions, main
 
+    # -- Round 4: 64<->32-bit narrowing around branch range merges ----------
+    def narrowing_conditions(self, var: str, type_name: str,
+                             other: str | None = None) -> list[str]:
+        """Comparison tests for one variable at the 2**31 and 2**32 edges."""
+        if type_name == "u64":
+            tests = [
+                f"{var} &gt; 3", f"{var} &gt;= 3", f"3 &lt; {var}", f"3 &lt;= {var}",
+                f"{var} &gt; 2147483647", f"{var} &gt;= 2147483648",
+                f"{var} &gt; 4294967295", f"{var} &gt;= 4294967296",
+                f"{var} &gt; 4294967296", f"{var} &gt; 6000000000",
+                f"{var} &lt; 2147483648", f"{var} &lt;= 2147483647",
+                f"{var} &lt; 4294967296", f"{var} &lt;= 4294967295",
+                f"4294967296 &gt; {var}", f"4294967295 &lt; {var}",
+                f"2147483648 &lt;= {var}", f"{var} == 4294967296",
+                f"{var} != 4294967296", f"{var} == 6000000000",
+            ]
+        elif type_name == "u32":
+            tests = [
+                f"{var} &gt; u32(3)", f"{var} &gt;= u32(3)", f"u32(3) &lt; {var}",
+                f"{var} &gt; u32(2147483647)", f"{var} &gt;= u32(2147483648)",
+                f"{var} &lt; u32(2147483648)", f"{var} &lt;= u32(2147483647)",
+                f"{var} &lt; u32(4294967295)", f"{var} &lt;= u32(4294967295)",
+                f"u32(2147483648) &lt;= {var}", f"{var} == u32(2147483648)",
+                f"{var} != u32(4294967295)", f"{var} &gt; u32(1)",
+            ]
+        elif type_name == "i64":
+            tests = [
+                f"{var} &lt; i64(0)", f"{var} &lt;= i64(-1)", f"{var} &gt; i64(0)",
+                f"{var} &gt;= i64(0)", f"i64(0) &gt; {var}",
+                f"{var} &gt; i64(-2147483648)", f"{var} &gt;= i64(-2147483648)",
+                f"{var} &lt; i64(-2147483648)", f"{var} &lt;= i64(-4294967296)",
+                f"{var} &lt; i64(-4294967297)", f"{var} == i64(-6000000000)",
+                f"{var} != i64(-6000000000)", f"{var} &gt; i64(-6000000000)",
+            ]
+        else:
+            tests = [
+                f"{var} &lt; i32(0)", f"{var} &lt;= i32(-1)", f"{var} &gt; i32(0)",
+                f"{var} &gt;= i32(-2147483648)", f"i32(0) &gt; {var}",
+                f"{var} &lt; i32(-1)", f"{var} &gt; i32(-2147483648)",
+                f"{var} &lt; i32(2147483647)", f"{var} &gt;= i32(0)",
+                f"{var} != i32(0)", f"{var} == i32(-1)", f"{var} &lt; i32(-65536)",
+            ]
+        if other is not None:
+            tests.extend((f"{var} &lt; {other}", f"{other} &gt; {var}",
+                          f"{var} &lt;= {other}", f"{var} &gt; {other}"))
+        return tests
+
+    def scene_narrowing(self) -> tuple[list[str], list[str], list[str]]:
+        """64<->32-bit casts inside and after if/else, while, for and switch.
+
+        Targets the #478 bug class: a comparison's range fact (or the hull of
+        two branch exits) must never let a narrowing u32/i32 conversion drop
+        its truncation, and a widening u32->u64 feels free only while the u32
+        is canonical. Values sit above 2**32, at or above 2**31 and below zero,
+        and every cast pair (u64->u32, i64->i32, u32->u64, i32->i64) is emitted.
+        """
+        rng = self.rng
+        functions: list[str] = []
+        main: list[str] = []
+        wide_u64 = self.fresh("nw")
+        mid_u64 = self.fresh("nm")
+        high_u32 = self.fresh("n3")
+        deep_i64 = self.fresh("nq")
+        neg_i32 = self.fresh("nb")
+        base_u64 = rng.choice(("4294967296", "4294967297", "4294967299", "17179869184"))
+        sub_i64 = rng.choice(("4294967296", "4294967297", "6000000000", "10000000000"))
+        add_u32 = rng.choice(("2147483648", "2147483651", "3000000000", "4000000000"))
+        sub_i32 = rng.choice(("65537", "1234567", "2147483647"))
+        main.append(f'<let name="{wide_u64}" type="u64" value="v + {base_u64}"/>')
+        main.append(f'<let name="{mid_u64}" type="u64" value="v * 1431655766 + 2147483648"/>')
+        main.append(f'<let name="{high_u32}" type="u32" value="u32(v) + u32({add_u32})"/>')
+        main.append(f'<let name="{deep_i64}" type="i64" value="i64(v) - i64({sub_i64})"/>')
+        main.append(f'<let name="{neg_i32}" type="i32" value="i32(v) - i32({sub_i32})"/>')
+        conds = {
+            "u64": self.narrowing_conditions(wide_u64, "u64", other=mid_u64),
+            "u32": self.narrowing_conditions(high_u32, "u32"),
+            "i64": self.narrowing_conditions(deep_i64, "i64"),
+            "i32": self.narrowing_conditions(neg_i32, "i32"),
+        }
+        base_by_type = {"u64": wide_u64, "u32": high_u32, "i64": deep_i64, "i32": neg_i32}
+        cast_by_type = {"u64": "u32", "u32": "u64", "i64": "i32", "i32": "i64"}
+        cast_pool = (
+            f"u32({wide_u64})", f"u32({mid_u64})", f"i32({deep_i64})",
+            f"u64({high_u32})", f"i64({neg_i32})",
+            f"u64(u32({wide_u64}))", f"u64(i32({deep_i64}))",
+            f"i64({high_u32})", f"u64({deep_i64})",
+            f"u32({wide_u64} + {mid_u64})", f"i32({deep_i64} - i64(v))",
+            f"u32({wide_u64} &gt;&gt; 32)", f"u32({mid_u64} &gt;&gt; 32)",
+            f"u64({high_u32} + u32(v))", f"i64({neg_i32} - i32(v))",
+            f"u32({wide_u64}) + u32(1)", f"u64({high_u32}) + u64(1)",
+        )
+
+        # 1. Single-arm guard ifs, then a cast of the compared variable after.
+        for type_name in ("u64", "u32", "i64", "i32"):
+            cond = rng.choice(conds[type_name])
+            main.append(f'<if test="{cond}"><print value="{rng.choice(cast_pool)}"/>'
+                        f'<print value="{rng.choice(cast_pool)}"/></if>')
+            main.append(f'<print value="{cast_by_type[type_name]}({base_by_type[type_name]})"/>')
+        for expression in (f"u32({wide_u64})", f"u32({mid_u64})", f"i32({deep_i64})",
+                           f"u64({high_u32})", f"i64({neg_i32})"):
+            main.append(f'<print value="{expression}"/>')
+
+        # 2. if/else merges: both arms reassign the tested variable, the cast
+        #    runs in each arm and again after the two exit facts are hulled.
+        for type_name, up, down in (
+                ("u64", "4294967296", "2147483648"),
+                ("u32", "u32(2147483647)", "u32(1)"),
+                ("i64", "i64(-4294967296)", "i64(2147483647)"),
+                ("i32", "i32(-2147483648)", "i32(1)")):
+            m = self.fresh("ng")
+            cast_of = cast_by_type[type_name]
+            other = mid_u64 if type_name == "u64" else None
+            cond = rng.choice(self.narrowing_conditions(m, type_name, other=other))
+            main.append(f'<let name="{m}" type="{type_name}" value="{base_by_type[type_name]}"/>')
+            main.append(f'<if test="{cond}"><set name="{m}" value="{m} + {up}"/>'
+                        f'<print value="{cast_of}({m})"/>'
+                        f'<else><set name="{m}" value="{m} - {down}"/>'
+                        f'<print value="{cast_of}({m})"/></else></if>')
+            main.append(f'<print value="{cast_of}({m})"/>')
+            if cast_of in ("u32", "i32"):
+                main.append(f'<print value="u64({cast_of}({m}))"/>')
+
+        # 3. while loops: the wide variable is part of the loop test and is
+        #    updated each iteration, so the head/exit facts are exercised.
+        for type_name, step in (
+                ("u64", "4294967296"), ("u32", "u32(1)"),
+                ("i64", "i64(-4294967296)"), ("i32", "i32(-1)")):
+            m = self.fresh("ng")
+            c = self.fresh("nc")
+            cast_of = cast_by_type[type_name]
+            other = mid_u64 if type_name == "u64" else None
+            cond = rng.choice(self.narrowing_conditions(m, type_name, other=other))
+            main.append(f'<let name="{m}" type="{type_name}" value="{base_by_type[type_name]}"/>')
+            main.append(f'<let name="{c}" value="0"/>')
+            main.append(f'<while test="{c} &lt; 3 and {cond}" max="3">'
+                        f'<print value="{cast_of}({m})"/>'
+                        f'<print value="{cast_of}({m} + {step})"/>'
+                        f'<set name="{c}" value="{c} + 1"/>'
+                        f'<set name="{m}" value="{m} + {step}"/></while>')
+            main.append(f'<print value="{cast_of}({m})"/>')
+        # A counter-less while whose test is the wide comparison itself; max=
+        # bounds the iterations and the exit fact follows the loop.
+        m = self.fresh("ng")
+        main.append(f'<let name="{m}" type="u64" value="{wide_u64}"/>')
+        main.append(f'<while test="{m} &gt; 4294967296" max="4">'
+                    f'<print value="u32({m})"/>'
+                    f'<set name="{m}" value="{m} - 1000000000"/></while>')
+        main.append(f'<print value="u32({m})"/>')
+        m = self.fresh("ng")
+        main.append(f'<let name="{m}" type="i64" value="{deep_i64}"/>')
+        main.append(f'<while test="{m} &lt; i64(0)" max="3">'
+                    f'<print value="i32({m})"/>'
+                    f'<set name="{m}" value="{m} + i64(1500000000)"/></while>')
+        main.append(f'<print value="i32({m})"/>')
+
+        # 4. for loop: the body narrows a wide value that it also updates.
+        m = self.fresh("ng")
+        index = self.fresh("nk")
+        main.append(f'<let name="{m}" type="u64" value="{wide_u64}"/>')
+        main.append(f'<for name="{index}" from="0" to="3">'
+                    f'<print value="u32({m})"/>'
+                    f'<set name="{m}" value="{m} + 4294967296"/></for>')
+        main.append(f'<print value="u32({m})"/>')
+
+        # 5. switch variants: big 64-bit case constants, unsigned and signed.
+        variant = rng.choice(("u64", "u64", "i64", "u32", "i32"))
+        if variant == "u64":
+            first = int(base_u64)
+            main.append(f'<switch expr="{wide_u64}">'
+                        f'<case value="{first}"><print value="u32({wide_u64})"/></case>'
+                        f'<case value="{first + 1}">'
+                        f'<set name="{wide_u64}" value="{wide_u64} + 4294967296"/>'
+                        f'<print value="u32({wide_u64})"/></case>'
+                        f'<default><print value="u32({wide_u64} + 1)"/></default></switch>')
+            main.append(f'<print value="u32({wide_u64})"/>')
+        elif variant == "i64":
+            negative = -int(sub_i64)
+            main.append(f'<switch expr="{deep_i64}">'
+                        f'<case value="{negative}"><print value="i32({deep_i64})"/></case>'
+                        f'<case value="{negative + 1}">'
+                        f'<set name="{deep_i64}" value="{deep_i64} + i64(4294967296)"/>'
+                        f'<print value="i32({deep_i64})"/></case>'
+                        f'<default><print value="i32({deep_i64} - i64(1))"/></default></switch>')
+            main.append(f'<print value="i32({deep_i64})"/>')
+        elif variant == "u32":
+            main.append(f'<switch expr="{high_u32} % u32(4)">'
+                        f'<case value="0"><print value="u64({high_u32})"/></case>'
+                        f'<case value="1"><set name="{high_u32}" '
+                        f'value="{high_u32} + u32(2147483647)"/>'
+                        f'<print value="u64({high_u32})"/></case>'
+                        f'<default><print value="u64({high_u32} + u32(1))"/></default></switch>')
+            main.append(f'<print value="u64({high_u32})"/>')
+        else:
+            main.append(f'<switch expr="{neg_i32} % i32(3)">'
+                        f'<case value="-1"><print value="i64({neg_i32})"/></case>'
+                        f'<case value="0"><set name="{neg_i32}" '
+                        f'value="{neg_i32} - i32(2147483647)"/>'
+                        f'<print value="i64({neg_i32})"/></case>'
+                        f'<default><print value="i64({neg_i32} - i32(1))"/></default></switch>')
+            main.append(f'<print value="i64({neg_i32})"/>')
+
+        # 6. Guard-return functions: a taken branch leaves through <return>, so
+        #    the cast after the guard runs only on the negated test.
+        unsigned_fn = self.fresh("nfn")
+        u_wide = self.fresh("nua")
+        u_deep = self.fresh("nub")
+        u_sum = self.fresh("nuc")
+        functions.append(
+            f'<function name="{unsigned_fn}" params="x:u64,y:i64,w:u32,z:i32" returns="u64">'
+            f'<if test="x &gt; 4294967296"><return value="u64(u32(x))"/></if>'
+            f'<let name="{u_wide}" type="u32" value="u32(x)"/>'
+            f'<if test="y &lt; i64(0)"><return value="u64({u_wide}) + u64(i32(y)) + u64(w)"/></if>'
+            f'<let name="{u_deep}" type="i32" value="i32(y)"/>'
+            f'<let name="{u_sum}" type="u32" value="u32(x) + u32(w)"/>'
+            f'<return value="u64({u_deep}) + u64({u_wide}) + u64({u_sum}) + u64(w) + u64(z)"/></function>')
+        signed_fn = self.fresh("nfs")
+        s_narrow = self.fresh("nsa")
+        s_sum = self.fresh("nsb")
+        functions.append(
+            f'<function name="{signed_fn}" params="y:i64,z:i32,w:u32" returns="i64">'
+            f'<if test="y &gt;= i64(0)"><return value="i64(z) - i64(w)"/></if>'
+            f'<let name="{s_narrow}" type="i32" value="i32(y)"/>'
+            f'<if test="z &gt;= i32(0)"><return value="i64({s_narrow}) + i64(z)"/></if>'
+            f'<let name="{s_sum}" type="i32" value="i32(y + i64(z))"/>'
+            f'<return value="i64({s_narrow}) + i64({s_sum}) + i64(z) + i64(w)"/></function>')
+        main.append(f'<print value="{unsigned_fn}({wide_u64}, {deep_i64}, {high_u32}, {neg_i32})"/>')
+        main.append(f'<print value="{unsigned_fn}({mid_u64}, i64(0), {high_u32}, {neg_i32})"/>')
+        main.append(f'<print value="{unsigned_fn}(v, {deep_i64}, {high_u32}, {neg_i32})"/>')
+        main.append(f'<print value="{signed_fn}({deep_i64}, {neg_i32}, {high_u32})"/>')
+        main.append(f'<print value="{signed_fn}(i64(5), {neg_i32}, {high_u32})"/>')
+        return [], functions, main
+
     def program(self) -> str:
+
         rng = self.rng
         self.scene_uid = 0
         functions = []
@@ -904,7 +1151,7 @@ class Generator:
         for index in range(scalar_functions):
             main.append(f'<print value="fn{index}({rng.choice(CONSTANTS[:8])})"/>')
         structs: list[str] = []
-        scenes = ("struct", "array", "bytes", "switch", "six", "signed", "bool")
+        scenes = ("struct", "array", "bytes", "switch", "six", "signed", "bool", "narrowing")
         for kind in rng.sample(scenes, rng.randint(2, 4)):
             decls, extra_functions, statements = getattr(self, f"scene_{kind}")()
             structs.extend(decls)
@@ -1008,6 +1255,55 @@ def coverage(ir, source: str) -> dict[str, int]:
     counts["switch_defaults"] = source.count("<default>")
     counts["switch_negative_cases"] = len(re.findall(r'<case value="-', source))
     counts["switch_call_subjects"] = len(re.findall(r'<switch expr="[A-Za-z_]\w*\(', source))
+
+    # Round 4: narrowing (64 -> 32) and widening (32 -> 64) conversions, split
+    # by whether they sit inside a branch/loop body and whether they follow a
+    # merged block (if/while/for) in the same statement list.
+    def own_expressions(node):
+        if isinstance(node, PrintValueIR):
+            return (node.value,)
+        if isinstance(node, PrintBytesIR):
+            return (node.length,)
+        if isinstance(node, (LetIR, SetIR, ReturnIR, CallStmtIR)):
+            return (node.value,) if node.value is not None else ()
+        if isinstance(node, SetFieldIR):
+            return (node.value,)
+        if isinstance(node, ArraySetFieldIR):
+            return (node.index, node.value)
+        if isinstance(node, StoreIR):
+            return (node.index, node.value)
+        if isinstance(node, (IfIR, WhileIR)):
+            return (node.test,)
+        return ()
+
+    def scan_expr(expr, in_branch: bool, after_branch: bool) -> None:
+        if isinstance(expr, ConvertIR):
+            source_type, target_type = expr.source_type, expr.type
+            if isinstance(source_type, Type) and isinstance(target_type, Type):
+                if source_type.width == 64 and target_type.width == 32:
+                    counts["narrowing_conversions"] += 1
+                    counts["narrowing_in_branches"] += int(in_branch)
+                    counts["narrowing_after_branches"] += int(after_branch)
+                elif source_type.width == 32 and target_type.width == 64:
+                    counts["widening_conversions"] += 1
+        for child in expr.children():
+            scan_expr(child, in_branch, after_branch)
+
+    def scan_nodes(nodes, in_branch: bool) -> None:
+        follows_merge = False
+        for node in nodes:
+            for expression in own_expressions(node):
+                scan_expr(expression, in_branch, follows_merge)
+            if isinstance(node, IfIR):
+                scan_nodes(node.body, True)
+                scan_nodes(node.alternative, True)
+            elif isinstance(node, (WhileIR, RepeatIR)):
+                scan_nodes(node.body, True)
+            follows_merge = isinstance(node, (IfIR, WhileIR, RepeatIR))
+
+    scan_nodes(ir.entry, False)
+    for function in ir.functions:
+        scan_nodes(function.body, False)
     # Whole-struct equality lowers slot by slot (CompareIR of FieldIR/ArrayFieldIR
     # nodes), so count the generated comparison forms from source: struct locals
     # are sp/sq, struct elements se, struct arrays sa.
