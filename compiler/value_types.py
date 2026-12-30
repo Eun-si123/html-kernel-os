@@ -581,8 +581,8 @@ SET_NAME_ERROR = ("invalid variable name {name!r}; use a name, a struct field "
                   "name[index].field")
 
 
-def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
-    """Return (base, index source, field) or None when the target is malformed."""
+def _split_set_target(text: str) -> tuple[str, str | None, str | None] | None:
+    """Split a <set> target into (base, index, field) without the depth cap."""
     lang = _language_module()
     depth = 0
     field_at = -1
@@ -617,10 +617,39 @@ def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
         # One dotted path of member names: p.x, p.inner.x, pts[i].inner.x. Each
         # component is one declared member, so the split itself adds no grammar.
         parts = field.split(".")
-        if (len(parts) > lang.MAX_STRUCT_DEPTH
-                or not all(lang.NAME.fullmatch(part) and not keyword.iskeyword(part)
-                           for part in parts)):
+        if not all(lang.NAME.fullmatch(part) and not keyword.iskeyword(part)
+                   for part in parts):
             return None
     if index is not None and not index.strip():
         return None
     return head, index, field
+
+
+def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
+    """Return (base, index source, field) or None when the target is malformed."""
+    parsed = _split_set_target(text)
+    if parsed is None:
+        return None
+    field = parsed[2]
+    if field is not None and len(field.split(".")) > _language_module().MAX_STRUCT_DEPTH:
+        return None
+    return parsed
+
+
+def set_target_depth_error(text: str) -> str | None:
+    """Depth-overflow message for a well-formed <set> target, else None.
+
+    Lets the parser tell a path that nests deeper than MAX_STRUCT_DEPTH (for
+    example p.p.p.p.p.v through a 5-level struct) apart from an invalid name,
+    so the diagnostic names the real problem instead of "invalid variable name".
+    """
+    parsed = _split_set_target(text)
+    if parsed is None:
+        return None
+    field = parsed[2]
+    if field is None:
+        return None
+    limit = _language_module().MAX_STRUCT_DEPTH
+    if len(field.split(".")) <= limit:
+        return None
+    return f"{text} nests deeper than {limit} struct levels"

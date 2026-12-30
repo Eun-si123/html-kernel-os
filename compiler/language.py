@@ -28,7 +28,7 @@ if __package__:
         print_stream, print_text_payload, read_attr_name_error, read_count_not_u64,
         read_count_undeclared,
         read_eof_not_bool, read_eof_undeclared, read_into_not_bytes, read_into_undeclared,
-        scatter_name, set_target, struct_code, struct_cycle_error, struct_details,
+        scatter_name, set_target, set_target_depth_error, struct_code, struct_cycle_error, struct_details,
         struct_eq_name, struct_equality_helpers, struct_load, struct_member,
         struct_path_error, struct_store, struct_target_type, value_kind_text,
     )
@@ -52,7 +52,7 @@ else:
         print_stream, print_text_payload, read_attr_name_error, read_count_not_u64,
         read_count_undeclared,
         read_eof_not_bool, read_eof_undeclared, read_into_not_bytes, read_into_undeclared,
-        scatter_name, set_target, struct_code, struct_cycle_error, struct_details,
+        scatter_name, set_target, set_target_depth_error, struct_code, struct_cycle_error, struct_details,
         struct_eq_name, struct_equality_helpers, struct_load, struct_member,
         struct_path_error, struct_store, struct_target_type, value_kind_text,
     )
@@ -818,6 +818,9 @@ class KernelParser(HTMLParser):
                 # <set> names one variable, one struct field (name.field) or one
                 # field of one struct array element (name[index].field).
                 if parse_set_target(node.attrs["name"]) is None:
+                    deep = set_target_depth_error(node.attrs["name"])
+                    if deep is not None:
+                        fail(node, deep)
                     fail(node, SET_NAME_ERROR.format(name=node.attrs["name"]))
         elif tag == "halt" and "code" in pairs:
             # M5-F4: bounded numeric Ring3 user exit status, shared by Linux.

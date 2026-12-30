@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler.diagnostics import check, describe  # noqa: E402
+from compiler.diagnostics import brief, check, describe, render_brief  # noqa: E402
 
 
 def program(body: str, *, root: str = "program") -> str:
@@ -301,6 +301,134 @@ class BeginnerDiagnosticsTest(unittest.TestCase):
         self.assertEqual(schema["tags"]["for"]["required_attributes"],
                          ["from", "name", "to"])
         self.assertEqual(schema["tags"]["repeat"]["required_attributes"], ["times"])
+
+
+class UX4ConfusionDiagnosticsTest(unittest.TestCase):
+    """Confusions found by the M2-UX4 evaluation run (2026-12-30).
+
+    Each hint names the repair, and every hinted repair is compiled here so
+    the advice cannot drift from the compiler.
+    """
+
+    def diagnose(self, source: str, *, target: str = "linux") -> dict:
+        report = check(source, target=target, file="confusion.html")
+        self.assertFalse(report["ok"])
+        return report["diagnostics"][0]
+
+    def test_print_text_or_number_inside_function_has_a_move_or_bytes_hint(self):
+        source = ('<program>\n'
+                  '  <function name="square" params="x:u64" returns="u64">\n'
+                  '    <print value="x"/>\n'
+                  '    <return value="x * x"/>\n'
+                  '  </function>\n'
+                  '  <main><print value="square(9)"/></main>\n'
+                  '</program>\n')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertIn("inside a <function>", diagnostic["message"])
+        self.assertIn("<main>", diagnostic["hint"])
+        self.assertIn('<print value="buf" length="n"/>', diagnostic["hint"])
+        # The hinted repair (move the print to <main>) compiles.
+        moved = source.replace('    <print value="x"/>\n', "")
+        self.assertTrue(check(moved, target="linux", file="fixed.html")["ok"])
+        # Bytes output inside a function stays supported, as the hint says.
+        bytes_print = ('<program><function name="f" params="s:bytes" returns="u64">'
+                       '<print value="s" length="1"/><return value="1"/></function>'
+                       '<main><let name="s" type="bytes" length="4" text="hi"/>'
+                       '<print value="f(s)"/></main></program>')
+        self.assertTrue(check(bytes_print, target="linux", file="bytes.html")["ok"])
+
+    def test_describe_and_brief_state_the_function_print_boundary(self):
+        schema = describe()
+        notes = " ".join(schema["notes"])
+        self.assertIn('Inside <function>, only bytes <print value="buf" length="n"/> '
+                      'is allowed', notes)
+        self.assertEqual(schema["capabilities"]["print"]["inside_function_forms"],
+                         ["bytes"])
+        text = render_brief(brief())
+        self.assertIn("Inside <function>, only bytes", text)
+        self.assertIn("<main>/<onboot>", text)
+
+    def test_over_deep_struct_field_write_is_a_depth_error_not_a_bad_name(self):
+        decls = ('<struct name="A"><field name="v" type="u64"/></struct>'
+                 '<struct name="B"><field name="p" type="A"/></struct>'
+                 '<struct name="C"><field name="p" type="B"/></struct>'
+                 '<struct name="D"><field name="p" type="C"/></struct>'
+                 '<struct name="E"><field name="p" type="D"/></struct>')
+        source = (f'<program>{decls}<main><let name="p" type="E"/>'
+                  '<set name="p.p.p.p.p.v" value="7"/>'
+                  '<print value="1"/></main></program>')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertEqual(diagnostic["message"],
+                         "p.p.p.p.p.v nests deeper than 4 struct levels")
+        self.assertNotIn("invalid variable name", diagnostic["message"])
+        self.assertIn("Flatten one level", diagnostic["hint"])
+        self.assertNotIn("Korean", diagnostic["hint"])
+        # The same target at the legal 4-level depth still compiles.
+        legal_decls = ('<struct name="A"><field name="p" type="B"/></struct>'
+                       '<struct name="B"><field name="p" type="C"/></struct>'
+                       '<struct name="C"><field name="p" type="D"/></struct>'
+                       '<struct name="D"><field name="v" type="u64"/></struct>')
+        legal = (f'<program>{legal_decls}<main><let name="p" type="A"/>'
+                 '<set name="p.p.p.p.v" value="7"/>'
+                 '<print value="p.p.p.p.v"/></main></program>')
+        self.assertTrue(check(legal, target="linux", file="legal.html")["ok"])
+
+    def test_implicit_statements_mixed_with_function_say_wrap_in_main(self):
+        source = ('<program>\n'
+                  '  <print>start</print>\n'
+                  '  <function name="one" params="" returns="u64">\n'
+                  '    <return value="1"/>\n'
+                  '  </function>\n'
+                  '</program>\n')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertEqual(diagnostic["message"],
+                         "implicit program statements cannot mix with <main> or <function>")
+        self.assertIn("<main>", diagnostic["hint"])
+        self.assertIn("<function>", diagnostic["hint"])
+        fixed = ('<program>\n'
+                 '  <function name="one" params="" returns="u64">\n'
+                 '    <return value="1"/>\n'
+                 '  </function>\n'
+                 '  <main>\n    <print>start</print>\n  </main>\n'
+                 '</program>\n')
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+    def test_struct_array_parameter_hint_names_numeric_arrays_or_one_struct(self):
+        source = ('<program>\n'
+                  '  <struct name="Point">'
+                  '<field name="x" type="i64"/><field name="y" type="i64"/></struct>\n'
+                  '  <function name="sum_x" params="pts:Point[],n:u64" returns="i64">\n'
+                  '    <return value="n"/>\n'
+                  '  </function>\n'
+                  '  <main><print value="sum_x(1, 1)"/></main>\n'
+                  '</program>\n')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("bad typed parameter 'pts:Point[]'", diagnostic["message"])
+        self.assertIn("numeric array", diagnostic["hint"])
+        self.assertIn('params="p:Point"', diagnostic["hint"])
+        self.assertNotIn("ASCII", diagnostic["hint"])
+        # The hinted numeric-array parameter compiles on Linux.
+        fixed = ('<program><function name="sum" params="pts:u64[],n:u64" returns="u64">'
+                 '<return value="pts[0] + n"/></function>'
+                 '<main><array name="a" type="u64" values="3, 4"/>'
+                 '<print value="sum(a, 1)"/></main></program>')
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+    def test_missing_parameter_type_hint_lists_the_real_types(self):
+        source = ('<program><function name="f" params="x" returns="u64">'
+                  '<return value="1"/></function>'
+                  '<main><print value="f(1)"/></main></program>')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("bad typed parameter 'x'", diagnostic["message"])
+        self.assertIn("name:type", diagnostic["hint"])
+        for type_name in ("u32", "u64", "i32", "i64", "bool"):
+            self.assertIn(type_name, diagnostic["hint"])
+        self.assertNotIn("ASCII", diagnostic["hint"])
 
 
 if __name__ == "__main__":

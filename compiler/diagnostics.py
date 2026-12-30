@@ -302,6 +302,26 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         # A BOM is valid UTF-8 but not HTMLK source; name the encoding marker
         # and the save option that removes it (HK002 is the input-encoding code).
         return "HK002_UTF8", modules.BOM_HINT
+    if message.startswith("<print> text and numeric output is not allowed inside a <function>"):
+        return "HK100_COMPILE", (
+            'A <function> returns a value: move <print> into <main>/<onboot>, or print a '
+            'bytes buffer with <print value="buf" length="n"/>.')
+    if message == "implicit program statements cannot mix with <main> or <function>":
+        return "HK100_COMPILE", (
+            'Wrap the statements in <main>...</main> (keep <function> as a sibling at the '
+            'top), or move them into the <function>.')
+    if message.startswith("bad typed parameter"):
+        quoted = re.search(r"bad typed parameter '([^']*)'", message)
+        declared = quoted.group(1).rsplit(":", 1)[-1].strip() if quoted else ""
+        if declared.endswith("[]") and declared[:-2] not in SCALAR_TYPES:
+            return "HK202_TYPE", (
+                'A struct array cannot be passed by reference: pass a numeric array '
+                '(params="pts:u64[]") on Linux, or pass one struct value at a time '
+                '(params="p:Point").')
+        return "HK202_TYPE", (
+            'Write each parameter as name:type, for example params="x:u64" or '
+            'params="a:u64,b:u64". Types are u32, u64, i32, i64, bool, a declared '
+            'struct (p:Point), or on Linux a numeric array (a:u64[]) or bytes (b:bytes).')
     if ("recursive function calls" in message
             or "max_depth is only supported on the Linux target" in message):
         return "HK211_TARGET", (
@@ -688,7 +708,8 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'Write the inner members as integer fields (type="i64") instead of the '
             'struct itself; a value struct nests as its fields\' 8-byte slots, so a '
             'cycle would have no finite size.')
-    if "structs deep; a value struct may nest at most" in message:
+    if ("structs deep; a value struct may nest at most" in message
+            or ("nests deeper than" in message and "struct levels" in message)):
         return "HK202_TYPE", (
             f'Flatten one level: declare the deepest value with integer fields, or '
             f'read the leaf you actually need. Nesting is limited to {MAX_STRUCT_DEPTH} '
@@ -1222,6 +1243,7 @@ def capabilities() -> dict[str, Any]:
         "print": {
             "attributes": sorted(ALLOWED["print"]),
             "forms": ["number", "text", BYTES_TYPE],
+            "inside_function_forms": [BYTES_TYPE],
             "newline_default": "true",
             "newline_values": ["true", "false"],
             "newline_false_targets": ["linux", "kernel"],
@@ -1376,6 +1398,7 @@ def describe() -> dict[str, Any]:
             "Struct equality compares two values of one declared struct type with == and != (test=\"a == b\", and the and/or/not forms): every field keeps one canonical 64-bit slot (unsigned zero-extended, signed sign-extended), so two values are equal exactly when every slot is bit-identical, and a value struct has no field order, so < is refused. Generated C compares any two comparable struct values with one static helper per struct. The typed IR lowers it to one per-slot comparison per field.",
             "A value struct nests by value: a <field type=\"Point\"> may name another declared <struct>, and the compiler flattens the nesting to one 8-byte slot per integer field, in declaration order. Read and write the whole member path - r.tl.x, pts[i].tl.x, <set name=\"r.tl.x\" value=\"...\"/> - so a nested field costs exactly what a flat field costs, and a whole nested member is one value: read it with <let name=\"q\" type=\"Point\" value=\"r.tl\"/>, write it with <set name=\"r.tl\" value=\"p\"/>, or pass, return and copy it wherever a Point value belongs. A struct holds at most 8 slots after expansion and nests at most 4 levels deep, and a struct that contains itself (a cycle) is refused because it has no finite slot table.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
+            "Inside <function>, only bytes <print value=\"buf\" length=\"n\"/> is allowed; text and numeric <print> belong in <main>/<onboot> (or a <program> body with no explicit <main>).",
             # Read from the compiler's own scalar table, so a new scalar type
             # cannot leave this sheet stale (bool arrived in M2-UX27).
             "A function parameter is " + "/".join(sorted(SCALAR_TYPES)) +
@@ -1553,7 +1576,9 @@ def brief() -> dict[str, Any]:
              "default; newline=\"false\" omits it on "
              f"{'/'.join(print_caps['newline_false_targets'])} (Ring3 refuses it). "
              "On Linux only, stream=\"stderr\" writes to stderr after flushing stdout "
-             "(default stream=\"stdout\"); Kernel and Ring3 refuse stream=\"stderr\"."),
+             "(default stream=\"stdout\"); Kernel and Ring3 refuse stream=\"stderr\". "
+             "Inside <function>, only bytes <print value=\"s\" length=\"n\"/> is allowed; "
+             "move text and numeric <print> into <main>/<onboot>."),
             ("A returns=\"void\" function may write a bare <return/> (no value=) to "
              "return early (<return value=\"...\"/> is refused there and a bare "
              "<return/> is refused in a value-returning function). On Linux and Ring3 "
