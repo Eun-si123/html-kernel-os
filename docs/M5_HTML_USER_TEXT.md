@@ -21,7 +21,7 @@ The generated string was initially linked from `R_X86_64_32` absolute relocation
 
 `python3 scripts/test_m5_html_user_text.py` executes three genuine BIOS QEMU boots using guest COM1 UART input: a normal HTML-derived user app **twice**, three distinct real CPL3 assembly programs passing forbidden supervisor pointer, `UINT64_MAX` length, and an in-range ESC control payload, then a healthy UART `help` and an independent non-yielding Ring3 program retired by genuine x2APIC. Every rejected user task reclaims exactly six owned pages; normal tasks also reclaim theirs, console remains interactive, and final HTML kernel output returns with normal QEMU debug-exit 33. A **mutated user string** and **mutated kernel HTML** each produce distinct ISOs and actual guest UART/kernel output, respectively.
 
-`tests/native/test_user_text_policy.c` runs with GCC `-fsanitize=undefined -O0/-O3`. `tests/test_html_user_text.py` tests the shared compiler's ASCII bound/terminal control denial, no user OUTB, generated literal inclusion/checksum, absolute relocation rejection and PIC. The existing M5-F1 numeric program and older M4/M5 modes must remain regression-clean.
+`tests/native/test_user_text_policy.c` runs with GCC `-fsanitize=undefined -O0/-O3`. `tests/test_html_user_text.py` tests the shared compiler's ASCII bound/terminal control denial, no user OUTB, generated literal inclusion/checksum, absolute relocation rejection and PIC. The shared compiler refuses text outside this bound with `HK214_USER_TEXT` before any image is written. The existing M5-F1 numeric program and older M4/M5 modes must remain regression-clean.
 
 ## Hard limits
 

@@ -293,7 +293,7 @@ class MatrixDocumentTests(unittest.TestCase):
         text = PARITY_DOC.read_text(encoding='utf-8')
         for token in ('Linux', 'Kernel', 'Ring3', 'Browser', 'HKEX',
                       'tests/test_target_parity.py', 'HK230_IMPORT', 'HK211_TARGET',
-                      'HK210_USER_TARGET'):
+                      'HK210_USER_TARGET', 'HK214_USER_TEXT', 'HK203_ARRAY_SCALAR'):
             self.assertIn(token, text)
 
 
@@ -510,9 +510,19 @@ class PrivilegeBoundTests(unittest.TestCase):
         user = check(wrap(body, 'user'), 'user')
         self.assertFalse(user['ok'])
         self.assertIn('ASCII', user['diagnostics'][0]['message'])
+        self.assertEqual(user['diagnostics'][0]['code'], 'HK214_USER_TEXT')
+        self.assertIn('--target linux', user['diagnostics'][0]['hint'])
         for target in ('linux', 'kernel'):
             with self.subTest(target=target):
                 self.assertTrue(check(wrap(body, target), target)['ok'])
+        # 95 printable ASCII bytes (+ the final LF) is the bound itself; one
+        # more byte is the same named Ring3-only refusal.
+        self.assertTrue(check(wrap('<print>' + 'a' * 95 + '</print>', 'user'),
+                               'user')['ok'])
+        over = check(wrap('<print>' + 'a' * 96 + '</print>', 'user'), 'user')
+        self.assertFalse(over['ok'])
+        self.assertEqual(over['diagnostics'][0]['code'], 'HK214_USER_TEXT')
+        self.assertIn('ASCII', over['diagnostics'][0]['message'])
 
     def test_ring3_needs_a_final_report_before_halt(self):
         # A declaration between the last report and <halt/> is legal everywhere

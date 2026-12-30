@@ -750,6 +750,49 @@ CATALOG: tuple[Entry, ...] = (
         related=("HK201_EXPR", "HK100_COMPILE"),
         docs=(SYNTAX_DOC, EXPLAIN_DOC)),
     Entry(
+        code="HK203_ARRAY_SCALAR",
+        title="An array name is used where one scalar value belongs",
+        category="language",
+        meaning=(
+            "An <array> is fixed-size storage, not one number: its bare name "
+            "stands for the whole array, so a scalar position (a scalar "
+            "parameter, <print value=...>, <let>, arithmetic, test=... or "
+            "<return>) refuses it by name. Read one element with a[index], "
+            "write one with <store>, and pass a whole array only to a Linux "
+            "array reference parameter (params=\"a:u64[]\")."),
+        causes=("calling a scalar parameter with a bare array name, f(xs)",
+                "printing or assigning the array itself: <print value=\"xs\"/> or <set name=\"xs\" value=\"1\"/>",
+                "returning the array or using it as a test=... condition"),
+        fix=("Index the element you mean: xs[i] reads one value and <store "
+             "name=\"xs\" index=\"i\" value=\"...\"/> writes one. On Linux pass "
+             "the whole array only to a function parameter spelled params=\"a:u64[]\"."),
+        failing=Example(
+            kind="source",
+            description="A scalar parameter is called with the whole array name.",
+            target="linux",
+            source='<program>\n  <function name="scale" params="n:u64" returns="u64">\n'
+                   '    <return value="n * 2"/>\n  </function>\n  <main>\n'
+                   '    <array name="xs" values="3,4"/>\n'
+                   '    <print value="scale(xs)"/>\n    <halt/>\n  </main>\n</program>\n',
+            produces=Observed(
+                "HK203_ARRAY_SCALAR", 7, 5,
+                "An array is storage, not one number: 'xs' names the whole array. Read "
+                "one element with xs[i] (write one with <store name=\"xs\" index=\"i\" "
+                "value=\"...\"/>); a scalar parameter, <print value=...>, <let>, "
+                "arithmetic, test=... and <return> each take one element, not the "
+                "array. Pass the whole array only to a Linux reference parameter "
+                "(params=\"a:u64[]\").")),
+        fixed=Example(
+            kind="source",
+            description="One element is passed to the scalar parameter.",
+            target="linux",
+            source='<program>\n  <function name="scale" params="n:u64" returns="u64">\n'
+                   '    <return value="n * 2"/>\n  </function>\n  <main>\n'
+                   '    <array name="xs" values="3,4"/>\n'
+                   '    <print value="scale(xs[0])"/>\n    <halt/>\n  </main>\n</program>\n'),
+        related=("HK202_TYPE", "HK301_BOUNDS", "HK211_TARGET"),
+        docs=(SYNTAX_DOC, EXPLAIN_DOC, "docs/TARGET_PARITY.md")),
+    Entry(
         code="HK210_USER_TARGET",
         title="A Ring3 program does not end with an unconditional print",
         category="target",
@@ -841,6 +884,47 @@ CATALOG: tuple[Entry, ...] = (
             accepts="the Ring3 image fits both pages"),
         related=("HK210_USER_TARGET", "HK301_BOUNDS"),
         docs=("docs/N3_NATIVE_BACKEND.md", SYNTAX_DOC)),
+    Entry(
+        code="HK214_USER_TEXT",
+        title="A Ring3 text report is not one short printable-ASCII line",
+        category="target",
+        meaning=(
+            "The Ring3 user target and the browser /live/ backend send text to "
+            "the kernel one line at a time: <print>text</print> holds 1..95 "
+            "printable ASCII bytes (0x20..0x7E) and the compiler appends the "
+            "final LF. Korean or other UTF-8 text, tabs, control characters "
+            "and lines longer than 95 bytes are refused before an image is "
+            "built, because the kernel validates every byte and the report "
+            "channel has no terminal escape sequence."),
+        causes=("Korean or other non-ASCII text in <print>...</print>",
+                "a text line longer than 95 bytes",
+                "a tab, newline or other control character inside the text"),
+        fix=("Print one printable-ASCII line of at most 95 bytes. Split long text "
+             "into several <print> lines (at most eight reports; the final <print> "
+             "stays unconditional just before <halt/>), or build with --target "
+             "linux to print any UTF-8 text."),
+        failing=Example(
+            kind="source",
+            description="Hangul in a Ring3 text report is not printable ASCII.",
+            target="user",
+            source='<program>\n  <main>\n    <print>Hello \uac00</print>\n'
+                   '    <halt/>\n  </main>\n</program>\n',
+            produces=Observed(
+                "HK214_USER_TEXT", 3, 5,
+                "A Ring3/browser text <print> is one line of printable ASCII, 95 bytes "
+                "at most (the compiler adds the final LF): remove non-ASCII text such "
+                "as Hangul, tabs and control characters, or split the message into "
+                "several <print> lines (at most eight reports, with the last <print> "
+                "just before <halt/>). Build with --target linux to print any UTF-8 "
+                "text.")),
+        fixed=Example(
+            kind="source",
+            description="One printable-ASCII line of at most 95 bytes.",
+            target="user",
+            source='<program>\n  <main>\n    <print>Hello user mode</print>\n'
+                   '    <halt/>\n  </main>\n</program>\n'),
+        related=("HK210_USER_TARGET", "HK211_TARGET", "HK301_BOUNDS"),
+        docs=(EXPLAIN_DOC, "docs/M5_HTML_USER_TEXT.md", "docs/TARGET_PARITY.md")),
     Entry(
         code="HK230_IMPORT",
         title="An <import> declaration is malformed or out of place",
