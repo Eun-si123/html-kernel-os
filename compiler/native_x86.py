@@ -77,7 +77,9 @@ if __package__:
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
         BinaryIR, BinaryOp, BoolOpIR, BoolOpKind, BytesType,
         BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
-        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
+        ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR,
+        InputIR, LetIR,
+        LiteralIR, NotIR,
         OverflowRule, PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR,
         RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
@@ -90,7 +92,9 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
         BinaryIR, BinaryOp, BoolOpIR, BoolOpKind, BytesType,
         BoundsRule, BreakIR, CallIR, CallStmtIR, CompareIR, CompareOp, ContinueIR,
-        ConvertIR, ExprIR, FieldIR, HaltIR, IfIR, InputIR, LetIR, LiteralIR, NotIR,
+        ConvertIR, ConversionRule, ExprIR, FaultRule, FieldIR, HaltIR, IfIR,
+        InputIR, LetIR,
+        LiteralIR, NotIR,
         OverflowRule, PrintBytesIR, PrintTextIR, PrintValueIR, ProgramIR, ReadIR,
         RepeatIR, ReturnIR,
         SetFieldIR, SetIR, StmtIR, StoreIR, StructDeclIR, StructType, Target, Type,
@@ -193,6 +197,10 @@ LINUX_EINTR = 4          # x86-64 errno for an interrupted read
 RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI = 0, 1, 2, 3, 4, 5, 6, 7
 R8, R9, R10, R11 = 8, 9, 10, 11
 R12, R13, R14, R15 = 12, 13, 14, 15
+# SSE2 vector registers used by the N2.60 byte-sum reduction. XMM0-15 are
+# caller-saved under System V AMD64, this backend emits no other XMM use, and
+# generated helpers never touch them, so no save/restore is needed.
+XMM0, XMM1, XMM2 = 0, 1, 2
 
 # Homes for register-resident scalar locals, in allocation order. These are
 # callee-saved under System V AMD64, and no helper or inlined body emitted by
@@ -559,6 +567,45 @@ class _Assembler:
         """
         self.code += (self._byte_rex(r=src, b=RBP, x=index) + b"\x88"
                       + self._scaled_frame_operand(src, disp, index, scale))
+
+    # -- N2.60: baseline SSE2 byte-sum reduction ---------------------------
+    def pxor_xmm(self, dst: int, src: int) -> None:
+        """PXOR xmm, xmm/m128 (66 0F EF /r): zero or XOR a 128-bit vector."""
+        self.code += (b"\x66" + self._rex(0, dst, 0, src) + b"\x0F\xEF"
+                      + self._modrm(3, dst, src))
+
+    def movdqu_load_indexed(self, dst: int, index: int, disp: int) -> None:
+        """MOVDQU xmm, [rbp + index + disp32] (F3 0F 6F /r), 16 unaligned bytes.
+
+        The index is the same byte offset the scalar ``[rbp + index + disp]``
+        access uses, so a 16-byte load needs no pointer arithmetic or LEA.
+        """
+        if index == RSP:
+            raise NativeBackendError("native backend: invalid SSE2 frame index")
+        self.code += (b"\xF3" + self._rex(0, dst, index, RBP) + b"\x0F\x6F"
+                      + self._scaled_frame_operand(dst, disp, index, 1))
+
+    def psadbw_xmm(self, dst: int, src: int) -> None:
+        """PSADBW xmm, xmm (66 0F F6 /r): two 16-bit sums of |byte diff| per lane."""
+        self.code += (b"\x66" + self._rex(0, dst, 0, src) + b"\x0F\xF6"
+                      + self._modrm(3, dst, src))
+
+    def paddq_xmm(self, dst: int, src: int) -> None:
+        """PADDQ xmm, xmm (66 0F D4 /r): add the two 64-bit lanes."""
+        self.code += (b"\x66" + self._rex(0, dst, 0, src) + b"\x0F\xD4"
+                      + self._modrm(3, dst, src))
+
+    def psrldq_xmm(self, reg: int, count: int) -> None:
+        """PSRLDQ xmm, imm8 (66 0F 73 /3 ib): shift the 128-bit value right."""
+        if not 0 <= count < 16:
+            raise NativeBackendError("native backend: invalid PSRLDQ shift count")
+        self.code += (b"\x66" + self._rex(0, 0, 0, reg) + b"\x0F\x73"
+                      + self._modrm(3, 3, reg) + bytes([count]))
+
+    def movq_gpr_xmm(self, dst: int, src: int) -> None:
+        """MOVQ r64, xmm (66 REX.W 0F 7E /r): low 64 bits of an XMM register."""
+        self.code += (b"\x66" + self._rex(1, src, 0, dst) + b"\x0F\x7E"
+                      + self._modrm(3, src, dst))
 
     def mov_r32_data(self, reg: int, data: int) -> None:
         """MOV r32, <absolute address of data blob> with a build-time fixup."""
@@ -3517,7 +3564,28 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
     return scan(statements, {})[0]
 
 
-def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozenset[int]]:
+@dataclass(frozen=True)
+class _Sse2BytesSum:
+    """One counted bytes-sum loop the N2.60 pass can vectorize with SSE2.
+
+    ``start`` is the compile-time value of the loop index at entry and
+    ``count`` is the number of iterations (``>= 16``). ``buffer`` is a local
+    fixed-length ``<bytes>`` declaration whose element access is already
+    bounds-proven, so every 16-byte block the vector loop reads lies inside
+    the buffer.
+    """
+
+    source: str            # "while" or "for"
+    index_binding: object
+    acc_binding: object
+    buffer: object
+    start: int
+    count: int
+
+
+def _redundant_loop_counters(statements: tuple, unguarded: frozenset[int] = frozenset()
+                             ) -> tuple[frozenset[int], frozenset[int], dict[int, int],
+                                        dict[int, _Sse2BytesSum]]:
     """Loop ids whose ``max=`` iteration counter can never stop the loop.
 
     A ``<while test="v < B" max=M>`` loop whose test compares one unsigned
@@ -3531,16 +3599,20 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
     ``max(0, B - start) <= M`` the counter check can never fire before the
     loop test fails, and the loop is emitted without it (Linux only).
 
-    Returns ``(proven, entered, unrolled)``. ``entered`` is the subset whose
-    entry value is strictly below the bound (N2.58), so the first evaluation
-    of the test is known true and the loop can be rotated to test at the
-    bottom. ``unrolled`` maps a loop to a repeat factor (N2.59) for the
-    provably-entered loops with a tiny, branch-free body whose trip count is
-    exactly divisible by that factor.
+    Returns ``(proven, entered, unrolled, simd)``. ``entered`` is the subset
+    whose entry value is strictly below the bound (N2.58), so the first
+    evaluation of the test is known true and the loop can be rotated to test
+    at the bottom. ``unrolled`` maps a loop to a repeat factor (N2.59) for
+    the provably-entered loops with a tiny, branch-free body whose trip count
+    is exactly divisible by that factor. ``simd`` maps a counted loop (a
+    ``<while>`` or an indexed ``<for>``) that accumulates ``acc = acc +
+    buf[k]`` over a bounds-proven local ``<bytes>`` buffer, with nothing else
+    in the body, to its N2.60 SSE2 reduction plan.
     """
     proven: set[int] = set()
     entered: set[int] = set()
     unrolled: dict[int, int] = {}
+    simd: dict[int, _Sse2BytesSum] = {}
     # Estimated IR nodes a loop body may have and still be duplicated. Bounds
     # the code-size cost of unrolling a hot loop.
     UNROLL_MAX_COST = 12
@@ -3661,6 +3733,86 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
                 return factor
         return 1
 
+    def bytes_sum_plan(statement: SetIR, index_binding, start: int, count: int,
+                       source: str) -> _Sse2BytesSum | None:
+        """Plan an N2.60 SSE2 reduction for one counted bytes-sum loop body.
+
+        ``statement`` must be ``acc = acc + buf[index]`` (operands in either
+        order), where ``acc`` is a distinct 64-bit integer binding, ``buf`` is
+        a local fixed-length ``<bytes>`` buffer whose load was already proven
+        in bounds (``unguarded``), and the loop body has no other statement
+        that could store, alias or observe memory. The vector sum is exact
+        integer arithmetic of at most ``255 * count``; adding it to the
+        accumulator is bit-identical to the per-byte 64-bit wrapping adds.
+        """
+        if count < 16 or start < 0 or index_binding.type is not Type.U64:
+            return None
+        acc = statement.binding
+        if acc.id == index_binding.id:
+            return None
+        acc_type = acc.type
+        if (not isinstance(acc_type, Type) or not acc_type.integer
+                or acc_type.width != 64):
+            return None
+        value = statement.value
+        if (not isinstance(value, BinaryIR) or value.op is not BinaryOp.ADD
+                or value.type != acc_type or value.fault is not FaultRule.NONE
+                or value.overflow not in (OverflowRule.NONE,
+                                          OverflowRule.UNSIGNED_WRAP,
+                                          OverflowRule.SIGNED_TWOS_COMPLEMENT)):
+            return None
+        left, right = value.left, value.right
+        if isinstance(left, VarIR) and left.binding.id == acc.id and left.type == acc_type:
+            load = right
+        elif (isinstance(right, VarIR) and right.binding.id == acc.id
+              and right.type == acc_type):
+            load = left
+        else:
+            return None
+        if isinstance(load, ConvertIR):
+            # ``s + i64(buf[k])`` (or an explicit identity u64 cast): a bytes
+            # element is 0..255, so reinterpreting or extending it to the
+            # 64-bit accumulator type gives the same positive byte value.
+            inner = load.argument
+            if (not isinstance(inner, ArrayLoadIR) or inner.type is not Type.U64
+                    or load.type != acc_type
+                    or load.rule not in (ConversionRule.IDENTITY,
+                                          ConversionRule.BIT_REINTERPRET,
+                                          ConversionRule.ZERO_EXTEND,
+                                          ConversionRule.SIGN_EXTEND)):
+                return None
+            load = inner
+        elif load.type != acc_type:
+            return None
+        if not isinstance(load, ArrayLoadIR) or load.type is not Type.U64:
+            return None
+        if load.bounds is not BoundsRule.RUNTIME_CHECKED or id(load) not in unguarded:
+            return None
+        if not (isinstance(load.index, VarIR)
+                and load.index.binding.id == index_binding.id
+                and load.index.type == index_binding.type):
+            return None
+        buffer = load.array
+        if not isinstance(buffer.type, BytesType) or buffer.type.length is None:
+            return None
+        if start + count > buffer.type.length:
+            return None
+        return _Sse2BytesSum(source, index_binding, acc, buffer, start, count)
+
+    def for_bytes_sum_plan(node: RepeatIR) -> _Sse2BytesSum | None:
+        """SSE2 plan for an indexed ``<for>`` whose whole body is one byte sum."""
+        if node.count < 16 or node.index is None or node.source_form != "for":
+            return None
+        if node.index.type is not Type.U64 or len(node.body) != 1:
+            return None
+        first = node.first if node.first is not None else 0
+        if first < 0:
+            return None
+        statement = node.body[0]
+        if not isinstance(statement, SetIR) or statement.binding.id == node.index.id:
+            return None
+        return bytes_sum_plan(statement, node.index, first, node.count, "for")
+
     def consider(node: WhileIR, facts: dict[int, int]) -> None:
         test = node.test
         if not isinstance(test, CompareIR) or test.op is not CompareOp.LT:
@@ -3678,7 +3830,8 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
             return
         if not 0 <= start <= bound <= (1 << kind.width) - 1:
             return
-        if bound - start > node.max_iterations:
+        bounded = node.max_iterations is not None
+        if bounded and bound - start > node.max_iterations:
             return
         # The bound must stay constant for the whole loop: no binding the
         # right-hand side reads may be written anywhere in the body.
@@ -3696,7 +3849,8 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
                        if isinstance(s, SetIR) and s.binding.id == binding.id]
         if len(assignments) != 1:
             return
-        value = assignments[0].value
+        increment = assignments[0]
+        value = increment.value
         if not isinstance(value, BinaryIR) or value.op is not BinaryOp.ADD:
             return
         if value.type != kind or value.overflow not in (OverflowRule.NONE,
@@ -3706,21 +3860,34 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
         if (isinstance(left, VarIR) and left.binding.id == binding.id
                 and left.type == kind and isinstance(right, LiteralIR)
                 and right.type == kind and right.value == 1):
-            proven.add(id(node))
-            if start < bound:
-                entered.add(id(node))
+            pass
         elif (isinstance(right, VarIR) and right.binding.id == binding.id
                 and right.type == kind and isinstance(left, LiteralIR)
                 and left.type == kind and left.value == 1):
+            pass
+        else:
+            return
+        if bounded:
             proven.add(id(node))
             if start < bound:
                 entered.add(id(node))
-        else:
-            return
         if start < bound:
-            factor = unroll_factor(node, bound - start)
-            if factor > 1:
-                unrolled[id(node)] = factor
+            # N2.60: the canonical ``acc += buf[idx]; idx += 1`` body, in that
+            # order, with a bounds-proven bytes load and nothing else, becomes
+            # an SSE2 16-byte reduction plus a scalar tail. Unrolling and
+            # rotation of the scalar loop are superseded for these loops.
+            if (len(node.body) == 2 and node.body[1] is increment
+                    and isinstance(node.body[0], SetIR)
+                    and node.body[0].binding.id != binding.id):
+                plan = bytes_sum_plan(node.body[0], binding, start,
+                                      bound - start, "while")
+                if plan is not None:
+                    simd[id(node)] = plan
+                    return
+            if bounded:
+                factor = unroll_factor(node, bound - start)
+                if factor > 1:
+                    unrolled[id(node)] = factor
 
     def scan(nodes, facts: dict[int, int]) -> dict[int, int]:
         facts = dict(facts)
@@ -3738,8 +3905,7 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
                 right = scan(node.alternative, facts)
                 facts = {k: v for k, v in left.items() if right.get(k) == v}
             elif isinstance(node, WhileIR):
-                if node.max_iterations is not None:
-                    consider(node, facts)
+                consider(node, facts)
                 changed = written_bindings((node,))
                 facts = ({} if changed is None else
                          {k: v for k, v in facts.items() if k not in changed})
@@ -3752,6 +3918,11 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
                 # the head of the body is still seen by the in-body scan).
                 if node.count <= 0:
                     continue
+                # N2.60: an indexed <for> whose whole body sums bytes into a
+                # 64-bit accumulator is vectorized with SSE2.
+                plan = for_bytes_sum_plan(node)
+                if plan is not None:
+                    simd[id(node)] = plan
                 if node.index is not None:
                     facts.pop(node.index.id, None)
                 changed = written_bindings(node.body)
@@ -3774,7 +3945,7 @@ def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozens
         return facts
 
     scan(statements, {})
-    return frozenset(proven), frozenset(entered), unrolled
+    return frozenset(proven), frozenset(entered), unrolled, simd
 
 
 def _discardable_scalar_value(expr: ExprIR) -> bool:
@@ -5948,6 +6119,7 @@ class _CodeGen:
         self._proven_loop_counters: frozenset[int] = frozenset()
         self._entered_loop_counters: frozenset[int] = frozenset()
         self._unrolled_loops: dict[int, int] = {}
+        self._simd_byte_sums: dict[int, _Sse2BytesSum] = {}
         if self._optimize_operands:
             proven: set[int] = set()
             bounded_shifts: set[int] = set()
@@ -5955,6 +6127,7 @@ class _CodeGen:
             proven_loop_counters: set[int] = set()
             entered_loop_counters: set[int] = set()
             unrolled_loops: dict[int, int] = {}
+            simd_byte_sums: dict[int, _Sse2BytesSum] = {}
 
             def optimize_body(body):
                 body = _prune_constant_branches(body)
@@ -5963,10 +6136,11 @@ class _CodeGen:
                 body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32,
                                                        proven_loop_counters)
                 proven.update(unguarded)
-                redundant, entered, unrolled = _redundant_loop_counters(body)
+                redundant, entered, unrolled, simd = _redundant_loop_counters(body, unguarded)
                 proven_loop_counters.update(redundant)
                 entered_loop_counters.update(entered)
                 unrolled_loops.update(unrolled)
+                simd_byte_sums.update(simd)
                 return body
 
             program = _replace_ir(program, entry=optimize_body(program.entry),
@@ -5979,6 +6153,7 @@ class _CodeGen:
             self._proven_loop_counters = frozenset(proven_loop_counters)
             self._entered_loop_counters = frozenset(entered_loop_counters)
             self._unrolled_loops = unrolled_loops
+            self._simd_byte_sums = simd_byte_sums
         self._static_arrays, self.bss_size = _static_array_layout(self.program)
         self.asm = _Assembler(compact_frame=self._optimize_operands,
                               compact_immediates=self._optimize_operands,
@@ -7640,8 +7815,119 @@ class _CodeGen:
                     self._emit_bool_bit(operand, rest[0], rest[1:], frame)
                 asm.alu8_rr(opcode, dst, rest[0])
 
+    # -- N2.60: baseline SSE2 byte-sum reduction --------------------------
+    def _emit_sse2_byte_sum_vector(self, plan: _Sse2BytesSum, frame: _Frame,
+                                   index_register: int) -> None:
+        """Sum the leading 16-byte blocks of ``plan`` with baseline SSE2.
+
+        ``index_register`` holds ``plan.start`` on entry and
+        ``plan.start + (plan.count // 16) * 16`` on exit, and the total of
+        those elements is added into the accumulator (mod 2^64). Every
+        instruction is x86-64 baseline SSE2 (no AVX or SSE4), the load is
+        unaligned, and the bounds proof guarantees every 16-byte read stays
+        inside the buffer. PSADBW against zero sums 8 bytes into each 16-bit
+        result of its two 64-bit lanes; PADDQ accumulates those lanes and the
+        horizontal add combines them. The vector total is at most
+        ``255 * count`` with ``count <= 65536``, so no lane can wrap and the
+        final 64-bit accumulator add is bit-identical to the scalar adds.
+        """
+        asm = self.asm
+        disp = frame.slot(plan.buffer.id)
+        full = plan.count // 16 * 16
+        vector_end = plan.start + full
+        self._forward = None
+        asm.pxor_xmm(XMM0, XMM0)          # zero bytes for PSADBW
+        asm.pxor_xmm(XMM1, XMM1)          # two 64-bit partial sums
+        head = asm.label()
+        asm.bind(head)
+        asm.movdqu_load_indexed(XMM2, index_register, disp)
+        asm.psadbw_xmm(XMM2, XMM0)
+        asm.paddq_xmm(XMM1, XMM2)
+        asm.alu_imm(0, index_register, 16)
+        asm.cmp_ri32(index_register, vector_end)
+        asm.jcc(CONDITIONS["b"], head)
+        asm.movq_gpr_xmm(RAX, XMM1)
+        asm.psrldq_xmm(XMM1, 8)
+        asm.movq_gpr_xmm(RCX, XMM1)
+        asm.alu_rr(_ALU["add"], RAX, RCX)
+        acc_home = (frame.registers.get(plan.acc_binding.id)
+                    if frame.registers else None)
+        if acc_home is not None:
+            asm.alu_rr(_ALU["add"], acc_home, RAX)
+        else:
+            asm.mem_alu_rr(_ALU["add"], frame.slot(plan.acc_binding.id), RAX)
+        self._forward = None
+
+    def _emit_sse2_bytes_sum_while(self, node: WhileIR, plan: _Sse2BytesSum,
+                                   frame: _Frame) -> None:
+        """Emit a counted ``<while>`` byte sum as SSE2 blocks plus scalar tail."""
+        asm = self.asm
+        index_id = plan.index_binding.id
+        index_home = frame.registers.get(index_id) if frame.registers else None
+        if index_home is not None:
+            index_register = index_home
+        else:
+            # RAX/RCX/RDX are never language homes in this backend, so RDX
+            # carries a slot-resident index across the vector loop.
+            index_register = RDX
+            asm.mov_load(index_register, frame.slot(index_id))
+        full = plan.count // 16 * 16
+        self._emit_sse2_byte_sum_vector(plan, frame, index_register)
+        if plan.count == full:
+            if index_home is None:
+                asm.mov_store(frame.slot(index_id), index_register)
+            return
+        # 1..15 remaining elements: run the original body (load + index bump)
+        # in a bottom-tested scalar loop. It is entered because the vector
+        # loop stopped strictly below the bound, and it leaves the index at
+        # the bound exactly like the scalar loop did.
+        if index_home is None:
+            asm.mov_store(frame.slot(index_id), index_register)
+        tail = asm.label()
+        asm.bind(tail)
+        self._emit_stmts(node.body, frame)
+        self._emit_condition_branch(node.test, frame, tail, when_true=True)
+
+    def _emit_sse2_bytes_sum_repeat(self, node: RepeatIR, plan: _Sse2BytesSum,
+                                    frame: _Frame) -> None:
+        """Emit a counted indexed ``<for>`` byte sum as SSE2 blocks plus tail."""
+        asm = self.asm
+        index_id = plan.index_binding.id
+        index_home = frame.registers.get(index_id) if frame.registers else None
+        full = plan.count // 16 * 16
+        if index_home is not None:
+            if plan.start != 0:  # pragma: no cover - alias homes require first 0
+                raise NativeBackendError("native backend: indexed repeat alias")
+            index_register = index_home
+        else:
+            index_register = RDX
+        if plan.start == 0:
+            asm.zero_r32(index_register)
+        else:
+            asm.mov_ri(index_register, plan.start, bits=32)
+        self._emit_sse2_byte_sum_vector(plan, frame, index_register)
+        # The scalar indexed repeat rebuilds the visible index every turn;
+        # emit the remaining <16 elements one by one with the same visible
+        # values, then leave the visible index at its scalar exit value
+        # (first + count - 1 in a slot, or the counter's count in an alias
+        # register).
+        for offset in range(full, plan.count):
+            value = plan.start + offset
+            if index_home is None:
+                asm.mov_store_imm32(frame.slot(index_id), value)
+            else:
+                asm.mov_ri(index_register, value, bits=32)
+            self._emit_stmts(node.body, frame)
+        if index_home is None:
+            asm.mov_store_imm32(frame.slot(index_id), plan.start + plan.count - 1)
+        else:
+            asm.mov_ri(index_register, plan.start + plan.count, bits=32)
+
     def _emit_repeat(self, node: RepeatIR, frame: _Frame) -> None:
         asm = self.asm
+        if id(node) in self._simd_byte_sums:
+            self._emit_sse2_bytes_sum_repeat(node, self._simd_byte_sums[id(node)], frame)
+            return
         limit = (MAX_LINUX_LOOP_TIMES if self.program.target is Target.LINUX
                  and not (self.ring3 or self.kernel) else 64)
         if not 0 <= node.count <= limit:  # pragma: no cover - parser bound
@@ -7748,6 +8034,9 @@ class _CodeGen:
 
     def _emit_while(self, node: WhileIR, frame: _Frame) -> None:
         asm = self.asm
+        if id(node) in self._simd_byte_sums:
+            self._emit_sse2_bytes_sum_while(node, self._simd_byte_sums[id(node)], frame)
+            return
         if node.max_iterations is not None and id(node) in self._proven_loop_counters:
             # N2.50: the max= counter can never fire (see
             # _redundant_loop_counters), so emit the loop without it and keep
