@@ -33,6 +33,11 @@ HEADER = [
     "demos can boot artifacts in an emulator; they are not evidence of "
     "physical hardware support or a production OS.",
     "",
+    "Retrieval and evidence contract: for implementation facts, current source "
+    "plus tests take priority over `docs/STATUS.md`, which takes priority over "
+    "`docs/ROADMAP.md` (planned direction only). Emulator and browser demo runs "
+    "are not evidence of bare-metal hardware support.",
+    "",
     "## Start here",
     "",
     f"- [Project overview]({BASE}): purpose, examples, and documentation links.",
