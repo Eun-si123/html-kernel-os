@@ -70,17 +70,22 @@ def summarize(features: list[dict], changed: list[str]) -> dict:
     for feature in features:
         source = sorted(set(feature["source"]) & paths)
         mapped.update(feature["source"])
-        if not source:
-            continue
         edited_tests = sorted(set(feature["regressions"]) & paths)
+        if not source and not edited_tests:
+            continue
+        if not source:
+            review = "review-changed-regression-without-mapped-source"
+        elif edited_tests:
+            review = "regression-test-change-present"
+        else:
+            review = "review-existing-regressions-for-new-behavior"
         affected.append({
             "feature": feature["id"],
             "changedSource": source,
             "existingRegressionTests": feature["regressions"],
             "changedRegressionTests": edited_tests,
             "fieldEvidence": feature["fieldEvidence"],
-            "review": ("regression-test-change-present" if edited_tests
-                       else "review-existing-regressions-for-new-behavior"),
+            "review": review,
             "automatedEvidence": "not-run",
             "fieldStatus": "not-run",
         })
