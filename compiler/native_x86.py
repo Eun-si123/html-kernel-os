@@ -594,6 +594,20 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "absbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
+    def lea_bss_base(self, dst: int, base: int, offset: int) -> None:
+        """LEA dst, [base + <absolute address of one Linux .bss word>] (N2.58).
+
+        One 7-byte LEA replaces ``MOV edi, addr`` (5 B) plus ``ADD rdi, base``
+        (3 B): the base register is added to the absolute .bss address in the
+        displacement. ``base`` must not need a SIB byte (not RSP/R12).
+        """
+        if (base & 7) == (RSP & 7):
+            raise NativeBackendError("native backend: lea_bss_base needs a SIB-free base")
+        self.code += (self._rex(1, dst, 0, base) + b"\x8D"
+                      + self._modrm(2, dst, base & 7))
+        self._fixups.append(_Fixup(len(self.code), "absbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
     def rep_movsb(self) -> None:
         """REP MOVSB: copy RCX bytes from [RSI] to [RDI], advancing both."""
         self.code += b"\xF3\xA4"
@@ -3327,13 +3341,31 @@ def _substitute_arithmetic_constants(expr: ExprIR, facts: dict[int, int]) -> Exp
     return expr
 
 
+def _substitute_test_operand(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
+    """Substitute facts in a test operand, including a bare constant (N2.58).
+
+    A loop-invariant scalar constant compared directly (``v < limit``) is the
+    bound of most bounded loops; folding it makes the compare an immediate
+    and, when nothing else reads the binding, drops its store entirely. Only
+    values that encode as a sign-extended imm32 qualify so the compare stays
+    one CMP. Arithmetic operands keep the N2.57 arithmetic substitution.
+    """
+    if isinstance(expr, VarIR) and expr.binding.id in facts:
+        value = facts[expr.binding.id]
+        signed = value - 2 ** 64 if value >= 2 ** 63 else value
+        if -2 ** 31 <= signed < 2 ** 31:
+            return LiteralIR(expr.type, expr.pos, value)
+    return _substitute_arithmetic_constants(expr, facts)
+
+
 def _rewrite_test_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
-    """Fold constants into loop-if test arithmetic, never into masked tests (N2.57).
+    """Fold constants into loop-if and while test arithmetic, never masked tests.
 
     The masked-equality lowering wants its operand in a register home so the
     mask becomes a single ``TEST reg, imm``; rewriting ``(v & mask) == c`` there
     would lose that shape. Everything else keeps its existing condition
-    lowering, with only nested arithmetic substituted.
+    lowering, with nested arithmetic and a bare constant operand substituted
+    (N2.57, N2.58).
     """
     if isinstance(expr, CompareIR):
         if (expr.op in (CompareOp.EQ, CompareOp.NE)
@@ -3342,8 +3374,8 @@ def _rewrite_test_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
                 and expr.left.op is BinaryOp.AND):
             return expr
         return _replace_ir(expr,
-                           left=_substitute_arithmetic_constants(expr.left, facts),
-                           right=_substitute_arithmetic_constants(expr.right, facts))
+                           left=_substitute_test_operand(expr.left, facts),
+                           right=_substitute_test_operand(expr.right, facts))
     if isinstance(expr, NotIR):
         return _replace_ir(expr, operand=_rewrite_test_constants(expr.operand, facts))
     if isinstance(expr, BoolOpIR):
@@ -3402,7 +3434,13 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
                 n = _replace_ir(n, test=_rewrite_test_constants(n.test, facts),
                                 body=rewrite_loop(n.body, facts),
                                 alternative=rewrite_loop(n.alternative, facts))
-            elif isinstance(n, (RepeatIR, WhileIR)):
+            elif isinstance(n, WhileIR):
+                # N2.58: the while guard itself folds its loop-invariant
+                # constants too (its own writes are already filtered out of
+                # ``facts`` by ``scan``).
+                n = _replace_ir(n, test=_rewrite_test_constants(n.test, facts),
+                                body=rewrite_loop(n.body, facts))
+            elif isinstance(n, RepeatIR):
                 n = _replace_ir(n, body=rewrite_loop(n.body, facts))
             out.append(n)
         return tuple(out)
@@ -3427,7 +3465,13 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
                 changed = writes((n,))
                 facts = {} if changed is None else {k: v for k, v in facts.items() if k not in changed}
                 if facts:
-                    n = _replace_ir(n, body=rewrite_loop(n.body, facts))
+                    if isinstance(n, WhileIR):
+                        # N2.58: the top-level while guard folds its
+                        # loop-invariant constants as well.
+                        n = _replace_ir(n, test=_rewrite_test_constants(n.test, facts),
+                                        body=rewrite_loop(n.body, facts))
+                    else:
+                        n = _replace_ir(n, body=rewrite_loop(n.body, facts))
             elif isinstance(n, ArrayDeclIR):
                 if n.count is not None:
                     facts.pop(n.count.id, None)
@@ -3440,7 +3484,7 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
     return scan(statements, {})[0]
 
 
-def _redundant_loop_counters(statements: tuple) -> frozenset[int]:
+def _redundant_loop_counters(statements: tuple) -> tuple[frozenset[int], frozenset[int]]:
     """Loop ids whose ``max=`` iteration counter can never stop the loop.
 
     A ``<while test="v < B" max=M>`` loop whose test compares one unsigned
@@ -3453,8 +3497,13 @@ def _redundant_loop_counters(statements: tuple) -> frozenset[int]:
     it; ``break``, ``return`` and ``halt`` leave the loop. So when
     ``max(0, B - start) <= M`` the counter check can never fire before the
     loop test fails, and the loop is emitted without it (Linux only).
+
+    Returns ``(proven, entered)``. ``entered`` is the subset whose entry
+    value is strictly below the bound (N2.58), so the first evaluation of
+    the test is known true and the loop can be rotated to test at the bottom.
     """
     proven: set[int] = set()
+    entered: set[int] = set()
 
     def writes_scalar(nodes, binding_id: int) -> int:
         """Count writes to one scalar binding anywhere in ``nodes``.
@@ -3589,10 +3638,14 @@ def _redundant_loop_counters(statements: tuple) -> frozenset[int]:
                 and left.type == kind and isinstance(right, LiteralIR)
                 and right.type == kind and right.value == 1):
             proven.add(id(node))
+            if start < bound:
+                entered.add(id(node))
         elif (isinstance(right, VarIR) and right.binding.id == binding.id
                 and right.type == kind and isinstance(left, LiteralIR)
                 and left.type == kind and left.value == 1):
             proven.add(id(node))
+            if start < bound:
+                entered.add(id(node))
 
     def scan(nodes, facts: dict[int, int]) -> dict[int, int]:
         facts = dict(facts)
@@ -3631,7 +3684,7 @@ def _redundant_loop_counters(statements: tuple) -> frozenset[int]:
         return facts
 
     scan(statements, {})
-    return frozenset(proven)
+    return frozenset(proven), frozenset(entered)
 
 
 def _discardable_scalar_value(expr: ExprIR) -> bool:
@@ -5803,11 +5856,13 @@ class _CodeGen:
         self._bounded_shifts: frozenset[int] = frozenset()
         self._exact_u32: frozenset[int] = frozenset()
         self._proven_loop_counters: frozenset[int] = frozenset()
+        self._entered_loop_counters: frozenset[int] = frozenset()
         if self._optimize_operands:
             proven: set[int] = set()
             bounded_shifts: set[int] = set()
             exact_u32: set[int] = set()
             proven_loop_counters: set[int] = set()
+            entered_loop_counters: set[int] = set()
 
             def optimize_body(body):
                 body = _prune_constant_branches(body)
@@ -5816,7 +5871,9 @@ class _CodeGen:
                 body, unguarded = _proven_array_bounds(body, bounded_shifts, exact_u32,
                                                        proven_loop_counters)
                 proven.update(unguarded)
-                proven_loop_counters.update(_redundant_loop_counters(body))
+                redundant, entered = _redundant_loop_counters(body)
+                proven_loop_counters.update(redundant)
+                entered_loop_counters.update(entered)
                 return body
 
             program = _replace_ir(program, entry=optimize_body(program.entry),
@@ -5827,6 +5884,7 @@ class _CodeGen:
             self._bounded_shifts = frozenset(bounded_shifts)
             self._exact_u32 = frozenset(exact_u32)
             self._proven_loop_counters = frozenset(proven_loop_counters)
+            self._entered_loop_counters = frozenset(entered_loop_counters)
         self._static_arrays, self.bss_size = _static_array_layout(self.program)
         self.asm = _Assembler(compact_frame=self._optimize_operands,
                               compact_immediates=self._optimize_operands,
@@ -7590,6 +7648,20 @@ class _CodeGen:
             # _redundant_loop_counters), so emit the loop without it and keep
             # the unrotated shape: one test per iteration, no entry duplicate.
             head, advance, end = asm.label(), asm.label(), asm.label()
+            if id(node) in self._entered_loop_counters:
+                # N2.58: the entry value is a constant strictly below the
+                # bound and the only write is v = v + 1 with no continue, so
+                # the entry test is known true. Test at the bottom where the
+                # comparison already branches back: the head CMP/Jcc and the
+                # unconditional JMP collapse into one CMP and one Jcc.
+                asm.bind(head)
+                self._loops.append((advance, end))
+                self._emit_stmts(node.body, frame)
+                self._loops.pop()
+                asm.bind(advance)
+                self._emit_condition_branch(node.test, frame, head, when_true=True)
+                asm.bind(end)
+                return
             asm.bind(head)
             if not self._branch_if_false(node.test, frame, end):
                 self._emit_expr(node.test, frame)
@@ -9977,11 +10049,15 @@ class _CodeGen:
         asm.bind(append)
         asm.mov_rr(RCX, RSI)                 # length, added to R8 before REP MOVSB
         asm.mov_rr(RSI, RDI)                 # source pointer
-        if self._optimize_constants:
-            asm.mov_r32_bss(RDI, BSS_STDOUT_BUFFER)
+        if self._optimize_operands:
+            # buffer address + count in one LEA (N2.58); count is R8.
+            asm.lea_bss_base(RDI, R8, BSS_STDOUT_BUFFER)
         else:
-            asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
-        asm.alu_rr(_ALU["add"], RDI, R8)
+            if self._optimize_constants:
+                asm.mov_r32_bss(RDI, BSS_STDOUT_BUFFER)
+            else:
+                asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
+            asm.alu_rr(_ALU["add"], RDI, R8)
         asm.alu_rr(_ALU["add"], R8, RCX)
         asm.rep_movsb()
         asm.mov_store_rip_bss(R8, BSS_STDOUT_COUNT)
