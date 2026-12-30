@@ -2,6 +2,7 @@
  * No general process ABI, untrusted code certification or SIMD context. */
 #include "user_preempt.h"
 #include "user_dual.h"
+#include "user_dual_policy.h"
 #include "kernel_fifo.h"
 #include "user_runtime_abi.h"
 #ifdef HTMLK_M5_DUAL_FXSTATE
@@ -319,8 +320,10 @@ struct htmlk_m4_d1_irq_frame *htmlk_m5_dual_syscall(struct htmlk_m4_d1_irq_frame
     return retire(HTMLK_RUN_SYSCALL,"syscall=",f->rax);
 }
 /* Called only from genuine CPU exception handlers on trusted stacks.
- * Admit three fault classes and #NM (FPU/SIMD deliberately disabled).
- * Other exceptions, malformed provenance and supervisor faults fail-stop. */
+ * Admit the architected CPL3 exception words the single-user shell also owns:
+ * no-error-code #DE/#DB/#UD/#NM (plus #MF under the opt-in FX build), every
+ * architected user-origin #GP error word, and a user #PF with supported error
+ * bits. Other exceptions, malformed provenance and supervisor faults fail-stop. */
 bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
                          uint64_t ss,uint64_t flags,uint64_t error) {
     unsigned id=active;
@@ -328,14 +331,20 @@ bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
     if (vector==14) {
         if (address!=htmlk_tss_pf_ist2_top()-40U || !(error&4U) ||
             (error&~UINT64_C(0x17))) return false;
-    } else if ((vector==6 || vector==7 || vector==13
+    } else {
+        const bool fxstate =
 #ifdef HTMLK_M5_DUAL_FXSTATE
-                || vector==16
+            true;
+#else
+            false;
 #endif
-               ) &&
-               address==top(id)-40U && error==0) {
-        /* exact five hardware words, error word (GP) immediately below */
-    } else return false;
+        /* Exact five hardware words on this task's own kernel stack; a #GP
+         * error word is immediately below them. #DE/#DB/#UD/#NM carry zero,
+         * while #GP admits error 0, a legacy selector or a CPL3 `int n` IDT
+         * gate index (the same shared classifier as the single-user shell). */
+        if (address!=top(id)-40U ||
+            !htmlk_m5_dual_fault_error(vector,error,fxstate)) return false;
+    }
     htmlk_m5_dual_resume(retire(HTMLK_RUN_FAULT,"fault=",vector));
 }
 static void prepare(unsigned id,const struct htmlk_romfs_file *file,

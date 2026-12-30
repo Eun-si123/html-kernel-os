@@ -37,10 +37,12 @@ The separate DPL3 INT80 gate accepts the existing numeric ABI: enter
 per task; no text/pointer ABI. A terminal syscall at code end can exit,
 but no report may return past validated image bytes. Invalid syscall or
 owned invalid IRQ frame retires only the current task. A genuine
-#UD, #NM, #GP(error zero) or user #PF with supported error bits must have
-the exact hardware frame on the appropriate RSP0/IST2 stack, active CR3,
-CPL3 selectors and valid owner state before retirement; other faults are
-fail-stop. Kernel faults are not swallowed.
+#DE, #DB, #UD, #NM (plus #MF under the opt-in FX build), a #GP carrying one
+of the three architected CPL3 error words (0, a legacy segment selector or a
+CPL3 `int n` IDT gate index `vector*8+2`) or a user #PF with supported error
+bits must have the exact hardware frame on the appropriate RSP0/IST2 stack,
+active CR3, CPL3 selectors and valid owner state before retirement; other
+faults are fail-stop. Kernel faults are not swallowed.
 
 Retirement switches away from the old address space before scrubbing and
 returning all six frames, retains the peer's saved frame, and never

@@ -118,6 +118,11 @@ static void panic(unsigned vector, uint64_t rip, uint64_t error_code) {
  * intentionally fail-stop and never attempt iretq/recovery.
  */
 __attribute__((interrupt)) static void vector_0(struct interrupt_frame *f) {
+#ifdef HTMLK_M5_DUAL_HKEX
+    /* A CPL3 divide error (#DE) is owned user state in the dual runtime; the
+     * caller's frame must be the exact five-word frame on its kernel stack. */
+    (void)htmlk_m5_dual_fault(0U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
+#endif
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
     /* Only guard an owned CPL3 program; supervisor-origin traps still panic. */
     if ((f->cs & 3U) == 3U &&
@@ -143,6 +148,11 @@ __attribute__((interrupt)) static void vector_0(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_1(struct interrupt_frame *f) {
+#ifdef HTMLK_M5_DUAL_HKEX
+    /* Owned CPL3 debug trap (#DB, e.g. ICEBP or TF): trap-class RIP points
+     * after the instruction; the dual runtime retires without resuming. */
+    (void)htmlk_m5_dual_fault(1U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
+#endif
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
     /* Only guard an owned CPL3 program; supervisor-origin traps still panic. */
     if ((f->cs & 3U) == 3U &&

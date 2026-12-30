@@ -39,6 +39,27 @@ bool htmlk_m5_bad_trap_stack_owned(unsigned vector,
  * other non-zero error word (external events, IDT-bit forms, non-16-bit
  * values) remains fail-stop. */
 bool htmlk_m5_gp_selector_error(uint64_t error);
+/* Header-inline copies of the three architected CPL3 #GP error-word forms.
+ * The dual runtime (`boot/user_dual.c`) is built without `user_fault_policy.c`,
+ * so the single shared classifier lives here as inline code and the exported
+ * functions below (and their host UBSan proof) delegate to it. Identical
+ * classification: error 0, legacy selector (EXT=0, IDT=0, non-zero index, any
+ * TI/RPL), or a CPL3 `int n` IDT gate index (16-bit, low bits 0b010, vector
+ * 0..255). Every other word stays fail-stop. */
+static inline bool htmlk_m5_gp_selector_error_inline(uint64_t error) {
+    return (error & ~UINT64_C(0xffff)) == 0 &&
+           (error & UINT64_C(0x3)) == 0 &&
+           (error & UINT64_C(0xfff8)) != 0;
+}
+static inline bool htmlk_m5_gp_idt_error_inline(uint64_t error) {
+    return (error & ~UINT64_C(0xffff)) == 0 &&
+           (error & UINT64_C(0x7)) == UINT64_C(0x2) &&
+           error <= (UINT64_C(255) * UINT64_C(8)) + UINT64_C(2);
+}
+static inline bool htmlk_m5_gp_user_error_inline(uint64_t error) {
+    return error == 0U || htmlk_m5_gp_selector_error_inline(error) ||
+           htmlk_m5_gp_idt_error_inline(error);
+}
 /* CPL3 `int n` is a two-byte instruction, and every IDT gate this kernel does
  * not publish for user calls raises the same #GP with a different architected
  * error word: EXT=0, IDT=1, TI=0 and the IDT vector in bits 3..15
