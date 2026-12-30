@@ -5016,6 +5016,42 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
     return (low, high)
 
 
+def _lower_bound_fact(low: int, type_: Type,
+                      known: tuple[int, int] | None = None) -> tuple[int, int] | None:
+    """Interval for a value a test proves at least ``low`` and no more.
+
+    Facts are kept in ``0 <= v < _PROVEN_LIMIT`` because the interval rules
+    that consume them assume the arithmetic inside that range is exact. A test
+    that proves only a lower bound (``v > b``, ``v >= b``, or the negation of
+    ``v < b`` / ``v <= b``) has the type's own maximum as its upper end: for
+    ``u32`` and ``u64`` that is ``2**32 - 1`` or more, far above
+    ``_PROVEN_LIMIT``. It must not be clipped to ``_PROVEN_LIMIT - 1`` to fit:
+    such a fact is false for every larger value the variable can hold, and
+    ``note_exact_u32`` would then treat an un-truncated 64-bit value as an
+    exact 32-bit one (dropping the ``u32`` truncation).
+
+    When the variable already has a sound interval in ``known``, raising its
+    lower end keeps that interval's upper end and no type maximum is needed.
+    """
+    if low < 0:
+        return None
+    if known is not None:
+        bottom = max(known[0], low)
+        return (bottom, known[1]) if bottom <= known[1] else None
+    top = (1 << type_.width) - 1
+    if top >= _PROVEN_LIMIT:
+        return None
+    return (low, top)
+
+
+def _unsigned_operand_type(test: CompareIR) -> Type | None:
+    """The comparison's operand type when it is an unsigned integer type."""
+    operand = test.operand_type
+    if (isinstance(operand, Type) and operand.integer and not operand.signed):
+        return operand
+    return None
+
+
 def _test_range_facts(test: ExprIR,
                       facts: dict[int, tuple[int, int]]) -> dict[int, tuple[int, int]]:
     """Ranges a taken ``<while>``/``<if>`` unsigned test proves for its body.
@@ -5025,13 +5061,18 @@ def _test_range_facts(test: ExprIR,
     known as a range uses the side that tightens the fact (an upper bound for
     ``i < n``, a lower bound for ``i > n``). A signed test is not answered,
     because a negative left side also satisfies it and the access guard traps
-    on negatives.
+    on negatives. A test that proves only a lower bound (``i > n``, ``i >= n``)
+    answers for a type whose maximum fits the fact domain and is declined for
+    ``u32``/``u64`` (see ``_lower_bound_fact``).
     """
     result: dict[int, tuple[int, int]] = {}
     if not isinstance(test, CompareIR):
         return result
+    operand = _unsigned_operand_type(test)
+    if operand is None:
+        return result
     op, left, right = test.op, test.left, test.right
-    if isinstance(left, VarIR) and not left.type.signed:
+    if isinstance(left, VarIR) and left.type == operand:
         bound = _index_range(right, facts)
         if bound is not None:
             interval = None
@@ -5040,14 +5081,16 @@ def _test_range_facts(test: ExprIR,
             elif op is CompareOp.LE:
                 interval = (0, bound[1])
             elif op is CompareOp.GT:
-                interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                interval = _lower_bound_fact(bound[0] + 1, operand,
+                                             facts.get(left.binding.id))
             elif op is CompareOp.GE:
-                interval = (bound[0], _PROVEN_LIMIT - 1)
+                interval = _lower_bound_fact(bound[0], operand,
+                                             facts.get(left.binding.id))
             elif op is CompareOp.EQ and bound[0] == bound[1]:
                 interval = (bound[0], bound[0])
             if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
                 result[left.binding.id] = interval
-    elif isinstance(right, VarIR) and not right.type.signed:
+    elif isinstance(right, VarIR) and right.type == operand:
         bound = _index_range(left, facts)
         if bound is not None:
             interval = None
@@ -5056,9 +5099,11 @@ def _test_range_facts(test: ExprIR,
             elif op is CompareOp.GE:        # n >= i is i <= n
                 interval = (0, bound[1])
             elif op is CompareOp.LT:        # n < i is i > n
-                interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                interval = _lower_bound_fact(bound[0] + 1, operand,
+                                             facts.get(right.binding.id))
             elif op is CompareOp.LE:        # n <= i is i >= n
-                interval = (bound[0], _PROVEN_LIMIT - 1)
+                interval = _lower_bound_fact(bound[0], operand,
+                                             facts.get(right.binding.id))
             elif op is CompareOp.EQ and bound[0] == bound[1]:
                 interval = (bound[0], bound[0])
             if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
@@ -5850,8 +5895,11 @@ def _negated_test_facts(test: ExprIR,
     """
     result: dict[int, tuple[int, int]] = {}
     if isinstance(test, CompareIR):
+        operand = _unsigned_operand_type(test)
+        if operand is None:
+            return result
         op, left, right = test.op, test.left, test.right
-        if isinstance(left, VarIR) and not left.type.signed:
+        if isinstance(left, VarIR) and left.type == operand:
             bound = _index_range(right, facts)
             if bound is not None:
                 interval = None
@@ -5860,9 +5908,11 @@ def _negated_test_facts(test: ExprIR,
                 elif op is CompareOp.GT:    # i > n false -> i <= n
                     interval = (0, bound[1])
                 elif op is CompareOp.LT:    # i < n false -> i >= n
-                    interval = (bound[0], _PROVEN_LIMIT - 1)
+                    interval = _lower_bound_fact(bound[0], operand,
+                                                 facts.get(left.binding.id))
                 elif op is CompareOp.LE:    # i <= n false -> i > n
-                    interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                    interval = _lower_bound_fact(bound[0] + 1, operand,
+                                                 facts.get(left.binding.id))
                 elif op is CompareOp.EQ and bound[0] == bound[1]:
                     value = bound[0]
                     known = facts.get(left.binding.id)
@@ -5874,7 +5924,7 @@ def _negated_test_facts(test: ExprIR,
                         interval = (known[0], known[1] - 1)
                 if interval is not None and 0 <= interval[0] <= interval[1] < _PROVEN_LIMIT:
                     result[left.binding.id] = interval
-        elif isinstance(right, VarIR) and not right.type.signed:
+        elif isinstance(right, VarIR) and right.type == operand:
             bound = _index_range(left, facts)
             if bound is not None:
                 interval = None
@@ -5883,9 +5933,11 @@ def _negated_test_facts(test: ExprIR,
                 elif op is CompareOp.LT:    # n < i false -> i <= n
                     interval = (0, bound[1])
                 elif op is CompareOp.GE:    # n >= i false -> i > n
-                    interval = (bound[0] + 1, _PROVEN_LIMIT - 1)
+                    interval = _lower_bound_fact(bound[0] + 1, operand,
+                                                 facts.get(right.binding.id))
                 elif op is CompareOp.GT:    # n > i false -> i >= n
-                    interval = (bound[0], _PROVEN_LIMIT - 1)
+                    interval = _lower_bound_fact(bound[0], operand,
+                                                 facts.get(right.binding.id))
                 elif op is CompareOp.EQ and bound[0] == bound[1]:
                     value = bound[0]
                     known = facts.get(right.binding.id)
