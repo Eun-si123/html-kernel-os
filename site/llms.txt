@@ -2,6 +2,8 @@
 
 > HTMLK is an experimental systems language with HTML-like syntax, not standard HTML. It compiles supported programs for x86-64. The browser demos can boot artifacts in an emulator; they are not evidence of physical hardware support or a production OS.
 
+Retrieval and evidence contract: for implementation facts, current source plus tests take priority over `docs/STATUS.md`, which takes priority over `docs/ROADMAP.md` (planned direction only). Emulator and browser demo runs are not evidence of bare-metal hardware support.
+
 ## Start here
 
 - [Project overview](https://eun-si123.github.io/html-kernel-os/): purpose, examples, and documentation links.
