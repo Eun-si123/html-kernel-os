@@ -1,0 +1,167 @@
+# Whole-program Linux benchmark fixtures (experimental)
+
+Refs [#118](https://github.com/Eun-si123/html-kernel-os/issues/118) (N5 performance benchmark).
+This is a small, committed, zero-external-dependency harness for fixed whole-program
+Linux workloads. It is distinct from the fixed-kernel suite in
+[benchmarks/compute](../compute/README.md) and from the 14-program C/C++/Rust corpus in
+[scripts/benchmark_native.py](../../scripts/benchmark_native.py): every number here is a
+**whole process** — child startup, stdin reads and output serialisation are inside the
+timed interval.
+
+## Reproduce
+
+On a trusted x86-64 Linux host with Python 3.12+:
+
+```sh
+python3 -m unittest tests.test_benchmark_linux -v
+# Choose a CPU in your own permitted affinity mask; the report path must be new.
+taskset -c 2 python3 scripts/benchmark_linux.py --out /tmp/htmlk-linux.json
+taskset -c 2 python3 scripts/benchmark_linux.py --htmlk-only --out /tmp/htmlk-linux-direct.json
+taskset -c 2 python3 scripts/benchmark_linux.py --aa --trials 21 --out /tmp/htmlk-linux-aa.json
+```
+
+- `--htmlk-only` runs only the direct Linux ELF from `compiler/native_x86.py`.
+- Without it, GCC, G++ and rustc reference columns are built when those tools exist on
+  `PATH`. A missing tool or missing reference source is recorded as `unavailable` with a
+  reason and never aborts the run; a present tool whose build fails is a hard error.
+- `--order shuffle --seed N` selects seeded-shuffle trial ordering instead of ABBA.
+  `--workloads a,b`, `--wordcount-bytes N`, `--timeout S`, `--warmups N`, `--trials N`
+  tune the run within fixed bounds.
+- `--out` must be a **new** path (existing files, symlinks and missing parent
+  directories are refused before any work; the report is written with exclusive create).
+
+## Fixtures
+
+| Fixture | Workload | Input (generated at run time) | Expected stdout | stdout sha256 |
+| --- | --- | --- | --- | --- |
+| [bytes-upper-loop.html](bytes-upper-loop.html) | 64 KiB bytes buffer × 64 rounds of `97 + i % 26` fill then `-32` | none | 6 B `65\n80\n` | `72cba03e8ecd3e86766b4414a0feb517a0a9032f5e88f832cac96a8499dc7d8e` |
+| [fizzbuzz.html](fizzbuzz.html) | FizzBuzz over 1,000,000 lines | none | 6,274,073 B | `95195a65da8ddd2b9147e90a13efc6bade06c20a7c64a41b247d23a487e14d06` |
+| [wordcount.html](wordcount.html) | `<read mode="word">` word and byte count over stdin | generated text (default 22 MiB) | 17 B `4352580\n18716093\n` | `ea05fa9a3f08379751130bc4c1f1e19824f230a89216dde1664ec9db3f81100e` |
+
+The three HTML fixtures are byte-identical to the audit fixtures whose hashes are cited in
+the 2026-12-20 and 2026-12-21 sections of [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md):
+`5a625519…`, `902d18b4…`, `f5d376a3…`.
+
+**Wordcount input formula (no large input files are committed).** `wordcount_text(size)`
+cycles the 20 Greek words `alpha beta gamma delta epsilon zeta eta theta iota kappa
+lambda mu nu xi omicron pi rho sigma tau upsilon`, separates words with one space and
+writes a newline after every 12th word, then truncates to exactly `size` bytes. The
+default `size` is 22 MiB (`23068672` bytes), sha256
+`4a26a79b1b74577f4333a9209fb14b81d089e969edea8f16fccca4f8090dd466` — the same generator
+and hash as the recorded 22 MiB audit text. `--wordcount-bytes` changes the size within
+`[1024, 67108864]`.
+
+The optional [C++20](bytes-upper-loop.cpp) and [Rust](bytes-upper-loop.rs) reference
+sources (`.cpp` / `.rs` beside each fixture) are independent implementations of the same
+computation, not translations of the generated C.
+
+## Oracle and correctness gate
+
+Each workload has an independent Python oracle in
+[scripts/benchmark_linux.py](../../scripts/benchmark_linux.py). Before any timing, the
+harness builds every selected backend binary, runs it once with the generated stdin, and
+requires exit status 0, stdout byte-for-byte equal to the oracle, and empty stderr. Any
+mismatch aborts the entire run **before a JSON report is written** (fail closed). During
+timed trials stdout/stderr are redirected to `/dev/null` and stdin is read from a fresh
+file descriptor on the page-cached input file, so parent-side pipe reads do not enter the
+measured interval; correctness is guaranteed by the pre-timing validation of the same
+unchanged binaries.
+
+## Method
+
+- One build per backend per workload. `build_ns`, `artifact_bytes` and `.text` size are
+  recorded. For reference ELFs `.text` is parsed from the ELF64 section table in pure
+  Python (no binutils dependency); the direct image has no section table, so it records
+  its exact emitted code length (`text_bytes` = `emitted_text_bytes`).
+- `warmups` full rounds (default 3), then `trials` independent timed samples per backend
+  (default 21, allowed 3–51).
+- Ordering: default `abba` runs even trials in forward backend order and odd trials in
+  reverse order (an even trial count gives complete ABBA blocks); `shuffle` shuffles the
+  backend order per trial with `--seed`. The exact per-trial schedule is stored in JSON.
+- Timing: `os.posix_spawn` with stdin/stdout/stderr redirected; wall time is measured
+  from spawn return to the `wait4` reap, child CPU is `ru_utime + ru_stime` from `wait4`.
+  A per-process timeout kills the child with `SIGKILL` (default 30 s, allowed 1–120 s);
+  compilation has a fixed 120 s timeout.
+- A/A noise floor: `--aa` adds an extra arm where `direct_a` and `direct_b` execute the
+  same direct binary under the same ordering rule. Its median ratio is that session's
+  measurement noise floor, not a comparison.
+- Statistics: median, min, max and all raw samples per backend; ratios are direct median
+  divided by the reference median.
+
+## Backends, flags and linkage
+
+| Backend | Build | Flags | Linkage |
+| --- | --- | --- | --- |
+| `direct` | `compiler.native_x86.compile_source(text)` written as an ELF | — | static ELF emitted by HTMLK |
+| `gcc` | generated C from `compiler.htmlk.compile_html(text, target="linux")` | `-std=c11 -O2 -static -Wall -Wextra` | static ELF (`-static`) |
+| `g++` | independent `benchmarks/linux/<name>.cpp` | `-std=c++20 -O2 -Wall -Wextra -Werror` | default target linkage (dynamic glibc/libstdc++) |
+| `rustc` | independent `benchmarks/linux/<name>.rs` | `--edition=2021 -C opt-level=2 -D warnings` | rustc default linkage (dynamic glibc on `x86_64-unknown-linux-gnu`) |
+
+Only `gcc` is a static-vs-static whole-program pairing with `direct`; `g++` and `rustc`
+rows include dynamic-loader and language-runtime startup, so read them with that linkage
+in mind. Reference compilers may also evaluate fixed-input workloads at compile time
+(observed: rustc `opt-level=2` reduced `bytes-upper-loop` to a sub-millisecond binary);
+such a row measures the optimized fixed program, not the algorithm's runtime.
+`--htmlk-only` omits reference backends entirely.
+
+## JSON report (schema 1)
+
+Recorded fields:
+
+- `head`, `harness_sha256`, `htmlk_only`, `aa_enabled`, `seed`, `trials`, `warmups`,
+  `order`, `wordcount_bytes`, `timeout_s`, `compile_timeout_s`, `flags`
+- `host`: CPU model, microcode, CPU count, kernel, machine, Python version, affinity
+  mask, cpufreq governor/min/max when available, `load_before` / `load_after`
+- `backends`: per-backend availability status, path, version, linkage, or unavailable
+  reason
+- `source_sha256`: chosen fixtures, C++/Rust reference sources and every `compiler/*.py`
+- `cases`: source hash, args, input bytes/sha256, expected stdout bytes/sha256,
+  `order_schedule`, per-backend build/run/child-CPU statistics, artifact and `.text`
+  bytes, `ratios`, and the optional `aa` block
+
+## Confounders (exact list)
+
+- **Startup is inside every number**: exec, page faults, static vs dynamic loader,
+  libc / Rust runtime initialisation. Small workloads are launch-dominated.
+- **Shared host**: other tenants, load, SMT siblings, frequency scaling/turbo, thermal
+  state; no exclusive CPU or frequency control. `taskset -c N` only pins affinity; the
+  JSON records CPU/microcode/kernel/load/affinity so readers can judge comparability.
+- **ASLR, code layout/alignment and path lengths** vary by host and build.
+- **Page cache**: inputs are generated to a temp file before timing and read per run;
+  warmups warm the cache, but eviction or a cold cache changes results. Wordcount
+  measures reading from page cache, not disk.
+- **stdout/stderr go to `/dev/null`** during timing: the child still formats and writes
+  all bytes, but `/dev/null` discards them; capturing to a pipe/file would add
+  parent-side copy cost. Output correctness is validated separately beforehand.
+- **Build time is not run time**; each backend is built once, not across repeated builds.
+- **Compiler versions, flags and compile-time evaluation** differ by tool and host
+  (see Backends, flags and linkage). GCC `-O2` static includes libc startup and may
+  inline or vectorize the generated C; that is legitimate reference behaviour.
+- **Fixed inputs**: there is no runtime seed in these fixtures, so a compiler that proves
+  the whole output may fold it away.
+- **Clock and syscall noise**: differences below the recorded A/A noise floor or sample
+  spread are not effects.
+
+## Why CI does not enforce timing thresholds
+
+GitHub-hosted runners are shared, heterogeneous and noisy, so a timing threshold would
+flake or reward a lucky host rather than compiler quality. CI runs only the unit tests in
+[tests/test_benchmark_linux.py](../../tests/test_benchmark_linux.py): oracle
+values/hashes, input-generator bounds, argument bounds, ABBA/shuffle schedules,
+output-path guard, timeout enforcement, and — when a compiler exists on `PATH` —
+correctness of reference builds or an honest `unavailable` status. No test asserts a
+time. Performance tables belong in dated sections of docs/PERFORMANCE.md, measured
+manually on a pinned host with recorded metadata and an A/A noise floor. They are
+same-host, same-session descriptive observations — not a language ranking, steady-state
+CPU throughput, kernel/QEMU/browser timing, or transferable to another host.
+
+## Limits
+
+- Fixed repository-owned fixtures only; not an arbitrary source runner, no user code, no
+  public callable ABI.
+- One machine and affinity mask, whole-process wall and child CPU only: no hardware
+  counters, memory-traffic or branch-miss measurements.
+- Linkage differs between `direct`/`gcc` and `g++`/`rustc` (see above); the C++/Rust
+  references are independent same-computation programs, not translations.
+- The wordcount oracle uses Python `bytes.split()` on the generated ASCII text (letters,
+  spaces, newlines); the fixture's `<read mode="word">` semantics agree on this input.

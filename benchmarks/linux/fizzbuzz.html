@@ -1,0 +1,20 @@
+<!-- Linux-only: FizzBuzz over 1,000,000 lines. -->
+<program>
+  <main>
+    <for name="i" from="1" to="1000000">
+      <if test="i % 15 == 0">
+        <print>FizzBuzz</print>
+      </if>
+      <elseif test="i % 3 == 0">
+        <print>Fizz</print>
+      </elseif>
+      <elseif test="i % 5 == 0">
+        <print>Buzz</print>
+      </elseif>
+      <else>
+        <print value="i"/>
+      </else>
+    </for>
+    <halt/>
+  </main>
+</program>
