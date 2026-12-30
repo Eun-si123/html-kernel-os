@@ -5419,3 +5419,222 @@ comparisons and only for signed-`imm32` values; masked tests and array
 indices are untouched. The `out_bytes` LEA still assumes the buffered count is
 at most `IO_BUFFER_BYTES` (0x10000) and that the absolute 32-bit `.bss`
 address fits with `R8` as the SIB-free base.
+
+## 63. N2.59 — direct bytes addressing, nested-repeat rotation, in-place set and tiny loop unroll (2026-12-30)
+
+Four Linux-only trims (PR #447), each gated on `_optimize_operands`, so Ring3
+and kernel emission is byte-identical.
+
+- **A bytes load or store names `[rbp + index + disp]` itself**
+  (`_scaled_frame_operand`, `movzx_load_indexed_disp`,
+  `mov_byte_store_indexed_disp`; `_byte_rex` gains the REX.X bit for the index).
+  A register-indexed byte access previously built the element address with
+  `LEA RAX/RCX, [rbp + index + disp]` and then dereferenced it; the load
+  (`MOVZX r32, byte [rbp + index + disp]`, `dst == index` allowed) and the
+  store (`MOV byte [rbp + index + disp], r8`) use one SIB memory operand when
+  the index is a register operand and the access is unguarded, and in the
+  general path after the index is evaluated (RAX for the load, RCX after the
+  push/pop for the store). The bytes RMW form `text[i] = text[i] - imm` keeps
+  its `LEA` plus `alu8_mem_imm`.
+- **A counted `<while>` inside a positive `<repeat>` is classified**
+  (`_redundant_loop_counters`, RepeatIR scan). A repeat body is scanned once
+  with only the facts that survive each iteration: a `count <= 0` repeat is
+  skipped, the repeat's own index fact is dropped, a binding written by the
+  body loses its pre-repeat constant for every repeat with `count > 1` (both
+  before and after the in-body scan), and a constant `<let>` at the head of
+  the body is still seen by the in-body scan. A provably-entered `max=`
+  counted `<while>` inside a repeat therefore gets the N2.58 bottom-tested
+  rotation and the N2.59 unroll below.
+- **`x = x op <expression>` updates the home in place**
+  (`_emit_scalar_update`, the `"eval"` form). When the planned chain has no
+  earlier step and `op` is `+ - & | ^`, the right side is evaluated into RAX
+  with any RAX-forwarding fact intact (e.g. a `<for>` index just stored), then
+  `ADD`/`SUB`/`AND`/`OR`/`XOR dst, RAX` applies it to the home, removing the
+  trailing `MOV home, RAX` (a 4-byte `LEA r13, [rax+r13]` becomes a 3-byte
+  `ADD r13, rax`). A slot-homed destination keeps its memory-destination or
+  load/apply/store form.
+- **A tiny branch-free counted loop body unrolls 4× or 2×** (`unroll_factor`
+  in `_redundant_loop_counters`, `_unrolled_loops` in `_emit_while`). For a
+  provably-entered counted `<while>` (one with `max=` at this slice) whose body
+  is only `LetIR`/`SetIR`/`StoreIR` statements of estimated cost at most 12
+  (one per statement plus one per expression node), the body is emitted 4
+  times when the trip count is `>= 16` and divisible by 4, otherwise 2 times
+  when it is `>= 8` and divisible by 2. The increment stays inside every
+  copy, so one bottom `CMP` and `JB` serve each group of copies. Any other
+  statement kind, a body over the cost cap, or a non-divisible trip count
+  keeps the single copy.
+
+### 63.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**2,829 instructions / 10,254 bytes → 2,829 instructions / 10,252 bytes
+(−0 insns, −2 B, −0.02 % bytes)** from the in-place `ADD`: `bitset-sieve`
+152/528 → 152/527 and `fibonacci` 121/431 → 121/430; the other twelve are
+unchanged. `.data` stays 1,854 B, runtime bounds-check sites stay 2
+(`graph-bfs` 1, `rle-roundtrip` 1), and the 11 fixed compute kernels stay
+256 instructions / 879 bytes (`function_bytes`, every hash identical).
+
+Compute workloads (`benchmarks/compute/`): `stream` function 135 → 171 B
+(whole image 121 insns / 414 B → 129 / 450 B; static function disassembly
+37 insns with 1 `jmp` → 42 insns, 0 `jmp`; the unrolled copies duplicate the
+sum loop); `dyn-array` 184 → 183 B (whole image 141/502 → 141/501; loads
+11 → 10, memory operands 14 → 13). `array` (91 B), `mix` (89 B) and every
+other compute workload are unchanged. Ring3 and kernel images are
+byte-identical (0 mismatches over the 160 corpus keys at this commit).
+
+The PR #447 measurement (`benchmarks/compute/measure.py --workload stream`,
+50,000 calls, 9 trials, local host): direct wall median 135.058 → 125.053 ms
+(−7.4 %), dynamic instructions per call ~75.8k → ~37.9k (−50 %), inner sum
+loop 8 → 3.5 instructions per byte; gcc/g++/rustc references 60.9/60.2/69.8
+→ 62.1/60.8/70.5 ms (noise, unchanged code). Sanity checks: `dyn-array`
+11.018 → 10.839 ms, `array` 3.818 → 3.732 ms, `mix` 9.765 → 9.709 ms.
+
+### 63.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 727 tests OK
+  (1 skipped). New `BytesStreamAndTinyLoopUnrollN259Tests` (6): the scaled
+  frame byte load/store encodings (REX.X for R8/R12, compact and long
+  displacements, `dst == index`); the stream loop rotates, unrolls 4× and
+  adds straight into its accumulator home (updated to the §64 SSE2 plan
+  later); a tiny counted `<while>` inside a repeat rotates and unrolls 4×
+  and prints 8,064; a reset-counter repeat gets the factor-2 unroll (112); a
+  counter declared outside the repeat is not assumed to restart (6); and a
+  non-divisible trip count of 37 is not unrolled (666).
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py --cases 600 --seed 20261214` and
+  `--seed 20261215` — PASS (434 / 430 compared programs matched the C
+  backend).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 0 mismatches vs N2.58 (all 160 corpus keys, including
+  the expected-error keys, hash the same).
+- `python3 scripts/check_docs.py` — OK (23 documents).
+
+### 63.3 Not claimed
+
+The wall times are PR #447's single local measurement, not a cross-host or CI
+timing claim. Only the shapes named above qualify: a bytes access with a
+non-register index keeps the general path, `text[i] - imm` keeps its `LEA`, a
+non-positive repeat gets no inner classification, and unrolling applies only
+to a provably-entered `max=` loop whose body stays under the cost cap and
+whose trip count divides exactly. The remaining gap to gcc (~62 ms) was the
+loop-carried accumulator/induction dependency chain (about one cycle per
+byte); scalar `gcc -O2 -fno-tree-vectorize` measured ~124 ms on the same
+kernel, and closing the rest needed SIMD vectorization (§64).
+
+## 64. N2.60 — baseline SSE2 16-byte byte-sum reduction for counted bytes loops (2026-12-30)
+
+One Linux-only vectorization (PR #452), behind the existing
+`_optimize_operands` gate: `_simd_byte_sums` is empty for Ring3, kernel and
+gate-off codegen, so Ring3 and kernel emission is byte-identical.
+
+- **The plan** (`_Sse2BytesSum`, `bytes_sum_plan`, `for_bytes_sum_plan` in
+  `_redundant_loop_counters`). A counted `<while test="k &lt; B">` (with or
+  without `max=`) or an indexed `<for>` gets an SSE2 plan when its body is
+  exactly `acc = acc + buf[k]` followed by `k = k + 1` (in that order; for
+  `<for>`, the single statement `acc = acc + buf[j]`), and: `count >= 16`;
+  `start >= 0`; the index is a `u64` binding; `acc` is a distinct 64-bit
+  integer binding (u64 or i64); the add is fault-free (`FaultRule.NONE`) with
+  unchecked or wrapping overflow; one operand is `acc` (either order) and the
+  other is an `ArrayLoadIR` of a fixed-length local `<bytes>` buffer
+  (optionally through an identity/reinterpret/zero-extend/sign-extend
+  `ConvertIR`, e.g. `s + i64(buf[k])`); the load is a bounds-proven, unguarded
+  `RUNTIME_CHECKED` load whose index is the loop's index binding; and
+  `start + count <= buffer.length`. A bounded `<while>` is still gated by the
+  `max=` bound check; an unbounded `<while>` is now considered too and gets
+  the plan without rotation or scalar unrolling. The plan supersedes scalar
+  rotation and unrolling for that loop.
+- **The vector loop** (`_emit_sse2_byte_sum_vector`). Baseline x86-64 SSE2
+  only: `PXOR XMM0, XMM0` (zero for `PSADBW`) and `PXOR XMM1, XMM1` (two
+  64-bit lane sums); per 16 bytes `MOVDQU XMM2, [rbp + index + disp]` (one
+  SIB operand off RBP, unaligned), `PSADBW XMM2, XMM0` (two 16-bit sums of
+  8 bytes per 64-bit lane), `PADDQ XMM1, XMM2`, `ADD index, 16`,
+  `CMP index, vector_end`, `JB head`; then the horizontal add `MOVQ RAX,
+  XMM1`, `PSRLDQ XMM1, 8`, `MOVQ RCX, XMM1`, `ADD RAX, RCX`, and one
+  `ADD acc, RAX` (a memory slot when the accumulator is slot-homed). Six
+  instructions per 16 bytes (MOVDQU, PSADBW, PADDQ, ADD, CMP, JB); no AVX or
+  SSE4 opcode map (`0F 38` / `0F 3A`) is emitted, and XMM0–2 are
+  caller-saved with no helper touching XMM.
+- **The scalar tail**. `full = count // 16 * 16` elements are summed by the
+  vector loop. For a `<while>`, the remaining 1..15 elements run the
+  original body in a bottom-tested scalar loop and the index ends at
+  `start + count` (a slot-homed index is carried in RDX across the vector
+  loop, since RAX/RCX/RDX are never language homes); a multiple of 16 emits
+  no tail. For an indexed `<for>`, the remaining elements are emitted one by
+  one with the same visible index values and the scalar exit value
+  (`first + count - 1` in a slot, or the counter's count in an alias home);
+  a register alias home only occurs when `first == 0`, and a nonzero `from`
+  keeps the index in a slot.
+- **The assembler encoders** (`_Assembler`): `pxor_xmm` (`66 0F EF /r`),
+  `movdqu_load_indexed` (`F3 0F 6F /r` with `[rbp + index + disp]`, rejects
+  RSP), `psadbw_xmm` (`66 0F F6 /r`), `paddq_xmm` (`66 0F D4 /r`),
+  `psrldq_xmm` (`66 0F 73 /3 ib`, count 0..15) and `movq_gpr_xmm` (`66 REX.W
+  0F 7E /r`). `XMM0`, `XMM1`, `XMM2` are the only XMM registers named.
+- **Exactness**. The body has no store, the load is bounds-proven and the
+  buffer is a local stack block, so nothing can alias or observe memory; the
+  vector total is at most `255 * count` with `count <= length <= 65536`
+  (`MAX_BYTES_LENGTH`), so no lane wraps and the single 64-bit add into the
+  accumulator equals the per-byte wrapping adds for unsigned and
+  two's-complement signed accumulators alike.
+
+### 64.1 Size (fixed kernels and the 14-program corpus)
+
+`.text` bytes over the 14 algorithm programs in `examples/algorithms/`:
+**2,829 instructions / 10,252 bytes → 2,829 instructions / 10,252 bytes
+(unchanged)** — no algorithm program has a qualifying bytes-sum loop.
+`.data` stays 1,854 B, runtime bounds-check sites stay 2 (`graph-bfs` 1,
+`rle-roundtrip` 1), the 11 fixed compute kernels stay 256 instructions /
+879 bytes (`function_bytes`, every hash identical), and their 11 whole
+images stay 1,158 instructions / 3,948 B.
+
+Compute `stream` kernel: function 171 → 162 B; whole image 129 insns /
+450 B → 125 / 441 B; static function disassembly 42 → 41 instructions, loads
+8 → 5 (one `MOVDQU` replaces the four unrolled byte loads), memory operands
+10 → 7, stack operands 11 → 8, jcc 3, jmp 0. Every other compute workload and
+backend is identical (only `stream` direct changed).
+
+The PR #452 measurement (`benchmarks/compute/measure.py --workload stream`,
+50,000 calls, 9 trials, local host): direct wall median 121.825 → 32.589 ms
+(−73.2 %, 3.74× faster, 1.80× faster than gcc 58.629 ms), dynamic
+instructions per call ~37.9k → ~12.4k (−67 %), inner sum loop 3.5 → 0.375
+instructions per byte (6 per 16 bytes); gcc/g++/rustc references
+60.3/59.6/68.9 → 58.6/58.9/67.9 ms (their code unchanged).
+
+### 64.2 Correctness evidence
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — 739 tests OK
+  (1 skipped). New `tests/test_native_sse2_bytes.py` (12 tests,
+  `Sse2ByteSumN260Tests`): the exact encodings of the six SSE2 encoders and
+  the two rejection cases; plan detection for `<while>`, swapped operands,
+  an i64 cast, an unbounded `<while>`, a nonzero start and an indexed `<for>`
+  from zero or with an offset; non-qualifying loops stay scalar (15 or fewer
+  elements, reverse statement order, u32 accumulator, extra statement,
+  buffer store, `break`, `continue`, unproven bounds, a bytes parameter, the
+  wrong index, a short `<for>`); Ring3 and kernel codegen have no plan;
+  real-process output matches the Python oracle at lengths 1, 15, 16,
+  17, 31, 32, 33, 1023, 1024 and 1025; nonzero start and partial window;
+  `<for>` from zero and with an offset; nonzero accumulator and unsigned /
+  signed i64 wrapping; unbounded `<while>` with swapped operands; a buffer
+  changed between repeat passes is read fresh; the slot-resident index and
+  accumulator path; and `stream` emits the SSE2 loop with no `0F 38` /
+  `0F 3A` opcode map. The two N2.59 stream assertions in
+  `tests/test_native_perf_n2.py` were updated for the superseded scalar
+  unroll.
+- `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS.
+- `python3 scripts/test_native_fuzz.py --cases 600 --seed 20261214` and
+  `--seed 20261215` — PASS (434 / 430 compared programs matched the C
+  backend).
+- Ring3 and kernel images: `compile_user_source` and `compile_kernel_source`
+  over `examples/**` — 0 mismatches vs N2.59 (all 162 corpus keys; one new
+  example added keys since N2.59, every shared key hashes the same).
+- `python3 scripts/check_docs.py` — OK (23 documents).
+
+### 64.3 Not claimed
+
+The wall times are PR #452's single local measurement, not a cross-host or CI
+timing claim. Only the canonical sum shape qualifies: a loop with any other
+statement or order, a u32 accumulator, a bytes parameter or non-local
+buffer, a non-unit increment, a `<=` test, a load not already proven in
+bounds, or a count below 16 keeps the scalar path. There is no runtime length
+check beyond the compile-time plan, no multi-accumulator unroll, and no
+SSE4/AVX path. Other compute workloads, the 14 algorithm programs and every
+Ring3/kernel image are unchanged.
