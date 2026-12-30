@@ -1459,7 +1459,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                count_only: int | None = None,
                byte_store: bool = False,
                sequence: bool = False,
-               statement_call: bool = False) -> str:
+               statement_call: bool = False,
+               effect_out: list[bool] | None = None) -> str:
     """Typecheck/emit one expression as C11 with explicit wrap and conversions."""
     tree = parse_expression_ast(node, source, statement_call=statement_call,
                                byte_store=byte_store)
@@ -1919,7 +1920,34 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         return any(kind == BYTES_REF or array_is_ref(kind)
                    for kind in funcs[item.func.id].param_types.values())
 
-    ordered = sequence and any(side_effect(item) for item in ast.walk(tree.body))
+    def effect(item: ast.AST) -> tuple[bool, bool]:
+        """(can observably affect evaluation, needs left-to-right sequencing)."""
+        if isinstance(item, ast.Call):
+            parts = [effect(arg) for arg in item.args]
+            return ((isinstance(item.func, ast.Name) and item.func.id in funcs)
+                    or any(o for o, _ in parts),
+                    sum(o for o, _ in parts) > 1 or any(n for _, n in parts))
+        if isinstance(item, ast.Subscript):
+            return True, effect(item.slice)[1]
+        if isinstance(item, ast.Attribute):
+            return effect(item.value) if isinstance(item.value, (ast.Subscript, ast.Attribute)) else (False, False)
+        if isinstance(item, ast.BinOp):
+            lo, ln = effect(item.left)
+            ro, rn = effect(item.right)
+            return (isinstance(item.op, (ast.Div, ast.Mod)) or lo or ro,
+                    (lo and ro) or ln or rn)
+        if isinstance(item, ast.UnaryOp):
+            return effect(item.operand)
+        if isinstance(item, ast.Compare):
+            lo, ln = effect(item.left)
+            ro, rn = effect(item.comparators[0])
+            return lo or ro, (lo and ro) or ln or rn
+        if isinstance(item, ast.BoolOp):
+            parts = [effect(value) for value in item.values]
+            return any(o for o, _ in parts), any(n for _, n in parts)
+        return False, False
+
+    ordered = sequence and effect(tree.body)[1]
     seq_counter = [0]
 
     def c_kind(kind_name: str) -> str:
@@ -2382,11 +2410,22 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     if index_only is not None:
         # <set name="p[i].x">: the index obeys the same rule and guard a load uses.
-        return checked_index(tree.body, index_only, index_label)
+        emitted = checked_index(tree.body, index_only, index_label)
+        if effect_out is not None:
+            preferred = "u64" if kind(tree.body) == "literal" else None
+            constant = constant_integer(tree.body, preferred)
+            effect_out.append(effect(tree.body)[0] or constant is None or index_only < 0
+                              or not 0 <= constant < index_only)
+        return emitted
     if count_only is not None:
         # <print value="s" length="n"/>: the count obeys the buffer capacity.
-        return checked_count(tree.body, count_only)
+        emitted = checked_count(tree.body, count_only)
+        if effect_out is not None:
+            effect_out.append(effect(tree.body)[0])
+        return emitted
     output = emit(tree.body, expected_type if struct_expected is None else struct_expected)
     if type_out is not None:
         type_out.append(actual_type)
+    if effect_out is not None:
+        effect_out.append(effect(tree.body)[0])
     return output
