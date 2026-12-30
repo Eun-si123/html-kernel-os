@@ -129,7 +129,11 @@ class LoopControlTests(unittest.TestCase):
         code = compile_html(program(
             '<repeat times="0"><break/></repeat>'
             '<repeat times="0"><continue/></repeat>'))
-        self.assertIn('< UINT64_C(0)', code)
+        # A zero trip count is a constant false guard, never `loop < 0`
+        # (which GCC rejects under -Werror=type-limits).
+        self.assertIn('for (uint64_t htmlk_loop_0 = 0; 0; ++htmlk_loop_0)', code)
+        self.assertIn('for (uint64_t htmlk_loop_1 = 0; 0; ++htmlk_loop_1)', code)
+        self.assertNotIn('< UINT64_C(0)', code)
 
 
 if __name__ == "__main__":

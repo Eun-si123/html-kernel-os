@@ -2119,6 +2119,12 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                 if ordered and not simple(item.comparators[0]):
                     right = seq_temp(decls, right_kind, right)
                 result = f"({left} {operator} {right})"
+                if left == right:
+                    # One flag compared with itself is always equal; GCC rejects
+                    # the direct C comparison under -Werror=tautological-compare.
+                    # Keep both operand evaluations and emit the fixed result.
+                    result = (f"((void)({left}), (void)({right}), "
+                              f"{1 if symbol == '==' else 0})")
             else:
                 inferred_operand = require_pair(left_kind, right_kind, "comparison")
                 operand_type = inferred_operand if inferred_operand not in literals else (
@@ -2130,9 +2136,26 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                     left = seq_temp(decls, operand_type, left)
                 if ordered and not simple(item.comparators[0]):
                     right = seq_temp(decls, operand_type, right)
+                operator = type(item.ops[0])
                 ops = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
                        ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
-                result = f"({left} {ops[type(item.ops[0])]} {right})"
+                result = f"({left} {ops[operator]} {right})"
+                if left == right:
+                    # Comparing one expression with itself is a constant; keep
+                    # both evaluations without tripping -Wtautological-compare.
+                    constant = 1 if operator in (ast.Eq, ast.LtE, ast.GtE) else 0
+                    result = f"((void)({left}), (void)({right}), {constant})"
+                elif operand_type in unsigned and (
+                        (operator in (ast.Lt, ast.GtE) and
+                         constant_integer(item.comparators[0], operand_type) == 0) or
+                        (operator in (ast.Gt, ast.LtE) and
+                         constant_integer(item.left, operand_type) == 0)):
+                    # An unsigned value is never below zero and always at least
+                    # zero: emit the constant result and evaluate the operand
+                    # once instead of tripping -Wtype-limits in the generated C.
+                    constant = 1 if operator in (ast.GtE, ast.LtE) else 0
+                    evaluated = left if operator in (ast.Lt, ast.GtE) else right
+                    result = f"((void)({evaluated}), {constant})"
             return seq_block(decls, result)
         if isinstance(item, ast.BoolOp):
             op = " && " if isinstance(item.op, ast.And) else " || "

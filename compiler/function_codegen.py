@@ -515,8 +515,11 @@ def compile_functions(functions: dict[str, FunctionDef],
                     count = int(node.attrs["times"])
                     loop = f"htmlk_repeat_{fn.name}_{loops}"
                     loops += 1
+                    # Zero trips is a constant false guard; `< UINT64_C(0)`
+                    # would trip GCC -Werror=type-limits in the generated C.
+                    guard = f"{loop} < UINT64_C({count})" if count else "0"
                     code.append(f"{pad}for (uint64_t {loop} = 0;"
-                                f" {loop} < UINT64_C({count}); ++{loop}) {{")
+                                f" {guard}; ++{loop}) {{")
                     scopes.append({})
                     type_scopes.append({})
                     if node.source_tag == "for":
@@ -546,8 +549,10 @@ def compile_functions(functions: dict[str, FunctionDef],
                     else:
                         loop = f"htmlk_repeat_{fn.name}_{loops}"
                         loops += 1
+                        guard = (f"{loop} < UINT64_C({count}) && ({condition})"
+                                 if count else "0")
                         code.append(f"{pad}for (uint64_t {loop} = 0;"
-                                    f" {loop} < UINT64_C({count}) && ({condition}); ++{loop}) {{")
+                                    f" {guard}; ++{loop}) {{")
                     scopes.append({})
                     type_scopes.append({})
                     emit(node.children, indent + 1, weight * steps)
