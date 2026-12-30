@@ -1,3 +1,9 @@
+<!-- M2-UX23: one whole struct value is returned from a function, copied by
+     assignment, stored in a struct array and compared with ==.
+     Runs with no input:
+       python3 scripts/htmlk.py run examples/user-programs/html-struct-values-report.html --native
+     Prints 7, 7, 14, 1, struct values: b is a whole copy of a, so setting b.x
+     to 10 leaves a at 7 and makes b sum to 14. -->
 <program>
   <struct name="Point">
     <field name="x" type="i64"/>

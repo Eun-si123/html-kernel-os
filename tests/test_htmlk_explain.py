@@ -331,6 +331,25 @@ class ExplainCliTests(unittest.TestCase):
         self.assertIn(b"HK005_EXPLAIN", quiet.stderr)
         self.assertIn(b"explain --list", quiet.stderr)
 
+    def test_explain_command_hints_spell_the_full_invocation(self):
+        command = "python3 scripts/htmlk.py explain"
+        for entry in explain.CATALOG:
+            with self.subTest(code=entry.code):
+                self.assertNotIn("`htmlk explain", entry.fix)
+        for code in ("HK100_COMPILE", "HK310_TOOLCHAIN"):
+            with self.subTest(code=code):
+                self.assertIn(f"`{command}", explain.resolve(code).fix)
+        for args in (("HK101", "--list"), ()):
+            with self.subTest(args=args):
+                result = cli("explain", *args, "--json")
+                self.assertEqual(result.returncode, 1)
+                hint = json.loads(result.stdout)["diagnostics"][0]["hint"]
+                self.assertIn(f"{command} HK101", hint)
+                self.assertIn(f"{command} --list", hint)
+        unknown = cli("explain", "HK999")
+        self.assertEqual(unknown.returncode, 1)
+        self.assertIn(f"{command} --list".encode(), unknown.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

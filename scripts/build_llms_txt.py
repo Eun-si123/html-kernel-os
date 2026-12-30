@@ -185,10 +185,19 @@ def render() -> str:
         f"### Tags ({len(schema['tags'])})",
         "",
     ]
+    bounded = ", ".join(unbounded["bounded_targets"])
+    unbounded_targets = ", ".join(unbounded["targets"])
     for tag, entry in schema["tags"].items():
+        required = list(entry["required_attributes"])
+        note = ""
+        if (tag == "while" and not unbounded["while_max_required"]
+                and "max" in required):
+            required.remove("max")
+            note = (f" (max required on {bounded} only; optional on "
+                    f"{unbounded_targets})")
         lines.append(
             f"- `<{tag}>`: attributes {_attributes(entry['attributes'])}; "
-            f"required {_attributes(entry['required_attributes'])}")
+            f"required {_attributes(required)}{note}")
     lines.append("")
     return "\n".join(lines)
 

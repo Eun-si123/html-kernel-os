@@ -84,6 +84,17 @@ class GeneratedSummaryTests(unittest.TestCase):
                             if ALLOWED[tag] else "(none)")
                 self.assertEqual(attributes, expected)
 
+    def test_llms_txt_while_max_is_optional_on_linux(self):
+        unbounded = describe()["capabilities"]["linux_unbounded"]
+        self.assertFalse(unbounded["while_max_required"])
+        line = next(row for row in SITE_LLMS.read_text(encoding="utf-8").splitlines()
+                    if row.startswith("- `<while>`:"))
+        self.assertNotIn("required max, test", line)
+        self.assertIn("required test", line)
+        self.assertIn("optional on linux", line)
+        for target in [*unbounded["targets"], *unbounded["bounded_targets"]]:
+            self.assertIn(target, line)
+
     def test_capabilities_are_read_from_the_language_tables(self):
         caps = describe()["capabilities"]
         self.assertEqual(caps["scalar_types"], sorted(diagnostics.SCALAR_TYPES))
