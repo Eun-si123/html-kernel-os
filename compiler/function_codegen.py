@@ -113,10 +113,6 @@ def compile_functions(functions: dict[str, FunctionDef],
             nonlocal bindings, loops, body_steps
             pad = "  " * indent
 
-            def mutating(names: list[str]) -> bool:
-                return any(kind == BYTES_REF or array_is_ref(kind)
-                           for name in names for kind in functions[name].param_types.values())
-
             for node in nodes:
                 body_steps += weight
                 if not linux and body_steps > MAX_RUNTIME_STEPS:
@@ -128,7 +124,8 @@ def compile_functions(functions: dict[str, FunctionDef],
                             type_out: list[str] | None = None,
                             byte_store: bool = False,
                             statement_call: bool = False,
-                            called_out: list[str] | None = None) -> str:
+                            called_out: list[str] | None = None,
+                            effect_out: list[bool] | None = None) -> str:
                     called: list[str] = []
                     value = expression(expr, node, resolve(), boolean=boolean,
                                        functions=functions, calls=called,
@@ -136,32 +133,35 @@ def compile_functions(functions: dict[str, FunctionDef],
                                        expected_type=expected_type, type_out=type_out,
                                        structs=structs, struct_expected=struct_expected,
                                        byte_store=byte_store, sequence=linux,
-                                       statement_call=statement_call)
+                                       statement_call=statement_call, effect_out=effect_out)
                     if called_out is not None:
                         called_out.extend(called)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return value
 
                 def checked_index(source: str, length: int, label: str = "array",
-                                  called_out: list[str] | None = None) -> str:
+                                  called_out: list[str] | None = None,
+                                  effect_out: list[bool] | None = None) -> str:
                     """One array or bytes index under the same rule a load uses."""
                     called: list[str] = []
                     text = expression(source, node, resolve(), functions=functions,
                                       calls=called, variable_types=resolve_types(),
                                       structs=structs, index_only=length, index_label=label,
-                                      sequence=linux)
+                                      sequence=linux, effect_out=effect_out)
                     if called_out is not None:
                         called_out.extend(called)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return text
 
                 def checked_count(source: str, capacity: int,
-                                  called_out: list[str] | None = None) -> str:
+                                  called_out: list[str] | None = None,
+                                  effect_out: list[bool] | None = None) -> str:
                     """One raw-bytes print length under the buffer's capacity rule."""
                     called: list[str] = []
                     text = expression(source, node, resolve(), functions=functions,
                                       calls=called, variable_types=resolve_types(),
-                                      structs=structs, count_only=capacity, sequence=linux)
+                                      structs=structs, count_only=capacity, sequence=linux,
+                                      effect_out=effect_out)
                     if called_out is not None:
                         called_out.extend(called)
                     calls_by_node.setdefault(id(node), Counter()).update(called)
@@ -340,21 +340,22 @@ def compile_functions(functions: dict[str, FunctionDef],
                         capacity = DYNAMIC_LENGTH if ref else bytes_length(raw_type)
                         ci: list[str] = []
                         cv: list[str] = []
+                        ie: list[bool] = []
+                        ve: list[bool] = []
                         index_c = checked_index(node.attrs["index"], capacity, "bytes",
-                                                called_out=ci)
+                                                called_out=ci, effect_out=ie)
                         value = checked(node.attrs["value"], expected_type="u64",
-                                        byte_store=True, called_out=cv)
+                                        byte_store=True, called_out=cv, effect_out=ve)
                         symbol = resolve()[name]
                         data = f"{symbol}.data" if ref else symbol
                         limit = f"{symbol}.len" if ref else f"UINT64_C({capacity})"
-                        if linux and (mutating(ci) or mutating(cv)):
+                        if linux and ie[0] and ve[0]:
                             code.extend([
                                 f"{pad}{{",
-                                f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                                f"{pad}  uint64_t htmlk_seq_0 = htmlk_checked_index("
+                                f"(uint64_t)({index_c}), {limit});",
                                 f"{pad}  uint64_t htmlk_seq_1 = {value};",
-                                f"{pad}  {data}[htmlk_checked_index((uint64_t)("
-                                f"htmlk_seq_0), {limit})] = "
-                                f"(unsigned char)(htmlk_seq_1);",
+                                f"{pad}  {data}[htmlk_seq_0] = (unsigned char)(htmlk_seq_1);",
                                 f"{pad}}}"])
                         else:
                             code.append(f"{pad}{data}[htmlk_checked_index((uint64_t)("
@@ -371,9 +372,12 @@ def compile_functions(functions: dict[str, FunctionDef],
                                    f"field with <set name=\"{name}[index].field\">")
                     ci = []
                     cv = []
-                    index_c = checked_index(node.attrs["index"], length, "array", called_out=ci)
+                    ie = []
+                    ve = []
+                    index_c = checked_index(node.attrs["index"], length, "array", called_out=ci,
+                                            effect_out=ie)
                     value = checked(node.attrs["value"], expected_type=element,
-                                    called_out=cv)
+                                    called_out=cv, effect_out=ve)
                     symbol = resolve()[name]
                     def location_of(index_text: str) -> str:
                         if length == DYNAMIC_LENGTH:
@@ -381,12 +385,17 @@ def compile_functions(functions: dict[str, FunctionDef],
                                     f"{index_text}), {symbol}.len)]")
                         return array_element(symbol, index_text, length)
                     location = location_of(index_c)
-                    if linux and (mutating(ci) or mutating(cv)):
+                    if linux and ie[0] and ve[0]:
+                        checked_init = (f"htmlk_checked_index((uint64_t)({index_c}), {symbol}.len)"
+                                        if length == DYNAMIC_LENGTH else
+                                        f"htmlk_checked_index((uint64_t)({index_c}), UINT64_C({length}))")
+                        target = (f"{symbol}.data[htmlk_seq_0]" if length == DYNAMIC_LENGTH
+                                  else f"{symbol}[htmlk_seq_0]")
                         code.extend([
                             f"{pad}{{",
-                            f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                            f"{pad}  uint64_t htmlk_seq_0 = {checked_init};",
                             f"{pad}  {c_type(element)} htmlk_seq_1 = {value};",
-                            f"{pad}  {location_of('htmlk_seq_0')} = htmlk_seq_1;",
+                            f"{pad}  {target} = htmlk_seq_1;",
                             f"{pad}}}"])
                     else:
                         code.append(f"{pad}{location} = {value};")
@@ -409,19 +418,22 @@ def compile_functions(functions: dict[str, FunctionDef],
                                        f"no struct fields; store a value with <store>")
                         ci: list[str] = []
                         cv: list[str] = []
-                        index_c = checked_index(index, length, called_out=ci)
+                        ie: list[bool] = []
+                        index_c = checked_index(index, length, called_out=ci, effect_out=ie)
                         location = array_element(variables[base], index_c, length)
                         if field is None:
                             # One whole struct element: a checked copy of a value
                             # of the same declared struct type.
+                            ve: list[bool] = []
                             value = checked(node.attrs["value"], struct_expected=element,
-                                            called_out=cv)
-                            if linux and (mutating(ci) or mutating(cv)):
+                                            called_out=cv, effect_out=ve)
+                            if linux and ie[0] and ve[0]:
                                 code.extend([
                                     f"{pad}{{",
-                                    f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                                    f"{pad}  uint64_t htmlk_seq_0 = htmlk_checked_index("
+                                    f"(uint64_t)({index_c}), UINT64_C({length}));",
                                     f"{pad}  struct htmlk_struct_{struct_name} htmlk_seq_1 = {value};",
-                                    f"{pad}  {array_element(variables[base], 'htmlk_seq_0', length)} = htmlk_seq_1;",
+                                    f"{pad}  {variables[base]}[htmlk_seq_0] = htmlk_seq_1;",
                                     f"{pad}}}"])
                             else:
                                 code.append(f"{pad}{location} = {value};")
@@ -431,29 +443,33 @@ def compile_functions(functions: dict[str, FunctionDef],
                         if field_type not in SCALAR_TYPES:
                             # A whole nested member: one value written into
                             # every slot under its path (M2-UX25).
+                            ve = []
                             value = checked(node.attrs["value"],
                                             struct_expected=struct_code(field_type),
-                                            called_out=cv)
-                            if linux and (mutating(ci) or mutating(cv)):
+                                            called_out=cv, effect_out=ve)
+                            if linux and ie[0] and ve[0]:
                                 code.extend([
                                     f"{pad}{{",
-                                    f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                                    f"{pad}  uint64_t htmlk_seq_0 = htmlk_checked_index("
+                                    f"(uint64_t)({index_c}), UINT64_C({length}));",
                                     f"{pad}  struct htmlk_struct_{field_type} htmlk_seq_1 = {value};",
                                     f"{pad}  {scatter_name(struct_name, field)}"
-                                    f"(&({array_element(variables[base], 'htmlk_seq_0', length)}), htmlk_seq_1);",
+                                    f"(&({variables[base]}[htmlk_seq_0]), htmlk_seq_1);",
                                     f"{pad}}}"])
                             else:
                                 code.append(f"{pad}{scatter_name(struct_name, field)}"
                                             f"(&({location}), {value});")
                             continue
+                        ve = []
                         value = checked(node.attrs["value"], expected_type=field_type,
-                                        called_out=cv)
-                        if linux and (mutating(ci) or mutating(cv)):
+                                        called_out=cv, effect_out=ve)
+                        if linux and ie[0] and ve[0]:
                             code.extend([
                                 f"{pad}{{",
-                                f"{pad}  uint64_t htmlk_seq_0 = {index_c};",
+                                f"{pad}  uint64_t htmlk_seq_0 = htmlk_checked_index("
+                                f"(uint64_t)({index_c}), UINT64_C({length}));",
                                 f"{pad}  {c_type(field_type)} htmlk_seq_1 = {value};",
-                                f"{pad}  {array_element(variables[base], 'htmlk_seq_0', length)}."
+                                f"{pad}  {variables[base]}[htmlk_seq_0]."
                                 f"{struct_member(field)} = {struct_store(field_type, 'htmlk_seq_1')};",
                                 f"{pad}}}"])
                         else:
