@@ -417,13 +417,36 @@ class _Assembler:
         whose architecturally defined zero-extension produces exactly the same
         64-bit value in five bytes instead of the seven of ``REX.W C7 /0``
         (N2.14). A negative value still needs ``C7``'s sign extension, so it
-        keeps that form.
+        keeps that form. Under the Linux compact-immediate gate a small
+        value in ``-128..127`` is materialised by ``PUSH imm8; POP r64``
+        (3-4 B) instead (N2.64): the stack round trip leaves flags untouched
+        and PUSH's sign extension loads the same 64-bit value. A 32-bit move
+        keeps the compact form for non-negative values only, because its
+        32-bit form zero-extends.
         """
         if bits == 32:
             if not -2 ** 31 <= value < 2 ** 32:
                 raise NativeBackendError(f"native backend: immediate {value} out of 32-bit range")
+            if self._compact_immediates and reg != RSP and 0 <= value <= 127:
+                # PUSH imm8; POP r64 (3-4 B) instead of MOV r32, imm32
+                # (5-6 B): the stack round trip preserves flags and loads the
+                # same non-negative 64-bit value (N2.64).
+                self.push_imm(value)
+                self.pop(reg)
+                return
             self.code += (self._rex(0, 0, 0, reg)
                           + bytes([0xB8 | (reg & 7)]) + struct.pack("<I", value & 0xFFFFFFFF))
+            return
+        if self._compact_immediates and reg != RSP and 0 <= value <= 127:
+            self.push_imm(value)
+            self.pop(reg)
+            return
+        if (self._compact_immediates and reg != RSP
+                and -128 <= value < 0):
+            # PUSH imm8 sign-extends to 64 bits, the same value the 7-byte
+            # REX.W C7 /0 form would materialise.
+            self.push_imm(value)
+            self.pop(reg)
             return
         if 0 <= value < 2 ** 32 and self._compact_immediates:
             self.code += (self._rex(0, 0, 0, reg) + bytes([0xB8 | (reg & 7)])
@@ -10931,15 +10954,14 @@ class _CodeGen:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
-            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
-            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
-            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
-            asm.mov_byte_reg(RSI, R9)
+            asm.mov_byte_reg(RSI, RCX)
         else:
             asm.mov_ri(RDX, 0, bits=32)
             asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit
@@ -10974,15 +10996,14 @@ class _CodeGen:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
-            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
-            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
-            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
-            asm.mov_byte_reg(RSI, R9)
+            asm.mov_byte_reg(RSI, RCX)
         else:
             asm.mov_ri(RDX, 0, bits=32)
             asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit
@@ -11058,15 +11079,14 @@ class _CodeGen:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
-            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
-            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
-            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
-            asm.mov_byte_reg(RSI, R9)
+            asm.mov_byte_reg(RSI, RCX)
         else:
             asm.mov_ri(RDX, 0, bits=32)
             asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit
@@ -11102,15 +11122,14 @@ class _CodeGen:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
         if self._optimize_constants:
-            asm.mov_rr(R9, RAX)               # original x for the digit
+            asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
             asm.mov_rr(RAX, RDX)              # quotient for the next digit
-            asm.imul_imm(RDX, RDX, 10)        # RDX = 10*q (4 B vs two LEAs)
-            asm.alu_rr(_ALU["sub"], R9, RDX)  # x - q*10 == digit
-            asm.alu_imm(0, R9, 0x30)          # ADD R9, '0'
+            asm.imul_imm(RDX, RDX, -10)       # -10*q, so one LEA makes the digit
+            asm.lea_scaled_disp(RCX, RCX, RDX, 1, 0x30)  # x - q*10 + '0'
             asm.code += b"\x48\xFF\xCE"       # DEC RSI
-            asm.mov_byte_reg(RSI, R9)
+            asm.mov_byte_reg(RSI, RCX)
         else:
             asm.mov_ri(RDX, 0, bits=32)
             asm.unary_group3(6, RCX)          # div rcx -> rax quotient, rdx digit

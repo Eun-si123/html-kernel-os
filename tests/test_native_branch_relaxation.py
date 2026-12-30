@@ -58,22 +58,42 @@ class CompactImmediateTests(unittest.TestCase):
     """MOV/CMP/ADD: the short forms, their boundaries and the refusals."""
 
     def test_a_non_negative_imm32_moves_through_the_32_bit_form(self):
+        # N2.64: a small non-negative value (0..127) uses PUSH imm8; POP r64
+        # (3 B low register, 4 B with REX) instead of MOV r32, imm32 (5-6 B).
         asm = linux_assembler()
         asm.mov_ri(RAX, 0)
         asm.mov_ri(RAX, 20)
         asm.mov_ri(RAX, 0xFFFFFFFF)
         asm.mov_ri(R8, 1)
         self.assertEqual(bytes(asm.code), bytes.fromhex(
-            "b8 00000000" " b8 14000000" " b8 ffffffff" " 41 b8 01000000"))
+            "6a 00 58" " 6a 14 58" " b8 ffffffff" " 6a 01 41 58"))
+
+    def test_the_push_pop_boundary_is_0_to_127(self):
+        asm = linux_assembler()
+        asm.mov_ri(RAX, 127)
+        asm.mov_ri(RAX, 128)
+        asm.mov_ri(RAX, 127, bits=32)
+        asm.mov_ri(RAX, 128, bits=32)
+        self.assertEqual(bytes(asm.code), bytes.fromhex(
+            "6a 7f 58" " b8 80000000" " 6a 7f 58" " b8 80000000"))
+
+    def test_the_push_pop_form_is_not_used_for_rsp(self):
+        # RSP is never the destination of the stack round trip.
+        asm = linux_assembler()
+        asm.mov_ri(RSP, 7)
+        self.assertEqual(bytes(asm.code), bytes.fromhex("bc 07000000"))
 
     def test_a_negative_or_wide_value_keeps_the_long_form(self):
+        # N2.64: -1..-128 use PUSH imm8; POP r64 (sign-extended); a value
+        # below -128 still needs the 7-byte REX.W C7 /0 form.
         asm = linux_assembler()
         asm.mov_ri(RAX, -1)
         asm.mov_ri(RAX, -2 ** 31)
         asm.mov_ri(RAX, 2 ** 32)
+        asm.mov_ri(RAX, -129)
         self.assertEqual(bytes(asm.code), bytes.fromhex(
-            "48 c7 c0 ffffffff" " 48 c7 c0 00000080"
-            " 48 b8 0000000001000000"))
+            "6a ff 58" " 48 c7 c0 00000080"
+            " 48 b8 0000000001000000" " 48 c7 c0 7fffffff"))
 
     def test_without_the_flag_every_move_keeps_its_old_bytes(self):
         # The Ring3 and kernel images use an assembler without the flag, so
@@ -102,7 +122,7 @@ class CompactImmediateTests(unittest.TestCase):
 
     def test_the_reduction_reaches_a_real_image(self):
         image = compile_source(program('<print value="(2 + 3) * 4"/>'))
-        self.assertIn(bytes.fromhex("b8 14000000"), image.text)          # MOV EAX, 20
+        self.assertIn(bytes.fromhex("6a 14 58"), image.text)          # PUSH 20; POP RAX (N2.64)
         self.assertNotIn(bytes.fromhex("48 c7 c0 14000000"), image.text)
         bounds = compile_source(function_source(
             '<array name="a" type="u64" length="4"/><store name="a" index="0" value="x"/>'
@@ -343,10 +363,10 @@ class InjectedDefectTests(unittest.TestCase):
 
     def test_a_wrong_zero_extension_is_caught(self):
         image = compile_source(program('<print value="(2 + 3) * 4"/>'))
-        self.assertIn(bytes.fromhex("b8 14000000"), image.text)
-        wrong = bytes(image.text).replace(bytes.fromhex("b8 14000000"),
+        self.assertIn(bytes.fromhex("6a 14 58"), image.text)
+        wrong = bytes(image.text).replace(bytes.fromhex("6a 14 58"),
                                           bytes.fromhex("48 c7 c0 14000000"), 1)
-        self.assertNotIn(bytes.fromhex("b8 14000000"), wrong)
+        self.assertNotIn(bytes.fromhex("6a 14 58"), wrong)
 
     def test_a_relaxed_branch_must_encode_its_real_distance(self):
         asm = linux_assembler()
