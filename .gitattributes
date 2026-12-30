@@ -1,0 +1,16 @@
+# agent-standards: exact checkout bytes begin
+/.agents/check_standards.py text eol=lf
+/.agents/skills/owner-architecture/SKILL.md text eol=lf
+/.agents/skills/owner-content-writing/SKILL.md text eol=lf
+/.agents/skills/owner-diagnose/SKILL.md text eol=lf
+/.agents/skills/owner-handoff/SKILL.md text eol=lf
+/.agents/skills/owner-implement/SKILL.md text eol=lf
+/.agents/skills/owner-research/SKILL.md text eol=lf
+/.agents/skills/owner-retro/SKILL.md text eol=lf
+/.agents/skills/owner-review/SKILL.md text eol=lf
+/.agents/skills/owner-spec-drift/SKILL.md text eol=lf
+/.agents/skills/owner-testing/SKILL.md text eol=lf
+/.agents/skills/owner-ux/SKILL.md text eol=lf
+/.agents/skills/reserve-low-level/SKILL.md text eol=lf
+/.github/workflows/standards-integrity.yml text eol=lf
+# agent-standards: exact checkout bytes end
