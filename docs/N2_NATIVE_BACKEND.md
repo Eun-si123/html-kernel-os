@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -5644,3 +5644,214 @@ bounds, or a count below 16 keeps the scalar path. There is no runtime length
 check beyond the compile-time plan, no multi-accumulator unroll, and no
 SSE4/AVX path. Other compute workloads, the 14 algorithm programs and every
 Ring3/kernel image are unchanged.
+
+## 65. N2.61 — inline pure let-temporary helpers and drop unreachable inlined functions (2026-12-30)
+
+Two Linux-only changes (PR #458), behind the existing `_optimize_operands`
+gate, so Ring3 and kernel emission is byte-identical.
+
+- **Single-read pure `<let>` temporaries inline** (`_small_inline_expression`).
+  A callee body of zero or more scalar `<let>` bindings followed by the single
+  `<return>` now qualifies when every local's value is a pure expression and
+  the binding is read exactly once in a later value or in the returned
+  expression. Each local value is substituted into the returned expression (so
+  no work is duplicated) before the existing 12-node non-faulting whitelist
+  checks the expanded tree. A local read zero or two-plus times, a faulting
+  value (division, checked access, call), or a non-`<let>` statement still
+  falls back to a normal call. Actual arguments are still evaluated once in
+  source order.
+- **Unreachable function elimination** (`_live_language_functions`). A call
+  site is inlined exactly when `_inline_call_frame` accepts it (callee in
+  `inline_functions`, arity matches, every argument expression call-free).
+  Walking reachable calls from the program entry, a function with no remaining
+  non-inlined call site — either fully inlined or never called — is not
+  emitted on Linux. A function with any non-inlined call site (a call-bearing
+  argument, >4 parameters, recursion, or a larger body) keeps its standalone
+  copy and is still called normally.
+
+### 65.1 Size and timing (compute kernels, Linux image and algorithm corpus)
+
+`noninline` and `calls` before vs after (local `benchmarks/compute/measure.py`,
+50,000 calls, `taskset -c 0`, ABBA, 21 trials/block x 2 blocks = 42
+samples/backend/side):
+
+| workload | metric | before | after |
+| --- | --- | ---: | ---: |
+| noninline | direct wall median (IQR) | 3.815 ms (0.212) | **3.351 ms (0.232), -12.2%** |
+| noninline | gcc / g++ / rustc median | 3.318 / 3.822 / 3.839 ms | 3.346 / 3.905 / 3.912 ms (reference code unchanged) |
+| noninline | direct function bytes / instructions | 82 B / 30 | **63 B / 21** (-23.2% B, -30% insns) |
+| noninline | direct stack operands / calls | 4 / 1 | **0 / 0** |
+| noninline | checksum (oracle parity) | 14315735986755901996 | 14315735986755901996 |
+| calls | direct wall median (IQR) | 3.360 ms (0.109) | 3.276 ms (0.127), within reference drift |
+| calls | gcc / g++ / rustc median | 3.340 / 3.340 / 3.336 ms | 3.287 / 3.295 / 3.289 ms |
+| calls | direct function bytes / instructions | 87 B / 27 | **63 B / 21** (-27.6% B, -22.2% insns) |
+| calls | checksum | 14315735986755901996 | 14315735986755901996 |
+
+`noninline` closed the gap to the generated-C `gcc` reference: direct/gcc was
+3.815/3.318 = 1.150 before and 3.351/3.346 = 1.001 after, while the inlined
+reference code (`g++`, `rustc`) is unchanged. Both workloads now compile to
+the same 63-byte, 21-instruction inlined `mix` (sha256 prefix
+`bb81e7f89916`); `noninline`'s helper is inlined, and the now-dead standalone
+`step` copies disappear.
+
+Only `calls` and `noninline` changed in `scripts/bench_disasm.py` static
+counts; the other 12 of the 14 compute workloads have byte-identical direct
+function bytes (sha256 prefixes match), so their timing deltas are shared-host
+noise. All 14 workloads produced identical checksums before and after and
+matched the independent Python oracle on every trial. Whole Linux image
+`.text` size (all examples/algorithms): **10,252 -> 10,032 B (-220 B)**:
+`monte-carlo-pi` 1,070 -> 974, `rule30` 978 -> 950, `xoshiro256` 1,738 ->
+1,642 (their fully inlined-only helpers are no longer emitted). All 14
+compute images: 5,251 -> 5,208 B (-43 B).
+
+### 65.2 Correctness evidence
+
+- New `tests/test_native_inline_locals.py` (17 tests): single-use let
+  substitution, chained lets, rejection of multiple-read/unused/faulting/call/
+  non-let bodies, the 12-node expansion budget, loop execution against the
+  Python oracle, an inlined-and-dropped helper, a partially inlined helper
+  kept, a >4-parameter helper kept, an uncalled function dropped, a
+  non-inlined call keeping caller and callee, recursion kept, Ring3/kernel
+  keeping every function, and faulting arguments still running in source
+  order.
+- Fixtures in `tests/test_native_backend.py`,
+  `tests/test_native_frameless_return.py`, `tests/test_native_perf_n2.py` and
+  `tests/test_native_small_inline.py` updated so the shapes they deliberately
+  test stay non-inlined / reflect the new unreachable-function drop.
+- `python3 -m unittest discover -s tests -p 'test_native_*.py'` — 756 tests OK
+  (1 skipped).
+- `tests.test_benchmark_compute` + `tests.test_benchmark_disasm` — 11 tests OK;
+  `tests.test_target_parity` — 31 tests OK;
+  `python3 -m unittest discover -s scripts -p 'test_*.py'` — 93 tests OK.
+- `python3 scripts/test_native_linux.py` — `ALL NATIVE PROOFS PASS`.
+- `python3 scripts/test_native_fuzz.py --cases 600 --seed 20261214` and
+  `--seed 20261215` — PASS (434 / 430 compared programs matched the C backend).
+
+### 65.3 Not claimed
+
+The wall times are PR #458's single local measurement on one shared host, not a
+cross-host or CI timing claim. Only a pure single-read `<let>` chain under the
+12-node budget inlines; a multiple-read, unused or faulting local, a
+call-bearing argument, >4 parameters, recursion or a larger body keeps a normal
+call. Only a function with no remaining non-inlined call site is dropped on
+Linux; Ring3 and kernel emission keeps every function unchanged.
+
+## 66. N2.62 — home loop-body and branch-body scalar lets in leftover registers (2026-12-30)
+
+Two Linux-only changes (PR #464), behind the existing `_optimize_operands` /
+`register_locals` gate, so Ring3 and kernel emission is byte-identical.
+
+- **`_nested_let_homes`** (`compiler/native_x86.py`). `_register_locals` only
+  allocates top-level declarations, so every loop- or branch-body scalar always
+  lived in a stack slot (a load per read and a store per iteration) even when a
+  pool register stayed unused. The new pass runs in `_make_frame` after
+  top-level scalars, array elements, loop counters, pooled constants and array
+  views are placed, and chooses only registers none of them took (`occupied`),
+  so every existing allocation stays exactly as it was.
+  - Statements are numbered in pre-order; a nested binding's weighted read
+    interval starts at its declaration and ends at the last read/write.
+    Intervals are coloured among the nested bindings in weighted-read order, so
+    logically disjoint blocks (e.g. the two arms of an `<if>`) reuse one
+    leftover register.
+  - A binding declared before a loop and reached inside it is extended to the
+    loop's last position (back edge), so a later declaration in the same body
+    that would be linearly disjoint cannot share its register. A binding
+    declared inside the loop body is re-created each iteration and keeps its
+    within-iteration interval.
+  - Bindings with fewer than two weighted reads, bodies with no leftover
+    register, Ring3/kernel (`register_locals=False`) and non-scalar types keep
+    their slots unchanged.
+- **Shift-by-zero / overshift on a memory-homed scalar** (`_emit_scalar_update`
+  slot branch). A literal `<< 0` / `>> 0` used to call `mem_shift_imm(slot, op,
+  0)`, which rejects counts outside `1..63` (`NativeBackendError: invalid
+  immediate shift count`). The slot path now treats 0 as a no-op and `>= 64` as
+  clearing the slot, matching the existing register-home branch and the
+  generated-C backend.
+
+### 66.1 Size (compute kernels, algorithm corpus and whole Linux corpus)
+
+Compute kernels (`scripts/bench_disasm.py`, exact extracted function bytes):
+only `local-cse` and `dyn-array` changed; the other 12 workloads are
+byte-for-byte identical (sha256 prefixes match), so their timing cannot differ.
+
+| workload | bytes | instructions | stack operands | oracle parity |
+| --- | ---: | ---: | ---: | --- |
+| local-cse | 63 -> **47** (-16) | 20 -> **15** (-5) | 7 -> **0** | identical checksum |
+| dyn-array | 183 -> **177** (-6) | 47 -> **46** (-1) | 12 -> **9** | identical checksum |
+
+`local-cse` now has no frame at all (`frame.size == 0`, frameless leaf); both
+loop-body lets (`a`, `b`) are in leftover caller-saved registers `R10`/`R11`
+while `v` stays `R8` and the counter `R9`. `dyn-array`'s nested `t` moves to
+`R11` (no store/2 loads per iteration).
+
+14 algorithm programs (`.text`) before -> after: total **2,618 -> 2,573
+instructions, 10,032 -> 9,832 bytes (-45 insns, -200 B), stack refs 646 -> 574
+(-72)**. Changed: `bitset-sieve` 527 -> 510 (-17), `graph-bfs` 537 -> 525
+(-12), `hash-table` 639 -> 608 (-31), `min-heap` 613 -> 579 (-34),
+`sort-search` 540 -> 502 (-38), `tiny-cpu` 947 -> 879 (-68); the other eight
+are unchanged (`crc32` 389, `fibonacci` 430, `memory-pool` 743,
+`monte-carlo-pi` 974, `ring-buffer` 483, `rle-roundtrip` 618, `rule30` 950,
+`xoshiro256` 1,642). All 14 algorithm programs produce byte-identical stdout
+(rc 0, sha256 match) before vs after.
+
+Whole Linux corpus (`examples/**`, 81 sources: 63 Linux-compiled): Linux
+`.text` total **39,054 -> 38,828 B (-226 B)**; `.data` unchanged for every
+program. 12 programs shrink: the six algorithm programs above plus
+`primes-input` 1,433 -> 1,430, `primes-list` 1,419 -> 1,416,
+`quicksort-input` 2,093 -> 2,090, `read-arg-upper` 598 -> 593,
+`read-line-words-upper` 946 -> 939, `scoped-functions-kernel` 400 -> 395
+(-26 B total). Ring3 HKEX: 29 compiled images, **0 changed**. Kernel object: 23
+compiled images, **0 changed**.
+
+Wall time is unchanged within noise (this host hides the removed
+store-forwarding chain; this slice is a code-size win, not a timing claim):
+`local-cse` direct 3.803 -> 3.869 ms (IQR 0.101 -> 0.125), gcc 3.796 -> 3.847,
+direct/gcc 1.002 -> 1.006; `dyn-array` 11.244 -> 11.535 ms (IQR 0.431 ->
+0.407), gcc 11.672 -> 11.974, ratio 0.963 both sides
+(`benchmarks/compute/measure.py --calls 50000 --trials 21 --workload <w>`,
+`taskset -c 0`, ABBA x2 = 42 samples/backend/side; reference backends drifted
++1.3 %/+2.6 % in the same blocks).
+
+### 66.2 Correctness evidence
+
+- New `tests/test_native_nested_let_homes.py` (12 tests): leftover-register
+  homing, no-leftover slot retention, disjoint branch arms sharing one
+  register, overlapping nested lets getting different registers, back-edge
+  extension preventing unsafe sharing, single-read nested slot retention,
+  `register_locals` off leaving slots, `local-cse` frame removal/47 B bytes,
+  `dyn-array` homing/177 B, and real-process oracle parity for a nested-let
+  loop, `local-cse` and `dyn-array`.
+- New regression `test_memory_homed_shift_by_zero_and_overshift` in
+  `tests/test_native_register_updates.py`: forces a memory-homed scalar, runs
+  `<< 0`, `>> 0`, `<< 5`, `<< 64`, `>> 64`, `| 8`, `>> 63` and compares the
+  exact stdout against the expected values.
+- Updated four existing tests for the intended nested-home behavior:
+  `tests/test_native_backend.py` (nested `inner` now takes leftover `R14`),
+  `tests/test_native_frame_layout.py` (fixture's scalar slot moved to a
+  once-read top-level `tail`), `tests/test_native_perf_n2.py` (`j`
+  destination-form LEA now targets `R12`).
+- `python3 -m unittest discover -s tests -p 'test_native_*.py'` — **769 tests OK
+  (1 skipped)**; `python3 scripts/test_native_linux.py` — `ALL NATIVE PROOFS
+  PASS`; `tests.test_target_parity` — 31 OK; algorithm/benchmark suites — 94
+  tests OK (1 skipped).
+- `python3 scripts/test_native_fuzz.py --cases 600 --seed 20261214` /
+  `20261215` — PASS (434 / 430 compared programs matched the C backend).
+- **Post-merge fuzz re-verification at this commit (`7d9067a`)** — five seeds ×
+  1,000 cases: `202612301` (the earlier `w << 0`-detecting seed) plus
+  `202612306`–`202612309` — **5,000 / 5,000 programs compared, 0 refused, 824
+  runtime faults agreed by both backends (183 / 147 / 153 / 170 / 171), 0
+  mismatches, 5/5 PASS** on gcc 11.2.1 / Linux x86-64, with
+  `scripts/test_native_linux.py` `ALL NATIVE PROOFS PASS`. Coverage totals:
+  `selected` 3,654, `lea` 3,336, `bits` 2,427, `shift_xor` 716,
+  `caller_saved` 4,868, `frameless` 2,089, `coalesced` 3,882,
+  `entry_frameless` 2,818.
+- `python3 scripts/check_docs.py` — OK (23 documents).
+
+### 66.3 Not claimed
+
+This is a code-size slice: wall time is unchanged within noise on the single
+shared host measured, and no general throughput claim is made. Only nested
+scalar bindings with at least two weighted reads in a body that has an unused
+register are homed; slots stay for everything else, non-scalar bindings and
+Ring3/kernel codegen. The fuzz re-verification is one local 5,000-program run
+on the merged `7d9067a` commit, not a CI step.
