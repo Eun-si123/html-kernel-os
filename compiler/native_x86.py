@@ -560,6 +560,13 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
+    def mov_load_rip_bss32(self, dst: int, offset: int) -> None:
+        """MOV r32, [RIP + disp32] zero-extending the low word of a .bss qword (N2.57)."""
+        self.code += (self._rex(0, dst, 0, 0) + b"\x8B"
+                      + self._modrm(0, dst, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
     def mov_store_rip_bss(self, src: int, offset: int) -> None:
         """MOV [RIP + disp32], r64 writing one qword of the Linux .bss."""
         self.code += (self._rex(1, src, 0, 0) + b"\x89"
@@ -757,6 +764,16 @@ class _Assembler:
             return
         self.code += (self._rex(1, 0, 0, reg) + b"\x81"
                       + self._modrm(3, 7, reg) + self._i32(value))
+
+    def cmp_rax_imm32(self, value: int) -> None:
+        """CMP RAX, imm32 — the 6-byte accumulator form of CMP r64, imm32 (N2.57).
+
+        The ModRM form cmp_ri32 is 7 bytes (and some tests assert its bytes),
+        so this is a separate method for the one place that can use it.
+        """
+        if not -2 ** 31 <= value < 2 ** 31:
+            raise NativeBackendError("native backend: CMP RAX immediate out of range")
+        self.code += self._rex(1, 0, 0, RAX) + b"\x3D" + self._i32(value)
 
     def add_ri32(self, reg: int, value: int) -> None:
         """ADD r/m64, sign-extended immediate; imm8 when the value encodes."""
@@ -3298,6 +3315,43 @@ def _substitute_scalar_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
     return expr
 
 
+def _substitute_arithmetic_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
+    """Substitute facts only inside an arithmetic operand (N2.57).
+
+    A bare variable compared against another value is already cheap in its
+    register home, so only nested arithmetic (where a constant can fold to an
+    immediate operand) is rewritten.
+    """
+    if isinstance(expr, (BinaryIR, UnaryIR, ConvertIR)):
+        return _substitute_scalar_constants(expr, facts)
+    return expr
+
+
+def _rewrite_test_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
+    """Fold constants into loop-if test arithmetic, never into masked tests (N2.57).
+
+    The masked-equality lowering wants its operand in a register home so the
+    mask becomes a single ``TEST reg, imm``; rewriting ``(v & mask) == c`` there
+    would lose that shape. Everything else keeps its existing condition
+    lowering, with only nested arithmetic substituted.
+    """
+    if isinstance(expr, CompareIR):
+        if (expr.op in (CompareOp.EQ, CompareOp.NE)
+                and isinstance(expr.right, LiteralIR)
+                and isinstance(expr.left, BinaryIR)
+                and expr.left.op is BinaryOp.AND):
+            return expr
+        return _replace_ir(expr,
+                           left=_substitute_arithmetic_constants(expr.left, facts),
+                           right=_substitute_arithmetic_constants(expr.right, facts))
+    if isinstance(expr, NotIR):
+        return _replace_ir(expr, operand=_rewrite_test_constants(expr.operand, facts))
+    if isinstance(expr, BoolOpIR):
+        return _replace_ir(expr, operands=tuple(_rewrite_test_constants(operand, facts)
+                                                for operand in expr.operands))
+    return expr
+
+
 def _propagate_loop_constants(statements: tuple) -> tuple:
     """Propagate known scalar constants into arithmetic inside bounded loops.
 
@@ -3345,7 +3399,8 @@ def _propagate_loop_constants(statements: tuple) -> tuple:
                 if n.value is not None:
                     n = _replace_ir(n, value=arithmetic(n.value, facts))
             elif isinstance(n, IfIR):
-                n = _replace_ir(n, body=rewrite_loop(n.body, facts),
+                n = _replace_ir(n, test=_rewrite_test_constants(n.test, facts),
+                                body=rewrite_loop(n.body, facts),
                                 alternative=rewrite_loop(n.alternative, facts))
             elif isinstance(n, (RepeatIR, WhileIR)):
                 n = _replace_ir(n, body=rewrite_loop(n.body, facts))
@@ -3944,11 +3999,29 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
         # Future expression kinds may read an otherwise dead binding.
         return set(universe)
 
+    read_anywhere: set[int] = set()
+
+    def note_reads(nodes) -> None:
+        for node in nodes:
+            for attr in ("value", "index", "test", "length", "count", "arg", "buffer"):
+                item = getattr(node, attr, None)
+                if isinstance(item, ExprIR):
+                    read_anywhere.update(reads(item))
+            if isinstance(node, RepeatIR) and node.index is not None:
+                read_anywhere.add(node.index.id)
+            for attr in ("body", "alternative"):
+                children = getattr(node, attr, None)
+                if children:
+                    note_reads(children)
+
+    note_reads(statements)
+
     def scan(nodes, live: set[int]) -> None:
         for node in reversed(nodes):
             if isinstance(node, (LetIR, SetIR)):
                 key = node.binding.id
-                if key not in live and _discardable_scalar_value(node.value):
+                if _discardable_scalar_value(node.value) and (
+                        key not in live or key not in read_anywhere):
                     dead.add(id(node))
                 else:
                     live.discard(key)
@@ -8383,9 +8456,14 @@ class _CodeGen:
     def _signed_imm32(expr: ExprIR) -> int | None:
         # x86-64 sign-extends these immediates. A literal is eligible only
         # if sign extension reproduces the exact original 64-bit pattern.
-        if not isinstance(expr, LiteralIR):
+        if isinstance(expr, LiteralIR):
+            value = expr.value
+        elif isinstance(expr.type, Type) and expr.type.integer:
+            value = _constant_value(expr)
+            if value is None:
+                return None
+        else:
             return None
-        value = expr.value
         if value >= 2 ** 63:
             value -= 2 ** 64
         return value if -2 ** 31 <= value < 2 ** 31 else None
@@ -9441,6 +9519,9 @@ class _CodeGen:
         elif isinstance(expr, NotIR):
             self._emit_condition_branch(expr.operand, frame, target, when_true=not when_true)
         elif isinstance(expr, BoolOpIR):
+            if (self._optimize_operands
+                    and self._emit_range_chain_branch(expr, frame, target, when_true=when_true)):
+                return
             is_and = expr.op.value == "and"
             if when_true != is_and:
                 # OR true / AND false: any matching operand takes the branch.
@@ -9458,6 +9539,78 @@ class _CodeGen:
             self._emit_expr(expr, frame)
             asm.alu_rr(_ALU["test"], RAX, RAX)
             asm.jcc(CONDITIONS["ne" if when_true else "e"], target)
+
+    def _range_chain(self, expr: BoolOpIR):
+        """Recognize ``x == a or ... x == b`` / ``x != a and ... x != b`` (N2.57).
+
+        Every operand must be a same-binding integer comparison against a
+        literal immediate; the distinct literals must form one consecutive
+        interval of at least three values. Those operands are pure leaves, so
+        a single range check has the same effects and short-circuit result.
+        """
+        if expr.op is BoolOpKind.OR:
+            op, true_when_inside = CompareOp.EQ, True
+        elif expr.op is BoolOpKind.AND:
+            op, true_when_inside = CompareOp.NE, False
+        else:
+            return None
+        if len(expr.operands) < 3:
+            return None
+        value = None
+        literals: list[int] = []
+        for operand in expr.operands:
+            if not isinstance(operand, CompareIR) or operand.op is not op:
+                return None
+            if not isinstance(operand.operand_type, Type) or not operand.operand_type.integer:
+                return None
+            if not isinstance(operand.left, VarIR):
+                return None
+            immediate = self._signed_imm32(operand.right)
+            if immediate is None:
+                return None
+            if value is None:
+                value = operand.left
+            elif operand.left.binding is not value.binding:
+                return None
+            literals.append(immediate)
+        ordered = sorted(literals)
+        if len(set(ordered)) != len(ordered):
+            return None
+        if ordered != list(range(ordered[0], ordered[-1] + 1)):
+            return None
+        low, high = ordered[0], ordered[-1]
+        if low <= -2 ** 31 or high - low >= 2 ** 31:
+            return None
+        return value, low, high, true_when_inside
+
+    def _emit_range_chain_branch(self, expr: BoolOpIR, frame: _Frame,
+                                 target: int, *, when_true: bool) -> bool:
+        """Branch on a consecutive equality chain as one unsigned range test."""
+        chain = self._range_chain(expr)
+        if chain is None:
+            return False
+        value, low, high, true_when_inside = chain
+        asm = self.asm
+        home = self._homed_operand(value, frame)
+        if home is not None:
+            if low:
+                asm.lea_disp(RAX, home, -low)
+            else:
+                asm.mov_rr(RAX, home)
+        else:
+            slot = self._slot_operand(value, frame)
+            if slot is not None:
+                asm.mov_load(RAX, slot)
+            else:
+                self._emit_expr(value, frame)
+            if low:
+                self._emit_alu_imm(5, RAX, low)
+        asm.cmp_ri32(RAX, high - low)
+        inside = when_true == true_when_inside
+        asm.jcc(CONDITIONS["be" if inside else "a"], target)
+        self._compare_left_slot = None
+        self._forward = None
+        return True
 
     def _emit_bool_op(self, expr: BoolOpIR, frame: _Frame) -> None:
         asm = self.asm
@@ -9769,7 +9922,12 @@ class _CodeGen:
         """
         asm = self.asm
         done = asm.label()
-        asm.mov_load_rip_bss(RSI, BSS_STDOUT_COUNT)
+        if self._optimize_operands:
+            # The buffered count never exceeds IO_BUFFER_BYTES (0x10000), so
+            # a 32-bit zero-extending load is the same value in one byte less.
+            asm.mov_load_rip_bss32(RSI, BSS_STDOUT_COUNT)
+        else:
+            asm.mov_load_rip_bss(RSI, BSS_STDOUT_COUNT)
         asm.alu_rr(_ALU["test"], RSI, RSI)
         asm.jcc(CONDITIONS["e"], done)
         if self._optimize_constants:
@@ -9795,10 +9953,18 @@ class _CodeGen:
         asm.alu_rr(_ALU["test"], RSI, RSI)
         asm.jcc(CONDITIONS["e"], done)
         asm.mov_load_rip_bss(R8, BSS_STDOUT_COUNT)
-        asm.mov_ri(RAX, IO_BUFFER_BYTES, bits=32)
-        asm.alu_rr(_ALU["sub"], RAX, R8)    # free space in the buffer
-        asm.alu_rr(_ALU["cmp"], RSI, RAX)
-        asm.jcc(CONDITIONS["be"], append)
+        if self._optimize_operands:
+            # count + len <= capacity: one LEA and one CMP instead of the
+            # 0x10000 - count subtraction (N2.57). count <= 65536 holds, so
+            # the unsigned sum wraps only for a length near 2^64.
+            asm.lea_scaled(RAX, R8, RSI, 1)
+            asm.cmp_rax_imm32(IO_BUFFER_BYTES)
+            asm.jcc(CONDITIONS["be"], append)
+        else:
+            asm.mov_ri(RAX, IO_BUFFER_BYTES, bits=32)
+            asm.alu_rr(_ALU["sub"], RAX, R8)    # free space in the buffer
+            asm.alu_rr(_ALU["cmp"], RSI, RAX)
+            asm.jcc(CONDITIONS["be"], append)
         # Does not fit: flush the buffered bytes, keeping src/len across it.
         asm.push(RDI)
         asm.push(RSI)

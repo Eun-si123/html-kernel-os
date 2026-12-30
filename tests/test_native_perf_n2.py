@@ -3703,3 +3703,110 @@ class CodegenTrimN256Tests(unittest.TestCase):
             observed = run_native(source, Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                          (0, b"1\n", b""))
+
+
+class RangeChainAndHelperTrimN257Tests(unittest.TestCase):
+    """N2.57: consecutive literal equality chains, a 32-bit buffered count load,
+    one LEA for the out_bytes capacity check, and loop-if constant folding.
+
+    A chain ``x == a or ... x == b`` over consecutive literals (or its AND-NE
+    form) is one unsigned range test; the buffered count is loaded as 32 bits
+    where it is at most 0x10000; the capacity check adds count and length with
+    one LEA and a 6-byte CMP RAX, imm32; a loop-if test folds constants from
+    the loop's known values and an unread scalar let is not stored.
+    """
+
+    @staticmethod
+    def _chain_program(condition: str) -> str:
+        function = ('<function name="f" params="x:u64" returns="u64">'
+                    f'<if test="{condition}"><return value="1"/></if>'
+                    '<return value="0"/></function>')
+        return f'<program>{function}<main><print value="f(2)"/></main></program>'
+
+    def test_a_consecutive_equality_chain_is_one_unsigned_range_check(self):
+        gen = generated(self._chain_program(
+            "x == 1 or x == 2 or x == 3 or x == 4"))
+        region, branches = function_region(gen, "f")
+        self.assertEqual([kind for _, kind in branches], ["jcc", "jmp"])
+        self.assertIn(encoded(lambda a: a.lea_disp(RAX, RDI, -1))
+                      + encoded(lambda a: a.cmp_ri32(RAX, 3)), region)
+
+    def test_a_consecutive_inequality_chain_is_one_unsigned_range_check(self):
+        gen = generated(self._chain_program(
+            "x != 1 and x != 2 and x != 3"))
+        region, branches = function_region(gen, "f")
+        self.assertEqual([kind for _, kind in branches], ["jcc", "jmp"])
+        self.assertIn(encoded(lambda a: a.lea_disp(RAX, RDI, -1))
+                      + encoded(lambda a: a.cmp_ri32(RAX, 2)), region)
+
+    def test_a_non_consecutive_chain_keeps_the_compare_per_operand(self):
+        gen = generated(self._chain_program(
+            "x == 1 or x == 2 or x == 4"))
+        _, branches = function_region(gen, "f")
+        self.assertGreater(sum(1 for _, kind in branches if kind == "jcc"), 1)
+
+    def test_the_range_chain_matches_at_its_boundaries(self):
+        if not HOST:
+            return
+        function = ('<function name="f" params="x:u64" returns="u64">'
+                    '<if test="x == 1 or x == 2 or x == 3 or x == 4">'
+                    '<return value="1"/></if><return value="0"/></function>')
+        source = (f'<program>{function}<main>'
+                  '<print value="f(0)"/><print value="f(1)"/><print value="f(4)"/>'
+                  '<print value="f(5)"/><print value="f(18446744073709551615)"/>'
+                  '</main></program>')
+        with tempfile.TemporaryDirectory(prefix="htmlk-n257-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n1\n1\n0\n0\n", b""))
+
+    def test_flush_stdout_loads_its_count_as_32_bits(self):
+        gen = generated(native_program('<print value="1"/>'))
+        code = bytes(gen.asm.code)
+        start = gen.asm._labels[gen._helper_labels["flush_stdout"]]
+        self.assertEqual(code[start:start + 6],
+                         encoded(lambda a: a.mov_load_rip_bss32(RSI, 0)))
+        self.assertNotIn(encoded(lambda a: a.mov_load_rip_bss(RSI, 0)),
+                         code[start:start + 6])
+
+    def test_out_bytes_adds_count_and_length_in_one_lea(self):
+        gen = generated(native_program('<print value="1"/>'))
+        code = bytes(gen.asm.code)
+        start = gen.asm._labels[gen._helper_labels["out_bytes"]]
+        region = code[start:start + 40]
+        capacity = native_x86.IO_BUFFER_BYTES
+        self.assertIn(encoded(lambda a: a.lea_scaled(RAX, R8, RSI, 1))
+                      + encoded(lambda a: a.cmp_rax_imm32(capacity)), region)
+        self.assertNotIn(encoded(lambda a: a.mov_ri(RAX, capacity, bits=32)), region)
+
+    def test_a_loop_if_condition_folds_a_known_constant_subtree(self):
+        source = native_program(
+            '<let name="width" type="u64" value="31"/>'
+            '<let name="col" type="u64" value="0"/>'
+            '<while test="col &lt; 40" max="64">'
+            '<if test="col == width - 1"><print value="7"/></if>'
+            '<set name="col" value="col + 1"/></while>')
+        image = compile_source(source)
+        self.assertIn(encoded(lambda a: a.cmp_ri32(R12, 30)), image.text)
+        self.assertNotIn(encoded(lambda a: a.mov_ri(R13, 31)), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n257-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"7\n", b""))
+
+    def test_an_unread_scalar_let_is_not_stored(self):
+        source = native_program(
+            '<let name="k" type="u64" value="305419896"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 3" max="4"><print value="i"/>'
+            '<set name="i" value="i + 1"/></while>')
+        image = compile_source(source)
+        self.assertNotIn((305419896).to_bytes(4, "little"), image.text)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n257-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"0\n1\n2\n", b""))
