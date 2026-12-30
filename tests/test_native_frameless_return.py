@@ -86,7 +86,10 @@ class FrameTests(unittest.TestCase):
         # parameter's RDX is not a caller-saved home, so it owns a slot and
         # RBP is still needed.
         source = ('<program><function name="g" params="a:u64, b:u64, c:u64" returns="u64">'
-                  '<return value="a + b + c"/></function><main><print value="g(2, 3, 4)"/></main></program>')
+                  '<return value="a + b + c"/></function>'
+                  '<function name="h" params="x:u64" returns="u64">'
+                  '<return value="x"/></function>'
+                  '<main><print value="g(2, h(3), 4)"/></main></program>')
         frame = frame_of(source, "g")
         self.assertEqual(frame.size, 16)
         emitted = region(source, "g")
@@ -99,7 +102,9 @@ class FrameTests(unittest.TestCase):
         # function has no frame.
         source = ('<program><function name="f" params="x:u64" returns="u64">'
                   '<return value="x"/></function>'
-                  '<main><print value="f(7)"/></main></program>')
+                  '<function name="h" params="x:u64" returns="u64">'
+                  '<return value="x"/></function>'
+                  '<main><print value="f(h(7))"/></main></program>')
         frame = frame_of(source, "f")
         self.assertEqual(frame.size, 0)
         self.assertEqual(frame.slots, {})

@@ -3357,22 +3357,69 @@ def _static_array_layout(program: ProgramIR) -> tuple[dict[int, int], int]:
 
 
 def _small_inline_expression(function) -> ExprIR | None:
-    """A tiny, non-faulting return-only expression over scalar parameters.
+    """A tiny, non-faulting expression over scalar parameters and pure locals.
 
-    No calls, local declarations, array reads, division or control flow in
-    the callee. Every actual argument is still evaluated once in source order.
-    Keep this whitelist narrow: scratch parameter registers must survive every
-    permitted expression lowering. The normal function remains emitted.
+    The body is zero or more scalar ``<let>`` bindings followed by the single
+    ``<return>``. A local's value is a pure expression and the binding is read
+    exactly once in a later value or the returned expression, so it inlines as
+    a substitution with no duplicated work (N2.61). No calls, array reads,
+    division or control flow in the callee. Every actual argument is still
+    evaluated once in source order. Keep this whitelist narrow: scratch
+    parameter registers must survive every permitted expression lowering. The
+    function still has a standalone copy whenever a non-inlined call site
+    remains (see ``_live_language_functions``).
     """
-    if len(function.body) != 1 or not isinstance(function.body[0], ReturnIR):
-        return None
     if len(function.params) > 4:
         return None
     if any(not isinstance(p.type, Type) for p in function.params):
         return None
-    value = function.body[0].value
-    if value is None:
+    if not function.body or not isinstance(function.body[-1], ReturnIR):
         return None
+    returned = function.body[-1].value
+    if returned is None:
+        return None
+    order: list[int] = []
+    values: dict[int, ExprIR] = {}
+    for node in function.body[:-1]:
+        if not isinstance(node, LetIR) or node.value is None:
+            return None
+        if not isinstance(node.binding.type, Type) or node.binding.id in values:
+            return None
+        order.append(node.binding.id)
+        values[node.binding.id] = node.value
+
+    uses = {binding_id: 0 for binding_id in order}
+
+    def count_uses(expr: ExprIR) -> None:
+        if isinstance(expr, VarIR):
+            if expr.binding.id in uses:
+                uses[expr.binding.id] += 1
+            return
+        for child in expr.children():
+            count_uses(child)
+
+    for expr in values.values():
+        count_uses(expr)
+    count_uses(returned)
+    if any(count != 1 for count in uses.values()):
+        return None
+
+    def expand(expr: ExprIR, subst: dict[int, ExprIR]) -> ExprIR:
+        if isinstance(expr, VarIR) and expr.binding.id in subst:
+            return subst[expr.binding.id]
+        if isinstance(expr, BinaryIR):
+            return _replace_ir(expr, left=expand(expr.left, subst),
+                               right=expand(expr.right, subst))
+        if isinstance(expr, ConvertIR):
+            return _replace_ir(expr, argument=expand(expr.argument, subst))
+        if isinstance(expr, UnaryIR):
+            return _replace_ir(expr, operand=expand(expr.operand, subst))
+        return expr
+
+    subst: dict[int, ExprIR] = {}
+    for binding_id in order:
+        subst[binding_id] = expand(values[binding_id], subst)
+    value = expand(returned, subst)
     params = {p.id for p in function.params}
     remaining = 12
 
@@ -3393,6 +3440,49 @@ def _small_inline_expression(function) -> ExprIR | None:
         return False
 
     return value if visit(value) else None
+
+
+def _live_language_functions(program, inline_functions: dict) -> frozenset[str]:
+    """Language functions a Linux image must still emit after inlining (N2.61).
+
+    A call site is inlined exactly when ``_inline_call_frame`` accepts it: the
+    callee is in ``inline_functions``, the arity matches, and every argument
+    expression is call-free. Such a callee body holds no call either, so a
+    function reachable only through inlined sites has no standalone caller
+    left; its copy is unreachable code and is not emitted. Every other call
+    target keeps its function, including one that is partly inlined at some
+    sites and called normally at another.
+    """
+    definitions = {function.name: function for function in program.functions}
+    pending: list[tuple] = [program.entry]
+    needed: set[str] = set()
+
+    def scan_expr(expr) -> None:
+        if isinstance(expr, CallIR):
+            function = definitions.get(expr.name)
+            inlined = (expr.name in inline_functions and function is not None
+                       and len(function.params) == len(expr.args)
+                       and all(_call_free_expr(argument) for argument in expr.args))
+            if not inlined and function is not None and expr.name not in needed:
+                needed.add(expr.name)
+                pending.append(function.body)
+        for child in expr.children():
+            scan_expr(child)
+
+    def scan_nodes(nodes) -> None:
+        for node in nodes:
+            for attr in ("value", "index", "test", "length"):
+                item = getattr(node, attr, None)
+                if isinstance(item, ExprIR):
+                    scan_expr(item)
+            for attr in ("body", "alternative"):
+                children = getattr(node, attr, None)
+                if children:
+                    scan_nodes(children)
+
+    while pending:
+        scan_nodes(pending.pop())
+    return frozenset(needed)
 
 
 def _substitute_scalar_constants(expr: ExprIR, facts: dict[int, int]) -> ExprIR:
@@ -6171,6 +6261,9 @@ class _CodeGen:
                 value = _small_inline_expression(function)
                 if value is not None:
                     self._inline_functions[function.name] = (function.params, value)
+        self._live_functions = (_live_language_functions(program, self._inline_functions)
+                                if self._optimize_operands
+                                else frozenset(fn.name for fn in program.functions))
         self._exit_label = self.asm.label()
         self._entry_label = self.asm.label()
         self._helper_labels: dict[str, int] = {}
@@ -6341,6 +6434,8 @@ class _CodeGen:
         # in the same section: this is kernel_main's st_size.
         self.entry_size = self.asm.size()
         for function in self.program.functions:
+            if self._optimize_operands and function.name not in self._live_functions:
+                continue
             self._emit_function(function)
         self._emit_helpers()
         self.asm.relax_branches()

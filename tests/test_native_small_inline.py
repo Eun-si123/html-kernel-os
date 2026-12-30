@@ -31,9 +31,11 @@ class InlineSelectionTests(unittest.TestCase):
         gen = _CodeGen(program)
         gen.run()
         target = gen._function_labels['tiny']
-        # The small call in main and in nested both inline, but the original
-        # function is still emitted as a valid labelled region.
-        self.assertIn(target,gen.asm._labels)
+        # The small call in main and in nested both inline, and nested itself
+        # is unreachable from main, so no non-inlined call to tiny remains and
+        # its standalone copy is not emitted (N2.61).
+        self.assertNotIn('tiny', gen._live_functions)
+        self.assertNotIn(target,gen.asm._labels)
         self.assertFalse(any(f.label == target for f in gen.asm._fixups))
 
 
