@@ -42,6 +42,8 @@ int main(void) {
      * CPL3 `int n` IDT gate words (vector*8 + 2). */
     assert(htmlk_m5_dual_fault_error(13U, 0U, false));
     assert(htmlk_m5_dual_fault_error(13U, 0U, true));
+    assert(htmlk_m5_dual_fault_error(13U, 0x4U, false)); /* selector 0x4..0x7 */
+    assert(htmlk_m5_dual_fault_error(13U, 0x4U, true));
     assert(htmlk_m5_dual_fault_error(13U, 0x8U, false));
     assert(htmlk_m5_dual_fault_error(13U, 0x10U, false)); /* kernel DS */
     assert(htmlk_m5_dual_fault_error(13U, 0x28U, false)); /* selector 0x2b */
@@ -53,7 +55,7 @@ int main(void) {
     }
     /* Non-user #GP words stay fail-stop in both builds. */
     const uint64_t fatal_errors[] = {
-        1U, 3U, 4U, 5U, 7U, 0x7fbU, 0x802U, 0x10000U, 0x1fffaU,
+        1U, 3U, 5U, 6U, 7U, 0x7fbU, 0x802U, 0x10000U, 0x1fffaU,
         UINT64_C(0x8000000000000002), UINT64_C(0xffffffffffffffff),
         UINT64_C(0xfffffffffffffffa)
     };

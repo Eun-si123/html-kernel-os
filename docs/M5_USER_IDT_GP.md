@@ -38,7 +38,7 @@ Every other proof is untouched: exact error word at trusted TSS.RSP0−48 with t
 - all 256 architected IDT words `vector*8 + 2` are admitted by `htmlk_m5_gp_idt_error()`, `htmlk_m5_gp_user_error()` and the real `htmlk_m5_bad_gp_stack_owned()` gate, and rejected for vectors 0, 6 and 14 by the strict policy while vector 13 accepts them;
 - an exhaustive loop over **all 65536 16-bit error words** classifies each one, proves the union predicate equals `0 || selector || IDT`, and proves the real #GP gate rejects every word outside the union;
 - `0x3` (EXT), `0x7fb` (IDT + EXT), `0x7fe` (TI pattern), `0x802`/`0x1fffa` (index > 255), `0x10002`, `0x8000000000000002` and `UINT64_MAX-5` stay fatal;
-- `htmlk_m5_gp_selector_error()` is unchanged (the previous selector matrix still passes), and every earlier forged-frame/misaligned-error-word/CPL0 negative still passes.
+- `htmlk_m5_gp_selector_error()` is unchanged by M5-E3-U (the previous selector matrix still passes), and every earlier forged-frame/misaligned-error-word/CPL0 negative still passes. (A later F-1 fix on 2026-12-31 widened the selector form to admit every 16-bit EXT=0/IDT=0 word, including LDT index 0, TI=1 selector `0x4`–`0x7` and its architected word `0x0004`; see [M5_USER_FAULT_RECOVERY.md](M5_USER_FAULT_RECOVERY.md).)
 
 **Real BIOS QEMU** (`scripts/test_m5_user_bad_gp_stack.py`, an already-registered CI step):
 

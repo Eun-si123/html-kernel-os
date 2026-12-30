@@ -34,6 +34,35 @@ def build(source:Path,iso:Path,work:Path,cache:Path,*extra:str)->None:
         raise AssertionError(f'M5-E1 build failed:\n{result.stdout}\n{result.stderr}')
     assert 'ROMFS_CONTENT_SHA256=' in result.stdout,result.stdout
 
+def recover_gp_selector_ldt_index_zero(work: Path, cache: Path, source: Path) -> None:
+    """F-1: CPL3 #GP(selector) word 0x0004 (LDT index 0, selector 0x4) retires
+    only the active task instead of panicking the whole recovery shell.
+
+    The builder's default fault-recover ROMFS is already at the 16-file cap
+    with its seven programs plus the base files, hello.hke and spin.hke, so
+    this case ships its own minimal ROMFS root rather than widening the list.
+    """
+    from build_user_image import build as build_user_image
+    image_root = work / 'romfs-gp-sel4'
+    shutil.copytree(ROOT / 'examples/romfs', image_root)
+    build_user_image(ROOT / 'examples/user-programs/fault-gp-sel4.S',
+                     image_root / 'gp-sel4.hke')
+    iso = work / 'gp-sel4.iso'
+    build(source, iso, work, cache, '--romfs-root', str(image_root))
+    trace, uart = exercise(iso, [
+        (b'run /gp-sel4.hke\r', b'M5_ERR_USER_FAULT'),
+        (b'run /apps/hello.hke\r', APP_TRACE),
+        (b'exit\r', b'M5_CONSOLE_EXIT\n' + HTML)], HTML)
+    assert trace.count(b'M5_E_USER_GP_SEL\n') == 1, trace
+    assert trace.count(b'M5_E_FAULT_FRAMES_RECLAIMED\n') == 1, trace
+    assert trace.count(b'M5_ERR_USER_FAULT\n') == 1, trace
+    assert trace.count(b'M5_RUN_DONE\n') == 1, trace
+    assert b'M3_EXCEPTION' not in trace, trace
+    assert uart.count(b'M5_ERR_USER_FAULT\n') == 1, uart
+    assert uart.count(b'M5_C_USER_VALUE=2026\n') == 1, uart
+    print('M5 F-1 REAL QEMU: CPL3 #GP(selector word 0x0004) -> M5_E_USER_GP_SEL -> RECLAIM -> HEALTHY RERUN PASS')
+
+
 def recover_invalid_syscall_and_reexecute(work: Path, cache: Path,
                                          source: Path, app_source: Path,
                                          label: str) -> None:
@@ -130,6 +159,7 @@ def main():
         assert b'M5_C_USER_VALUE=2027' in uart
         print('M5-E1 MUTATED USER IMAGE CHANGES REAL CPL3 SYSCALL OUTPUT')
 
+        recover_gp_selector_ldt_index_zero(work,cache,source)
         recover_invalid_syscall_and_reexecute(work,cache,source,
             ROOT/'examples/user-programs/bad-syscall.S','invalid-id')
         recover_invalid_syscall_and_reexecute(work,cache,source,
