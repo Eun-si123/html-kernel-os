@@ -47,6 +47,18 @@ class Generator:
     def __init__(self, rng: random.Random) -> None:
         self.rng = rng
         self.counters = 0
+        self.lets = 0
+
+    def zero_divisor(self, names: list[str]) -> str:
+        """A divisor that is 0 at runtime without being a rejected literal.
+
+        The checker only rejects an explicit literal ``0`` divisor. A variable
+        difference evaluates to 0 at runtime on both backends, and unlike a
+        dedicated zero <let> it adds no local to the program being fuzzed, so
+        the frameless/register-only coverage the counters track is preserved.
+        """
+        base = self.rng.choice(names)
+        return f"({base} - {base})"
 
     # -- expressions ------------------------------------------------------
     def atom(self, names: list[str]) -> str:
@@ -70,9 +82,15 @@ class Generator:
             return f"({self.atom(names)} / ({self.atom(names)} | 1))"
         if choice < 0.9:
             return f"({self.atom(names)} % ({self.atom(names)} | 1))"
-        # Unguarded by design: a zero divisor is a runtime fault both backends
-        # must report identically, so this arm checks fault parity too.
-        return f"({self.atom(names)} / {self.atom(names)})"
+        if names and rng.random() < 0.25:
+            # Unguarded by design: a runtime zero divisor is a fault both
+            # backends must report identically, so this arm checks fault parity
+            # too. Keep the arm rare: a fault ends the run, so most programs
+            # must still run to completion for the rest of their body to be
+            # compared.
+            operator = rng.choice(["/", "%"])
+            return f"({self.atom(names)} {operator} {self.zero_divisor(names)})"
+        return self.atom(names)
 
     def boolean(self, names: list[str], depth: int = 0) -> str:
         """A condition the language accepts in <if>/<while>."""
@@ -97,7 +115,17 @@ class Generator:
             f"({name} + {self.atom(names)})",
         ])
 
+    def fresh_let(self) -> str:
+        name = f"t{self.lets}"
+        self.lets += 1
+        return name
+
     def statements(self, names: list[str], depth: int, *, prints: bool = False) -> list[str]:
+        """Statements in one lexical scope; ``names`` is this scope's live list.
+
+        Callers pass a private copy per nested block, so a <let> inside a loop
+        or branch body never leaks into sibling statements after that block.
+        """
         rng = self.rng
         out: list[str] = []
         for _ in range(rng.randint(1, 3)):
@@ -117,7 +145,9 @@ class Generator:
                            f'<else><set name="{name}" value="{self.arm_value(name, names)}"/>'
                            f"</else></if>")
             elif choice < 0.9:
-                new = f"t{len(names)}"
+                # Unique per program, so typed (u32/i32) locals that stay out of
+                # ``names`` can never collide with a later u64 <let>.
+                new = self.fresh_let()
                 if rng.random() < 0.3:
                     type_ = rng.choice(("u32", "i32"))
                     out.append(f'<let name="{new}" type="{type_}" '
@@ -132,15 +162,16 @@ class Generator:
 
     def loop(self, names: list[str], depth: int) -> str:
         rng = self.rng
-        body = "".join(self.statements(names, depth + 1))
+        # A loop body is its own scope: locals declared inside must not leak out.
+        body = "".join(self.statements(list(names), depth + 1))
         count = rng.choice([2, 3, 4, 8, 16])
         kind = rng.random()
         if kind < 0.55:
             return f'<repeat times="{count}">{body}</repeat>'
-        if kind < 0.8:
-            counter = f"i{len(names)}"
-            return f'<for name="{counter}" from="0" to="{count}">{body}</for>'
         self.counters += 1
+        if kind < 0.8:
+            counter = f"i{self.counters}"
+            return f'<for name="{counter}" from="0" to="{count}">{body}</for>'
         counter = f"c{self.counters}"
         return (f'<let name="{counter}" value="0"/>'
                 f'<while test="{counter} &lt; {count}" max="{count}">'
@@ -148,10 +179,11 @@ class Generator:
 
     def branch(self, names: list[str], depth: int, *, prints: bool = False) -> str:
         rng = self.rng
-        taken = "".join(self.statements(names, depth + 1, prints=prints))
+        # Each branch arm is its own scope; give both arms private name lists.
+        taken = "".join(self.statements(list(names), depth + 1, prints=prints))
         if rng.random() < 0.35:
             return f'<if test="{self.boolean(names)}">{taken}</if>'
-        other = "".join(self.statements(names, depth + 1, prints=prints))
+        other = "".join(self.statements(list(names), depth + 1, prints=prints))
         return (f'<if test="{self.boolean(names)}">{taken}'
                 f"<else>{other}</else></if>")
 
