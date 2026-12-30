@@ -7854,11 +7854,34 @@ class _CodeGen:
             # Every <print> appends a trailing LF unless newline="false".
             self._emit_stdout_bytes(b"\n")
 
+    def _rcx_free_literal(self, value: int, frame: _Frame) -> bool:
+        """True when lowering this literal leaves RCX untouched (N2.48/N2.66).
+
+        A literal the instruction can name as a sign-extended imm32 becomes
+        the immediate operand, a MOVABS-only value (``_rip_literal``) can be
+        read from its pooled .data word where the RIP operand is allowed
+        (N2.63), and a value the frame pooled into a register home is read
+        from that home. Every other value -- notably ``2**31 .. 2**32-1``,
+        which has neither an imm32 nor a RIP word, and a MOVABS-only value
+        inside a language function body where the RIP operand is refused --
+        is materialised into RCX by ``_emit_right_operand`` (``MOV ECX, imm32``
+        or a MOVABS), which would overwrite an array index the caller holds in
+        RCX.
+        """
+        signed = value - 2 ** 64 if value >= 2 ** 63 else value
+        if -2 ** 31 <= signed < 2 ** 31:
+            return True
+        if self._allow_rip_literal() and _rip_literal(value):
+            return True
+        home = frame.constant(value)
+        return home is not None and home != RAX
+
     def _rcx_free_value(self, expr: ExprIR, frame: _Frame) -> bool:
         """Conservative: lowering ``expr`` into RAX never writes RCX (N2.48).
 
         Only shapes whose emission is known to use RAX alone (and, for a local
-        array element, the index expression's own RAX-only form) are accepted.
+        array element or a literal-folded add/sub, a literal that
+        ``_rcx_free_literal`` proves needs no RCX scratch) are accepted.
         Calls, division, variable shifts, comparisons, bytes and static arrays
         are rejected because their lowering may use RCX as a scratch register.
         """
@@ -7876,11 +7899,13 @@ class _CodeGen:
             return (isinstance(index, BinaryIR)
                     and index.op in (BinaryOp.ADD, BinaryOp.SUB)
                     and isinstance(index.left, (VarIR, FieldIR))
-                    and isinstance(index.right, LiteralIR))
+                    and isinstance(index.right, LiteralIR)
+                    and self._rcx_free_literal(index.right.value, frame))
         if isinstance(expr, BinaryIR):
             return (expr.op in (BinaryOp.ADD, BinaryOp.SUB)
                     and isinstance(expr.left, (VarIR, FieldIR))
-                    and isinstance(expr.right, LiteralIR))
+                    and isinstance(expr.right, LiteralIR)
+                    and self._rcx_free_literal(expr.right.value, frame))
         return False
 
     def _emit_store(self, node: StoreIR | ArraySetFieldIR, frame: _Frame) -> None:
