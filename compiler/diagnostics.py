@@ -1465,6 +1465,18 @@ BRIEF_PATTERNS: tuple[dict[str, str], ...] = (
                    '</program>\n'),
         "expected_stdout": "1\n",
     },
+    {
+        "name": "function-helper",
+        "why": "A <function> sits beside <main>, takes a typed parameter and returns one value; call it in an expression.",
+        "source": ('<program>\n'
+                   '  <function name="double" params="x:u64" returns="u64"><return value="x * 2"/></function>\n'
+                   '  <main>\n'
+                   '    <print value="double(3)"/>\n'
+                   '    <halt/>\n'
+                   '  </main>\n'
+                   '</program>\n'),
+        "expected_stdout": "6\n",
+    },
 )
 
 
@@ -1482,7 +1494,7 @@ def brief() -> dict[str, Any]:
     spends its first attempt on `HK301_BOUNDS` or `HK202_TYPE` and repairs
     without knowing the remaining headroom. The sheet states the limits, the
     number/condition boundary, the Linux text/bytes/input capabilities and
-    three patterns inside them; every list is read from describe() and the
+    four patterns inside them; every list is read from describe() and the
     compiler tables, and every pattern is compiled and run by
     tests/test_agent_diagnostics.py, so neither can drift from the compiler.
     It adds no grammar and relaxes no check.

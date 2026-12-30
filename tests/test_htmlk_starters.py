@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 
-from compiler.diagnostics import check
+from compiler.diagnostics import brief, check
 from scripts import htmlk_starters as starters
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +40,24 @@ class StarterCatalogTests(unittest.TestCase):
                     self.assertTrue(report["ok"], (target, report["diagnostics"]))
                     self.assertEqual(len(report["generated_c_sha256"]), 64)
                 starters.verify(starter)
+
+    def test_helper_starter_shows_a_function_with_an_argument_and_return(self):
+        starter = starters.find("helper")
+        self.assertEqual(starter.targets, ("linux", "user"))
+        self.assertEqual(starter.expected, ("6",))
+        _, source = starters.read(starter)
+        self.assertIn('<function name="double" params="x:u64" returns="u64">', source)
+        self.assertIn('<return value="x * 2"/>', source)
+        self.assertIn('<print value="double(3)"/>', source)
+
+    def test_brief_lists_the_helper_function_pattern(self):
+        patterns = brief()["patterns"]
+        helper = [p for p in patterns if p["name"] == "function-helper"]
+        self.assertEqual(len(helper), 1)
+        self.assertEqual(helper[0]["expected_stdout"], "6\n")
+        self.assertIn("<function", helper[0]["source"])
+        report = check(helper[0]["source"], target="linux", file="brief.html")
+        self.assertTrue(report["ok"], report["diagnostics"])
 
     def test_catalog_is_deterministic_and_matches_shipped_files(self):
         first = starters.catalog()

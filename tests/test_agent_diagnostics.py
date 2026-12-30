@@ -190,7 +190,9 @@ class BriefSheet(unittest.TestCase):
             self.assertIn(str(value), self.text)
 
     def test_the_sheet_stays_short_enough_to_read_first(self):
-        self.assertLessEqual(len(self.text.splitlines()), 70)
+        # Four patterns now (array/for, flag, bitset, function helper); the
+        # cap keeps the sheet to roughly one screen instead of a guide.
+        self.assertLessEqual(len(self.text.splitlines()), 80)
         self.assertIn("before the first attempt", self.text)
         self.assertIn("condition, not a number", self.text)
 

@@ -371,7 +371,7 @@ python3 scripts/htmlk.py new --out hello.html        # 'hello' is the default
 ```
 
 `starters` reports schema-version-1 JSON to agents and a short table to humans:
-for each of the five shipped templates it gives `id`, `title`, `summary`,
+for each of the six shipped templates it gives `id`, `title`, `summary`,
 `targets`, `path`, `source_bytes`, `source_sha256` and the exact
 `expected_values` it prints, so an agent can check a run's output instead of
 guessing it. `new` writes the shipped bytes of `examples/starters/<id>.html`
@@ -388,6 +388,7 @@ kernel ISO comes from `scripts/build_boot.py`, never from `htmlk.py`.
 | `count` | linux, user | `1 2 3 3` |
 | `choose` | linux, user | `82` |
 | `total` | linux, user | `12` |
+| `helper` | linux, user | `6` |
 | `kernel` | kernel, linux, user | `3 3 3 3` |
 
 Every command now reports a failure through **one** version-1 document and
@@ -1141,14 +1142,16 @@ told the array, loop, step and boolean boundaries, so the first refusal it saw w
 additions answer that, and neither changes the language:
 
 ```sh
-python3 scripts/htmlk.py describe --brief        # one screen: limits, boundary, 3 patterns
+python3 scripts/htmlk.py describe --brief        # one screen: limits, boundary, 4 patterns
 python3 scripts/htmlk.py describe --brief --json # the same sheet as version-1 JSON
 ```
 
 - The sheet states the compiler's own constants (64-element arrays, 16 arrays,
   64-iteration loops, 20 000 estimated steps, 16 384 output bytes, the four integer
   types plus `bool`), the condition/not-a-number boundary, the three entrypoints and
-  three patterns that `tests/test_agent_diagnostics.py` compiles **and runs**.
+  four patterns that `tests/test_agent_diagnostics.py` compiles **and runs**:
+  an array with a bounded `<for>`, a flag from a comparison, a two-word bitset for
+  128 flags, and a `<function>` helper called with an argument.
 - Near-limit refusals now name the request against the limit
   (`array length must be a decimal integer between 1 and 64 (got '101')`,
   `for … at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)`) and carry
