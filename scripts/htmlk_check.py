@@ -79,9 +79,16 @@ def main() -> int:
             print("HTML Kernel Language (strict HTML-shaped, native compiled subset)")
             print("Targets: " + ", ".join(schema["supported_targets"]))
             print("Example: " + schema["example"])
+            inside_function = "/".join(
+                schema["capabilities"]["print"]["inside_function_forms"])
             for tag, entry in schema["tags"].items():
+                suffix = ""
+                if tag == "print":
+                    suffix = (f"; inside <function> only {inside_function}: "
+                              '<print value="buf" length="n"/>; text/numeric '
+                              "<print> belong in <main>/<onboot>")
                 print(f"  <{tag}> under {', '.join(entry['parents'])}; "
-                      f"required {', '.join(entry['required_attributes']) or '(none)'}")
+                      f"required {', '.join(entry['required_attributes']) or '(none)'}{suffix}")
             for tag, entry in schema["declarations"].items():
                 print(f"  <{tag} {' '.join(a + '=\"...\"' for a in entry['attributes'])}/> "
                       "resolved before parsing under "

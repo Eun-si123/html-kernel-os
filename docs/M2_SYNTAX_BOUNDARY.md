@@ -63,7 +63,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<let>` | `count`, `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
 | `<onboot>` | — | — | `kernel` |
-| `<print>` | `length`, `newline`, `stream`, `value` | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<print>` | `length`, `newline`, `stream`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while`; `function` only for bytes <print value="buf" length="n"/> (text/numeric <print> belong in <main>/<onboot>) |
 | `<program>` | `arch` | — | document root |
 | `<read>` | `arg`, `count`, `eof`, `into`, `mode` | `count`, `into` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
@@ -210,7 +210,11 @@ Ring3 user target (and the browser backend) refuses `newline="false"` with
 `<print>...</print>` (or `<print newline="false">...</print>`). On Linux and
 kernel, UTF-8 text in a `<print>` body is emitted verbatim as its UTF-8 bytes;
 the Ring3/browser target keeps its printable-ASCII (`<=95` bytes) restriction
-unchanged.
+unchanged. Inside `<function>`, only the raw-bytes form
+`<print value="buf" length="n"/>` is accepted: numeric `<print value="expr"/>`
+and text `<print>hello</print>` there are refused (`HK100_COMPILE`) with a hint
+to move them into `<main>`/`<onboot>` (or print a bytes buffer), because a
+function returns a value.
 
 On the Linux target only, `<print>` also accepts `stream="stdout|stderr"`
 (default `"stdout"`). `stream="stderr"` flushes buffered stdout first and then

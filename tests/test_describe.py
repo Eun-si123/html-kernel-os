@@ -87,6 +87,42 @@ class DescribeAliasTests(unittest.TestCase):
                         parse(alias_source).statements[0].tag,
                         parse(canonical_source).statements[0].tag)
 
+    def test_text_describe_states_print_inside_function_is_bytes_only(self):
+        text = run_check("--describe")
+        self.assertEqual(text.returncode, 0, text.stderr)
+        print_lines = [line for line in text.stdout.splitlines()
+                       if line.startswith("  <print> ")]
+        self.assertEqual(len(print_lines), 1, text.stdout)
+        line = print_lines[0]
+        self.assertIn("inside <function> only bytes", line)
+        self.assertIn('<print value="buf" length="n"/>', line)
+        self.assertIn("text/numeric <print> belong in <main>/<onboot>", line)
+        # The same boundary is published structurally in the JSON schema.
+        schema = describe()
+        self.assertEqual(schema["capabilities"]["print"]["inside_function_forms"],
+                         ["bytes"])
+        document = run_check("--describe", "--json")
+        self.assertEqual(document.returncode, 0, document.stderr)
+        self.assertEqual(
+            json.loads(document.stdout)["capabilities"]["print"]
+            ["inside_function_forms"], ["bytes"])
+        # The described rule matches the compiler: numeric <print> is refused
+        # inside <function>, while the bytes form the line names is accepted.
+        refused = diagnostics.check(
+            '<program><function name="f" params="x:u64" returns="u64">'
+            '<print value="x"/><return value="x"/></function>'
+            '<main><print value="f(1)"/></main></program>',
+            target="linux", file="print.html")
+        self.assertFalse(refused["ok"])
+        self.assertIn("inside a <function>", refused["diagnostics"][0]["message"])
+        accepted = diagnostics.check(
+            '<program><function name="f" params="s:bytes" returns="u64">'
+            '<print value="s" length="1"/><return value="1"/></function>'
+            '<main><let name="s" type="bytes" length="4" text="hi"/>'
+            '<print value="f(s)"/></main></program>',
+            target="linux", file="print.html")
+        self.assertTrue(accepted["ok"], accepted["diagnostics"])
+
     def test_for_is_a_distinct_loop_tag_not_a_repeat_alias(self):
         # <for> requires name/from/to and refuses <repeat>'s times= attribute.
         rejected = diagnostics.check(
