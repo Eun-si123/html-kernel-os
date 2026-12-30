@@ -82,7 +82,9 @@ def symbol_size(path):
 
 def build_objects(workload, work, tools):
     text = (FIX / f"{workload}.html").read_text(encoding="utf-8")
-    exact = compute.function_bytes(text, helpers=("step",) if workload == "calls" else ())
+    exact = compute.function_bytes(
+        text, helpers=compute.WORKLOAD_HELPERS.get(workload, ()),
+        external_helpers=compute.WORKLOAD_EXTERNAL.get(workload, ()))
     asm = work / "direct.S"
     asm.write_text(".text\n.globl " + SYMBOL + "\n.type " + SYMBOL + ",@function\n" + SYMBOL + ":\n"
                    + ".byte " + ",".join(str(b) for b in exact) + "\n.size " + SYMBOL + ",.-" + SYMBOL
@@ -125,6 +127,10 @@ def run(workloads):
             if workload == "calls":
                 row["region_note"] = ("the direct region contains the separately emitted step copy "
                                       "(14 instructions, 59 bytes) that the timed loop does not execute")
+            elif workload in compute.WORKLOAD_EXTERNAL:
+                row["region_note"] = ("the direct region keeps an allowlisted relative fault-helper "
+                                      "target (" + ", ".join(compute.WORKLOAD_EXTERNAL[workload])
+                                      + ") that the timing driver never takes")
             for kind, path in objects.items():
                 size = symbol_size(path)
                 lines = instructions(path, size)

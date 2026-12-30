@@ -28,7 +28,26 @@ FLAGS = ['-O2', '-Wall', '-Wextra', '-Werror', '-fno-lto']
 RUST_FLAGS = ['--edition=2021', '--crate-type=lib', '--emit=obj', '-C', 'opt-level=2', '-C', 'panic=abort', '-D', 'warnings']
 
 
-WORKLOADS = ("mix", "branch", "array", "calls", "compound", "phases", "dead-stores", "loop-constants", "invariant-prefix", "local-cse", "constant-branch")
+WORKLOADS = ("mix", "branch", "array", "calls", "compound", "phases", "dead-stores", "loop-constants", "invariant-prefix", "local-cse", "constant-branch", "dyn-array", "noninline", "stream")
+
+#: Extra HTMLK functions emitted next to ``mix`` and covered by the extracted
+#: region: the calls fixture's inlined helper and the non-inlined step helper.
+WORKLOAD_HELPERS = {"calls": ("step",), "noninline": ("step",)}
+
+#: The only runtime helper an extracted guarded kernel may reference: the
+#: compiler's own array-bounds trap (stderr marker, exit 66). The guarded
+#: dyn-array kernel declares it so the extraction still refuses every other
+#: outside target (print, input, recursion depth, divide, data). The timing
+#: driver only passes in-range seeds, so the trap path is never taken.
+EXTERNAL_HELPERS = frozenset({"fault_array_bounds"})
+WORKLOAD_EXTERNAL = {"dyn-array": ("fault_array_bounds",)}
+
+WORKLOAD_DESCRIPTIONS = {
+    "dyn-array": "fill 64 u64 slots, then 64 data-dependent indexed load/store rounds whose index carries a runtime bounds guard",
+    "noninline": "64 calls per invocation to a two-statement helper the emitter keeps out of line (same arithmetic as calls, which is inlined)",
+    "stream": "fill a 1024-byte bytes buffer, then 8 sequential byte-sum passes over it",
+}
+ROUNDS_PER_CALL = {"stream": 8}
 
 
 def oracle(seed, calls, workload="mix"):
@@ -64,9 +83,30 @@ def oracle(seed, calls, workload="mix"):
         elif workload == "local-cse":
             for _ in range(64):
                 v = (6 * (v ^ (v >> 7)) + 1) & MASK
-        elif workload == "calls":
+        elif workload in ("calls", "noninline"):
             for _ in range(64):
                 v = (3 * (v ^ (v >> 17)) + 0x9e3779b97f4a7c15) & MASK
+        elif workload == "dyn-array":
+            a = [0] * 64
+            for k in range(64):
+                a[k] = ((v ^ (v >> 17)) * 3 + k) & MASK
+                v = (v * 5 + 1) & MASK
+            j = v % 64
+            for _ in range(64):
+                t = a[j]
+                v = (t ^ (t >> 7)) & MASK
+                a[j] = (v + 1) & MASK
+                j = (j + ((v & 7) + 1)) & MASK
+                if j >= 64:
+                    j -= 64
+        elif workload == "stream":
+            # Eight identical addition passes add sum(buf) eight times; the
+            # reference keeps the per-call fill loop and multiplies once.
+            buf = bytearray(1024)
+            for k in range(1024):
+                buf[k] = ((v ^ (v >> 7)) + k) & 0xFF
+                v = (v * 5 + 1) & MASK
+            v = ((sum(buf) * 8) ^ v) & MASK
         else:
             for _ in range(64):
                 v = ((v ^ (v >> 30)) * 0xbf58476d1ce4e5b9) & MASK
@@ -79,11 +119,16 @@ def command(args):
     return subprocess.run([str(a) for a in args], check=True, capture_output=True, timeout=90)
 
 
-def function_bytes(source, *, helpers=()):
+def function_bytes(source, *, helpers=(), external_helpers=()):
     """Extract the exact contiguous function region from the public Linux image.
 
-    Refuse any reference outside the explicitly named function region. Do not
-    relocate absolute addresses, include entry code, or change production ABI.
+    Refuse any reference outside the explicitly named function region, except a
+    rel32 branch/call to one of the allowlisted terminating fault helpers named
+    in ``external_helpers`` (``EXTERNAL_HELPERS``). Each declared helper must
+    actually be referenced from the region; its displacement is resolved to
+    the helper's real address in the emitted ELF so the bytes equal ``.text``.
+    The timing driver only passes in-range values, so that path is never taken.
+    Do not relocate absolute addresses, include entry code, or change ABI.
     """
     program = lower(source, target='linux')
     if tuple(fn.name for fn in program.functions) != ('mix', *helpers):
@@ -98,11 +143,24 @@ def function_bytes(source, *, helpers=()):
     end = min((asm._labels[label] for label in gen._helper_labels.values()), default=len(asm.code))
     if not 0 <= start < end <= len(asm.code):
         raise RuntimeError('unexpected function extent')
+    allowed = set()
+    for name in external_helpers:
+        if name not in EXTERNAL_HELPERS:
+            raise ValueError(f'external helper {name!r} is not allowlisted')
+        if name not in gen._helper_labels:
+            raise RuntimeError(f'external helper {name!r} is not emitted by this program')
+        allowed.add(gen._helper_labels[name])
+    used_external = set()
     for fix in asm._fixups:
         if start <= fix.offset < end:
+            if fix.kind == 'rel32' and fix.label in allowed and fix.offset + 4 <= end:
+                used_external.add(fix.label)
+                continue
             if (fix.kind != 'rel32' or fix.label not in asm._labels
                     or not start <= asm._labels[fix.label] < end or fix.offset + 4 > end):
                 raise RuntimeError('function depends on outside code or data')
+    if used_external != allowed:
+        raise RuntimeError('declared external helper is not referenced from the function')
     # Resolve a second generation for comparison; data fixups outside the
     # extracted range are irrelevant and are deliberately not copied.
     image = compile_source(source)
@@ -145,7 +203,9 @@ def run(calls, trials, seed, include_refs=True, workload="mix"):
     if not all(tools.values()):
         raise RuntimeError('missing compiler')
     text = (FIX/f'{workload}.html').read_text(encoding='utf-8')
-    exact = function_bytes(text, helpers=('step',) if workload == 'calls' else ())
+    helpers = WORKLOAD_HELPERS.get(workload, ())
+    external = WORKLOAD_EXTERNAL.get(workload, ())
+    exact = function_bytes(text, helpers=helpers, external_helpers=external)
     expected = oracle(seed, calls, workload)
     kinds = ['direct', 'gcc'] + (['g++', 'rustc'] if include_refs else [])
     samples = {kind: [] for kind in kinds}
@@ -204,7 +264,8 @@ def run(calls, trials, seed, include_refs=True, workload="mix"):
             'tools':{k:command([v,'--version']).stdout.decode().splitlines()[0] for k,v in tools.items()},
             'source_sha256':{str(f.relative_to(ROOT)):sha(f.read_bytes()) for f in files},
             'native_function_bytes':len(exact),'native_function_sha256':sha(exact),
-            'workload':workload,'seed':seed,'calls':calls,'rounds_per_call':64,'trials':trials,'checksum':expected,
+            'workload':workload,'seed':seed,'calls':calls,'rounds_per_call':ROUNDS_PER_CALL.get(workload,64),'trials':trials,'checksum':expected,
+            'workload_description':WORKLOAD_DESCRIPTIONS.get(workload),'external_helpers':list(external),
             'order':'successive trials alternate forward and reversed backend order; an even trial count gives complete ABBA blocks',
             'backends':{k:{'samples':v, 'median_wall_ns':statistics.median(x['wall_ns'] for x in v), 'median_cpu_ns':statistics.median(x['cpu_ns'] for x in v)} for k,v in samples.items()}}
 
