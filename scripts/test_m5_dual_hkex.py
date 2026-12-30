@@ -72,10 +72,21 @@ def main():
             assert trace.count("reclaimed=6")==2 and "fault=" not in trace,trace
         print("M5 DUAL real alternating IRQs 1..4 for both nonyielding HKEX, isolated stack tokens PASS",flush=True)
         # A may retire early or after a slice; B must still execute its
-        # own normal ABI and finish. Also test reversed offender.
+        # own normal ABI and finish. Also test reversed offender. Besides #UD,
+        # #NM, #GP(0) and #PF, CPL3 divide error (#DE), the ICEBP debug trap
+        # (#DB) and every architected user #GP error word (legacy selector and
+        # `int n` IDT gate index: DPL0 `int $0x00`, `int3`, timer gate
+        # `int $0x40`, unpublished `int $0x81`) retire only the caller.
         for name,body,result in (
             ("ud","ud2\n","fault=6"),
             ("gp","outb %al,$0xe9\n","fault=13"),
+            ("de","movq $42,%rax\nxorq %rdx,%rdx\nxorq %rcx,%rcx\ndivq %rcx\nud2\n","fault=0"),
+            ("db",".byte 0xf1\nud2\n","fault=1"),
+            ("gp-sel","movw $0x10,%ax\nmovw %ax,%ds\nud2\n","fault=13"),
+            ("gp-int0","int $0x00\nud2\n","fault=13"),
+            ("gp-int3","int3\nud2\n","fault=13"),
+            ("gp-int40","int $0x40\nud2\n","fault=13"),
+            ("gp-int81","int $0x81\nud2\n","fault=13"),
             ("pf","movabs $0x0000400000000000,%rax\nmovq $1,(%rax)\n","fault=14"),
             ("nm","fninit\n","fault=7"),
             ("syscall","mov $999,%eax\nint $0x80\n","syscall=999"),

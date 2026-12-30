@@ -732,5 +732,32 @@ int main(void) {
     assert(!htmlk_m5_nx_stack_fault_owned(&off));
     assert(!htmlk_m5_offimage_pf_owned(NULL,false));
     assert(!htmlk_m5_offimage_pf_owned(NULL,true));
+    /* The header-inline architected CPL3 #GP classifier shared with the dual
+     * runtime must agree with the exported unit on every 16-bit error word and
+     * reject any 64-bit word carrying bits outside the architected word. */
+    const uint64_t inline_boundary_words[] = {
+        UINT64_C(0x10000), UINT64_C(0x1fffa),
+        UINT64_C(0x7fffffffffffffff), UINT64_C(0x8000000000000000),
+        UINT64_C(0xffffffffffffffff), UINT64_C(0x00000000ffff0000),
+        UINT64_C(0x0000000000010002)
+    };
+    for (uint64_t word=0; word<=UINT64_C(0xffff); ++word) {
+        assert(htmlk_m5_gp_selector_error_inline(word) ==
+               htmlk_m5_gp_selector_error(word));
+        assert(htmlk_m5_gp_idt_error_inline(word) ==
+               htmlk_m5_gp_idt_error(word));
+        assert(htmlk_m5_gp_user_error_inline(word) ==
+               htmlk_m5_gp_user_error(word));
+    }
+    for (unsigned i=0; i<sizeof(inline_boundary_words)/
+                          sizeof(inline_boundary_words[0]); ++i) {
+        const uint64_t word=inline_boundary_words[i];
+        assert(!htmlk_m5_gp_selector_error_inline(word) &&
+               !htmlk_m5_gp_selector_error(word));
+        assert(!htmlk_m5_gp_idt_error_inline(word) &&
+               !htmlk_m5_gp_idt_error(word));
+        assert(!htmlk_m5_gp_user_error_inline(word) &&
+               !htmlk_m5_gp_user_error(word));
+    }
     puts("M5-E1 USER EXCEPTION FRAME/CR3/SEL/ERR GUARDS PASS");
 }

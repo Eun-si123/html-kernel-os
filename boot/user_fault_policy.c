@@ -138,9 +138,7 @@ bool htmlk_m5_bad_trap_stack_owned(unsigned vector,
  * else (external-event bit, IDT bit, index 0, non-16-bit value) is never
  * produced by a user instruction and stays fail-stop. */
 bool htmlk_m5_gp_selector_error(uint64_t error) {
-    return (error & ~UINT64_C(0xffff)) == 0 &&
-           (error & UINT64_C(0x3)) == 0 &&
-           (error & UINT64_C(0xfff8)) != 0;
+    return htmlk_m5_gp_selector_error_inline(error);
 }
 
 /* CPL3 `int n` with a gate this kernel does not publish for user calls: the
@@ -151,17 +149,14 @@ bool htmlk_m5_gp_selector_error(uint64_t error) {
  * inside the 256 architected IDT vectors; the external-event bit (EXT) and the
  * TI bit, a 32-bit word, and an out-of-range index stay fail-stop. */
 bool htmlk_m5_gp_idt_error(uint64_t error) {
-    return (error & ~UINT64_C(0xffff)) == 0 &&
-           (error & UINT64_C(0x7)) == UINT64_C(0x2) &&
-           error <= (UINT64_C(255) * UINT64_C(8)) + UINT64_C(2);
+    return htmlk_m5_gp_idt_error_inline(error);
 }
 
 /* The three architected user-origin #GP error-word forms. Deliberately a
  * union and not a widening of either single-form predicate: a caller can still
  * ask for exactly one form, and every word outside this union stays fatal. */
 bool htmlk_m5_gp_user_error(uint64_t error) {
-    return error == 0U || htmlk_m5_gp_selector_error(error) ||
-           htmlk_m5_gp_idt_error(error);
+    return htmlk_m5_gp_user_error_inline(error);
 }
 
 /* CPU #GP pushes an extra 8-byte error word BEFORE five IRET words.
