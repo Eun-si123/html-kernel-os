@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -5855,3 +5855,136 @@ scalar bindings with at least two weighted reads in a body that has an unused
 register are homed; slots stay for everything else, non-scalar bindings and
 Ring3/kernel codegen. The fuzz re-verification is one local 5,000-program run
 on the merged `7d9067a` commit, not a CI step.
+
+## 67. N2.63 — name MOVABS-only literals through .data words in entry and helpers (2026-12-31)
+
+One Linux-only change (PR #470), behind the existing `_optimize_operands` gate,
+so Ring3 and kernel emission is byte-identical. A 64-bit literal whose only
+immediate form is the ten-byte `MOVABS` — below `-2**31` or at/above `2**32` —
+is now a RIP-relative `.data` memory operand in Linux entry and runtime-helper
+code instead of a ten-byte immediate load.
+
+- **New encoders** (`_Assembler`): `alu_r64_rip(opcode, dst, data, addend=0)`
+  for the `r64, r/m64` direction `03/0B/23/2B/33/3B` (7 B), and
+  `imul_r64_rip(dst, data, addend=0)` (`REX.W 0F AF /r`, 8 B), both using the
+  existing `_rip_operand` `ripdata_linux` fixup and the pooled `.data` word of
+  `_wide_const` (N2.55).
+- **Selection rule** (`_rip_literal`): a value in `0 .. 2**32-1` already has
+  the 5/6-byte `MOV r32, imm32` and `-2**31 .. 2**31-1` the 7-byte `C7 /0`;
+  the RIP-relative word is 7 B for a load or ALU/CMP memory operand and 8 B
+  for IMUL, so only literals whose immediate form is the 10-byte `MOVABS`
+  convert. A register-homed pooled constant still wins over memory (3–4 B
+  register operand).
+- **Where it applies** (`_CodeGen`): literal loads into any register or RAX
+  (`_emit_leaf`, `_emit_expr`, `_emit_literal_destination`), leaf ALU/MUL
+  operands (`_apply_leaf_op`), scalar-update `"literal"` steps
+  (`_emit_scalar_update`), general binary operands including the commutative
+  swap and both comparison paths (`_emit_binary`, `_emit_compare_operands`),
+  entry constant-home prologue loads (`_emit_constant_homes`), and the input
+  helper's `UINT64_MAX // 10` check plus the i64 `signed_check` range bounds
+  (each arm compares in place; the CMP flags survive the JMP to the shared
+  Jcc).
+- **Function bodies keep MOVABS** (`_allow_rip_literal`):
+  `benchmark_compute.function_bytes` extracts a language function region
+  alone and refuses any data fixup inside it (the constraint recorded in
+  N2.55). `_function_region` is true only while `_emit_function` runs, so a
+  `<function>` body emits `MOVABS` unchanged while `<main>` entry code and
+  runtime helpers may name the `.data` word. Inlined pure helpers emitted
+  inside the entry follow the entry rule.
+
+### 67.1 Size (compute kernels, algorithm corpus and whole Linux corpus)
+
+The 14 compute kernels (`scripts/bench_disasm.py`) are identical for every
+backend and metric before and after — direct function bytes `mix` 89,
+`branch` 56, `array` 91, `calls` 63, `compound` 91, `phases` 215,
+`dead-stores` 36, `loop-constants` 59, `invariant-prefix` 59, `local-cse` 47,
+`constant-branch` 33, `dyn-array` 177, `noninline` 63, `stream` 162 — and
+`benchmark_compute.function_bytes` accepts all 14.
+
+14 algorithm programs (`.text`) before -> after: only four changed.
+
+| program | bytes | instructions | stack refs |
+| --- | ---: | ---: | ---: |
+| memory-pool | 743 -> **740** (-3) | 185 -> 185 | 52 -> 52 |
+| monte-carlo-pi | 974 -> **950** (-24) | 260 -> **256** (-4) | 65 -> 65 |
+| rule30 | 950 -> **944** (-6) | 246 -> 246 | 50 -> 50 |
+| xoshiro256 | 1,642 -> **1,618** (-24) | 395 -> **391** (-4) | 117 -> 117 |
+| **TOTAL (14 programs)** | **9,832 -> 9,775 (-57)** | **2,573 -> 2,565 (-8)** | **574 -> 574 (0)** |
+
+The other ten are unchanged: `bitset-sieve` 510, `crc32` 389, `fibonacci`
+430, `graph-bfs` 525, `hash-table` 608, `min-heap` 579, `ring-buffer` 483,
+`rle-roundtrip` 618, `sort-search` 502, `tiny-cpu` 879. All 14 algorithm
+programs produce byte-identical stdout/stderr and exit status before vs after
+(sha256 match). The eight remaining `movabs` in `xoshiro256`/`monte-carlo-pi`
+are inside the `splitmix64_mix` and `popcount64` function bodies, which keep
+`MOVABS` by the rule above. `xoshiro256` loses its four
+`MOVABS RCX, 0x9e3779b97f4a7c15` + `ADD` pairs for `sm` (4 × 6 B) and
+`monte-carlo-pi` its four for `seed`/`sm`; `rule30` and `memory-pool` load
+their pooled loop constants (inlined `lcg_step`, the `2305843009213693951`
+bound) with a 7-byte `MOV r,[RIP]` instead of a 10-byte `MOVABS`.
+
+Whole Linux corpus (`examples/**`, 81 sources: 63 compile on Linux): `.text`
+total **38,828 -> 38,594 B (-234 B)**, 18 programs shrink, none grows; `.data`
+total **4,121 -> 4,393 B (+272 B)** — one 8-byte word per distinct pooled
+literal (e.g. `xoshiro256` +8, `input-ok-flag` +24, `primes-input` +24). The
+`.text`/`.data` trade is reported separately: `.text` shrinks for every
+changed program. Per program (`.text` before -> after): `memory-pool`
+743 -> 740, `monte-carlo-pi` 974 -> 950, `rule30` 950 -> 944, `xoshiro256`
+1,642 -> 1,618, `division-kernel` 666 -> 660, `human-agent-hello` 300 -> 297,
+`human-agent-program` 306 -> 303, `input-ok-flag` 2,281 -> 2,236,
+`math-kernel` 345 -> 342, `primes-input` 1,430 -> 1,406, `primes-list`
+1,416 -> 1,392, `quicksort-input` 2,090 -> 2,069, `signed-bits-kernel`
+702 -> 696, `sort-input` 2,023 -> 2,002, `u32-kernel` 445 -> 442,
+`user-programs/html-i64-report` 425 -> 416, `user-programs/html-tcc-stress`
+361 -> 358, `user-programs/html-u64-report` 321 -> 315.
+
+Ring3 HKEX: **0 changed** across all `examples/**` keys
+(`compile_user_source`); kernel object: **0 changed**
+(`compile_kernel_source`).
+
+### 67.2 Correctness evidence
+
+- New `tests/test_native_wide_literal_memory.py` (12 tests): boundary
+  selection (`-2**31-1`, `2**32`, `2**63`, `2**64-1` qualify; `-2**31`, `-1`,
+  `0`, `2**31`, `2**32-1` stay immediate) and exact `mov_ri` length; exact
+  `alu_r64_rip` bytes for `03/0B/23/2B/33/3B` with and without REX,
+  `imul_r64_rip`, `mov_load_rip_data`, and the resolved RIP displacement;
+  entry `add`/`xor` reuse one `.data` word with no MOVABS; u64/i64 mul/sub
+  wrap against Python; unsigned and signed comparisons at both boundaries
+  (runtime-loaded values, so constant folding cannot hide them); entry
+  constant-home loaded from `.data` once; function body keeps MOVABS and adds
+  no data word; input helper `i64`/`u64` bounds compare through `.data` words
+  and still exit 67 `OUT_OF_RANGE` on both ends; Ring3 and kernel keep MOVABS
+  and `_allow_rip_literal` is false for them.
+- Updated `tests/test_native_perf_n2.py`
+  (`SlotLiteralStoreTests::test_a_literal_that_does_not_fit_imm32_keeps_the_general_path`
+  now expects the pooled `.data` word and no `48 b8` MOVABS) and
+  `tests/test_native_register_updates.py`
+  (`test_inlined_wide_literal_uses_caller_constant_pool` expects one
+  `mov_load_rip_data` home load in the entry).
+- `python3 -m unittest discover -s tests -p 'test_native_*.py'` — **787 tests
+  OK (1 skipped)**; `python3 scripts/test_native_linux.py` — `ALL NATIVE
+  PROOFS PASS`.
+- `python3 scripts/test_native_fuzz.py --cases 600 --seed 20261214` and
+  `--seed 20261215` — PASS (600 cases each, every compared program matched
+  the C backend), plus `--cases 100 --seed 20261216` PASS.
+- Dependent modules `tests.test_target_parity`, `test_algorithm_examples`,
+  `test_benchmark_compute`, `test_benchmark_disasm`, `test_benchmark_linux`,
+  `test_benchmark_native`, `test_bitset_rle_examples`,
+  `test_graph_heap_examples`, `test_system_structure_examples`,
+  `test_tiny_cpu_example`, `test_bytes_type`, `test_bytes_ref_params`,
+  `test_codegen_comparison_safety`, `test_compiler_semantics`,
+  `test_string_literals`, `test_stdlib_text`, `test_dx_features`,
+  `test_dx_wave2`, `test_read_text`, `test_read_arg`, `test_recursion` — **315
+  tests OK**.
+- `python3 scripts/check_docs.py` — OK (23 documents);
+  `scripts/agent_feature_map.py validate` — 48 features;
+  `scripts/roadmap.py --check` — valid.
+
+### 67.3 Not claimed
+
+This is a code-size slice: there is no timing claim. Only literals whose
+immediate form is the ten-byte `MOVABS` convert, only on the Linux
+`_optimize_operands` path, only outside `<function>` bodies; `.data` grows by
+one 8-byte word per distinct pooled literal. Ring3 and kernel images are
+byte-identical.

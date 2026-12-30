@@ -111,7 +111,7 @@ The [ROADMAP.md](ROADMAP.md) IDs M0–M6 define feature gates; actual status liv
 
 ## Native performance evidence
 
-Follow [PERFORMANCE.md](PERFORMANCE.md): compare equivalent checked-output native programs against C++ and Rust on the same CPU and compiler optimization level, recording toolchain versions, code size and repeated timing distributions. A `-O2` compiler object passing is **not** speed evidence. QEMU output proves boot functionality only, not native-machine speed. Current performance evidence: **exploratory build/launch, fixed-kernel, and 14-program measurements exist in [PERFORMANCE.md](PERFORMANCE.md) (through N2.62); steady-state CPU throughput parity and kernel performance remain NOT BENCHMARKED**.
+Follow [PERFORMANCE.md](PERFORMANCE.md): compare equivalent checked-output native programs against C++ and Rust on the same CPU and compiler optimization level, recording toolchain versions, code size and repeated timing distributions. A `-O2` compiler object passing is **not** speed evidence. QEMU output proves boot functionality only, not native-machine speed. Current performance evidence: **exploratory build/launch, fixed-kernel, and 14-program measurements exist in [PERFORMANCE.md](PERFORMANCE.md) (through N2.63); steady-state CPU throughput parity and kernel performance remain NOT BENCHMARKED**.
 
 ## Critical failure cases
 
