@@ -56,11 +56,12 @@ from compiler.language import CompileError, Node, Program, parse  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_fmt (tests, libraries)
     from scripts.htmlk_check import read_source
-    from scripts.htmlk_report import (UsageError, display_source,
-                                      failure_report, render_human)
+    from scripts.htmlk_report import (UsageError, diagnostic_for,
+                                      display_source, failure_report,
+                                      render_human)
 else:  # executed as scripts/htmlk_fmt.py or dispatched from scripts/htmlk.py
     from htmlk_check import read_source
-    from htmlk_report import (UsageError, display_source,
+    from htmlk_report import (UsageError, diagnostic_for, display_source,
                               failure_report, render_human)
 
 INDENT = "  "
@@ -85,9 +86,17 @@ class IncompleteProgram(CompileError):
     """The source parses, but no target compiles it yet.
 
     An M2 library application is the normal case: it becomes a program only
-    after `htmlk bundle` adds its function libraries. The message and position
-    are the canonical compiler's own diagnostic.
+    after `htmlk bundle` adds its function libraries. The message, position,
+    code and hint are the canonical compiler's own diagnostic, kept in
+    `error`; `run` must not replace them with generic bundle advice.
     """
+
+    def __init__(self, error: CompileError) -> None:
+        super().__init__(str(error))
+        self.error = error
+        for attribute in ("code", "hint", "file", "source_text"):
+            if hasattr(error, attribute):
+                setattr(self, attribute, getattr(error, attribute))
 
 
 @dataclass(frozen=True)
@@ -329,7 +338,7 @@ def format_source(source: str, *, target: str | None = None,
         chosen = target if target in errors else (
             REPORT_TARGET if REPORT_TARGET in errors else TARGETS[0])
         if require_program:
-            raise IncompleteProgram(str(errors[chosen]))
+            raise IncompleteProgram(errors[chosen])
     if target is not None and target not in digests:
         raise errors[target]
 
@@ -418,6 +427,21 @@ def _usage_error(message: str, hint: str) -> UsageError:
     return UsageError(FMT_ERROR, message, hint)
 
 
+def _incomplete_hint(error: IncompleteProgram, hint: str | None) -> str | None:
+    """Keep the compiler's own hint; add bundle advice only when it applies.
+
+    The bundle/--fragment advice is true for a library application, whose only
+    failure is an `undefined function` call that `htmlk bundle --library`
+    supplies. Any other compile failure (a bad expression, a typo, a boolean
+    where a number belongs) keeps its canonical code, position and hint —
+    sending that author to `bundle` would prescribe the wrong repair.
+    """
+    message = diagnostic_for(error.error).message
+    if not message.startswith("undefined function "):
+        return hint
+    return f"{hint} {FMT_FRAGMENT_HINT}" if hint else FMT_FRAGMENT_HINT
+
+
 def _diff(source: str, formatted: str, path: str) -> str:
     name = path.lstrip("/")
     return "".join(difflib.unified_diff(
@@ -495,7 +519,8 @@ def run(args: argparse.Namespace) -> int:
             record = failure_report(source, target=args.target,
                                     file=path, error=error)
             if isinstance(error, IncompleteProgram):
-                record["diagnostics"][0]["hint"] = FMT_FRAGMENT_HINT
+                record["diagnostics"][0]["hint"] = _incomplete_hint(
+                    error, record["diagnostics"][0]["hint"])
             records.append(record)
             plans.append(None)
             failures += 1

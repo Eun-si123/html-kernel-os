@@ -243,10 +243,19 @@ REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "read": {"into", "count"}, "call": {"value"},
             "switch": {"expr"}, "case": {"value"},
             "function": {"name", "params", "returns"}}
-# Surface spelling -> canonical tag. <elif> is an accepted alias of <elseif>;
-# the original spelling is kept in Node.source_tag for diagnostics and fmt.
-TAG_ALIASES = {"program": "kernel", "main": "onboot", "for": "repeat",
-               "elif": "elseif"}
+# Surface spelling -> canonical tag for true aliases: another spelling of the
+# same tag with the same attributes and behaviour. <elif> is an accepted alias
+# of <elseif>; <program> and <main> are the native spellings of <kernel> and
+# <onboot>. The original spelling is kept in Node.source_tag for diagnostics and
+# fmt. `describe` publishes this table as the alias list, so a tag with its own
+# table row and semantics (<for>) must never appear here.
+TAG_ALIASES = {"program": "kernel", "main": "onboot", "elif": "elseif"}
+# Surface spelling -> AST tag for a form that keeps its own table row and
+# attributes but reuses another node's analysis: <for name= from= to=> lowers
+# to the <repeat> node (source_tag="for") with pairs["from"]/pairs["times"]
+# filled in. It is a distinct loop form, not an alias: <for times="3"> is
+# refused because <for> requires name/from/to.
+TAG_NODE_TAGS = {**TAG_ALIASES, "for": "repeat"}
 # Placement message for a chain element with no branch directly before it.
 CHAIN_NEEDS_HEAD = ("an <{tag}> must directly follow an </if>, </elseif> or "
                     "</elif> in the same block")
@@ -463,7 +472,7 @@ class KernelParser(HTMLParser):
         pairs = {k: v for k, v in attrs}
         # Normalize surface aliases into the original checked statement tree.
         # The for node retains its source tag for the local index binding.
-        canonical = TAG_ALIASES.get(tag, tag)
+        canonical = TAG_NODE_TAGS.get(tag, tag)
         # The original spelling owns the table row when it has one (<for>,
         # <main>, <program> keep their own attributes); only a pure alias such
         # as <elif> borrows the canonical row.
