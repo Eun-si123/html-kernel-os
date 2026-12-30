@@ -193,7 +193,7 @@ class CodegenTests(unittest.TestCase):
         exact = bench.function_bytes(
             source, helpers=bench.WORKLOAD_HELPERS.get("local-cse", ()),
             external_helpers=bench.WORKLOAD_EXTERNAL.get("local-cse", ()))
-        self.assertEqual(len(exact), 47)
+        self.assertEqual(len(exact), 45)  # 47 before N2.64's compact immediates
         # No stack frame at all: no RBP prologue and no frame store remains.
         self.assertNotIn(b"\x55", exact[:1])
         self.assertNotIn(b"\x48\x89\x45", exact)
@@ -209,7 +209,7 @@ class CodegenTests(unittest.TestCase):
         exact = bench.function_bytes(
             source, helpers=bench.WORKLOAD_HELPERS.get("dyn-array", ()),
             external_helpers=bench.WORKLOAD_EXTERNAL.get("dyn-array", ()))
-        self.assertEqual(len(exact), 177)
+        self.assertEqual(len(exact), 173)  # 177 before N2.64's compact immediates
 
 
 @unittest.skipUnless(HOST, "executes native Linux")

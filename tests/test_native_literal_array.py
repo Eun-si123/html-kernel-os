@@ -40,7 +40,7 @@ class ArrayAddressTests(unittest.TestCase):
         # the home and prints from the home into RDI.
         source=program('<array name="a" type="u64" length="4"/><store name="a" index="3" value="123"/><print value="a[3]"/>')
         image=compile_source(source)
-        self.assertIn(bytes.fromhex('41 bc 7b 00 00 00'),image.text)  # MOV R12D, 123 (store)
+        self.assertIn(bytes.fromhex('6a 7b 41 5c'),image.text)  # PUSH 123; POP R12 (N2.64)
         self.assertIn(bytes.fromhex('4c 89 e7'),image.text)          # MOV RDI, R12 (print)
         self.assertNotIn(bytes.fromhex('4c 89 e0'),image.text)       # reload forwarded away
         self.assertNotIn(bytes.fromhex('48 89 45 f8'),image.text)

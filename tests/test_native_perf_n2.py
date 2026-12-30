@@ -778,23 +778,34 @@ class PooledMagicDivisionTests(unittest.TestCase):
     def test_pooled_mod_uses_scratch_instead_of_push_pop_rax(self):
         source = self.edge_source()
         pushed: list[int] = []
-        popped: list[int] = []
+        pairs: list[tuple[int, int]] = []
+        shadow: list[int | None] = []
         original_push = native_x86._Assembler.push
         original_pop = native_x86._Assembler.pop
+        original_push_imm = native_x86._Assembler.push_imm
 
         def push(self, reg):
             pushed.append(reg)
+            shadow.append(reg)
             original_push(self, reg)
 
+        def push_imm(self, value):
+            # N2.64's PUSH imm8; POP r64 for small constants is not a spill.
+            shadow.append(None)
+            original_push_imm(self, value)
+
         def pop(self, reg):
-            popped.append(reg)
+            item = shadow.pop() if shadow else None
+            if item is not None:
+                pairs.append((item, reg))
             original_pop(self, reg)
 
         with mock.patch.object(native_x86._Assembler, "push", push), \
-                mock.patch.object(native_x86._Assembler, "pop", pop):
+                mock.patch.object(native_x86._Assembler, "pop", pop), \
+                mock.patch.object(native_x86._Assembler, "push_imm", push_imm):
             image = compile_source(source)
         self.assertNotIn(RAX, pushed)
-        self.assertNotIn(RAX, popped)
+        self.assertNotIn((RAX, RAX), pairs)
         M, _ = _unsigned_magic_divisor(26)
         frame = _make_frame(lower(source, target="linux").entry, register_locals=True)
         home = frame.constant(M)

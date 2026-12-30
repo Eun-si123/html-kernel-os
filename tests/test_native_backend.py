@@ -1026,7 +1026,7 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
             self.assertEqual(len(materialised.text) - len(fused.text), 9)
             # The unsigned "not below" exit replaces SETB+MOVZX+TEST+JZ, and
             # N2.14 emits that reachable branch in the two-byte rel8 form.
-            self.assertIn(bytes.fromhex("483b45f0730c"), fused.text)
+            self.assertIn(bytes.fromhex("488b45f8483b45f0730a"), fused.text)
             self.assertNotIn(bytes.fromhex("4839c80f83"), fused.text)
             self.assertIn(bytes.fromhex("0f92"), materialised.text)
             self.assertNotIn(bytes.fromhex("0f92"), fused.text)
@@ -1333,7 +1333,7 @@ class NativeArrayElementEncodingTests(unittest.TestCase):
             '<store name="a" index="3" value="123"/><print value="a[3]"/>'))
         # N2.19 loads the literal straight into the element home and the print
         # straight into RDI: still no slot store and no RAX round trip.
-        self.assertIn(bytes.fromhex("41 bc 7b 00 00 00"), image.text)  # MOV R12D, 123
+        self.assertIn(bytes.fromhex("6a 7b 41 5c"), image.text)  # PUSH 123; POP R12 (N2.64)
         self.assertIn(bytes.fromhex("4c 89 e7"), image.text)           # MOV RDI, R12
         self.assertNotIn(bytes.fromhex("48 89 45 f8"), image.text)    # no slot store
         # The reload right after the store is forwarded, not re-emitted.
@@ -1708,8 +1708,9 @@ class NativeConstantEncodingTests(unittest.TestCase):
 
     def test_a_constant_subtree_reaches_the_image_as_one_move(self):
         image = compile_source(program('<print value="(2 + 3) * 4"/>'))
-        # N2.14 encodes MOV r64, 20 in the five-byte zero-extending r32 form.
-        self.assertIn(bytes.fromhex("b8 14 00 00 00"), image.text)          # MOV EAX,20
+        # N2.64 materialises 20 (0..127) with PUSH imm8; POP RAX instead of
+        # the five-byte zero-extending r32 MOV.
+        self.assertIn(bytes.fromhex("6a 14 58"), image.text)              # PUSH 20; POP RAX
         self.assertNotIn(bytes.fromhex("48 c7 c0 14 00 00 00"), image.text)  # not imm32-to-r64
         self.assertNotIn(bytes.fromhex("48 6b c0 04"), image.text)         # no IMUL imm8 for *4
         folded = compile_source(program('<print value="1000 / 7 * 3"/>'))
