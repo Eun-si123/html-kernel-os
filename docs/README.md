@@ -58,7 +58,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 | [DECISIONS.md](DECISIONS.md) | Confirmed decisions and unapproved proposals without inventing approval. |
 | [INTERVIEW_DECISIONS.md](INTERVIEW_DECISIONS.md) | Founder interview Q1–Q20 answers, including deferred choices. |
 | [PROJECT_RISKS.md](PROJECT_RISKS.md) | Assumptions, hazards and unknowns with their prevention and evidence. |
-| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.72, the #502 ENTER-prologue revert baseline, N2.70's hot-path trims, N2.71's register-resident `<read mode="word">` scanner, N2.72's one-index memory-operand read-modify-write for static `.bss` word arrays (single-VM timing with its recorded size effect) and the #503 sieve workload fixture. |
+| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.73, the #502 ENTER-prologue revert baseline, N2.70's hot-path trims, N2.71's register-resident `<read mode="word">` scanner, N2.72's one-index memory-operand read-modify-write for static `.bss` word arrays and N2.73's redundant shift-count mask elision on bounded `u64` shifts (single-VM timing with their recorded size effects) and the #503 sieve workload fixture. |
 
 ## Language, CLI and browser compiler (M2)
 
@@ -175,7 +175,7 @@ recorded yet, and neither the shipped editor nor the deterministic verifier in
 ## Direct x86-64 backend (N2–N4)
 
 - [NATIVE_BACKEND.md](NATIVE_BACKEND.md) — N1 research, N0 typed IR and the N2/N3/N4 overview.
-- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8), optimization ledger N2.4–N2.72 (§9–§76), the #502 ENTER-prologue revert (§73), N2.70's hot-path trims with the #500 for-index alias fix (§74), N2.71's register-resident `<read mode="word">` table scanner (§75) and N2.72's one-index memory-operand read-modify-write for static `.bss` word arrays (§76).
+- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8), optimization ledger N2.4–N2.73 (§9–§79), the #502 ENTER-prologue revert (§73), N2.70's hot-path trims with the #500 for-index alias fix (§74), N2.71's register-resident `<read mode="word">` table scanner (§75), N2.72's one-index memory-operand read-modify-write for static `.bss` word arrays (§76), correctness fixes #518 that exclude the destination's own slot from slot-homed in-place updates (§77) and #521 that keep a nested array-load index's own bounds check (§78), and N2.73's redundant shift-count mask elision on bounded `u64` shifts (§79).
 - [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) — the same emitter packaging a Ring3 HKEX user program.
 - [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) — a relocatable kernel object linked and booted for real.
 
