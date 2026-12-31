@@ -528,6 +528,7 @@ UNTIMED_REASON = ("without the x2APIC user timer (the browser /live/ guest or an
                   "untimed build) only statically bounded Ring3 programs may run")
 
 
+@deep_recursion
 def check_untimed_user(source):
     """Re-apply the bounded Ring3 profile for a guest without a user timer.
 
@@ -539,6 +540,11 @@ def check_untimed_user(source):
     MAX_LOOP_TIMES, the expanded work fits MAX_RUNTIME_STEPS, the output fits
     MAX_OUTPUT_BYTES and at most eight reports can be emitted. Raises the same
     located CompileError messages the bounded profile always used.
+
+    Runs under ``deep_recursion`` like every other compiler entry point: this
+    function calls ``lang.parse`` and ``ir.lower_program`` directly, and the
+    latter is not decorated itself, so a long <elseif>/<switch> chain used to
+    escape as a raw RecursionError instead of one located CompileError.
     """
     lang = _language_module()
     if __package__:
