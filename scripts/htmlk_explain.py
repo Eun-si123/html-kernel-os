@@ -1205,7 +1205,7 @@ CATALOG: tuple[Entry, ...] = (
             "in the browser /live/ guest (no user timer); Linux and Ring3 lift "
             "them (Ring3 runs under the mandatory x2APIC CPU-time limit)."),
         causes=("nested <repeat> bodies whose prints multiply past the output budget "
-                "(kernel target and browser /live/ guest)",
+                "(kernel and Ring3 targets)",
                 ("a source larger than the byte limit, or more than 1024 nodes "
                  "(1000000 on Linux)")),
         fix=("Reduce the multiplied work: a smaller times value, fewer prints "

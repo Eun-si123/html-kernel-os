@@ -22,9 +22,7 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
          : rip - HTMLK_M4_USER_BASE >= code_bytes) ||
         rsp <= HTMLK_M4_USER_BASE + 4096U ||
         rsp > HTMLK_M4_USER_STACK ||
-        (flags & UINT64_C(0x2)) == 0 ||
-        (flags & (UINT64_C(3)<<12 | UINT64_C(1)<<14 |
-                  UINT64_C(1)<<17)) != 0 ||
+        !htmlk_m5_user_retire_rflags_inline(flags) ||
         user_cr3 == 0 || (user_cr3 & UINT64_C(4095)) != 0 ||
         current_cr3 != user_cr3) return false;
     if (vector == 0U || vector == 1U || vector == 3U ||
@@ -74,10 +72,8 @@ static bool cpu_owner_valid(const struct htmlk_m5_bad_noerr_owner *c) {
         (c->tss_rsp0 >> 48U) != UINT64_C(0xffff) ||
         (c->tss_rsp0 & (UINT64_C(1) << 47)) == 0 ||
         c->cs != UINT64_C(0x2b) || c->ss != UINT64_C(0x33) ||
-        (c->rflags & UINT64_C(2)) == 0 ||
+        !htmlk_m5_user_retire_rflags_inline(c->rflags) ||
         (((c->rflags >> 9U) & UINT64_C(1)) != (uint64_t)c->expected_if) ||
-        (c->rflags & (UINT64_C(3) << 12 | UINT64_C(1) << 14 |
-                      UINT64_C(1) << 17)) != 0 ||
         c->code_bytes == 0 || c->code_bytes > HTMLK_HKE_MAX_CODE_BYTES ||
         c->owned_cr3 == 0 || (c->owned_cr3 & UINT64_C(4095)) != 0 ||
         c->active_cr3 != c->owned_cr3 ||

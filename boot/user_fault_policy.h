@@ -3,6 +3,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Saved CPL3 RFLAGS that a *retirement* gate may treat as owned user state.
+ * Reserved bit 1 must be set; IOPL (bits 12-13) and VM (bit 17) cannot be
+ * changed by CPL3 code with IOPL 0, so a non-zero value there is kernel or
+ * forged state and stays fail-stop. NT (bit 14) is different: POPF/POPFQ at
+ * CPL3 may set it, so `pushfq; orq $0x4000,(%rsp); popfq` followed by any
+ * fault is genuine self-inflicted user state. Exception and interrupt
+ * delivery clear NT in the kernel's own RFLAGS, and no retirement path IRETs
+ * through the retired task's saved frame, so admitting NT here never reaches
+ * the IA-32e IRET NT #GP. Resumption validators (dual `resumable`, timeout and
+ * preempt frame checks) keep rejecting NT: an NT=1 task is retired, not
+ * resumed. IF is checked separately by each caller where it applies. */
+static inline bool htmlk_m5_user_retire_rflags_inline(uint64_t flags) {
+    return (flags & UINT64_C(0x2)) != 0 &&
+           (flags & (UINT64_C(3) << 12 | UINT64_C(1) << 17)) == 0;
+}
 /* Pure validation; caller must additionally prove an active, owned process. */
 bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
                                     uint64_t cs, uint64_t flags,

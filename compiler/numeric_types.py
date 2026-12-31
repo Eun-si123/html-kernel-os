@@ -508,7 +508,7 @@ def function_costs(functions, calls_by_function, *, target="kernel"):
                            calls_by_function[name].get(id(node), {}).items())
 
             _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
-            if target == "kernel" and steps > lang.MAX_RUNTIME_STEPS:
+            if target != "linux" and steps > lang.MAX_RUNTIME_STEPS:
                 fail(functions[name].source_node, "function invocation work limit exceeded")
             costs[name] = (steps, depth)
         depth_limit = MAX_LINUX_FUNCTION_DEPTH if target == "linux" else lang.MAX_FUNCTION_DEPTH
@@ -521,66 +521,3 @@ def function_costs(functions, calls_by_function, *, target="kernel"):
     for name in functions:
         visit(name)
     return {name: steps for name, (steps, _) in costs.items()}
-
-
-#: Why the browser keeps the bounded Ring3 profile (see check_untimed_user).
-UNTIMED_REASON = ("without the x2APIC user timer (the browser /live/ guest or an "
-                  "untimed build) only statically bounded Ring3 programs may run")
-
-
-def check_untimed_user(source):
-    """Re-apply the bounded Ring3 profile for a guest without a user timer.
-
-    Ring3 programs normally run under the mandatory x2APIC CPU-time limit, so
-    the compiler accepts unbounded loops and streaming reports for target
-    "user". The browser /live/ guest (v86) has no x2APIC, and an explicit
-    ``build_boot.py --user-untimed-bounded`` kernel has no user timer, so they
-    must prove termination statically instead: every loop names a cap of at most
-    MAX_LOOP_TIMES, the expanded work fits MAX_RUNTIME_STEPS, the output fits
-    MAX_OUTPUT_BYTES and at most eight reports can be emitted. Raises the same
-    located CompileError messages the bounded profile always used.
-    """
-    lang = _language_module()
-    if __package__:
-        from . import ir
-    else:
-        import ir
-    program = lang.parse(source, target="user")
-    cap = lang.MAX_LOOP_TIMES
-
-    def walk(nodes):
-        for node in nodes:
-            tag = node.tag
-            if tag == "repeat":
-                count = int(node.attrs["times"])
-                if count > cap and node.source_tag == "for":
-                    first = int(node.attrs["from"])
-                    lang.fail(node, "for requires ascending inclusive u64 bounds and at "
-                                    f"most {cap} iterations (from={first} to="
-                                    f"{first + count - 1} spans {count}, {count - cap} "
-                                    f"over the limit); {UNTIMED_REASON}")
-                if count > cap:
-                    lang.fail(node, f"repeat times must be between 0 and {cap} "
-                                    f"(got {count}); {UNTIMED_REASON}")
-            elif tag == "while":
-                if "max" not in node.attrs:
-                    lang.fail(node, "invalid attributes on <while>; unknown=[], "
-                                    f"missing=['max'] ({UNTIMED_REASON})")
-                if int(node.attrs["max"]) > cap:
-                    lang.fail(node, f"while max must be between 0 and {cap} "
-                                    f"(got {node.attrs['max']}); {UNTIMED_REASON}")
-            walk(node.children)
-
-    walk(program.statements)
-    for definition in program.functions.values():
-        walk(definition.body)
-    lang.report_budget(program.statements)
-    budget = ir.lower_program(program, target="user", source=source).budget
-    if budget.estimated_output_bytes > lang.MAX_OUTPUT_BYTES:
-        raise lang.CompileError(
-            f"estimated output exceeds {lang.MAX_OUTPUT_BYTES} bytes (worst case "
-            f"{budget.estimated_output_bytes}); {UNTIMED_REASON}")
-    if budget.estimated_steps > lang.MAX_RUNTIME_STEPS:
-        raise lang.CompileError(
-            f"estimated work exceeds {lang.MAX_RUNTIME_STEPS} steps (worst case "
-            f"{budget.estimated_steps}); {UNTIMED_REASON}")
