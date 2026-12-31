@@ -509,6 +509,7 @@ class BrowserMachineListingTests(unittest.TestCase):
 # Exactly what Pages CI publishes: eight canonical compiler modules plus these
 # supplemental files, each under the repository path the Worker reconstructs.
 PUBLISHED_SUPPLEMENTAL = {
+    'compiler/ir_expr.py': ('ir_expr.py', 'compiler/ir_expr.py'),
     'compiler/ir.py': ('ir.py', 'compiler/ir.py'),
     'scripts/ir_export.py': ('ir_export.py', 'scripts/ir_export.py'),
     'scripts/htmlk_fmt.py': ('htmlk_fmt.py', 'scripts/htmlk_fmt.py'),

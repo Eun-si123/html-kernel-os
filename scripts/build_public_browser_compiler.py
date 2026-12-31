@@ -21,6 +21,7 @@ COMPILER_FILES = ('__init__.py', 'numeric_types.py', 'value_types.py',
 # M2-UX7-C1: the canonical typed IR plus its serialiser are published unchanged
 # so the browser lowers the SAME checked program the offline proof compiles.
 SUPPLEMENTAL_FILES = {
+    'compiler/ir_expr.py': ('ir_expr.py', 'compiler/ir_expr.py'),
     'compiler/ir.py': ('ir.py', 'compiler/ir.py'),
     'scripts/ir_export.py': ('ir_export.py', 'scripts/ir_export.py'),
     # M2-UX7-D: the /live/ workbench formats source and explains real

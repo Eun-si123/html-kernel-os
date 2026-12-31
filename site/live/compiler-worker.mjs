@@ -30,7 +30,8 @@ const FILES = ['__init__.py','numeric_types.py','value_types.py','parser_core.py
                'target_matrix.py','hint_rules.py','diagnostics.py'];
 /* Exported front end + IR serialiser: the same canonical bytes the offline
  * proof uses, so the browser cannot diverge from `scripts/build_browser_hkex.py`. */
-const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','scripts/ir_export.py':'ir_export.py',
+const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','compiler/ir_expr.py':'ir_expr.py',
+  'scripts/ir_export.py':'ir_export.py',
   /* M2-UX7-D: the canonical formatter, its shared report layer and the error
    * catalog are published unchanged and imported flat from /htmlk/scripts. */
   'scripts/htmlk_fmt.py':'htmlk_fmt.py','scripts/htmlk_check.py':'htmlk_check.py',
