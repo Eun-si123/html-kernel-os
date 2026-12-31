@@ -1980,6 +1980,10 @@ class _Frame:
     # Array reference parameters (ptr_reg, len_reg) cached in caller-saved
     # registers for a call-free function (Linux only), keyed by binding id.
     views: dict[int, tuple[int, int]] | None = None
+    # Indexed <repeat> bindings whose value equals the hidden counter word, so
+    # no per-iteration copy writes them (N2.69): their ``slots`` entry names the
+    # counter's temp slot instead of a block of their own.
+    repeat_index_aliases: frozenset[int] = frozenset()
 
     def scratch_slot(self, call_id: int) -> int:
         """Displacement of one struct-returning call's result block."""
@@ -3263,6 +3267,21 @@ def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
     return aliases
 
 
+def _repeat_index_written(nodes, binding_id: int) -> bool:
+    """True when a node in this subtree stores to the binding (N2.69)."""
+    for node in nodes:
+        if isinstance(node, SetIR) and node.binding.id == binding_id:
+            return True
+        if isinstance(node, IfIR):
+            if (_repeat_index_written(node.body, binding_id)
+                    or _repeat_index_written(node.alternative, binding_id)):
+                return True
+        elif isinstance(node, (RepeatIR, WhileIR)):
+            if _repeat_index_written(node.body, binding_id):
+                return True
+    return False
+
+
 def _make_frame(statements: tuple, params: tuple = (),
                 *, register_locals: bool = False,
                 inline_functions: dict | None = None,
@@ -3466,6 +3485,8 @@ def _make_frame(statements: tuple, params: tuple = (),
             continue
         place(8 * _slot_count(binding.type), "slot", binding.id)
 
+    index_aliases: dict[int, int] = {}
+
     def walk(nodes) -> None:
         nonlocal top
         for node in nodes:
@@ -3491,7 +3512,15 @@ def _make_frame(statements: tuple, params: tuple = (),
                           node.binding.id)
             elif (isinstance(node, RepeatIR) and node.index is not None
                   and not (registers is not None and node.index.id in registers)):
-                place(8, "slot", node.index.id)
+                if (compact_layout and node.first in (None, 0)
+                        and (counters is None or id(node) not in counters)
+                        and not _repeat_index_written(node.body, node.index.id)):
+                    # N2.69: with first 0 the binding equals the visible
+                    # counter word, so it takes that temp slot and the
+                    # per-iteration copy disappears.
+                    index_aliases[node.index.id] = id(node)
+                else:
+                    place(8, "slot", node.index.id)
             if isinstance(node, IfIR):
                 walk(node.body)
                 walk(node.alternative)
@@ -3517,6 +3546,8 @@ def _make_frame(statements: tuple, params: tuple = (),
             slots[key] = -top
         else:
             temps[key] = -top
+    for binding_id, node_id in index_aliases.items():
+        slots[binding_id] = temps[node_id]
     scratch: dict[int, int] = {}
     for call_id, count in _struct_call_sites(statements).items():
         top += 8 * count
@@ -3526,7 +3557,8 @@ def _make_frame(statements: tuple, params: tuple = (),
         top += 8
         return_slot = -top
     return _Frame(slots, temps, top, registers, elements, counters, constants,
-                  coalesced, scratch, return_slot, views)
+                  coalesced, scratch, return_slot, views,
+                  frozenset(index_aliases))
 
 
 # --------------------------------------------------------------------------
@@ -8656,7 +8688,8 @@ class _CodeGen:
             asm.jcc(CONDITIONS["ae"], end)
         if (node.index is not None
                 and not (frame.registers is not None
-                         and node.index.id in frame.registers)):
+                         and node.index.id in frame.registers)
+                and node.index.id not in frame.repeat_index_aliases):
             if home is None:
                 asm.mov_load(RAX, counter)
                 if 0 <= first < 2 ** 31:
@@ -11297,7 +11330,10 @@ class _CodeGen:
             asm.add_ri32(RSP, -32)
         asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
         asm.mov_rr(R8, RSI)          # end position
-        asm.mov_rr(RAX, RDI)
+        if self._optimize_operands:
+            asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
+        else:
+            asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
@@ -11342,7 +11378,10 @@ class _CodeGen:
             asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
         else:
             asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
-        asm.mov_rr(RAX, RDI)
+        if self._optimize_operands:
+            asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
+        else:
+            asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
@@ -11393,9 +11432,13 @@ class _CodeGen:
         asm.call(self._helper("out_bytes"))
         asm.mov_load(RDI, -16)
         asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
-        asm.call(self._helper("print_u64_raw"))
-        asm.leave()
-        asm.ret()
+        if self._optimize_operands:
+            asm.leave()
+            asm.jmp(self._helper("print_u64_raw"))
+        else:
+            asm.call(self._helper("print_u64_raw"))
+            asm.leave()
+            asm.ret()
 
     def _emit_print_i64(self) -> None:
         """print_i64(rdi=sign-extended value): optional '-' then print_u64."""
@@ -11418,9 +11461,13 @@ class _CodeGen:
         asm.call(self._helper("out_bytes"))
         asm.mov_load(RDI, -16)
         asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
-        asm.call(self._helper("print_u64"))
-        asm.leave()
-        asm.ret()
+        if self._optimize_operands:
+            asm.leave()
+            asm.jmp(self._helper("print_u64"))
+        else:
+            asm.call(self._helper("print_u64"))
+            asm.leave()
+            asm.ret()
 
     def _emit_eprint_u64_raw(self) -> None:
         """eprint_u64_raw(rdi=value): decimal digits only, on stderr (no newline)."""
@@ -11434,7 +11481,10 @@ class _CodeGen:
             asm.add_ri32(RSP, -32)
         asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
         asm.mov_rr(R8, RSI)          # end position
-        asm.mov_rr(RAX, RDI)
+        if self._optimize_operands:
+            asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
+        else:
+            asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
@@ -11461,9 +11511,13 @@ class _CodeGen:
         asm.mov_rr(RSI, R8)
         asm.alu_rr(_ALU["sub"], RSI, RDI)
         asm.mov_ri(RDX, 2, bits=32)  # stderr
-        asm.call(self._helper("write_fd"))
-        asm.leave()
-        asm.ret()
+        if self._optimize_operands:
+            asm.leave()
+            asm.jmp(self._helper("write_fd"))
+        else:
+            asm.call(self._helper("write_fd"))
+            asm.leave()
+            asm.ret()
 
     def _emit_eprint_u64(self) -> None:
         """eprint_u64(rdi=value): decimal digits, then a newline, on stderr."""
@@ -11480,7 +11534,10 @@ class _CodeGen:
             asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
         else:
             asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
-        asm.mov_rr(RAX, RDI)
+        if self._optimize_operands:
+            asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
+        else:
+            asm.mov_rr(RAX, RDI)
         if self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
@@ -11507,9 +11564,13 @@ class _CodeGen:
         asm.mov_rr(RSI, RBP)         # one past the newline byte at [rbp-1]
         asm.alu_rr(_ALU["sub"], RSI, RDI)   # the newline byte is in the span
         asm.mov_ri(RDX, 2, bits=32)  # stderr
-        asm.call(self._helper("write_fd"))
-        asm.leave()
-        asm.ret()
+        if self._optimize_operands:
+            asm.leave()
+            asm.jmp(self._helper("write_fd"))
+        else:
+            asm.call(self._helper("write_fd"))
+            asm.leave()
+            asm.ret()
 
     def _emit_eprint_i64_raw(self) -> None:
         """eprint_i64_raw(rdi=sign-extended value): optional '-' then digits."""
@@ -11533,9 +11594,13 @@ class _CodeGen:
         asm.call(self._helper("write_fd"))
         asm.mov_load(RDI, -16)
         asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
-        asm.call(self._helper("eprint_u64_raw"))
-        asm.leave()
-        asm.ret()
+        if self._optimize_operands:
+            asm.leave()
+            asm.jmp(self._helper("eprint_u64_raw"))
+        else:
+            asm.call(self._helper("eprint_u64_raw"))
+            asm.leave()
+            asm.ret()
 
     def _emit_eprint_i64(self) -> None:
         """eprint_i64(rdi=sign-extended value): optional '-' then eprint_u64."""
@@ -11559,9 +11624,13 @@ class _CodeGen:
         asm.call(self._helper("write_fd"))
         asm.mov_load(RDI, -16)
         asm.unary_group3(3, RDI)     # magnitude; INT64_MIN stays representable
-        asm.call(self._helper("eprint_u64"))
-        asm.leave()
-        asm.ret()
+        if self._optimize_operands:
+            asm.leave()
+            asm.jmp(self._helper("eprint_u64"))
+        else:
+            asm.call(self._helper("eprint_u64"))
+            asm.leave()
+            asm.ret()
 
     def _emit_fault_divide_by_zero(self) -> None:
         if self.ring3:

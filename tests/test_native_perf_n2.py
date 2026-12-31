@@ -4274,3 +4274,108 @@ class PrologueAndHelperTrimN268Tests(unittest.TestCase):
                          b"\xc6\x05")
         self.assertEqual(encoded(lambda a: a.mov_store_rip_bss32(RAX, 0))[:2],
                          b"\x89\x05")
+
+
+class RepeatIndexAliasAndHelperTrimN269Tests(unittest.TestCase):
+    """N2.69: a zero-based <for> index shares the counter slot, print helpers
+    swap RAX/RDI with XCHG and i64/eprint helpers tail-jump to the u64 form."""
+
+    @staticmethod
+    def _crowded_loop(loop: str) -> str:
+        lets = "".join(f'<let name="v{j}" value="{j}"/>' for j in range(8))
+        return native_program(lets + loop)
+
+    def test_zero_based_for_index_aliases_the_counter_slot(self) -> None:
+        source = self._crowded_loop(
+            '<let name="s" value="0"/><for name="i" from="0" to="4">'
+            '<set name="s" value="s + i + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7"/>'
+            '</for><print value="s"/><halt/>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        loop = next(node for node in entry if type(node).__name__ == "RepeatIR")
+        self.assertIn(loop.index.id, frame.repeat_index_aliases)
+        self.assertEqual(frame.slots[loop.index.id], frame.temps[id(loop)])
+        self.assertNotIn(loop.index.id, frame.registers or {})
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n269-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"150\n", b""))
+
+    def test_alias_declined_for_nonzero_first_or_written_index(self) -> None:
+        nonzero = self._crowded_loop(
+            '<let name="s" value="0"/><for name="i" from="1" to="5">'
+            '<set name="s" value="s + i + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7"/>'
+            '</for><print value="s"/><halt/>')
+        written = self._crowded_loop(
+            '<let name="s" value="0"/><for name="i" from="0" to="4">'
+            '<set name="i" value="i + 1"/>'
+            '<set name="s" value="s + i + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7"/>'
+            '</for><print value="s"/><halt/>')
+        for source in (nonzero, written):
+            entry = lower(source, target="linux").entry
+            frame = _make_frame(entry, register_locals=True, compact_layout=True)
+            self.assertEqual(frame.repeat_index_aliases, frozenset())
+
+    def test_print_helpers_swap_rax_and_rdi_with_xchg(self) -> None:
+        self.assertEqual(encoded(lambda a: a.xchg_rr(RAX, RDI)), b"\x48\x97")
+        source = native_program(
+            '<let name="x" type="i64" value="-5"/><print value="x"/>'
+            '<print value="x" newline="false"/>'
+            '<print value="x" stream="stderr"/>'
+            '<print value="x" stream="stderr" newline="false"/>'
+            '<halt/>')
+        gen = generated(source)
+        code = bytes(gen.asm.code)
+        labels = gen.asm._labels
+        for name in ("print_u64", "print_u64_raw", "eprint_u64", "eprint_u64_raw"):
+            start = labels[gen._helper_labels[name]]
+            after = [labels[item] for item in gen._helper_labels.values()
+                     if labels[item] > start]
+            end = min(after) if after else len(code)
+            region = code[start:end]
+            self.assertIn(b"\x48\x97", region, name)
+            self.assertNotIn(b"\x48\x89\xf8", region, name)  # MOV RAX, RDI
+
+    def test_i64_and_eprint_helpers_tail_jump(self) -> None:
+        source = native_program(
+            '<let name="x" type="i64" value="-5"/><print value="x"/>'
+            '<print value="x" newline="false"/>'
+            '<print value="x" stream="stderr"/>'
+            '<print value="x" stream="stderr" newline="false"/>'
+            '<halt/>')
+        gen = generated(source)
+        code = bytes(gen.asm.code)
+        labels = gen.asm._labels
+        targets = {
+            "print_i64": "print_u64", "print_i64_raw": "print_u64_raw",
+            "eprint_i64": "eprint_u64", "eprint_i64_raw": "eprint_u64_raw",
+            "eprint_u64": "write_fd", "eprint_u64_raw": "write_fd",
+        }
+        for name, target_name in targets.items():
+            start = labels[gen._helper_labels[name]]
+            after = [labels[item] for item in gen._helper_labels.values()
+                     if labels[item] > start]
+            end = min(after) if after else len(code)
+            region = code[start:end]
+            target = labels[gen._helper_labels[target_name]]
+            self.assertNotEqual(region[-1], 0xC3, name)  # no RET
+            if region[-1] == 0xC9:  # the jump fell through into the next helper
+                self.assertEqual(end, target, name)
+            elif region[-2] == 0xEB:  # LEAVE; JMP rel8
+                self.assertEqual(region[-3], 0xC9, name)
+                destination = end + struct.unpack_from("<b", region, len(region) - 1)[0]
+                self.assertEqual(destination, target, name)
+            else:  # LEAVE; JMP rel32 (displacement patched at link time)
+                self.assertEqual(region[-5], 0xE9, name)
+                self.assertEqual(region[-6], 0xC9, name)
+                fixups = {item.offset: item.label for item in gen.asm._fixups}
+                self.assertEqual(fixups.get(end - 4),
+                                 gen._helper_labels[target_name], name)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n269-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"-5\n-5", b"-5\n-5"))

@@ -6477,3 +6477,100 @@ is unchanged; there is no automatic analysis. The print merge only joins
 adjacent statements in one flat list (a print inside an `if` arm is not
 merged). Ring3 and kernel images are byte-identical. The QEMU Ring3 opt-in
 test was skipped in the local sandbox.
+
+## 72. N2.69 — a zero-based `<for>` index shares the counter slot, print helpers swap with XCHG and tail-jump (2026-12-31)
+
+Linux-only change behind the existing `_optimize_operands` gate, so Ring3 and
+kernel emission is byte-identical. Three codegen size trims:
+
+- **Zero-based `<for>` index alias** (`_make_frame`, `_Frame.repeat_index_aliases`,
+  `_emit_repeat`): when the compact layout has a `<for>` whose index starts at
+  0 (`first in (None, 0)`), is not register-homed, is not a loop-counter home,
+  and the body never stores to the index binding (`_repeat_index_written`), the
+  index gets no slot of its own. `slots[index.id]` names the loop's hidden
+  counter temp slot instead, and the loop head's per-iteration copy
+  (`MOV RAX,[counter]; ADD RAX,first; MOV [index],RAX`) disappears. With
+  `first == 0` the binding's value is the visible counter word, and a body that
+  never writes it cannot diverge from it; a nonzero `first` or any store to the
+  index in the body keeps the old slot and copy.
+- **Print helper entry `XCHG`**: `_emit_print_u64_raw`, `_emit_print_u64`,
+  `_emit_eprint_u64_raw` and `_emit_eprint_u64` begin with `XCHG RAX, RDI`
+  (2 B, `REX.W 90+rd`) instead of `MOV RAX, RDI` (3 B). RDI is read once at
+  entry and dead afterwards; `XCHG` changes no flag.
+- **Helper tail jumps**: `print_i64(_raw)` ends with `LEAVE; JMP print_u64(_raw)`,
+  `eprint_i64(_raw)` with `LEAVE; JMP eprint_u64(_raw)`, and
+  `eprint_u64(_raw)` with `LEAVE; JMP write_fd` (after `MOV RDX, 2`), replacing
+  `CALL H; LEAVE; RET`. The target helpers end in `RET` with no frame of their
+  own, so the jump returns straight to the original caller. When the target is
+  the very next helper the assembler drops the fall-through jump.
+
+### 72.1 Size
+
+14 algorithm programs (`.text`) before -> after.
+
+| program | instructions | bytes | `.data` |
+| --- | ---: | ---: | ---: |
+| bitset-sieve | 147 -> **147** (0) | 464 -> **463** (-1) | 8 -> 8 |
+| crc32 | 109 -> **109** (0) | 351 -> **350** (-1) | 80 -> 80 |
+| fibonacci | 121 -> **121** (0) | 382 -> **381** (-1) | 54 -> 54 |
+| graph-bfs | 148 -> **148** (0) | 476 -> **475** (-1) | 155 -> 155 |
+| hash-table | 168 -> **168** (0) | 554 -> **553** (-1) | 176 -> 176 |
+| memory-pool | 202 -> **202** (0) | 691 -> **690** (-1) | 256 -> 256 |
+| min-heap | 159 -> **159** (0) | 543 -> **542** (-1) | 72 -> 72 |
+| monte-carlo-pi | 254 -> **252** (-2) | 862 -> **850** (-12) | 148 -> 148 |
+| ring-buffer | 137 -> **137** (0) | 443 -> **442** (-1) | 120 -> 120 |
+| rle-roundtrip | 174 -> **174** (0) | 567 -> **566** (-1) | 91 -> 91 |
+| rule30 | 263 -> **263** (0) | 863 -> **862** (-1) | 140 -> 140 |
+| sort-search | 142 -> **142** (0) | 467 -> **466** (-1) | 104 -> 104 |
+| tiny-cpu | 239 -> **239** (0) | 810 -> **809** (-1) | 80 -> 80 |
+| xoshiro256 | 407 -> **401** (-6) | 1,479 -> **1,439** (-40) | 410 -> 410 |
+| **TOTAL (14 programs)** | **2,670 -> 2,662 (-8, -0.30%)** | **8,952 -> 8,888 (-64, -0.71%)** | **1,894 -> 1,894 (0)** |
+
+Runtime bounds guards stay at **2** (`graph-bfs` 1, `rle-roundtrip` 1). All 14
+algorithm programs keep identical stdout/stderr and exit status before vs
+after. No timing measurement is claimed (code-size slice). The per-program
+-1 B is the `print_u64` entry `XCHG`; the index alias accounts for
+`monte-carlo-pi` -2 / -11 and `xoshiro256` -6 / -39; the remaining bytes are
+the helper tail jumps.
+
+Whole Linux corpus (`examples/**`, 64 Linux-compiled programs): `.text` total
+**34,704 -> 34,552 B (-152 B, -0.44%)**, 61/64 programs smaller, 0 larger;
+`.data` **4,432 -> 4,432 B (0)**. Largest reductions:
+`examples/algorithms/xoshiro256.html` 1,479 -> 1,439 (-40),
+`examples/algorithms/monte-carlo-pi.html` 862 -> 850 (-12),
+`examples/user-programs/html-nested-struct-report.html` (-7),
+`examples/nested-structs-kernel.html` (-7), then several programs by -5.
+
+14 compute kernels (`benchmark_compute.function_bytes`): unchanged at
+**371 insns / 1,157 B** — these workloads emit none of the i64/eprint helpers
+and their `print_u64` sites are reached through the same entry, so the alias
+and tail-jump changes do not appear there.
+
+Ring3 HKEX and kernel objects: **0 changed** — all 164 `user`/`kernel` example
+hashes are identical to baseline.
+
+### 72.2 Correctness evidence
+
+- New `RepeatIndexAliasAndHelperTrimN269Tests` in `tests/test_native_perf_n2.py`
+  (4 tests): a zero-based `<for>` index in a crowded frame aliases the counter
+  temp slot (and runs to `150\n`), a `first="1"` loop or one that stores to its
+  index keeps its own slot, the print helpers carry `48 97` (`XCHG RAX, RDI`)
+  and no `48 89 f8`, and the six i64/eprint helpers end in `LEAVE` + a jump to
+  their u64/`write_fd` target (or fall through into it) with no `RET`, running
+  `-5\n-5` on stdout and stderr.
+- No existing assertion needed changing.
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — **887 tests
+  OK, 1 skipped** (the QEMU Ring3 opt-in).
+- `python3 scripts/test_native_linux.py` — **ALL NATIVE PROOFS PASS**.
+- `python3 scripts/test_native_fuzz.py --cases 200 --seed 20261214` — **PASS**
+  (200 compared cases, 40 agreed runtime faults).
+- `python3 scripts/check_docs.py` — OK (23 documents).
+
+### 72.3 Not claimed
+
+This is a code-size slice: there is no timing claim. The index alias applies
+only to the compact Linux layout, a zero-based `<for>` whose index is not
+register-homed and never written in its body; `<repeat times>` loops have no
+index and are untouched. The tail jumps are emitted only under the Linux gate;
+Ring3 and kernel images are byte-identical. The QEMU Ring3 opt-in test was
+skipped in the local sandbox.
