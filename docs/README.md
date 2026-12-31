@@ -58,7 +58,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 | [DECISIONS.md](DECISIONS.md) | Confirmed decisions and unapproved proposals without inventing approval. |
 | [INTERVIEW_DECISIONS.md](INTERVIEW_DECISIONS.md) | Founder interview Q1–Q20 answers, including deferred choices. |
 | [PROJECT_RISKS.md](PROJECT_RISKS.md) | Assumptions, hazards and unknowns with their prevention and evidence. |
-| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.69, and the #502 ENTER-prologue revert / post-revert baseline. |
+| [PERFORMANCE.md](PERFORMANCE.md) | C++/Rust-class performance goal, fair benchmarking rules, fixed-kernel and whole-program measurements through N2.70, the #502 ENTER-prologue revert baseline, and N2.70's single-VM timing with its honest size cost. |
 
 ## Language, CLI and browser compiler (M2)
 
@@ -175,7 +175,7 @@ recorded yet, and neither the shipped editor nor the deterministic verifier in
 ## Direct x86-64 backend (N2–N4)
 
 - [NATIVE_BACKEND.md](NATIVE_BACKEND.md) — N1 research, N0 typed IR and the N2/N3/N4 overview.
-- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8), optimization ledger N2.4–N2.69 (§9–§72) and the #502 ENTER-prologue revert (§73).
+- [N2_NATIVE_BACKEND.md](N2_NATIVE_BACKEND.md) — Linux direct machine-code backend (§1–§8), optimization ledger N2.4–N2.70 (§9–§74), the #502 ENTER-prologue revert (§73) and N2.70's hot-path trims with the #500 for-index alias fix (§74).
 - [N3_NATIVE_BACKEND.md](N3_NATIVE_BACKEND.md) — the same emitter packaging a Ring3 HKEX user program.
 - [N4_NATIVE_BACKEND.md](N4_NATIVE_BACKEND.md) — a relocatable kernel object linked and booted for real.
 

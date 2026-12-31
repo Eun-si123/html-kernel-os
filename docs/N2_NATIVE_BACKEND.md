@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -6670,5 +6670,165 @@ After #502 (`a041e14`): 14 algorithm programs 2,738 instructions / 9,064 B
 `.text` and `.data` 1,894 B; 64-program Linux corpus 35,186 B `.text` /
 4,432 B `.data`; 14 compute kernels 381 instructions / 1,183 B; runtime bounds
 guards 2; Ring3 and kernel 164 `user`/`kernel` example hashes unchanged. The
-next optimization slice (N2.70) measures against this tree, not against the
-8,888 B N2.69 figure in §72.1.
+N2.70 slice (§74) measured against this tree, not against the 8,888 B N2.69
+figure in §72.1.
+
+## 74. N2.70 — hot-path codegen trims and the #500 for-index alias fix (2026-12-31)
+
+Linux-only change behind the existing `_optimize_operands` gate, so Ring3 and
+kernel emission is byte-identical (164/164 `user`/`kernel` example hashes).
+Unlike the code-size-only slices N2.61–N2.69, N2.70 **deliberately spends bytes
+for measured speed** and records the cost below (§74.4).
+
+### 74.1 The #500 for-index alias write fix (P1 regression from N2.69, audit Bug 1)
+
+N2.69's zero-based `<for>` index alias decided "the body never stores to the
+index" from `SetIR` alone. `<read count="i">`, `<read eof="i">`,
+`<input ok="i">` and bytes `<let count="i">` also overwrite a binding, so a
+loop whose body wrote its index that way shared the counter slot and ran 1
+iteration where the C oracle ran 3. Both alias decisions
+(`_loop_index_alias_homes.writes`, `_repeat_index_written`) now call one
+`_binding_written()` predicate that mirrors `_written_bindings()` (a test pins
+the two equal on every binding effect), and a write through any of those IR
+nodes declines the alias. The simpler register-alias path is covered too.
+
+### 74.2 N2.70 codegen trims
+
+- **Magic-modulo zero tests**: for a magic-reciprocal `d`, `(x % d) == 0` /
+  `!= 0` is true iff `q * d == x`, so one `CMP RAX, RDX` replaces `SUB` +
+  `TEST` (`fizzbuzz`: 3 tests per line). Falls back to the ordinary compare
+  when `d` has no add-free magic (`7`; powers of two stay `TEST`).
+- **Reloaded dividends**: a magic remainder with a leaf dividend in a register
+  home or slot re-reads it after the multiply-high instead of parking it in
+  scratch (one fewer instruction, 2–3 B smaller per `%`).
+- **Direct indexed `bytes` RMW**: `text[i] = text[i] - imm` names the indexed
+  frame byte directly (`alu8_mem_imm_indexed`) instead of a `LEA RCX` first
+  (`bytes-upper-loop`'s second loop drops one instruction per byte).
+- **stdin / `<input>` helpers**: `stdin_getc` compares the read position with
+  the `.bss` end word in place (`cmp_r64_rip_bss`); `read_word` / `read_line`
+  compare capacity in memory, store through `[buf + n]`
+  (`mov_byte_store_base_indexed`), fold the whitespace/digit subtract into one
+  `LEA`, and compare the getc EOF sentinel in the low 32-bit word;
+  `input_parse` uses the same `LEA` folds.
+- **Loop-only two-digit decimal printer**: for a program that prints a value
+  **inside a loop** (`_has_loop_value_print`), `print_u64`,
+  `print_u64_raw`, `eprint_u64` and `eprint_u64_raw` divide by 100 (gcc's
+  exact form: `y = x >> 2; umulhi(y, 0x28F5C28F5C28F5C3) >> 2`), index a
+  100-entry two-digit ASCII table in `.data` with `r = x - 100*q`, store the
+  pair with one 16-bit `MOV` (`mov_store16_base`) and trim one padded leading
+  `'0'`. A program that prints values only outside loops keeps the smaller
+  one-digit helper and emits no table.
+
+### 74.3 Timing (same VM, one host; single-VM signal, not a certified benchmark)
+
+Method: the fixed `benchmarks/linux` workloads built with the same build,
+5 warmups + 101 ABBA-interleaved trials, child CPU time
+(`getrusage(RUSAGE_CHILDREN)`), stdout sha256 identical to the oracle,
+self-vs-self control 0.999–1.006 (±0.5 % noise). Ratios are
+`candidate / base` pooled-median (`n=101`).
+
+| workload | base median (IQR) ms | N2.70 median (IQR) ms | ratio | paired median |
+| --- | ---: | ---: | ---: | ---: |
+| `fizzbuzz` (1,000,000 lines) | 6.628 (6.567–6.722) | **5.690** (5.625–5.792) | **0.8585** | 0.8568 |
+| `bytes-upper-loop` (64 KiB × 64 rounds) | 3.731 (3.666–3.836) | **3.670** (3.584–3.802) | **0.9837** | 0.9875 |
+| `wordcount` (22 MiB stdin) | 43.201 (42.098–44.044) | **42.073** (39.050–44.017) | **0.9739** | 0.9552 |
+| `compute` control (20M-iteration xorshift loop) | 19.781 (19.502–20.034) | 19.814 (19.538–20.057) | 1.0017 | 1.0012 |
+
+- Output-heavy numeric printing (`fizzbuzz`) is ~14 % faster with
+  non-overlapping IQRs; an independent earlier session with the same build
+  gave 0.8515 / 0.8533. `bytes-upper-loop` ~1.3–1.6 % faster; `wordcount`
+  ~2.6–4.5 % faster (wider IQR, 101 paired trials); the compute-only control
+  is unchanged.
+- No GCC ratio is claimed: local `g++ -O2 -static` reference binaries are not
+  usable here (`benchmarks/linux/*.cpp` use iostream/endl; fizzbuzz 65.8 ms).
+
+### 74.4 Size — the honest cost of the speed
+
+`.text` bytes; `.data` noted separately.
+
+Benchmark workloads: `fizzbuzz` 423 → 436 B (+13; `.data` 43 → 251, the
+loop-only pair table), `bytes-upper-loop` 409 → 404 B (−5), `wordcount`
+658 → 640 B (−18).
+
+14 algorithm programs (`examples/algorithms/`): `.text` **9,064 → 9,400 B
+(+336, +3.7 %)**, `.data` **1,894 → 4,294 B (+2,400)**. 12 of 14 gain the
+loop-only two-digit printer (**+28 B `.text`, +200 B net `.data`**: the
+200-byte table, the `/10` reciprocal word swapped for the `/100` word);
+`crc32` (362 B) and `monte-carlo-pi` (870 B) are unchanged.
+
+| program | `.text` | `.data` |
+| --- | ---: | ---: |
+| bitset-sieve | 471 → 499 (+28) | 8 → 208 |
+| crc32 | 362 → 362 (0) | 80 → 80 |
+| fibonacci | 389 → 417 (+28) | 54 → 254 |
+| graph-bfs | 486 → 514 (+28) | 155 → 355 |
+| hash-table | 564 → 592 (+28) | 176 → 376 |
+| memory-pool | 701 → 729 (+28) | 256 → 456 |
+| min-heap | 553 → 581 (+28) | 72 → 272 |
+| monte-carlo-pi | 870 → 870 (0) | 148 → 148 |
+| ring-buffer | 450 → 478 (+28) | 120 → 320 |
+| rle-roundtrip | 577 → 605 (+28) | 91 → 291 |
+| rule30 | 881 → 909 (+28) | 140 → 340 |
+| sort-search | 474 → 502 (+28) | 104 → 304 |
+| tiny-cpu | 820 → 848 (+28) | 80 → 280 |
+| xoshiro256 | 1,466 → 1,494 (+28) | 410 → 610 |
+| **TOTAL (14 programs)** | **9,064 → 9,400 (+336, +3.7 %)** | **1,894 → 4,294 (+2,400)** |
+
+Whole Linux corpus (`examples/**`, 64 programs): `.text` **35,186 → 35,765 B
+(+579)**, `.data` **4,432 → 9,432 B (+5,000)**. 25 loop-printing programs net
++11..+31 B (the +28 B printer minus the input/mod trims where both apply,
+`primes-list` +13, `quicksort-input` +11, `sort-input` +11), 6 programs
+without a loop value print shrink (`input-ok-flag` −32, `primes-input` −15,
+`read-line-words-upper` −11, `read-lines-count` −11, `bytes-buffer` −3,
+`division-kernel` −3), 33 unchanged.
+
+14 fixed compute kernels (`benchmark_compute.function_bytes`): **unchanged
+1,183 B** (`mix` 87, `branch` 51, `array` 89, `calls` 61, `compound` 80,
+`phases` 199, `dead-stores` 34, `loop-constants` 55, `invariant-prefix` 57,
+`local-cse` 45, `constant-branch` 31, `dyn-array` 173, `noninline` 61,
+`stream` 160).
+
+This slice deliberately spends bytes for measured speed: the loop-only
+two-digit printer is +28 B `.text` / +200 B net `.data` per loop-printing
+program, which is why the algorithm `.text` total grows. Programs that print
+only outside loops are untouched by that change. Ring3 and kernel keep the
+one-digit helper and emit no table.
+
+### 74.5 Correctness evidence (local sandbox, final HEAD)
+
+- New `HotPathTrimN270Tests` (11 tests) and 4 for-index alias regression tests
+  in `tests/test_native_perf_n2.py`: fused `CMP` and `!=` branch flip, fallback
+  for non-magic `7`, boundary execution vs Python (`0..2^64-1` around
+  multiples of 15/26), reloaded home dividend bytes, direct indexed byte RMW,
+  stdin helper encodings + whitespace/refill execution, `<input>` `LEA` folds,
+  two-digit printer range (`0..220`, `9999999999999999999`,
+  `-1000000007` on stderr), loop-only gating (plain vs looped `.data`),
+  Ring3/kernel keep the one-digit helper and no table, and mocks refusing
+  every new Linux-only method on Ring3/kernel. Updated
+  `ByteRmwAndDirectCompareTests.test_proven_bytes_rmw_emits_sub_byte` to the
+  indexed encoding.
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — **902 tests
+  OK** (7 skipped: QEMU Ring3 opt-ins and optional-tool skips).
+- `python3 scripts/test_native_linux.py` — **ALL NATIVE PROOFS PASS**
+  (48 PASS lines).
+- `python3 scripts/test_native_fuzz.py` — **PASS** on fresh seeds
+  `--cases 500 --seed 20261233`, `--cases 300 --seed 20261234`,
+  `--cases 200 --seed 20261214`.
+- Ring3 + kernel images over `examples/**`: **164/164 hashes identical** to
+  base `a041e14` (user and kernel).
+- `check_docs.py` OK (23 documents), `roadmap.py --check` valid,
+  `agent_feature_map.py validate` 48 features.
+
+### 74.6 Not claimed
+
+- No GCC ratio (see §74.3); no cross-host or kernel/Ring3 timing.
+- `wordcount`'s gain is within a noisier IQR; the paired median (0.955) and
+  two independent sessions agree in direction (0.94–0.97).
+- The two-digit table costs +200 B `.data` per loop-printing program by
+  design; programs that do not print values in a loop pay nothing.
+- The `#500` alias fix closes the write-effect gap for
+  `SetIR`/`ReadIR`/`InputIR`/`ArrayDeclIR` only; no other alias rule was
+  widened.
+- The QEMU Ring3 opt-in tests and C-backend `-fsanitize=undefined` subtests
+  that need a local libubsan were not run in the local sandbox (CI covers
+  them).
