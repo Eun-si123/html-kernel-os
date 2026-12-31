@@ -43,6 +43,14 @@ from compiler.native_x86 import (
 from test_boot import ROOT
 from test_m5_interactive_run import HTML, build, exercise
 
+#: Examples proved by another real-QEMU gate instead of this one. The long-loop
+#: program is the subject of ``scripts/test_m5_ring3_timed_runtime.py``, which
+#: boots it from both backends under the mandatory x2APIC limit; proving it here
+#: too would only spend two more guests on the same claim.
+COVERED_ELSEWHERE = {
+    "html-long-loop.html": "scripts/test_m5_ring3_timed_runtime.py",
+}
+
 PROGRAMS = (
     # (source file, expected CPL3 events, the run's completion marker)
     ("html-hello.html", [b"M5_C_USER_VALUE=2026\n", b"M5_C_RING3_EXIT_OK\n"],
@@ -257,7 +265,9 @@ def prove_pair(workspace: Path, cache: Path, source: Path,
 
 def main() -> int:
     examples = ROOT / "examples/user-programs"
-    missing = {p.name for p in examples.glob("*.html")} - {name for name, _, _ in PROGRAMS}
+    missing = ({p.name for p in examples.glob("*.html")}
+               - {name for name, _, _ in PROGRAMS}
+               - set(COVERED_ELSEWHERE))
     if missing:
         raise AssertionError(f"Ring3 examples missing from the boot proof: {sorted(missing)}")
     failures = 0
