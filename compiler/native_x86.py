@@ -679,6 +679,21 @@ class _Assembler:
         self.code += (prefix + b"\x88" + self._modrm(0, src, 4)
                       + self._sib(0, index, base))
 
+    def cmp_byte_base_index_imm8(self, base: int, index: int, imm8: int) -> None:
+        """CMP byte [base + index], imm8 (80 /7 ib, scale 1, mod=00 SIB) (N2.71).
+
+        A table lookup in the word scanner: ``base`` holds the table address,
+        ``index`` the zero-extended byte. ``base`` must not be RBP/R13 and
+        ``index`` must not be RSP (the no-index SIB field).
+        """
+        if index == RSP:
+            raise NativeBackendError("native backend: RSP cannot be a byte index")
+        if (base & 7) == (RBP & 7):
+            raise NativeBackendError("native backend: base register needs a displacement")
+        self.code += (self._rex(0, 0, index, base) + b"\x80"
+                      + self._modrm(0, 7, 4) + self._sib(0, index, base)
+                      + bytes([imm8 & 0xFF]))
+
     # -- N2.60: baseline SSE2 byte-sum reduction ---------------------------
     def pxor_xmm(self, dst: int, src: int) -> None:
         """PXOR xmm, xmm/m128 (66 0F EF /r): zero or XOR a 128-bit vector."""
@@ -1734,6 +1749,13 @@ U64_DIV10_SHIFT = 3
 U64_DIV100_MAGIC = 0x28F5C28F5C28F5C3
 U64_DIV100_SHIFT = 2
 TWO_DIGIT_TABLE = b"".join(f"{value:02d}".encode("ascii") for value in range(100))
+
+# N2.71: read_word's byte classifier. Entry b (0..255) is 1 for a content
+# byte and 0 for ASCII whitespace (0x20 or 0x09..0x0D) -- the same predicate
+# as htmlk_input_space / the <input> token reader -- so one indexed byte
+# compare replaces two compares per byte of a word. 256 bytes in .data.
+INPUT_WORD_TABLE = bytes(
+    0 if byte == 0x20 or 0x09 <= byte <= 0x0D else 1 for byte in range(256))
 
 
 def _constant_value(expr: ExprIR) -> int | None:
@@ -12435,8 +12457,13 @@ class _CodeGen:
         a content byte beyond cap is OUT_OF_RANGE.
 
         Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof.
-        R8 = n, R9 = current byte, R10 = scratch; bytes come from the shared
-        buffered stdin_getc.
+
+        N2.71 (Linux gate): the word scanner keeps the stdin cursor (RSI), its
+        end (RDX), the buffer (RDI) and cap (RCX) in registers for the whole
+        call and classifies each byte with one 256-entry .data table (R11)
+        instead of calling stdin_getc per byte. stdin_getc still refills the
+        buffer (and reports EOF) once per 64 KiB; the .bss cursor is written
+        only on the way into that call and on return.
         """
         asm = self.asm
         getc = self._helper("stdin_getc")
@@ -12444,64 +12471,112 @@ class _CodeGen:
         word_loop, finish = asm.label(), asm.label()
         fault_eof, out_of_range = asm.label(), asm.label()
         if self._optimize_operands:
+            skip_classify, word_classify = asm.label(), asm.label()
+            refill_skip, refill_word = asm.label(), asm.label()
+            table = self._data_blob(INPUT_WORD_TABLE)
             asm.enter_frame(48)
+            asm.mov_store(-8, RDI)
+            asm.mov_store(-16, RSI)
+            asm.mov_store(-24, RDX)
+            self._zero_reg_gated(R8)       # n = 0
+            asm.mov_rr(RCX, RSI)           # cap (argument RSI before the cursor load)
+            asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+            asm.lea_rip_data_linux(R11, table)
+            # Skip whitespace: table[byte] == 0 loops, first content byte
+            # falls into the store loop with RAX = byte.
+            asm.bind(skip)
+            asm.alu_rr(_ALU["cmp"], RSI, RDX)
+            asm.jcc(CONDITIONS["ae"], refill_skip)
+            asm.movzx_load_base(RAX, RSI)
+            asm.inc_rr(RSI)
+            asm.bind(skip_classify)
+            asm.cmp_byte_base_index_imm8(R11, RAX, 0)
+            asm.jcc(CONDITIONS["e"], skip)
+            # Store a content byte (AL), then fetch and classify the next one.
+            asm.bind(word_loop)
+            asm.alu_rr(_ALU["cmp"], R8, RCX)
+            asm.jcc(CONDITIONS["ae"], out_of_range)
+            asm.mov_byte_store_base_indexed(RDI, R8, RAX)
+            asm.inc_rr(R8)
+            asm.alu_rr(_ALU["cmp"], RSI, RDX)
+            asm.jcc(CONDITIONS["ae"], refill_word)
+            asm.movzx_load_base(RAX, RSI)
+            asm.inc_rr(RSI)
+            asm.bind(word_classify)
+            asm.cmp_byte_base_index_imm8(R11, RAX, 0)
+            asm.jcc(CONDITIONS["ne"], word_loop)
+            # The whitespace terminator was consumed: done=false, count=n.
+            asm.bind(finish)
+            asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.mov_rr(RAX, R8)
+            self._zero_reg_gated(RDX)      # done = false
+            asm.leave()
+            asm.ret()
+            # Buffer exhausted: stdin_getc refills the 64 KiB buffer (flushing
+            # stdout first) and returns the next byte or -1 at EOF. It clobbers
+            # RAX/RCX/RDX/RSI/RDI/R11 but preserves R8-R10, so the live state is
+            # reloaded from the frame slots and the .bss words afterwards.
+            asm.bind(refill_skip)
+            asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.call(getc)
+            asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.mov_load(RDI, -8)
+            asm.mov_load(RCX, -16)
+            asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+            asm.lea_rip_data_linux(R11, table)
+            asm.cmp_r32_imm(RAX, -1)
+            asm.jcc(CONDITIONS["e"], eof_skip)
+            asm.jmp(skip_classify)
+            asm.bind(refill_word)
+            asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.call(getc)
+            asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.mov_load(RDI, -8)
+            asm.mov_load(RCX, -16)
+            asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+            asm.lea_rip_data_linux(R11, table)
+            asm.cmp_r32_imm(RAX, -1)
+            asm.jcc(CONDITIONS["e"], finish)
+            asm.jmp(word_classify)
         else:
             asm.push(RBP)
             asm.mov_rr(RBP, RSP)
             asm.add_ri32(RSP, -48)
-        asm.mov_store(-8, RDI)
-        asm.mov_store(-16, RSI)
-        asm.mov_store(-24, RDX)
-        self._zero_reg_gated(R8)       # n = 0
-        asm.bind(skip)
-        asm.call(getc)
-        if self._optimize_operands:
-            asm.cmp_r32_imm(RAX, -1)            # EOF (low word; getc contract)
-        else:
+            asm.mov_store(-8, RDI)
+            asm.mov_store(-16, RSI)
+            asm.mov_store(-24, RDX)
+            self._zero_reg_gated(R8)       # n = 0
+            asm.bind(skip)
+            asm.call(getc)
             asm.cmp_ri32(RAX, -1)
-        asm.jcc(CONDITIONS["e"], eof_skip)
-        asm.mov_rr(R9, RAX)
-        asm.cmp_ri32(R9, 0x20)
-        asm.jcc(CONDITIONS["e"], skip)
-        if self._optimize_operands:
-            asm.lea_disp(R10, R9, -9)           # 0x09..0x0D is whitespace
-        else:
+            asm.jcc(CONDITIONS["e"], eof_skip)
+            asm.mov_rr(R9, RAX)
+            asm.cmp_ri32(R9, 0x20)
+            asm.jcc(CONDITIONS["e"], skip)
             asm.mov_rr(R10, R9)
             asm.alu_imm(5, R10, 0x09)          # SUB R10, 9
-        asm.cmp_ri32(R10, 4)
-        asm.jcc(CONDITIONS["be"], skip)
-        asm.bind(word_loop)
-        if self._optimize_operands:
-            asm.alu_r64_rmem(_ALU_RM["cmp"], R8, -16)
-        else:
+            asm.cmp_ri32(R10, 4)
+            asm.jcc(CONDITIONS["be"], skip)
+            asm.bind(word_loop)
             asm.mov_load(RDX, -16)
             asm.alu_rr(_ALU["cmp"], R8, RDX)
-        asm.jcc(CONDITIONS["ae"], out_of_range)
-        asm.mov_load(RDX, -8)
-        if self._optimize_operands:
-            # N2.70: one base+index byte store, no LEA into the pointer.
-            asm.mov_byte_store_base_indexed(RDX, R8, R9)
-        else:
+            asm.jcc(CONDITIONS["ae"], out_of_range)
+            asm.mov_load(RDX, -8)
             asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
             asm.mov_byte_reg(RDX, R9)
-        asm.inc_rr(R8)
-        asm.call(getc)
-        if self._optimize_operands:
-            asm.cmp_r32_imm(RAX, -1)
-        else:
+            asm.inc_rr(R8)
+            asm.call(getc)
             asm.cmp_ri32(RAX, -1)
-        asm.jcc(CONDITIONS["e"], finish)
-        asm.mov_rr(R9, RAX)
-        asm.cmp_ri32(R9, 0x20)
-        asm.jcc(CONDITIONS["e"], finish)
-        if self._optimize_operands:
-            asm.lea_disp(R10, R9, -9)
-        else:
+            asm.jcc(CONDITIONS["e"], finish)
+            asm.mov_rr(R9, RAX)
+            asm.cmp_ri32(R9, 0x20)
+            asm.jcc(CONDITIONS["e"], finish)
             asm.mov_rr(R10, R9)
             asm.alu_imm(5, R10, 0x09)
-        asm.cmp_ri32(R10, 4)
-        asm.jcc(CONDITIONS["be"], finish)
-        asm.jmp(word_loop)
+            asm.cmp_ri32(R10, 4)
+            asm.jcc(CONDITIONS["be"], finish)
+            asm.jmp(word_loop)
         asm.bind(eof_skip)
         asm.mov_load(RAX, -24)                 # allow_eof
         asm.alu_rr(_ALU["test"], RAX, RAX)
@@ -12510,11 +12585,12 @@ class _CodeGen:
         asm.mov_ri(RDX, 1, bits=32)            # done = true
         asm.leave()
         asm.ret()
-        asm.bind(finish)
-        asm.mov_rr(RAX, R8)
-        self._zero_reg_gated(RDX)     # done = false
-        asm.leave()
-        asm.ret()
+        if not self._optimize_operands:
+            asm.bind(finish)
+            asm.mov_rr(RAX, R8)
+            self._zero_reg_gated(RDX)     # done = false
+            asm.leave()
+            asm.ret()
         asm.bind(fault_eof)
         asm.call(self._helper("fault_input_eof"))
         asm.ud2()

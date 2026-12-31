@@ -4572,6 +4572,11 @@ class HotPathTrimN270Tests(unittest.TestCase):
         self.assertNotIn(b"\x80\x29", image.text)   # no LEA RCX + SUBB [RCX]
 
     def test_stdin_helpers_compare_and_store_through_memory(self):
+        # N2.70's stdin_getc trim (in-place CMP against the .bss end word) is
+        # kept; N2.71 replaced read_word's per-byte stdin_getc loop with the
+        # register-resident table scanner, so the read_word assertions name
+        # that loop's encodings (its dedicated tests live in
+        # test_native_word_scan_n271).
         source = native_program(
             '<let name="b" type="bytes" length="16"/>'
             '<let name="n" type="u64" value="0"/>'
@@ -4580,12 +4585,10 @@ class HotPathTrimN270Tests(unittest.TestCase):
             '<read into="b" count="n" mode="word" eof="done"/></while>'
             '<print value="n"/>')
         image = compile_source(source)
-        self.assertIn(bytes.fromhex("48 3b 35"), image.text)  # CMP RSI, [RIP+stdin_end]
-        self.assertNotIn(bytes.fromhex("48 8b 15"), image.text)  # no MOV RDX, [end]
-        self.assertIn(bytes.fromhex("46 88 0c 02"), image.text)  # MOV [rdx+r8], r9b
-        self.assertIn(bytes.fromhex("4c 3b 45 f0"), image.text)  # CMP r8, [rbp-16]
-        self.assertIn(bytes.fromhex("4d 8d 51 f7"), image.text)  # LEA r10, [r9-9]
-        self.assertIn(bytes.fromhex("83 f8 ff"), image.text)     # CMP eax, -1
+        self.assertIn(bytes.fromhex("48 3b 35"), image.text)  # stdin_getc: CMP RSI, [RIP+stdin_end]
+        self.assertIn(bytes.fromhex("42 88 04 07"), image.text)  # N2.71 MOV [rdi+r8], al
+        self.assertIn(bytes.fromhex("41 80 3c 03 00"), image.text)  # N2.71 CMP byte [r11+rax], 0
+        self.assertIn(bytes.fromhex("83 f8 ff"), image.text)     # CMP eax, -1 (refill EOF)
         self.assertNotIn(bytes.fromhex("48 8d 14 02"), image.text)  # no LEA rdx,[rdx+r8]
 
     def test_input_parse_folds_the_space_and_digit_subtract_into_lea(self):
