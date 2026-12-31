@@ -59,8 +59,7 @@ SWITCH_ERRORS = (
     "must be an integer literal",
     "a <switch> supports at most",
 )
-# A near-limit refusal names the request it refused, so an agent can plan the
-# split instead of guessing at the rule. See docs/AGENT_LANGUAGE_COMPARISON.md.
+# Name the refused request so an agent can plan the split (AGENT_LANGUAGE_COMPARISON.md).
 ARRAY_LIMIT = re.compile(
     r"array values require 1\.\.(?P<limit>[0-9]+) decimal integer literals \(this list has (?P<count>[0-9]+)\)")
 ARRAY_LENGTH_LIMIT = re.compile(
@@ -794,13 +793,15 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'Rename one struct or field: a whole nested member is copied by a helper '
             'named after its struct and dotted path, so a struct name ending in "_" and '
             'a field starting with "_" can name one helper twice.')
-    if "has no field" in message:
-        p, r = re.search(r"has no field '([^']*)'; it declares (.*)", message).groups()
+    if (m := re.search(r"has no field '([^']*)'; it declares (.*)", message)):
+        p, r = m.groups()
         a, d, b = p.rpartition(".")
         s = [x.strip()[len(a) + 1:] if d else x.strip() for x in r.split(",") if x.strip() and (not d or x.strip().startswith(a + "."))]
         c = get_close_matches(b, s, n=1, cutoff=0.6)
         n = f"Did you mean '{a + '.' if d else ''}{c[0]}'? " if c else ""
         return "HK202_TYPE", n + 'Read or write one member path that ends at an integer field (p.x, p.inner.x, p[index].inner.x).'
+    if "has no field order" in message:
+        return "HK202_TYPE", 'Compare one field (a.x < b.x); a whole struct allows only == and !=.'
     if "not a struct;" in message and "has no fields" in message:
         return "HK202_TYPE", (
             'Stop the path at the integer field: only a member whose type is another '
