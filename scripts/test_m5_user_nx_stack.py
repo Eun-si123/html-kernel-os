@@ -108,6 +108,29 @@ def main():
                     assert b"M3_EXCEPTION" not in data,data
                 print("M5-E3-N/S CPU without NX executes stack code; owned #UD on the"
                       " stack page retires, shell survives",flush=True)
+                # M5 F-3/N-2: the same NX-less entry still clears and reads back
+                # EFER.SCE, so a CPL3 SYSCALL raises #UD and retires only the
+                # task. Own minimal ROMFS root: the shared one is at the 16-file
+                # cap. Limine hands off with SCE=0, so this proves survival, not
+                # the write itself.
+                sce_root=work/"romfs-efer-sce"
+                shutil.copytree(ROOT/"examples/romfs",sce_root)
+                build_image(ROOT/"examples/user-programs/fault-syscall.S",
+                            sce_root/"fault-syscall.hke")
+                sce_iso=work/"nx-syscall.iso"
+                plain(ROOT/"examples/kernel.html",sce_iso,work,cache,
+                      "--romfs-root",str(sce_root))
+                log,uart=exercise(sce_iso,[(b"run /fault-syscall.hke\r",FAULT),
+                    (b"run /apps/hello.hke\r",GOOD),
+                    (b"exit\r",b"M5_CONSOLE_EXIT\n"+HTML)],HTML,cpu="qemu64,-nx")
+                for data in (log,uart):
+                    assert data.count(b"M5_E_USER_UD\n")==1,data
+                    assert data.count(b"M5_E_FAULT_FRAMES_RECLAIMED\n")==1,data
+                    assert data.count(b"M5_C_USER_VALUE=2026\n")==1 and NX not in data,data
+                    assert data.count(FAULT)==1,data
+                    assert b"M3_EXCEPTION" not in data,data
+                print("M5 F-3/N-2 CPU without NX: CPL3 SYSCALL -> M5_E_USER_UD ->"
+                      " RECLAIM -> HEALTHY RERUN PASS",flush=True)
             cmds=[(b"run /stack.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
                   (b"run /tail.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
                   (b"run /tail-null.hke\r",FAULT),(b"run /apps/hello.hke\r",GOOD),
