@@ -79,14 +79,30 @@ On the Linux target only, `<while max>` is optional and the 64-iteration and
 2,147,483,647 iterations; `<while>` without `max=` runs until its guard is
 false). The `kernel` and Ring3 targets keep every bound below unchanged.
 
+Since the owner decision of 2026-12-31 ([DECISIONS.md](DECISIONS.md)) the
+Linux target is treated as an ordinary general-purpose process: the small
+Kernel/Ring3 counts (1024 nodes, 16 arrays, 8 struct slots, 32 functions, call
+depth 8, 4096-byte prints, 128 KiB source) do **not** apply to it. Linux keeps
+generous compiler-resource ceilings (listed in the Linux column of the limits
+table below) so the Python frontend and both backends stay bounded on hostile
+input, and it keeps **real memory checks**: all top-level arrays share a 1 GiB
+static budget, every frame on the deepest non-recursive call path from `<main>`
+must fit in 2 MiB of stack, and recursion keeps its 4 MiB `max_depth` budget.
+Each ceiling fails with a located `HK301_BOUNDS` (or the construct's own code)
+naming the limit.
+
 On the Linux target only, a **top-level numeric `<array>`** (a direct child of
-`<main>`/`<onboot>`) may hold **1..65,536 elements**, with up to **64** array
-declarations per program, and an array above 64 elements is placed in **static
-memory (`static` in generated C, a zero-file-size RW `.bss` `PT_LOAD` in the
-direct x86-64 image)** so the stack and executable file stay small. Arrays
-declared inside a function or a nested `if`/loop block stay on the stack and
-keep the **1..64 element** cap (a frame must stay bounded); kernel and Ring3
-keep **64 elements and 16 declarations** everywhere. On Linux, a numeric array
+`<main>`/`<onboot>`) may hold **1..134,217,728 elements**, with up to
+**65,536** array declarations per program, as long as all top-level arrays
+together fit in the **1 GiB static budget** (8 bytes per element). An array
+above 64 elements is placed in **static memory (`static` in generated C, a
+zero-file-size RW `.bss` `PT_LOAD` in the direct x86-64 image)** so the stack
+and executable file stay small. Arrays declared inside a function, a nested
+`if`/loop block or as struct elements stay on the stack and accept
+**1..65,536 elements**, subject to the 2 MiB static frame-path check (a
+recursive function whose single frame exceeds the 4 MiB recursion budget is
+refused); kernel and Ring3 keep **64 elements and 16 declarations** everywhere.
+On Linux, a numeric array
 (`u32[]`, `u64[]`, `i32[]`, `i64[]`) can also be passed to a function **by
 reference** with `params="a:u64[]"`: the caller's array name is passed with its
 capacity, mutations are visible in the caller (zero copy), forwarding
@@ -302,31 +318,40 @@ backslash escapes (`\n`, `\t`, `\\`, `\"`) to that decoded text.
 
 ## Limits
 
-| Limit | Value |
-| --- | --- |
-| `source_bytes` | 131072 |
-| `ast_nodes` | 1024 |
-| `open_elements` | 16 |
-| `print_text_bytes` | 4096 |
-| `expression_bytes` | 256 |
-| `expression_ast_nodes` | 64 |
-| `estimated_output_bytes` | 16384 |
-| `estimated_steps` | 20000 |
-| `loop_max` | 64 |
-| `array_declarations` | 16 (Linux: 64) |
-| `array_length` | 64 (Linux top-level numeric arrays: 65536) |
-| `linux_array_length` | 65536 |
-| `linux_array_declarations` | 64 |
-| `bytes_length` | 65536 |
-| `bytes_declarations` | 16 |
-| `functions` | 32 |
-| `function_parameters` | 4 (Linux: 6) |
-| `linux_function_parameters` | 6 |
-| `function_depth` | 8 |
+| Limit | Kernel / Ring3 | Linux (since 2026-12-31) |
+| --- | --- | --- |
+| `source_bytes` | 131072 | 8388608 (`linux_source_bytes`, 8 MiB) |
+| `ast_nodes` | 1024 | 1000000 (`linux_ast_nodes`) |
+| `open_elements` / `nesting` | 16 | 64 (`linux_nesting`) |
+| `print_text_bytes` | 4096 | 1048576 (`linux_print_text_bytes`, 1 MiB) |
+| `expression_bytes` | 256 | 256 |
+| `expression_ast_nodes` | 64 | 64 |
+| `estimated_output_bytes` | 16384 | lifted |
+| `estimated_steps` | 20000 | lifted |
+| `loop_max` | 64 | 2147483647 (`linux_loop_max`) |
+| `array_declarations` | 16 | 65536 (`linux_array_declarations`) |
+| `array_length` | 64 | top-level numeric: 134217728 (`linux_array_length`); function/nested/struct-element: 65536 (`linux_local_array_length`) |
+| `linux_static_array_bytes` | — | 1073741824 (1 GiB for all top-level arrays together) |
+| `linux_chain_stack_budget` | — | 2097152 (2 MiB for the deepest non-recursive frame path) |
+| `stack_budget` (recursion) | — (recursion refused) | 4194304 (4 MiB per recursion group) |
+| `bytes_length` | — (Linux only) | 65536 |
+| `bytes_declarations` | — (Linux only) | 65536 |
+| `structs` | 16 | 65536 (`linux_structs`) |
+| `struct_slots` | 8 | 4096 (`linux_struct_slots`) |
+| `struct_nesting` | 4 | 32 (`linux_struct_nesting`) |
+| `switch_cases` | 64 | 4096 (`linux_switch_cases`) |
+| `functions` | 32 | 65536 (`linux_functions`) |
+| `function_parameters` | 4 | 6 (`linux_function_parameters`, System V registers) |
+| `function_depth` (acyclic call chain) | 8 | 4096 (`linux_function_depth`) |
+| `module_files` / `module_depth` / `module_path_bytes` | 256 / 32 / 1024 (all targets) | 256 / 32 / 1024 |
 
-`open_elements` (16 simultaneously open elements) is a structural limit of the
-parser, not part of the JSON limit table: under `<kernel><onboot>` this allows
-13 nested loop/branch levels around a statement. `ast_nodes` counts parsed
+`python3 scripts/htmlk_check.py --describe --json` is the canonical source of
+these numbers; the table mirrors its `limits` object.
+
+`open_elements` (16 simultaneously open elements on Kernel/Ring3, 64 on Linux)
+is a structural limit of the parser, reported as `nesting` / `linux_nesting`
+in the JSON limit table: under `<kernel><onboot>` this allows 13 nested
+loop/branch levels around a statement. `ast_nodes` counts parsed
 elements, including the implicit entrypoint and each element produced by an
 `<array values="...">` initializer. Values exactly at a limit are accepted; one
 byte, element or step beyond it is rejected. `estimated_output_bytes` (16384)
@@ -386,16 +411,16 @@ whole. No invalid input is accepted silently — each case raises
 | Struct array element read as a number or stored with `<store>` | `<print value="pts[0]"/>`, `<store name="pts">` | positioned `a whole struct Point value is not a number: …` / `array 'pts' holds struct Point elements; write one field with <set name="pts[index].field">`. `<set name="pts[0]" value="p"/>` and `<let name="t" type="Point" value="pts[0]"/>` copy the whole element instead |
 | Field access on a scalar array element | `a[0].x`, `<set name="a[0].x">` | positioned `array 'a' holds u64 elements and no struct fields; read a[index]` / `array 'a' holds u64 elements and no struct fields; store a value with <store>` |
 | Struct array initialiser literals | `<array type="Point" values="1,2">` | positioned `a struct array (Point) needs length= and no values=; every element is a zero-initialised struct value` |
-| `<switch>` shape | no `<case>`, a duplicate case value, a `<case>` after `<default>`, a second `<default>`, a case value that is not an integer literal, more than 64 cases | positioned `a <switch> needs at least one <case>` / `duplicate <case> value 0x1 in one <switch>` / `<case> cannot follow the final <default>` / `a <switch> may contain at most one <default>` / `<case> value 'x' must be an integer literal` / `a <switch> supports at most 64 <case> elements` |
+| `<switch>` shape | no `<case>`, a duplicate case value, a `<case>` after `<default>`, a second `<default>`, a case value that is not an integer literal, more than 64 cases (4096 on Linux) | positioned `a <switch> needs at least one <case>` / `duplicate <case> value 0x1 in one <switch>` / `<case> cannot follow the final <default>` / `a <switch> may contain at most one <default>` / `<case> value 'x' must be an integer literal` / `a <switch> supports at most 64 <case> elements` (Linux: 4096) |
 | `<case>`/`<default>`/`<else>`/`<elseif>` placed wrongly around a switch | `<case>` under `<onboot>`, `<else>` after `</switch>` | positioned `<case> is not allowed under <onboot>` / `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |
 | Array attribute conflict | `values` with `length` | positioned `array values and length are mutually exclusive` |
-| Array literal / length problems | `values="1, 2.5"`, `values` with 101 entries, `length="65"` on kernel/user or inside a Linux function/nested block, `length="65537"` on Linux | positioned `array values require 1..64 decimal integer literals (this list has 101)` / `array length must be a decimal integer between 1 and 64 (got '65')` / `array length must be a decimal integer between 1 and 65536 (got '65537')` / `array length inside a function or nested block must be between 1 and 64 (got '65'); only a top-level Linux <array> may hold up to 65536 elements (static .bss)`; code `HK301_BOUNDS` with the headroom and a split or two-word-bitset alternative |
+| Array literal / length problems | `values="1, 2.5"`, `values` with 101 entries, `length="65"` on kernel/user, `length="65537"` inside a Linux function/nested block, `length="134217729"` or more than 1 GiB of top-level arrays on Linux | positioned `array values require 1..64 decimal integer literals (this list has 101)` / `array length must be a decimal integer between 1 and 64 (got '65')` / `array length must be a decimal integer between 1 and 134217728 (got '134217729')` / `array length inside a function, a nested block or of struct elements must be between 1 and 65536 (got '65537') because it lives on the stack; …` / `top-level Linux arrays need 1600000000 bytes of static storage in total, over the 1073741824-byte (1 GiB) static budget; …`; code `HK301_BOUNDS` with the headroom and a split or two-word-bitset alternative |
 | Array reference parameter mistakes | `params="a:u64[]"` on kernel/user, calling `f(x)` with a scalar or a different element type, passing a bare array to a scalar parameter | positioned `array reference parameters are only supported on the Linux target` (`HK211_TARGET`) / `function 'f' parameter 'a' requires a u64 array; 'x' is u64, not a u64 array` / `... holds u32 elements, not u64` / `array 'xs' requires an indexed element; use xs[index]` (`HK203_ARRAY_SCALAR`) |
 | Bad literal range | `from="3" to="1"`, `from="2" to="100"`, `max="65"`, `times="65"` | positioned `for requires ascending inclusive u64 bounds and at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)` / `while max must be between 0 and 64 (got 65)` / `repeat times must be between 0 and 64 (got 65)`; `HK301_BOUNDS` names the remaining headroom |
 | Bad `halt code` | `code="256"`, or `code` on `kernel` | positioned `halt code must be a decimal integer between 0 and 255` / `halt code is only valid on the Linux and native Ring3 user targets` |
 | Bad `<print stream=>` | `stream="err"`, or `stream="stderr"` on `kernel`/`user` | positioned `stream must be "stdout" or "stderr" (got 'err')` (`HK102_ATTRS`) / `stream="stderr" is only supported on the Linux target` (`HK211_TARGET`) |
 | Output limit | 16,385 estimated bytes on `kernel`/`user` (Linux lifts the cap) | positioned `estimated output exceeds 16384 bytes (worst case 16385: 1 over)` |
-| Work limit | a program whose worst case passes 20,000 steps | positioned `estimated work exceeds 20000 steps (worst case N: M over)` with `HK301_BOUNDS` |
+| Work limit | a `kernel`/`user` program whose worst case passes 20,000 steps (Linux lifts the budget) | positioned `estimated work exceeds 20000 steps (worst case N: M over)` with `HK301_BOUNDS` |
 | Literal array index | `a[9]` on `length="4"` | positioned `array index 9 out of bounds for length 4 (valid indexes are 0..3)` |
 | bytes declaration / limit | `<let type="bytes"/>` (no `length`), `length="0"`, `length="65537"`, `value="65"`, `type="byte" length="8"`, `type="bytes"` on `kernel`/`user` | positioned `bytes buffer requires length=: write <let name="s" type="bytes" length="64"/>` / `bytes length must be a decimal integer between 1 and 65536 (got '0')` / `a bytes buffer is zero-initialised and takes no value=; …` / `length= is only valid with type="bytes"; …` / `bytes is only supported on the Linux target` (`HK211_TARGET`) |
 | bytes text literal mistakes | `text="가나다"` on `length="8"`, `text="a\rb"`, `text="a\0"`, `text="abc\"`, `value="65" text="a"`, `text="a"` on a non-`bytes` `<let>` | positioned `bytes text encodes to 9 UTF-8 bytes, which exceeds length 8; …` (`HK301_BOUNDS`) / `bytes text has unsupported escape '\r'; supported escapes are \n, \t, \\ and \"` / `bytes text has unsupported escape '\0'; …` / `bytes text ends with a lone backslash; …` / `a bytes buffer cannot take both value= and text=; …` / `text= is only valid with type="bytes"; …` (each `HK102_ATTRS`) |
@@ -404,11 +429,11 @@ whole. No invalid input is accepted silently — each case raises
 | bytes read/write/print mistakes | `<print value="s"/>`, `<print value="12" length="4"/>`, `<set name="s[0]" value="1"/>`, `s[5]` on `length="4"`, `<print value="s" length="5"/>` on `length="4"` | positioned `bytes buffer 's' requires an indexed byte; use s[index] or <print value="s" length="n"/>` / `<print length=...> needs the name of a declared bytes buffer in value= (got '12'); …` / `bytes buffer 's' holds raw bytes, not a scalar or struct: …` / `bytes index 5 out of bounds for length 4 (valid indexes are 0..3)` / `bytes length 5 out of bounds for length 4 (valid lengths are 0..4)` |
 | bytes literal store out of range | `<store name="s" index="0" value="300"/>`, `value="256"`, `value="-1"` on a bytes buffer | positioned `bytes store literal value must be in 0..255 (got 300); …` (`HK301_BOUNDS`); a runtime `u64` value keeps the low 8 bits instead |
 | `<read>` declaration or target mistakes | `<read into="buf" count="n" mode="line"/>` without the buffer/count declarations, `count=` naming a `u32`, `mode="token"`, `<read .../>` on `kernel`/`user` | positioned `<read> into= names 'buf', which is not declared here; declare <let name="buf" type="bytes" length="64"/> before it` / `<read> count= must name a declared u64 variable; 'n' is u32, not u64` / `<read> mode must be "line" or "word" (got 'token')` / `<read> is only supported on the Linux target` (`HK211_TARGET`) |
-| Text limit | `<print>` with 4097 bytes | positioned `<print> must contain 1..4096 UTF-8 bytes` |
+| Text limit | `<print>` with 4097 bytes on `kernel`/`user`, 1,048,577 bytes on Linux | positioned `<print> must contain 1..4096 UTF-8 bytes` (Linux: `1..1048576`) |
 | Ring3 text report bound | `<print>가나다</print>` on `user`, or a 96-byte ASCII text line | positioned `user text output allows only printable ASCII <=95 bytes` (`HK214_USER_TEXT`); Linux and kernel accept the same UTF-8 text |
 | Expression size / complexity | 401-byte expression, 83-node expression | positioned `expression must contain 1..256 UTF-8 bytes` / `expression too complex (over 64 AST nodes)` |
-| Structural size | 14 nested repeats, 1030 elements | positioned `source contains too many nodes or deeply nested elements` |
-| Source size | 131,073 bytes | positioned at `line 1, column 1:` `source exceeds 131072 bytes` |
+| Structural size | 14 nested repeats or 1030 elements on `kernel`/`user`; 64 open elements or 1,000,001 elements on Linux | positioned `source contains too many nodes or deeply nested elements` (nesting failures name the target's level limit) |
+| Source size | 131,073 bytes on `kernel`/`user`, 8,388,609 bytes on Linux | positioned at `line 1, column 1:` `source exceeds 131072 bytes` (Linux: `8388608`) |
 | DOCTYPE / processing instruction | `<!DOCTYPE html>`, `<?php ... ?>` | positioned at the declaration's first character: `declarations / DOCTYPE are not valid kernel source` / `processing instructions are not valid kernel source` |
 | Unterminated or misplaced comment | `<!-- oops`, `<!--x-->` inside `<print>` | positioned at the comment start `only complete <!-- ... --> comments are supported` / positioned `comments within <print> are not supported` |
 | Unknown tag | `<div/>`, `<script>` | positioned `<div> is not allowed under <onboot>` |
