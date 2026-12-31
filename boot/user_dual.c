@@ -327,8 +327,10 @@ struct htmlk_m4_d1_irq_frame *htmlk_m5_dual_syscall(struct htmlk_m4_d1_irq_frame
 /* Called only from genuine CPU exception handlers on trusted stacks.
  * Admit the architected CPL3 exception words the single-user shell also owns:
  * no-error-code #DE/#DB/#UD/#NM (plus #MF under the opt-in FX build), every
- * architected user-origin #GP error word, and a user #PF with supported error
- * bits. Other exceptions, malformed provenance and supervisor faults fail-stop. */
+ * architected user-origin #GP error word, a CPL3 #SS with error word 0
+ * (non-canonical RSP/RBP stack reference on real hardware/KVM), and a user #PF
+ * with supported error bits. Other exceptions, malformed provenance and
+ * supervisor faults fail-stop. */
 bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
                          uint64_t ss,uint64_t flags,uint64_t error) {
     unsigned id=active;
@@ -347,10 +349,11 @@ bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
 #else
             false;
 #endif
-        /* Exact five hardware words on this task's own kernel stack; a #GP
-         * error word is immediately below them. #DE/#DB/#UD/#NM carry zero,
-         * while #GP admits error 0, a legacy selector or a CPL3 `int n` IDT
-         * gate index (the same shared classifier as the single-user shell). */
+        /* Exact five hardware words on this task's own kernel stack; a #GP or
+         * #SS error word is immediately below them. #DE/#DB/#UD/#NM carry
+         * zero, #SS admits only error 0, while #GP admits error 0, a legacy
+         * selector or a CPL3 `int n` IDT gate index (the same shared
+         * classifier as the single-user shell). */
         if (address!=top(id)-40U ||
             !htmlk_m5_dual_fault_error(vector,error,fxstate)) return false;
     }

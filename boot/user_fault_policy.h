@@ -75,6 +75,17 @@ static inline bool htmlk_m5_gp_user_error_inline(uint64_t error) {
     return error == 0U || htmlk_m5_gp_selector_error_inline(error) ||
            htmlk_m5_gp_idt_error_inline(error);
 }
+/* #SS (vector 12) carries an error code and uses the same TSS.RSP0-48 error
+ * word / TSS.RSP0-40 five-word IRET frame as #GP. The only architected CPL3
+ * #SS this kernel's memory model can provoke is the non-canonical RSP/RBP
+ * stack reference (Intel SDM Vol1 3.3.7.1), which pushes error word 0. A
+ * segment-selector #SS (nonzero error word) is unreachable with this GDT and
+ * stays fail-stop: unlike #GP, no selector or IDT index word is ever admitted
+ * for #SS. Shared inline with the dual runtime, which does not link
+ * user_fault_policy.c. */
+static inline bool htmlk_m5_ss_user_error_inline(uint64_t error) {
+    return error == 0U;
+}
 /* CPL3 `int n` is a two-byte instruction, and every IDT gate this kernel does
  * not publish for user calls raises the same #GP with a different architected
  * error word: EXT=0, IDT=1, TI=0 and the IDT vector in bits 3..15
@@ -90,6 +101,8 @@ bool htmlk_m5_gp_idt_error(uint64_t error);
  * fail-stop. Callers must still prove frame position, CPL3 selectors, live
  * ownership and private CR3 separately. */
 bool htmlk_m5_gp_user_error(uint64_t error);
+/* #SS user-origin error word: exactly 0 (non-canonical stack/RBP reference). */
+bool htmlk_m5_ss_user_error(uint64_t error);
 /* x86 #GP pushes an error word at RSP0-48; the five-word IRET frame
  * starts at RSP0-40 (as given to GCC's interrupt function). Never use
  * this separate error-code proof for #PF/IST2 or other exception vectors. */
@@ -98,6 +111,10 @@ struct htmlk_m5_bad_gp_owner {
     uint64_t error_word_address, error_code;
 };
 bool htmlk_m5_bad_gp_stack_owned(const struct htmlk_m5_bad_gp_owner *ctx);
+/* #SS(0) from a CPL3 non-canonical stack/RBP reference uses the identical
+ * RSP0-48 error word / RSP0-40 frame layout and bad-user-RSP owner proof as
+ * #GP, but admits error word 0 only. */
+bool htmlk_m5_bad_ss_stack_owned(const struct htmlk_m5_bad_gp_owner *ctx);
 /* #PF is delivered to independently selected TSS.IST2, never RSP0.
  * Error word is 8 bytes below the five-qword CPU frame. The policy
  * proves IST2 ownership, active user CR3 and CR2 + CPU U/S fault bits. */
@@ -149,6 +166,10 @@ bool htmlk_m5_offimage_noerr_owned(const struct htmlk_m5_bad_noerr_owner *ctx,
                                    bool stack_executable);
 /* #GP at TSS.RSP0, error word at RSP0-48, out-of-image executable RIP. */
 bool htmlk_m5_offimage_gp_owned(const struct htmlk_m5_bad_gp_owner *ctx,
+                                bool stack_executable);
+/* #SS at TSS.RSP0, error word at RSP0-48, out-of-image executable RIP,
+ * error word 0 only. */
+bool htmlk_m5_offimage_ss_owned(const struct htmlk_m5_bad_gp_owner *ctx,
                                 bool stack_executable);
 /* #PF on IST2, error word at IST2-48: an out-of-image executable RIP with a
  * data fault (error 4..7) or a refused CPL3 instruction fetch (0x14/0x15 with
