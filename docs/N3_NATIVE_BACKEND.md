@@ -72,7 +72,7 @@ syscall contract in `boot/user_probe.c` / `boot/user_text_policy.c`.
 | Determinism and provenance | byte-identical rebuild; changed source (`- 1046` → `- 1047`) changes the HKEX and the CPU's UART value; `source_sha256` is the exact source digest | host tests + QEMU source mutation |
 | No silent ABI widening | the same native bytes embedded with `--user-app-image` but **without** `--user-app-native-proof` keep the legacy single-report ABI: the text report is rejected as an unknown syscall and the task is reclaimed | real CPU, QEMU |
 | Proof is byte-exact, not a flag | a tampered image fails `--user-app-native-proof` before any ISO exists; the proof recompiles a snapshot of the source with the selected backend | build-time denial |
-| Budgets fail closed | >4064 code bytes, >4096 stack bytes, a ninth report, text >95 visible bytes or non-ASCII, `halt code` >255, and the kernel (N4) target are all refused with a diagnostic | host tests |
+| Budgets fail closed | >4064 code bytes, >4096 stack bytes, text >95 visible bytes or non-ASCII, `halt code` >255, and the kernel (N4) target are all refused with a diagnostic | host tests |
 
 **Not obtained, and not claimed:** a native kernel object or ISO, a *native*
 kernel boot (both delivered separately by N4 in
@@ -80,6 +80,8 @@ kernel boot (both delivered separately by N4 in
 ratio against `gcc -O2`, an authenticity signature (FNV-1a detects corruption
 only), or untrusted-code sandboxing. The kernel's own CPL3 mechanics (paging, TSS/IST, x2APIC timeout,
 fault policy) are unchanged by this milestone and keep their own evidence.
+
+Since the 2026-12-31 owner direction ([DECISIONS.md](DECISIONS.md)) the N3 backend has no report limit (`RING3_REPORT_LIMIT = None`) and lowers `<repeat>`/`<while>` with the same signed 32-bit counter range as Linux (only the ring0 kernel keeps 64 iterations); a Ring3 run is bounded by the kernel's mandatory x2APIC CPU-time limit ([M5_USER_TIMEOUT.md](M5_USER_TIMEOUT.md)). The browser `/live/` guest re-applies the bounded profile before lowering.
 
 ## 4. Measured artifacts (local, x86-64 Linux)
 

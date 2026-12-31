@@ -82,8 +82,11 @@ A cancelled or skipped CI job is neither a pass nor a failure.
   references, heap allocation and namespaces are NOT IMPLEMENTED.
 - **Target limits differ:** since the 2026-12-31 owner decision the Linux
   target uses general-purpose ceilings with real memory checks (see
-  [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#limits)); kernel ring0, Ring3
-  and the browser keep the small fixed counts. Expression size (256 bytes, 64
+  [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#limits)); default Ring3 drops
+  the loop/work/output/report caps and is bounded by the mandatory x2APIC
+  CPU-time limit instead ([DECISIONS.md](DECISIONS.md)); kernel ring0, the
+  browser `/live/` guest and `--user-untimed-bounded` images keep the small
+  fixed counts, and Ring3 keeps its structural counts. Expression size (256 bytes, 64
   AST nodes) and 6 Linux parameters are unchanged on every target.
 - **Browser coverage:** Boot Lab and M5 Live passed in one Chromium/Playwright
   environment; mobile, Safari, Firefox and sustained-load guests are NOT
