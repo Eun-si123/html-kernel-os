@@ -567,6 +567,40 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "ripdata_linux", None, data, addend))
         self.code += b"\x00\x00\x00\x00"
 
+    def lea_rip_data_linux(self, reg: int, data: int) -> None:
+        """LEA reg, [RIP + disp32] of a Linux .data blob (N2.70)."""
+        self.code += (self._rex(1, reg, 0, 0) + b"\x8D"
+                      + self._modrm(0, reg, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripdata_linux", None, data))
+        self.code += b"\x00\x00\x00\x00"
+
+    def movzx_load_base_indexed(self, dst: int, base: int, index: int,
+                                scale: int) -> None:
+        """MOVZX r32, word [base + index*scale] (0F B7 /r) (N2.70).
+
+        Reads a 16-bit table entry; ``base`` must not be RBP/R13 (mod=00 with
+        base 101b is RIP-relative) and ``index`` must not be RSP.
+        """
+        if scale not in (1, 2, 4, 8) or index == RSP:
+            raise NativeBackendError("native backend: invalid indexed word load")
+        if (base & 7) == (RBP & 7):
+            raise NativeBackendError("native backend: base register needs a displacement")
+        self.code += (self._rex(0, dst, index, base) + b"\x0F\xB7"
+                      + self._modrm(0, dst, 4)
+                      + self._sib({1: 0, 2: 1, 4: 2, 8: 3}[scale], index, base))
+
+    def mov_store16_base(self, base: int, src: int) -> None:
+        """MOV word [base], src16 (66 89 /r, mod=00) (N2.70).
+
+        Writes two ASCII digits at once.  ``base`` must not be RBP/R13/RSP/R12
+        (mod=00 with base 101b is RIP-relative; RSP/R12 would need a SIB).
+        """
+        if (base & 7) in (RBP & 7, RSP & 7):
+            raise NativeBackendError("native backend: invalid word store base")
+        rex = 0x40 | ((src >> 3) << 2) | (base >> 3)
+        prefix = b"\x66" + (bytes([rex]) if rex != 0x40 else b"")
+        self.code += prefix + b"\x89" + self._modrm(0, src, base)
+
     def mov_store_indexed(self, index: int, disp: int, src: int) -> None:
         """MOV [rbp + index*8 + disp32], src (array element store)."""
         self.code += (self._rex(1, src, index, RBP) + b"\x89"
@@ -627,6 +661,23 @@ class _Assembler:
         """
         self.code += (self._byte_rex(r=src, b=RBP, x=index) + b"\x88"
                       + self._scaled_frame_operand(src, disp, index, scale))
+
+    def mov_byte_store_base_indexed(self, base: int, index: int, src: int) -> None:
+        """MOV byte [base + index], src8 (scale 1, mod=00 SIB) (N2.70).
+
+        A bytes store through a pointer already in ``base`` names the element as
+        ``[base + index]`` instead of ``LEA tmp, [base + index]; MOV [tmp], src8``.
+        ``base`` must not be RBP/R13 (mod=00 with base 101b is RIP-relative) and
+        ``index`` must not be RSP (the no-index SIB field).
+        """
+        if index == RSP:
+            raise NativeBackendError("native backend: RSP cannot be a byte index")
+        if (base & 7) == (RBP & 7):
+            raise NativeBackendError("native backend: base register needs a displacement")
+        rex = 0x40 | ((src >> 3) << 2) | ((index >> 3) << 1) | (base >> 3)
+        prefix = bytes([rex]) if rex != 0x40 or src >= 4 else b""
+        self.code += (prefix + b"\x88" + self._modrm(0, src, 4)
+                      + self._sib(0, index, base))
 
     # -- N2.60: baseline SSE2 byte-sum reduction ---------------------------
     def pxor_xmm(self, dst: int, src: int) -> None:
@@ -766,6 +817,17 @@ class _Assembler:
     def pop_rip_bss(self, offset: int) -> None:
         """POP qword [RIP + disp32] (8F /0, mod=00 rm=101) onto a .bss word."""
         self.code += b"\x8F\x05"
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
+    def cmp_r64_rip_bss(self, reg: int, offset: int) -> None:
+        """CMP r64, [RIP + disp32] against one Linux .bss qword (N2.70).
+
+        Opcode 3B is r64 - r/m64, so the flags are those of
+        ``reg - [offset]``: the same subtraction ``MOV tmp, [offset]; CMP reg,
+        tmp`` computes in one fewer instruction and three fewer bytes.
+        """
+        self.code += self._rex(1, reg, 0, 0) + b"\x3B" + self._modrm(0, reg, 5)
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
@@ -1121,6 +1183,23 @@ class _Assembler:
         """
         self.code += (self._byte_rex(0, reg) + b"\x0F"
                       + bytes([0x90 | condition]) + self._modrm(3, 0, reg))
+
+    def alu8_mem_imm_indexed(self, digit: int, index: int, scale: int, disp: int,
+                             imm8: int) -> None:
+        """Group-1 8-bit ALU immediate on [rbp + index*scale + disp] (N2.70).
+
+        The byte read-modify-write names the indexed frame byte itself instead
+        of materialising its address into RCX with a LEA first. The prefix is
+        emitted only when the index register needs REX.X (R8-R15).
+        """
+        if digit not in (0, 1, 4, 5, 6, 7):
+            raise NativeBackendError("native backend: unsupported byte immediate ALU operation")
+        if scale != 1 or index == RSP:
+            raise NativeBackendError("native backend: invalid indexed byte operand")
+        prefix = bytes([0x40 | ((index >> 3) << 1)]) if index >= 8 else b""
+        self.code += (prefix + b"\x80"
+                      + self._scaled_frame_operand(digit, disp, index, scale)
+                      + bytes([imm8 & 0xFF]))
 
     def alu8_mem_imm(self, digit: int, base: int, imm8: int) -> None:
         """Group-1 8-bit ALU immediate on [base] (mod=00, no displacement).
@@ -1646,6 +1725,15 @@ _FORM_UMAGIC_R = "umagic_r"  # unsigned %d via multiply-high reciprocal (M, s, d
 # decimal printer uses this instead of DIV.
 U64_DIV10_MAGIC = 0xCCCCCCCCCCCCCCCD
 U64_DIV10_SHIFT = 3
+
+# floor(x / 100) == (umulhi(x >> 2, 0x28F5C28F5C28F5C3) >> 2) for every u64 x
+# (the same form GCC -O2 emits: 100 has no add-free 64-bit round-up reciprocal,
+# but the four-bit pre-shift makes this one exact).  The N2.70 digit loop prints
+# two decimal digits per multiply-high and reads the pair from this 200-byte
+# table.
+U64_DIV100_MAGIC = 0x28F5C28F5C28F5C3
+U64_DIV100_SHIFT = 2
+TWO_DIGIT_TABLE = b"".join(f"{value:02d}".encode("ascii") for value in range(100))
 
 
 def _constant_value(expr: ExprIR) -> int | None:
@@ -3239,16 +3327,7 @@ def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
     aliases: dict[int, int] = {}
 
     def writes(nodes, binding_id: int) -> bool:
-        for node in nodes:
-            if isinstance(node, SetIR) and node.binding.id == binding_id:
-                return True
-            if isinstance(node, IfIR):
-                if writes(node.body, binding_id) or writes(node.alternative, binding_id):
-                    return True
-            elif isinstance(node, (RepeatIR, WhileIR)):
-                if writes(node.body, binding_id):
-                    return True
-        return False
+        return _binding_written(nodes, binding_id)
 
     def walk(nodes) -> None:
         for node in nodes:
@@ -3268,19 +3347,42 @@ def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
     return aliases
 
 
-def _repeat_index_written(nodes, binding_id: int) -> bool:
-    """True when a node in this subtree stores to the binding (N2.69)."""
+def _binding_written(nodes, binding_id: int) -> bool:
+    """True when any node in this subtree writes the binding (N2.69 fix).
+
+    Every write effect counts, not only ``<set>``: ``<read count=.../>``,
+    ``<read eof=.../>``, ``<input ok=.../>`` and a bytes ``<let count=.../>``
+    all store into an existing binding, so an alias that shares the binding's
+    slot with a loop counter would be corrupted by them. The same walk as
+    ``_written_bindings`` decides; a unit test pins that they agree.
+    """
     for node in nodes:
         if isinstance(node, SetIR) and node.binding.id == binding_id:
             return True
-        if isinstance(node, IfIR):
-            if (_repeat_index_written(node.body, binding_id)
-                    or _repeat_index_written(node.alternative, binding_id)):
+        if isinstance(node, ArrayDeclIR):
+            if node.count is not None and node.count.id == binding_id:
+                return True
+        elif isinstance(node, InputIR):
+            if node.ok is not None and node.ok.id == binding_id:
+                return True
+        elif isinstance(node, ReadIR):
+            if node.count.id == binding_id:
+                return True
+            if node.eof is not None and node.eof.id == binding_id:
+                return True
+        elif isinstance(node, IfIR):
+            if (_binding_written(node.body, binding_id)
+                    or _binding_written(node.alternative, binding_id)):
                 return True
         elif isinstance(node, (RepeatIR, WhileIR)):
-            if _repeat_index_written(node.body, binding_id):
+            if _binding_written(node.body, binding_id):
                 return True
     return False
+
+
+def _repeat_index_written(nodes, binding_id: int) -> bool:
+    """True when a node in this subtree writes the binding (N2.69)."""
+    return _binding_written(nodes, binding_id)
 
 
 def _make_frame(statements: tuple, params: tuple = (),
@@ -6672,6 +6774,26 @@ def _uses_arg_input(program: ProgramIR) -> bool:
         for statement in program.statements())
 
 
+def _has_loop_value_print(statements, in_loop: bool = False) -> bool:
+    """True when a ``<print value=>`` sits inside a loop body (N2.70).
+
+    Used only to choose the two-digit decimal printer for a program whose
+    numeric output runs in a loop; the decision changes code size and speed
+    of the print helper, never program semantics.
+    """
+    for node in statements:
+        if in_loop and isinstance(node, PrintValueIR):
+            return True
+        if isinstance(node, IfIR):
+            if (_has_loop_value_print(node.body, in_loop)
+                    or _has_loop_value_print(node.alternative, in_loop)):
+                return True
+        elif isinstance(node, (RepeatIR, WhileIR)):
+            if _has_loop_value_print(node.body, True):
+                return True
+    return False
+
+
 class _CodeGen:
     """Lower one typed program into x86-64 machine code.
 
@@ -6835,6 +6957,11 @@ class _CodeGen:
         # extracts it alone), so MOVABS-only literals keep MOVABS there (N2.63).
         self._function_region = False
         self._literal_forward_lets: set[int] = set()
+        # N2.70: a program that prints a value inside a loop gets the
+        # two-digit printer (its .data pair table is paid only where numeric
+        # output is hot); a program that prints only outside loops keeps the
+        # smaller one-digit helper and adds no table.
+        self._loop_value_print = False
         # Caller-saved registers a surrounding lowering is holding a value in
         # while a nested expression is emitted (see ``_reserve_scratch``).
         self._scratch_busy: set[int] = set()
@@ -6925,6 +7052,11 @@ class _CodeGen:
             self._readonly_arrays = frozenset(readonly - set(self._static_arrays))
         self._readonly_blobs: dict[int, int] = {}
         self._literal_arrays_copied: set[int] = set()
+        if self._optimize_constants:
+            self._loop_value_print = any(
+                _has_loop_value_print(body)
+                for body in (self.program.entry,
+                             *(function.body for function in self.program.functions)))
         self._emit_entry()
         # The entry symbol's own extent, before functions and helpers follow it
         # in the same section: this is kernel_main's st_size.
@@ -7925,9 +8057,10 @@ class _CodeGen:
                              and id(value.left) in self._unguarded))):
                 # text[i] = text[i] - imm: the byte already in memory is the
                 # source, so a byte RMW on the same proved-safe address is
-                # exact modulo 256, like the load/sub/store it replaces.
-                asm.lea_scaled_disp(RCX, RBP, index_reg, 1, base)
-                asm.alu8_mem_imm(5, RCX, value.right.value & 0xFF)
+                # exact modulo 256, like the load/sub/store it replaces. N2.70:
+                # the indexed frame byte is the instruction's own operand, so
+                # no LEA into RCX is emitted first.
+                asm.alu8_mem_imm_indexed(5, index_reg, 1, base, value.right.value & 0xFF)
                 return
             self._emit_expr(node.value, frame)
             if self._optimize_operands:
@@ -10441,24 +10574,44 @@ class _CodeGen:
                 asm.shift_imm(RDX, left=False, count=s)
             asm.mov_rr(RAX, RDX)                  # quotient
         else:
-            scratch = None
+            reload = None
             if self._optimize_operands and frame is not None:
+                # N2.70: a leaf dividend that still lives in a register home or
+                # its slot is read again after the multiply-high instead of
+                # being parked in scratch (or pushed). MUL/SHR/IMUL touch no
+                # home or slot, so the re-read is the same x the subtraction
+                # needs, in one instruction instead of a save plus a restore.
+                home_reg = self._homed_operand(expr.left, frame)
+                if home_reg is not None:
+                    reload = ("reg", home_reg)
+                else:
+                    reload_slot = self._slot_operand(expr.left, frame)
+                    if reload_slot is not None:
+                        reload = ("slot", reload_slot)
+            scratch = None
+            if reload is None and self._optimize_operands and frame is not None:
                 used = frame.homes() | self._reserved | self._scratch_busy
                 for cand in MAGIC_MOD_SCRATCH:
                     if cand not in used and cand not in (RAX, RCX, RDX):
                         scratch = cand
                         break
-            if scratch is not None:
-                asm.mov_rr(scratch, RAX)
-            else:
-                asm.push(RAX)                     # keep x for the remainder
+            if reload is None:
+                if scratch is not None:
+                    asm.mov_rr(scratch, RAX)
+                else:
+                    asm.push(RAX)                     # keep x for the remainder
             if home is None:
                 asm.mov_ri(RCX, M)
             asm.unary_group3(4, mr)               # MUL r -> RDX:RAX
             if s:
                 asm.shift_imm(RDX, left=False, count=s)
             asm.imul_imm(RDX, RDX, d)             # q * d (d < 2**31 fits imm32)
-            if scratch is not None:
+            if reload is not None:
+                if reload[0] == "reg":
+                    asm.mov_rr(RAX, reload[1])
+                else:
+                    asm.mov_load(RAX, reload[1])
+            elif scratch is not None:
                 asm.mov_rr(RAX, scratch)
             else:
                 asm.pop(RAX)
@@ -10733,6 +10886,17 @@ class _CodeGen:
             # the comparison is a TEST of that mask (N2.55).
             immediate = left.right.value - 1
             masked_expr = left.left
+        elif (left.op is BinaryOp.MOD
+              and isinstance(left.type, Type) and left.type.integer
+              and not left.type.signed
+              and expr.right.value == 0
+              and isinstance(left.right, LiteralIR)
+              and _magic_constant_division(left) is not None):
+            # N2.70: ``x % d == 0`` for a magic-reciprocal divisor d. The
+            # remainder is zero exactly when the rebuilt multiple q*d equals
+            # x, so one CMP answers the question the SUB + TEST asked.
+            return self._emit_magic_mod_zero_test(
+                expr, left, _magic_constant_division(left), frame)
         else:
             return None
         if immediate is None:
@@ -10751,6 +10915,65 @@ class _CodeGen:
         table = _SIGNED_COMPARE if expr.operand_type.signed else _UNSIGNED_COMPARE
         condition = table[expr.op]
         return _INVERSE_CONDITION[condition] if mask_test else condition
+
+    def _emit_magic_mod_zero_test(self, expr: CompareIR, left: BinaryIR,
+                                  magic: tuple, frame: _Frame) -> str:
+        """``(x % d) == 0`` / ``!= 0`` as CMP x, q*d for a magic divisor (N2.70).
+
+        ``_emit_magic_division`` leaves the remainder x - q*d and the general
+        compare then tests that result (SUB + TEST, two instructions). With the
+        same reciprocal, q = floor(x / d) and q*d <= x, so the remainder is
+        zero exactly when x == q*d: CMP RAX, RDX asks the same question with
+        ZF, in one instruction and three bytes fewer. The dividend is evaluated
+        once through the ordinary leaf path and re-read from its home or slot
+        after the multiply-high, like the remainder form (an expression with
+        effects is evaluated in place and parked in scratch). Returns the
+        equality condition code name.
+        """
+        _kind, M, s, d = magic
+        asm = self.asm
+        dividend = left.left
+        home_reg = self._homed_operand(dividend, frame)
+        reload_slot = None
+        if home_reg is None:
+            reload_slot = self._slot_operand(dividend, frame)
+        if self._is_forwarded_leaf(dividend, frame):
+            pass                          # RAX already holds the leaf's value
+        elif home_reg is not None:
+            asm.mov_rr(RAX, home_reg)
+        elif reload_slot is not None:
+            asm.mov_load(RAX, reload_slot)
+        else:
+            self._emit_expr(dividend, frame)
+        home = frame.constant(M)
+        mr = RCX if home is None else home
+        scratch = None
+        if home_reg is None and reload_slot is None:
+            used = frame.homes() | self._reserved | self._scratch_busy
+            for cand in MAGIC_MOD_SCRATCH:
+                if cand not in used and cand not in (RAX, RCX, RDX):
+                    scratch = cand
+                    break
+            if scratch is not None:
+                asm.mov_rr(scratch, RAX)
+            else:
+                asm.push(RAX)
+        if home is None:
+            asm.mov_ri(RCX, M)
+        asm.unary_group3(4, mr)               # MUL r -> RDX:RAX
+        if s:
+            asm.shift_imm(RDX, left=False, count=s)
+        asm.imul_imm(RDX, RDX, d)             # q * d
+        if home_reg is not None:
+            asm.mov_rr(RAX, home_reg)
+        elif reload_slot is not None:
+            asm.mov_load(RAX, reload_slot)
+        elif scratch is not None:
+            asm.mov_rr(RAX, scratch)
+        else:
+            asm.pop(RAX)
+        asm.alu_rr(_ALU["cmp"], RAX, RDX)     # ZF iff x == q*d iff x % d == 0
+        return _UNSIGNED_COMPARE[expr.op]
 
     def _branch_if_false(self, expr: ExprIR, frame: _Frame, target: int) -> bool:
         """Linux conditions branch directly, without materializing booleans."""
@@ -11291,8 +11514,13 @@ class _CodeGen:
         asm = self.asm
         have, retry, refilled = asm.label(), asm.label(), asm.label()
         asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
-        asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
-        asm.alu_rr(_ALU["cmp"], RSI, RDX)
+        if self._optimize_operands:
+            # N2.70: compare the buffered position against the end word in
+            # place, without loading RDX first (the hot path runs per byte).
+            asm.cmp_r64_rip_bss(RSI, BSS_STDIN_END)
+        else:
+            asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+            asm.alu_rr(_ALU["cmp"], RSI, RDX)
         asm.jcc(CONDITIONS["b"], have)
         asm.call(self._helper("flush_stdout"))
         asm.bind(retry)
@@ -11335,12 +11563,32 @@ class _CodeGen:
             asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
         else:
             asm.mov_rr(RAX, RDI)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            magic_data = self._wide_const(U64_DIV100_MAGIC)
+            table = self._data_blob(TWO_DIGIT_TABLE)
+            asm.lea_rip_data_linux(R11, table)
+        elif self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            # N2.70: two decimal digits per multiply-high from a 100-entry pair
+            # table (loops that print values; the table is not emitted for a
+            # program that never prints a value inside a loop).  y = x >> 2
+            # and MUL [M100] give q = x / 100 in RDX; r = x - 100*q indexes
+            # the table word holding the two ASCII digits.
+            asm.mov_rr(RCX, RAX)              # x for the remainder
+            asm.shift_imm(RAX, left=False, count=2)   # y = x >> 2
+            asm.unary_group3_rip(4, magic_data)  # MUL [M100] -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV100_SHIFT)  # q = y / 100
+            asm.mov_rr(RAX, RDX)              # q = x / 100 (next x)
+            asm.imul_imm(R9, RAX, -100)       # -100*q
+            asm.alu_rr(_ALU["add"], RCX, R9)  # r = x - 100*q, 0..99
+            asm.movzx_load_base_indexed(RDX, R11, RCX, 2)  # two ASCII digits
+            asm.alu_imm(5, RSI, 2)            # SUB RSI, 2
+            asm.mov_store16_base(RSI, RDX)    # MOV [RSI], DX
+        elif self._optimize_constants:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
@@ -11357,6 +11605,15 @@ class _CodeGen:
             asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
+        if self._optimize_constants and self._loop_value_print:
+            # The top pair may be a padded 0d for an odd digit count (00 for
+            # zero); drop that one leading '0'.
+            no_trim = asm.label()
+            asm.movzx_load_base(RAX, RSI)
+            asm.cmp_r32_imm(RAX, 0x30)
+            asm.jcc(CONDITIONS["ne"], no_trim)
+            asm.inc_rr(RSI)
+            asm.bind(no_trim)
         asm.mov_rr(RDI, RSI)         # start of digits
         asm.mov_rr(RSI, R8)
         asm.alu_rr(_ALU["sub"], RSI, RDI)
@@ -11383,12 +11640,32 @@ class _CodeGen:
             asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
         else:
             asm.mov_rr(RAX, RDI)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            magic_data = self._wide_const(U64_DIV100_MAGIC)
+            table = self._data_blob(TWO_DIGIT_TABLE)
+            asm.lea_rip_data_linux(R11, table)
+        elif self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            # N2.70: two decimal digits per multiply-high from a 100-entry pair
+            # table (loops that print values; the table is not emitted for a
+            # program that never prints a value inside a loop).  y = x >> 2
+            # and MUL [M100] give q = x / 100 in RDX; r = x - 100*q indexes
+            # the table word holding the two ASCII digits.
+            asm.mov_rr(RCX, RAX)              # x for the remainder
+            asm.shift_imm(RAX, left=False, count=2)   # y = x >> 2
+            asm.unary_group3_rip(4, magic_data)  # MUL [M100] -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV100_SHIFT)  # q = y / 100
+            asm.mov_rr(RAX, RDX)              # q = x / 100 (next x)
+            asm.imul_imm(R9, RAX, -100)       # -100*q
+            asm.alu_rr(_ALU["add"], RCX, R9)  # r = x - 100*q, 0..99
+            asm.movzx_load_base_indexed(RDX, R11, RCX, 2)  # two ASCII digits
+            asm.alu_imm(5, RSI, 2)            # SUB RSI, 2
+            asm.mov_store16_base(RSI, RDX)    # MOV [RSI], DX
+        elif self._optimize_constants:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
@@ -11405,6 +11682,15 @@ class _CodeGen:
             asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
+        if self._optimize_constants and self._loop_value_print:
+            # The top pair may be a padded 0d for an odd digit count (00 for
+            # zero); drop that one leading '0'.
+            no_trim = asm.label()
+            asm.movzx_load_base(RAX, RSI)
+            asm.cmp_r32_imm(RAX, 0x30)
+            asm.jcc(CONDITIONS["ne"], no_trim)
+            asm.inc_rr(RSI)
+            asm.bind(no_trim)
         asm.mov_rr(RDI, RSI)         # start of digits
         asm.mov_rr(RSI, RBP)         # one past the newline byte at [rbp-1]
         asm.alu_rr(_ALU["sub"], RSI, RDI)   # the newline byte is in the span
@@ -11486,12 +11772,32 @@ class _CodeGen:
             asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
         else:
             asm.mov_rr(RAX, RDI)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            magic_data = self._wide_const(U64_DIV100_MAGIC)
+            table = self._data_blob(TWO_DIGIT_TABLE)
+            asm.lea_rip_data_linux(R11, table)
+        elif self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            # N2.70: two decimal digits per multiply-high from a 100-entry pair
+            # table (loops that print values; the table is not emitted for a
+            # program that never prints a value inside a loop).  y = x >> 2
+            # and MUL [M100] give q = x / 100 in RDX; r = x - 100*q indexes
+            # the table word holding the two ASCII digits.
+            asm.mov_rr(RCX, RAX)              # x for the remainder
+            asm.shift_imm(RAX, left=False, count=2)   # y = x >> 2
+            asm.unary_group3_rip(4, magic_data)  # MUL [M100] -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV100_SHIFT)  # q = y / 100
+            asm.mov_rr(RAX, RDX)              # q = x / 100 (next x)
+            asm.imul_imm(R9, RAX, -100)       # -100*q
+            asm.alu_rr(_ALU["add"], RCX, R9)  # r = x - 100*q, 0..99
+            asm.movzx_load_base_indexed(RDX, R11, RCX, 2)  # two ASCII digits
+            asm.alu_imm(5, RSI, 2)            # SUB RSI, 2
+            asm.mov_store16_base(RSI, RDX)    # MOV [RSI], DX
+        elif self._optimize_constants:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
@@ -11508,6 +11814,15 @@ class _CodeGen:
             asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
+        if self._optimize_constants and self._loop_value_print:
+            # The top pair may be a padded 0d for an odd digit count (00 for
+            # zero); drop that one leading '0'.
+            no_trim = asm.label()
+            asm.movzx_load_base(RAX, RSI)
+            asm.cmp_r32_imm(RAX, 0x30)
+            asm.jcc(CONDITIONS["ne"], no_trim)
+            asm.inc_rr(RSI)
+            asm.bind(no_trim)
         asm.mov_rr(RDI, RSI)         # start of digits
         asm.mov_rr(RSI, R8)
         asm.alu_rr(_ALU["sub"], RSI, RDI)
@@ -11539,12 +11854,32 @@ class _CodeGen:
             asm.xchg_rr(RAX, RDI)    # rdi is dead after entry (N2.69)
         else:
             asm.mov_rr(RAX, RDI)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            magic_data = self._wide_const(U64_DIV100_MAGIC)
+            table = self._data_blob(TWO_DIGIT_TABLE)
+            asm.lea_rip_data_linux(R11, table)
+        elif self._optimize_constants:
             magic_data = self._wide_const(U64_DIV10_MAGIC)
         else:
             asm.mov_ri(RCX, 10)
         asm.bind(digits)
-        if self._optimize_constants:
+        if self._optimize_constants and self._loop_value_print:
+            # N2.70: two decimal digits per multiply-high from a 100-entry pair
+            # table (loops that print values; the table is not emitted for a
+            # program that never prints a value inside a loop).  y = x >> 2
+            # and MUL [M100] give q = x / 100 in RDX; r = x - 100*q indexes
+            # the table word holding the two ASCII digits.
+            asm.mov_rr(RCX, RAX)              # x for the remainder
+            asm.shift_imm(RAX, left=False, count=2)   # y = x >> 2
+            asm.unary_group3_rip(4, magic_data)  # MUL [M100] -> RDX:RAX
+            asm.shift_imm(RDX, left=False, count=U64_DIV100_SHIFT)  # q = y / 100
+            asm.mov_rr(RAX, RDX)              # q = x / 100 (next x)
+            asm.imul_imm(R9, RAX, -100)       # -100*q
+            asm.alu_rr(_ALU["add"], RCX, R9)  # r = x - 100*q, 0..99
+            asm.movzx_load_base_indexed(RDX, R11, RCX, 2)  # two ASCII digits
+            asm.alu_imm(5, RSI, 2)            # SUB RSI, 2
+            asm.mov_store16_base(RSI, RDX)    # MOV [RSI], DX
+        elif self._optimize_constants:
             asm.mov_rr(RCX, RAX)              # original x for the digit
             asm.unary_group3_rip(4, magic_data)  # MUL [rip+magic] -> RDX:RAX
             asm.shift_imm(RDX, left=False, count=U64_DIV10_SHIFT)
@@ -11561,6 +11896,15 @@ class _CodeGen:
             asm.mov_byte_reg(RSI, RDX)        # MOV [RSI], DL
         asm.alu_rr(_ALU["test"], RAX, RAX)
         asm.jcc(CONDITIONS["ne"], digits)
+        if self._optimize_constants and self._loop_value_print:
+            # The top pair may be a padded 0d for an odd digit count (00 for
+            # zero); drop that one leading '0'.
+            no_trim = asm.label()
+            asm.movzx_load_base(RAX, RSI)
+            asm.cmp_r32_imm(RAX, 0x30)
+            asm.jcc(CONDITIONS["ne"], no_trim)
+            asm.inc_rr(RSI)
+            asm.bind(no_trim)
         asm.mov_rr(RDI, RSI)         # start of digits
         asm.mov_rr(RSI, RBP)         # one past the newline byte at [rbp-1]
         asm.alu_rr(_ALU["sub"], RSI, RDI)   # the newline byte is in the span
@@ -11771,14 +12115,20 @@ class _CodeGen:
                 asm.mov_store(-16, RSI)
             else:
                 asm.call(self._helper("stdin_getc"))
-                asm.cmp_ri32(RAX, -1)
+                if self._optimize_operands:
+                    asm.cmp_r32_imm(RAX, -1)
+                else:
+                    asm.cmp_ri32(RAX, -1)
                 asm.jcc(CONDITIONS["e"], eof_label)
 
         def is_space(space_label: int) -> None:
             asm.cmp_ri32(RAX, 0x20)
             asm.jcc(CONDITIONS["e"], space_label)
-            asm.mov_rr(RCX, RAX)
-            asm.alu_imm(5, RCX, 0x09)
+            if self._optimize_operands:
+                asm.lea_disp(RCX, RAX, -0x09)    # c - 9 in one LEA (N2.70)
+            else:
+                asm.mov_rr(RCX, RAX)
+                asm.alu_imm(5, RCX, 0x09)
             asm.cmp_ri32(RCX, 4)
             asm.jcc(CONDITIONS["be"], space_label)
 
@@ -11792,8 +12142,11 @@ class _CodeGen:
             asm.alu_imm(1, R9, 1)                # flags |= NEG
             asm.jmp(after)
             asm.bind(not_dash)
-            asm.mov_rr(RCX, RAX)
-            asm.alu_imm(5, RCX, 0x30)            # digit = c - '0'
+            if self._optimize_operands:
+                asm.lea_disp(RCX, RAX, -0x30)    # digit = c - '0' (N2.70)
+            else:
+                asm.mov_rr(RCX, RAX)
+                asm.alu_imm(5, RCX, 0x30)        # digit = c - '0'
             asm.cmp_ri32(RCX, 9)
             asm.jcc(CONDITIONS["a"], invalid)
             asm.alu_imm(1, R9, 2)                # flags |= DIGITS
@@ -12008,7 +12361,12 @@ class _CodeGen:
         asm.mov_rr(RAX, R9)
         self._zero_reg_gated(R10)
         asm.bind(have_char)
-        asm.cmp_ri32(RAX, -1)                  # EOF
+        if self._optimize_operands:
+            # getc returns -1 (sign-extended, EAX = 0xFFFFFFFF) or a zero-
+            # extended byte 0..255, so the low-word compare is exact (N2.70).
+            asm.cmp_r32_imm(RAX, -1)
+        else:
+            asm.cmp_ri32(RAX, -1)                  # EOF
         asm.jcc(CONDITIONS["e"], at_eof)
         asm.cmp_ri32(RAX, 10)                  # LF ends the line
         asm.jcc(CONDITIONS["e"], finish)
@@ -12029,12 +12387,20 @@ class _CodeGen:
         asm.mov_ri(R10, 1, bits=32)
         asm.jmp(loop)
         asm.bind(store)
-        asm.mov_load(RDX, -16)
-        asm.alu_rr(_ALU["cmp"], R8, RDX)
+        if self._optimize_operands:
+            # N2.70: compare n against cap in memory and store through
+            # [buf + n] without a LEA (the per-byte hot path of read_line).
+            asm.alu_r64_rmem(_ALU_RM["cmp"], R8, -16)
+        else:
+            asm.mov_load(RDX, -16)
+            asm.alu_rr(_ALU["cmp"], R8, RDX)
         asm.jcc(CONDITIONS["ae"], out_of_range)
         asm.mov_load(RDX, -8)
-        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
-        asm.mov_byte_reg(RDX, R9)
+        if self._optimize_operands:
+            asm.mov_byte_store_base_indexed(RDX, R8, R9)
+        else:
+            asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+            asm.mov_byte_reg(RDX, R9)
         asm.inc_rr(R8)
         asm.ret()
         asm.bind(at_eof)
@@ -12089,31 +12455,50 @@ class _CodeGen:
         self._zero_reg_gated(R8)       # n = 0
         asm.bind(skip)
         asm.call(getc)
-        asm.cmp_ri32(RAX, -1)
+        if self._optimize_operands:
+            asm.cmp_r32_imm(RAX, -1)            # EOF (low word; getc contract)
+        else:
+            asm.cmp_ri32(RAX, -1)
         asm.jcc(CONDITIONS["e"], eof_skip)
         asm.mov_rr(R9, RAX)
         asm.cmp_ri32(R9, 0x20)
         asm.jcc(CONDITIONS["e"], skip)
-        asm.mov_rr(R10, R9)
-        asm.alu_imm(5, R10, 0x09)              # SUB R10, 9
+        if self._optimize_operands:
+            asm.lea_disp(R10, R9, -9)           # 0x09..0x0D is whitespace
+        else:
+            asm.mov_rr(R10, R9)
+            asm.alu_imm(5, R10, 0x09)          # SUB R10, 9
         asm.cmp_ri32(R10, 4)
-        asm.jcc(CONDITIONS["be"], skip)        # 0x09..0x0D is whitespace
+        asm.jcc(CONDITIONS["be"], skip)
         asm.bind(word_loop)
-        asm.mov_load(RDX, -16)
-        asm.alu_rr(_ALU["cmp"], R8, RDX)
+        if self._optimize_operands:
+            asm.alu_r64_rmem(_ALU_RM["cmp"], R8, -16)
+        else:
+            asm.mov_load(RDX, -16)
+            asm.alu_rr(_ALU["cmp"], R8, RDX)
         asm.jcc(CONDITIONS["ae"], out_of_range)
         asm.mov_load(RDX, -8)
-        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
-        asm.mov_byte_reg(RDX, R9)
+        if self._optimize_operands:
+            # N2.70: one base+index byte store, no LEA into the pointer.
+            asm.mov_byte_store_base_indexed(RDX, R8, R9)
+        else:
+            asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+            asm.mov_byte_reg(RDX, R9)
         asm.inc_rr(R8)
         asm.call(getc)
-        asm.cmp_ri32(RAX, -1)
+        if self._optimize_operands:
+            asm.cmp_r32_imm(RAX, -1)
+        else:
+            asm.cmp_ri32(RAX, -1)
         asm.jcc(CONDITIONS["e"], finish)
         asm.mov_rr(R9, RAX)
         asm.cmp_ri32(R9, 0x20)
         asm.jcc(CONDITIONS["e"], finish)
-        asm.mov_rr(R10, R9)
-        asm.alu_imm(5, R10, 0x09)
+        if self._optimize_operands:
+            asm.lea_disp(R10, R9, -9)
+        else:
+            asm.mov_rr(R10, R9)
+            asm.alu_imm(5, R10, 0x09)
         asm.cmp_ri32(R10, 4)
         asm.jcc(CONDITIONS["be"], finish)
         asm.jmp(word_loop)
