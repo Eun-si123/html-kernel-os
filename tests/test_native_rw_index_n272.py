@@ -4,18 +4,20 @@
 static (.bss) word array is a read-modify-write of one element. Before N2.72
 the store index and the matching load inside the value were each evaluated and
 bounds-guarded: two index computations, two guards, two base LEAs, a PUSH/POP
-of the index and a separate load plus OR. N2.72 evaluates and guards the index
-once, keeps it in a reserved scratch register while the other operand is
-lowered, and combines through one memory-operand ALU instruction
-(``OR RAX, [RCX + index*8]``) followed by the store.
-
-These tests pin the new encoding and predicate, the gate (the Linux-only
-``_optimize_operands`` path; Ring3/kernel never emit it), and the observable
-contract against the independent C backend: every commutative op with the load
-on either side, subtraction with the load on the left, indexes that are
-runtime-checked, statically proven, or out of range (fault marker and exit
-status), a faulting or calling other operand, mismatching load indexes that
-must keep the general path, i64 elements and small stack arrays.
+of the index and a separate load plus OR. N2.72 evaluated and guarded the index
+once, kept it in a reserved scratch register while the other operand was
+lowered, and combined through one memory-operand ALU instruction followed by
+the store. N2.75 tightened that encoding: the guard sits on the index scratch
+itself, a leaf index expression is computed straight into that register (no
+RAX copy), and the element is read-modify-written in place through absolute
+SIB addressing (``OR [R10*8 + abs32], RAX``) with no base-register LEA and no
+separate store. These tests pin the updated encoding and predicate, the gate
+(the Linux-only ``_optimize_operands`` path; Ring3/kernel never emit it), and
+the observable contract against the independent C backend: every commutative op
+with the load on either side, subtraction with the load on the left, indexes
+that are runtime-checked, statically proven, or out of range (fault marker and
+exit status), a faulting or calling other operand, mismatching load indexes
+that must keep the general path, i64 elements and small stack arrays.
 """
 from __future__ import annotations
 
@@ -48,15 +50,23 @@ HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
 GCC = shutil.which("gcc")
 BOUNDS_MARKER = b"HTMLK_ARRAY_BOUNDS\n"
 LENGTH = 128
-# CMP RAX, 128 (cmp_ri32 with a non-imm8 immediate)
+# CMP RAX, 128 / CMP R10, 128 (cmp_ri32 with a non-imm8 immediate). N2.75
+# guards the scratch register directly when a leaf index is computed into it.
 GUARD = bytes.fromhex("48 81 f8 80 00 00 00")
+GUARD_INDEX = bytes.fromhex("49 81 fa 80 00 00 00")
+# ADD/OR/AND/XOR [R10*8 + abs32], RAX — one read-modify-write instruction on
+# the static .bss element with absolute SIB addressing (N2.75); the 4-byte
+# .bss displacement follows the SIB byte.
 MEM_ALU = {
-    BinaryOp.OR: bytes.fromhex("4a 0b 04 d1"),   # OR  RAX, [RCX + R10*8]
-    BinaryOp.ADD: bytes.fromhex("4a 03 04 d1"),  # ADD RAX, [RCX + R10*8]
-    BinaryOp.SUB: bytes.fromhex("4a 2b 04 d1"),  # SUB RAX, [RCX + R10*8]
-    BinaryOp.AND: bytes.fromhex("4a 23 04 d1"),  # AND RAX, [RCX + R10*8]
-    BinaryOp.XOR: bytes.fromhex("4a 33 04 d1"),  # XOR RAX, [RCX + R10*8]
+    BinaryOp.ADD: bytes.fromhex("4a 01 04 d5"),  # ADD [R10*8 + abs32], RAX
+    BinaryOp.OR: bytes.fromhex("4a 09 04 d5"),   # OR  [R10*8 + abs32], RAX
+    BinaryOp.AND: bytes.fromhex("4a 21 04 d5"),  # AND [R10*8 + abs32], RAX
+    BinaryOp.XOR: bytes.fromhex("4a 31 04 d5"),  # XOR [R10*8 + abs32], RAX
 }
+# The non-commutative SUB arm keeps its load/subtract/store shape with the
+# same absolute SIB addressing.
+ABS_LOAD = bytes.fromhex("4a 8b 04 d5")    # MOV RAX, [R10*8 + abs32]
+ABS_STORE = bytes.fromhex("4a 89 04 d5")   # MOV [R10*8 + abs32], RAX
 
 
 def program(body: str, functions: str = "") -> str:
@@ -165,10 +175,14 @@ class PredicateAndEncodingTests(unittest.TestCase):
             '<print value="a[0]"/>')
         image = compile_source(source)
         text = image.text
-        self.assertEqual(text.count(GUARD), 1)              # one bounds guard, not two
-        self.assertIn(MEM_ALU[BinaryOp.OR], text)            # OR RAX, [RCX + R10*8]
-        self.assertIn(bytes.fromhex("4a 89 04 d1"), text)    # MOV [RCX + R10*8], RAX
-        self.assertIn(bytes.fromhex("49 89 c2"), text)       # MOV R10, RAX (saved index)
+        self.assertEqual(text.count(GUARD_INDEX), 1)         # one guard, on the index scratch
+        self.assertNotIn(GUARD, text)                        # no extra RAX guard
+        self.assertIn(MEM_ALU[BinaryOp.OR], text)            # OR [R10*8 + abs32], RAX
+        self.assertIn(bytes.fromhex("4d 89 e2"), text)       # MOV R10, R12 (index from home)
+        self.assertIn(bytes.fromhex("49 c1 ea 03"), text)    # SHR R10, 3
+        self.assertNotIn(bytes.fromhex("49 89 c2"), text)    # no RAX index copy
+        self.assertNotIn(ABS_STORE, text)                    # no separate store: one RMW
+        self.assertNotIn(bytes.fromhex("4a 0b 04 d1"), text)  # no base-register LEA form
         # the general path's PUSH index / recomputed index / POP pair is gone:
         # the loop no longer pushes the index or reloads it from the stack.
         self.assertNotIn(bytes.fromhex("59 48 8d 15"), text)   # POP RCX; LEA RDX, [RIP+base]
@@ -183,6 +197,7 @@ class PredicateAndEncodingTests(unittest.TestCase):
             '<print value="a[0]"/>')
         text = compile_source(source).text
         self.assertNotIn(GUARD, text)
+        self.assertNotIn(GUARD_INDEX, text)
         self.assertIn(MEM_ALU[BinaryOp.OR], text)
 
     def test_other_shapes_keep_the_general_path(self):
@@ -226,7 +241,9 @@ class PredicateAndEncodingTests(unittest.TestCase):
             '<print value="a[0]"/><halt/></onboot></kernel>')
         expected_user = compile_user_source(user_source).image
         expected_kernel = compile_kernel_source(kernel_source).obj
-        with mock.patch.object(_Assembler, "alu_r64_indexed_base", refuse):
+        with mock.patch.object(_Assembler, "alu_r64_indexed_abs_bss_rm", refuse), \
+                mock.patch.object(_Assembler, "mov_load_indexed_abs_bss", refuse), \
+                mock.patch.object(_Assembler, "mov_store_indexed_abs_bss", refuse):
             user = compile_user_source(user_source)
             kernel = compile_kernel_source(kernel_source)
         self.assertEqual(user.image, expected_user)
@@ -274,10 +291,14 @@ class ReadModifyWriteExecutionTests(unittest.TestCase):
         self.assertEqual(static.stdout, b"255\n15\n")
 
     def test_subtraction_with_the_load_on_the_left(self):
-        result = self.check(rmw_loop("i / 4", "a[i / 4] - (i + 1)",
-                                     body_tail='<print value="a[0]"/><print value="a[10]"/><print value="a[31]"/>'),
-                            stdin=b"60\n", expect_new_path=False)
+        source = rmw_loop("i / 4", "a[i / 4] - (i + 1)",
+                          body_tail='<print value="a[0]"/><print value="a[10]"/><print value="a[31]"/>')
+        result = self.check(source, stdin=b"60\n", expect_new_path=False)
         self.assertEqual((result.returncode, result.stderr), (0, b""))
+        text = compile_source(source).text
+        self.assertEqual(text.count(GUARD_INDEX), 1)
+        self.assertIn(ABS_LOAD, text)
+        self.assertIn(ABS_STORE, text)
         signed = self.check(program(
             '<array name="a" type="i64" length="128"/><input name="n" type="i64"/>'
             '<let name="i" type="i64" value="0"/>'

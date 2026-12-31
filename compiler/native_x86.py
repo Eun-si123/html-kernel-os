@@ -279,7 +279,9 @@ class _Fixup:
     offset: int
     kind: str                 # "rel32" (label), "abs32" (ELF data address),
                               # "ripdata" (RIP-relative Ring3 data address),
-                              # "ripdata_linux" (RIP-relative Linux .data blob) or
+                              # "ripdata_linux" (RIP-relative Linux .data blob),
+                              # "absbss32" (absolute .bss address in a signed 32-bit
+                              # addressing displacement) or
                               # "blobrel" (RIP-relative .rodata relocation)
     label: int | None = None
     data: int | None = None
@@ -472,6 +474,19 @@ class _Assembler:
             raise NativeBackendError(f"native backend: immediate {value} out of 64-bit range")
         self.code += (self._rex(1, 0, 0, reg) + bytes([0xB8 | (reg & 7)])
                       + struct.pack("<Q", value & 0xFFFFFFFFFFFFFFFF))
+
+    def mov_r32_imm(self, reg: int, value: int) -> None:
+        """MOV r32, imm32 (B8+rd id): one uop that zero-extends to 64 bits (N2.75).
+
+        The compact-immediate form for a small value is PUSH imm8; POP r64,
+        which is two stack-engine uops. This five-byte form costs two more
+        bytes but one uop, which matters for a shift base materialised every
+        iteration of a hot loop.
+        """
+        if not 0 <= value < 2 ** 32:
+            raise NativeBackendError("native backend: immediate out of 32-bit range")
+        self.code += (self._rex(0, 0, 0, reg) + bytes([0xB8 | (reg & 7)])
+                      + struct.pack("<I", value))
 
     def mov_load(self, dst: int, disp: int) -> None:
         """MOV r64, [rbp + disp32]."""
@@ -953,6 +968,42 @@ class _Assembler:
             raise NativeBackendError("native backend: invalid indexed base operand")
         self.code += (self._rex(1, dst, index, base) + bytes([opcode])
                       + self._modrm(0, dst, 4) + self._sib(3, index, base))
+
+    def _absbss_operand(self, reg_field: int, index: int, offset: int) -> None:
+        """ModRM/SIB/disp32 for ``[index*8 + <absolute .bss word address>]`` (N2.75).
+
+        Linux ELF images load at a fixed low address, so a static .bss word
+        array element can be named with a 32-bit absolute displacement and
+        ``index*8`` with no base register: ``mod=00, rm=100`` with SIB base
+        101b (no base, disp32). The displacement is sign-extended in 64-bit
+        mode, so the ``absbss32`` fixup accepts only a fixed-address Linux
+        ``.bss`` address below 2**31. ``index`` must not be RSP.
+        """
+        if (index & 7) == (RSP & 7):
+            raise NativeBackendError("native backend: invalid indexed absolute operand")
+        self.code += self._modrm(0, reg_field, 4) + self._sib(3, index, 5)
+        self._fixups.append(_Fixup(len(self.code), "absbss32", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
+    def mov_load_indexed_abs_bss(self, dst: int, index: int, offset: int) -> None:
+        """MOV dst, [index*8 + <absolute .bss word address>] (8B, no base load)."""
+        self.code += self._rex(1, dst, index, 0) + b"\x8B"
+        self._absbss_operand(dst, index, offset)
+
+    def mov_store_indexed_abs_bss(self, index: int, offset: int, src: int) -> None:
+        """MOV [index*8 + <absolute .bss word address>], src (8B, no base load)."""
+        self.code += self._rex(1, src, index, 0) + b"\x89"
+        self._absbss_operand(src, index, offset)
+
+    def alu_r64_indexed_abs_bss_rm(self, opcode: int, src: int, index: int,
+                                   offset: int) -> None:
+        """ALU [index*8 + <absolute .bss word address>], src: one RMW (N2.75).
+
+        ``opcode`` is the r/m64, r64 form (01/09/21/29/31): the element is
+        updated in memory in one instruction with no base register load.
+        """
+        self.code += self._rex(1, src, index, 0) + bytes([opcode])
+        self._absbss_operand(src, index, offset)
 
     def alu_r64_rip(self, opcode: int, dst: int, data: int, addend: int = 0) -> None:
         """ALU r64, [RIP + disp32] on a Linux .data word (N2.63).
@@ -1650,6 +1701,17 @@ class _Assembler:
                 if not 0 <= value < 2 ** 32:
                     raise NativeBackendError("native backend: .bss address exceeds 32-bit")
                 self.code[fixup.offset:fixup.offset + 4] = struct.pack("<I", value)
+            elif fixup.kind == "absbss32":
+                # A 64-bit addressing displacement in [index*8 + disp32] is
+                # sign-extended, so the absolute Linux .bss address must stay
+                # below 2**31 for the encoded operand to name it (N2.75).
+                assert fixup.data is not None
+                if bss_offset is None:
+                    raise NativeBackendError("absolute .bss addressing needs the fixed-address Linux image")
+                value = base_address + bss_offset + fixup.data
+                if not 0 <= value < 2 ** 31:
+                    raise NativeBackendError("native backend: .bss address exceeds the signed 32-bit displacement")
+                self.code[fixup.offset:fixup.offset + 4] = struct.pack("<I", value)
             elif fixup.kind == "ripbss":
                 assert fixup.data is not None
                 if bss_offset is None:  # pragma: no cover - invariant
@@ -1695,6 +1757,11 @@ _BINARY_ALU = {BinaryOp.ADD: "add", BinaryOp.SUB: "sub", BinaryOp.AND: "and",
 # The r64, r/m64 direction of the same operations (the memory-operand forms).
 _ALU_RM = {"add": 0x03, "or": 0x0B, "and": 0x23, "sub": 0x2B,
            "xor": 0x33, "cmp": 0x3B, "test": 0x85}
+
+# The r/m64, r64 direction: the destination is the memory operand, so one
+# instruction reads, combines and writes back the element (N2.75).
+_ALU_RMW = {"add": 0x01, "or": 0x09, "and": 0x21, "sub": 0x29,
+            "xor": 0x31}
 
 # Scalar binary operators whose result does not depend on operand order, so the
 # emitter may lower the nested side first when the other side is a single load.
@@ -8471,6 +8538,8 @@ class _CodeGen:
             else:
                 asm.mov_load(RDX, frame.slot(expr.array.id))
                 asm.mov_load_indexed_base(RAX, RDX, RAX)
+        elif self._optimize_operands:
+            asm.mov_load_indexed_abs_bss(RAX, RAX, self._static_arrays[expr.array.id])
         else:
             asm.lea_rip_bss(RCX, self._static_arrays[expr.array.id])
             asm.mov_load_indexed_base(RAX, RCX, RAX)
@@ -8538,29 +8607,32 @@ class _CodeGen:
             return False
         asm = self.asm
         base = self._static_arrays[node.array.id]
-        self._emit_expr(node.index, frame)
-        if guarded:
-            self._guard_index(array_type.length)
-        asm.mov_rr(index_reg, RAX)
+        if self._emit_leaf_binary(index_reg, node.index, frame):
+            # The index is computed straight into the scratch register, so
+            # the RAX copy disappears (N2.75).
+            if guarded:
+                self._guard_index(array_type.length, reg=index_reg)
+        else:
+            self._emit_expr(node.index, frame)
+            if guarded:
+                self._guard_index(array_type.length)
+            asm.mov_rr(index_reg, RAX)
         with self._reserve_scratch(index_reg):
             if expr.op is BinaryOp.SUB:
                 # load_left is the only accepted SUB shape: evaluate the load,
                 # then the right operand, then subtract.
-                asm.lea_rip_bss(RCX, base)
-                asm.mov_load_indexed_base(RAX, RCX, index_reg)
+                asm.mov_load_indexed_abs_bss(RAX, index_reg, base)
                 source = self._emit_right_operand(other, frame, allow_scratch=False)
                 asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, source)
-                asm.lea_rip_bss(RCX, base)
-                asm.mov_store_indexed_base(RCX, index_reg, RAX)
+                asm.mov_store_indexed_abs_bss(index_reg, base, RAX)
             else:
                 # A commutative op: the value side is call-free, so it cannot
                 # write the array, and the guarded load cannot fault. Lower the
-                # other operand into RAX first, then read-or-write the element
-                # through one memory-operand ALU instruction.
+                # other operand into RAX first, then read-modify-write the
+                # element in place with one absolute-addressed ALU instruction.
                 self._emit_expr(other, frame)
-                asm.lea_rip_bss(RCX, base)
-                asm.alu_r64_indexed_base(_ALU_RM[_BINARY_ALU[expr.op]], RAX, RCX, index_reg)
-                asm.mov_store_indexed_base(RCX, index_reg, RAX)
+                asm.alu_r64_indexed_abs_bss_rm(_ALU_RMW[_BINARY_ALU[expr.op]],
+                                               RAX, index_reg, base)
         self._forward = None
         return True
 
@@ -8596,6 +8668,22 @@ class _CodeGen:
             else:
                 asm.lea_rip_bss(reg, self._static_arrays[node.array.id])
 
+        if not ref and self._optimize_operands:
+            # The static array element is named by its absolute .bss address
+            # with no base register load (N2.75).
+            offset = self._static_arrays[node.array.id]
+            value = self._homed_operand(node.value, frame)
+            if value is not None:
+                asm.mov_store_indexed_abs_bss(RAX, offset, value)
+                return
+            if self._emit_leaf(node.value, frame, RCX):
+                asm.mov_store_indexed_abs_bss(RAX, offset, RCX)
+                return
+            asm.push(RAX)
+            self._emit_expr(node.value, frame)
+            asm.pop(RCX)
+            asm.mov_store_indexed_abs_bss(RCX, offset, RAX)
+            return
         value = self._homed_operand(node.value, frame)
         if value is not None:
             load_base(RDX)
@@ -10738,7 +10826,32 @@ class _CodeGen:
                 asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, source)
             self._normalize_binary(expr)
             return
-        self._emit_expr(expr.left, frame)
+        bounded_shift_shape = (
+            self._optimize_operands
+            and expr.op in (BinaryOp.SHL, BinaryOp.SHR)
+            and expr.type.width == 64
+            and id(expr) in self._bounded_shifts
+            and isinstance(expr.right, BinaryIR)
+            and expr.right.type is Type.U64
+            and ((expr.right.op is BinaryOp.MOD
+                  and isinstance(expr.right.right, LiteralIR)
+                  and expr.right.right.value == 64)
+                 or (expr.right.op is BinaryOp.AND
+                     and isinstance(expr.right.right, LiteralIR)
+                     and expr.right.right.value == 63))
+            and self._is_leaf(expr.right.left, frame))
+        if (bounded_shift_shape and expr.op is BinaryOp.SHL
+                and isinstance(expr.left, LiteralIR)
+                and 0 < expr.left.value <= 127
+                and frame.constant(expr.left.value) is None
+                and not (self._allow_rip_literal() and _rip_literal(expr.left.value))):
+            # A small literal shift base is materialised by PUSH imm8; POP r64
+            # (two stack uops) under the compact-immediate gate. The bounded
+            # shift below runs once per loop iteration, so pay two bytes for
+            # one MOV r32, imm32 uop instead (N2.75).
+            asm.mov_r32_imm(RAX, expr.left.value)
+        else:
+            self._emit_expr(expr.left, frame)
         # A literal cannot fault. Evaluate the left even for zero/overshift,
         # because it can fault (array access, division, function call).
         if (self._optimize_operands and expr.op in (BinaryOp.SHL, BinaryOp.SHR)
@@ -10808,19 +10921,7 @@ class _CodeGen:
         # ``x % 64`` can be negative) and `x` is a leaf: one non-faulting load,
         # so evaluating it after the shift's left side keeps fault and call
         # order unchanged.
-        if (self._optimize_operands
-                and expr.op in (BinaryOp.SHL, BinaryOp.SHR)
-                and expr.type.width == 64
-                and id(expr) in self._bounded_shifts
-                and isinstance(expr.right, BinaryIR)
-                and expr.right.type is Type.U64
-                and ((expr.right.op is BinaryOp.MOD
-                      and isinstance(expr.right.right, LiteralIR)
-                      and expr.right.right.value == 64)
-                     or (expr.right.op is BinaryOp.AND
-                         and isinstance(expr.right.right, LiteralIR)
-                         and expr.right.right.value == 63))
-                and self._is_leaf(expr.right.left, frame)
+        if (bounded_shift_shape
                 and not self._is_forwarded_leaf(expr.right.left, frame)
                 and self._emit_leaf(expr.right.left, frame, RCX)):
             self._emit_shift(expr)
