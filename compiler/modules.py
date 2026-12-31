@@ -21,6 +21,11 @@ Bounds and the safety contract:
   non-regular files and missing modules are compile errors with stable codes.
 * Imports may nest (a module imports another module) up to a small depth and a
   fixed module count; circular imports are rejected with the actual chain.
+* The program and every module it reads share one byte budget
+  (``MAX_SOURCE_BYTES``): each module is sized before it is read, so a hostile
+  graph fails with ``HK234_LIMIT`` as soon as the cumulative total would pass
+  the limit instead of buffering each file up to 8 MiB first.  These module
+  limits are the same for every target (kernel, Ring3 and Linux).
 * Every module is expanded at most once, in deterministic document order, so a
   diamond import is not a duplicate definition.
 * All exported functions share the language's one function namespace;
@@ -215,6 +220,7 @@ class _State:
     modules: list[str]                # display paths, in expansion order
     symbols: dict[str, tuple[str, int, int]]
     imported_by: dict[str, tuple[str, int, int]]
+    raw_bytes: int = 0                # UTF-8 bytes read so far: program + modules
 
 
 class _Locator(HTMLParser):
@@ -435,10 +441,35 @@ def _target(decl: ImportDecl, text: str, display: str, state: _State) -> str:
     return target
 
 
-def _read(target: str, decl: ImportDecl, text: str, display: str) -> str:
+def _over_budget(text: str, display: str, decl: ImportDecl, size: int,
+                 loaded: int) -> None:
+    _fail(text, display, decl,
+          f"module {decl.path!r} ({size} bytes) would exceed the "
+          f"{MAX_SOURCE_BYTES}-byte limit shared by the program and its "
+          f"modules: {loaded} bytes are already loaded",
+          LIMIT_ERROR,
+          "Reduce the combined source of the program and its imported modules.")
+
+
+def _read(target: str, decl: ImportDecl, text: str, display: str, *,
+          remaining: int, loaded: int) -> tuple[str, int]:
+    """Read one module without buffering past the cumulative byte budget."""
+    try:
+        size = os.path.getsize(target)
+    except OSError as error:
+        _fail(text, display, decl,
+              f"module {decl.path!r} cannot be read: {error.strerror or error}",
+              PATH_ERROR, "Confirm the file exists and is readable.")
+    if size > MAX_SOURCE_BYTES:
+        _fail(text, display, decl,
+              f"module {decl.path!r} exceeds {MAX_SOURCE_BYTES} bytes",
+              LIMIT_ERROR, "Split the module or reduce its source.")
+    if size > remaining:
+        _over_budget(text, display, decl, size, loaded)
+    cap = min(remaining, MAX_SOURCE_BYTES)
     try:
         with open(target, "rb") as handle:
-            data = handle.read(MAX_SOURCE_BYTES + 1)
+            data = handle.read(cap + 1)
     except OSError as error:
         _fail(text, display, decl,
               f"module {decl.path!r} cannot be read: {error.strerror or error}",
@@ -447,12 +478,15 @@ def _read(target: str, decl: ImportDecl, text: str, display: str) -> str:
         _fail(text, display, decl,
               f"module {decl.path!r} exceeds {MAX_SOURCE_BYTES} bytes",
               LIMIT_ERROR, "Split the module or reduce its source.")
+    if len(data) > remaining:
+        # The file grew after the size check: refuse without keeping the bytes.
+        _over_budget(text, display, decl, len(data), loaded)
     if data.startswith(UTF8_BOM_BYTES):
         _fail(text, display, decl,
               f"module {decl.path!r} starts with a UTF-8 BOM (byte order mark); "
               "save the module as UTF-8 without BOM", PATH_ERROR, BOM_HINT)
     try:
-        return data.decode("utf-8")
+        return data.decode("utf-8"), len(data)
     except UnicodeDecodeError:
         _fail(text, display, decl,
               f"module {decl.path!r} is not valid UTF-8", PATH_ERROR,
@@ -510,7 +544,11 @@ def _expand(decl: ImportDecl, text: str, display: str, depth: int,
         _fail(text, display, decl,
               f"at most {MAX_MODULES} module files are supported",
               LIMIT_ERROR, "Combine modules or import fewer files.")
-    module_text = _read(target, decl, text, display)
+    module_text, module_bytes = _read(
+        target, decl, text, display,
+        remaining=MAX_SOURCE_BYTES - state.raw_bytes,
+        loaded=state.raw_bytes)
+    state.raw_bytes += module_bytes
     module_display = _display(target)
     checked = scan(module_text)
     if checked.roots:
@@ -588,9 +626,10 @@ def prepare(source: str, *, path: str | Path | None = None,
             file=None, code=IMPORT_ERROR,
             hint="Run htmlk on a saved file, so a relative import has a directory.",
             source_text=source, line=first.line, column=first.column)
-    state = _State(project_root, {}, [app_absolute] if usable else [], [], [], {}, {})
+    data = source.encode("utf-8")
+    state = _State(project_root, {}, [app_absolute] if usable else [], [], [], {},
+                   {}, len(data) if usable else 0)
     if usable:
-        data = source.encode("utf-8")
         state.files.append(FileEntry(display, app_absolute,
                                      sha256(data).hexdigest(), len(data),
                                      "module" if fragment else "program"))
