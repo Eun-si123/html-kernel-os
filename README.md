@@ -195,9 +195,9 @@ syntax** compiled to native code. It is not standard HTML, not a browser
 engine, and not an existing production OS. A source language written in angle
 brackets still needs a compiler and a CPU-executable entry point.
 
-**No license has been selected yet.** Public visibility does not grant
-open-source reuse rights by itself; a license decision should be made before
-encouraging outside contributions.
+Licensed under the [Apache License, Version 2.0](LICENSE). Anyone may use,
+modify, and redistribute the code, including for commercial purposes;
+contributors grant an express license to their patents.
 
 ## Agents and contributors
 
