@@ -16,7 +16,7 @@ import shutil
 ROOT = Path(__file__).resolve().parents[1]
 COMPILER_FILES = ('__init__.py', 'numeric_types.py', 'value_types.py',
                   'language.py', 'function_codegen.py', 'htmlk.py',
-                  'modules.py', 'target_matrix.py', 'diagnostics.py')
+                  'modules.py', 'target_matrix.py', 'hint_rules.py', 'diagnostics.py')
 # M2-UX7-C1: the canonical typed IR plus its serialiser are published unchanged
 # so the browser lowers the SAME checked program the offline proof compiles.
 SUPPLEMENTAL_FILES = {

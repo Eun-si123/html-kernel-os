@@ -27,7 +27,7 @@ const SCHEMA_VERSION = 2;
  * tests/test_target_parity.py fails if the two lists ever differ again. */
 const FILES = ['__init__.py','numeric_types.py','value_types.py','language.py',
                'function_codegen.py','htmlk.py','modules.py','target_matrix.py',
-               'diagnostics.py'];
+               'hint_rules.py','diagnostics.py'];
 /* Exported front end + IR serialiser: the same canonical bytes the offline
  * proof uses, so the browser cannot diverge from `scripts/build_browser_hkex.py`. */
 const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','scripts/ir_export.py':'ir_export.py',
