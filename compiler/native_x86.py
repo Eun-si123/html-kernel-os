@@ -719,6 +719,13 @@ class _Assembler:
                                    addend=4))
         self.code += b"\x00\x00\x00\x00" + self._i32(value)
 
+    def alu_store_rip_bss(self, opcode: int, src: int, offset: int) -> None:
+        """ADD/SUB/AND/OR/XOR qword [RIP + disp32], r64 (N2.67 candidate)."""
+        self.code += (self._rex(1, src, 0, 0) + bytes([opcode])
+                      + self._modrm(0, src, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
     def pop_rip_bss(self, offset: int) -> None:
         """POP qword [RIP + disp32] (8F /0, mod=00 rm=101) onto a .bss word."""
         self.code += b"\x8F\x05"
@@ -5671,6 +5678,48 @@ def _checked_index_fact(node) -> tuple[int, tuple[int, int]] | None:
     return index.binding.id, (0, array_type.length - 1)
 
 
+def _head_test_facts(test: ExprIR, facts: dict[int, tuple[int, int]],
+                     wrote: set[int]) -> dict[int, tuple[int, int]]:
+    """Test range facts at a loop head, for bounds the body does not write.
+
+    A loop test like ``i > 0`` can tighten the counter's own head range once
+    the counter has a sound upper end (``_lower_bound_fact`` needs it). The
+    bound side of the test, though, must stay constant across iterations: a
+    bound that reads a binding the loop writes is not used here.
+    """
+    if not isinstance(test, CompareIR):
+        return {}
+    raw = _test_range_facts(test, facts)
+    if not raw:
+        return {}
+    result: dict[int, tuple[int, int]] = {}
+    left, right = test.left, test.right
+    if isinstance(left, VarIR) and not (_expr_read_bindings(right) & wrote):
+        fact = raw.get(left.binding.id)
+        if fact is not None:
+            result[left.binding.id] = fact
+    if isinstance(right, VarIR) and not (_expr_read_bindings(left) & wrote):
+        fact = raw.get(right.binding.id)
+        if fact is not None:
+            result[right.binding.id] = fact
+    return result
+
+
+def _expr_read_bindings(expr: ExprIR) -> set[int]:
+    """Every binding an expression reads, including the array a load names."""
+    if isinstance(expr, VarIR):
+        return {expr.binding.id}
+    if isinstance(expr, (ArrayLoadIR, ArrayFieldIR)):
+        found = {expr.array.id}
+    elif isinstance(expr, FieldIR):
+        found = {expr.binding.id}
+    else:
+        found = set()
+    for child in expr.children():
+        found |= _expr_read_bindings(child)
+    return found
+
+
 def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                            wrote: set[int], test: ExprIR | None = None,
                            iterations: int | None = None,
@@ -5783,6 +5832,8 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                 facts.update(settle_ranges)
                 if test is not None:
                     facts.update(_test_relation_facts(test, facts))
+                    facts = _merge_facts(
+                        facts, _head_test_facts(test, facts, wrote))
                 spans: dict[int, list[tuple[int, int] | None]] = {}
 
                 def scan(nodes, local):
@@ -5891,6 +5942,13 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                     if raw is not None:
                         head_low = max(head_low, raw[0])
                         head_high = min(head_high, raw[1])
+                    if test is not None and head_low <= head_high:
+                        refined = _head_test_facts(
+                            test, {**stable, binding_id: (head_low, head_high)}, wrote)
+                        span_fact = refined.get(binding_id)
+                        if span_fact is not None:
+                            head_low = max(head_low, span_fact[0])
+                            head_high = min(head_high, span_fact[1])
                     if head_low > head_high:
                         continue
                     if (head_low, head_high) != interval:
@@ -8119,10 +8177,16 @@ class _CodeGen:
                  and frame.registers[binding.id] in frame.homes())
         if homed:
             dst = frame.registers[binding.id]
-            asm.lea_scaled_disp(dst, dst, spare, delta, 0)
+            if delta == 1:
+                asm.alu_rr(_ALU["add"], dst, spare)
+            else:
+                asm.lea_scaled_disp(dst, dst, spare, delta, 0)
         else:
             asm.mov_load(RAX, frame.slot(binding.id))
-            asm.lea_scaled_disp(RAX, RAX, spare, delta, 0)
+            if delta == 1:
+                asm.alu_rr(_ALU["add"], RAX, spare)
+            else:
+                asm.lea_scaled_disp(RAX, RAX, spare, delta, 0)
             asm.mov_store(frame.slot(binding.id), RAX)
         self._forward = None
         return True
@@ -8468,7 +8532,10 @@ class _CodeGen:
             self._loops.pop()
             asm.bind(advance)
             if home is None:
-                asm.mem_add_imm8(counter, 255)  # sign-extended imm8 = -1
+                if self._optimize_operands:
+                    asm.mem_inc_dec(counter, False)
+                else:
+                    asm.mem_add_imm8(counter, 255)  # sign-extended imm8 = -1
             else:
                 asm.dec_rr(home)
             asm.jcc(CONDITIONS["ne"], head)
@@ -8517,7 +8584,10 @@ class _CodeGen:
         self._loops.pop()
         asm.bind(advance)
         if home is None:
-            asm.mem_add_imm8(counter, 1)
+            if self._optimize_operands:
+                asm.mem_inc_dec(counter, True)
+            else:
+                asm.mem_add_imm8(counter, 1)
         else:
             asm.inc_rr(home)
         if rotate:
@@ -8630,7 +8700,10 @@ class _CodeGen:
         self._loops.pop()
         asm.bind(advance)
         if home is None:
-            asm.mem_add_imm8(counter, 1)
+            if self._optimize_operands:
+                asm.mem_inc_dec(counter, True)
+            else:
+                asm.mem_add_imm8(counter, 1)
         else:
             asm.inc_rr(home)
         asm.jmp(head)
@@ -11038,9 +11111,15 @@ class _CodeGen:
             else:
                 asm.lea_rip_bss(RDI, BSS_STDOUT_BUFFER)
             asm.alu_rr(_ALU["add"], RDI, R8)
-        asm.alu_rr(_ALU["add"], R8, RCX)
+        if self._optimize_operands:
+            # The count is updated in place: REP MOVSB leaves RCX at zero,
+            # so add the length to the .bss word before the copy (N2.67).
+            asm.alu_store_rip_bss(_ALU["add"], RCX, BSS_STDOUT_COUNT)
+        else:
+            asm.alu_rr(_ALU["add"], R8, RCX)
         asm.rep_movsb()
-        asm.mov_store_rip_bss(R8, BSS_STDOUT_COUNT)
+        if not self._optimize_operands:
+            asm.mov_store_rip_bss(R8, BSS_STDOUT_COUNT)
         asm.bind(done)
         asm.ret()
         asm.bind(direct)

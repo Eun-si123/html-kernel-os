@@ -4093,3 +4093,109 @@ class BytesStreamAndTinyLoopUnrollN259Tests(unittest.TestCase):
             observed = run_native(source, Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                          (0, b"666\n", b""))
+
+
+class LoopHeadTestBoundsAndTrimN267Tests(unittest.TestCase):
+    """N2.67: loop-head test range facts remove the remaining bounds guards in
+    min-heap and sort-search, ``out_bytes`` adds the copied length straight
+    into its .bss count, loop counters in memory advance with INC/DEC, and a
+    ``delta == 1`` conditional increment adds the 0/1 spare register.
+
+    The guard count is read from the lazily registered ``fault_array_bounds``
+    helper: a program that needs no guard never names it.
+    """
+
+    def test_alu_store_rip_bss_encoding(self) -> None:
+        # The disp32 is a ripbss fixup, so it reads as zero before linking.
+        self.assertEqual(
+            encoded(lambda a: a.alu_store_rip_bss(_ALU["add"], RCX, 0)),
+            bytes.fromhex("48 01 0d 00 00 00 00"))
+        # R8 as the source needs REX.R; REX.W is always set (qword store).
+        self.assertEqual(
+            encoded(lambda a: a.alu_store_rip_bss(_ALU["add"], R8, 0)),
+            bytes.fromhex("4c 01 05 00 00 00 00"))
+
+    def test_mem_inc_dec_encoding(self) -> None:
+        self.assertEqual(encoded(lambda a: a.mem_inc_dec(-8, True)),
+                         bytes.fromhex("48 ff 45 f8"))
+        self.assertEqual(encoded(lambda a: a.mem_inc_dec(-8, False)),
+                         bytes.fromhex("48 ff 4d f8"))
+        self.assertEqual(encoded(lambda a: a.mem_inc_dec(-132, True)),
+                         bytes.fromhex("48 ff 85 7c ff ff ff"))
+
+    def test_loop_head_test_facts_drop_the_last_array_guards(self) -> None:
+        for name in ("min-heap", "sort-search"):
+            source = (ROOT / "examples" / "algorithms" / f"{name}.html").read_text(
+                encoding="utf-8")
+            self.assertNotIn("fault_array_bounds", generated(source)._helper_labels, name)
+        # The two remaining guards need element-level content reasoning.
+        for name in ("graph-bfs", "rle-roundtrip"):
+            source = (ROOT / "examples" / "algorithms" / f"{name}.html").read_text(
+                encoding="utf-8")
+            self.assertIn("fault_array_bounds", generated(source)._helper_labels, name)
+
+    def test_out_bytes_adds_the_length_into_the_bss_count(self) -> None:
+        source = (ROOT / "examples" / "algorithms" / "fibonacci.html").read_text(
+            encoding="utf-8")
+        gen = generated(source)
+        code = bytes(gen.asm.code)
+        start = gen.asm._labels[gen._helper_labels["out_bytes"]]
+        later = sorted(pos for pos in (gen.asm._labels[label]
+                                       for label in gen._helper_labels.values())
+                       if pos > start)
+        region = code[start:later[0] if later else len(code)]
+        # ADD qword [RIP+disp32], RCX before REP MOVSB; no R8 count store.
+        self.assertEqual(region.count(bytes.fromhex("48 01 0d")), 1)
+        self.assertEqual(region.count(bytes.fromhex("4c 89 05")), 0)
+
+    def test_loop_counters_in_memory_advance_with_inc_dec(self) -> None:
+        for name, at_least in (("monte-carlo-pi", 4), ("xoshiro256", 6)):
+            inc_dec: list[tuple[int, bool]] = []
+            add_imm8: list[tuple[int, int]] = []
+            original_inc_dec = _Assembler.mem_inc_dec
+            original_add = _Assembler.mem_add_imm8
+
+            def spy_inc_dec(self, disp, inc, _original=original_inc_dec, _seen=inc_dec):
+                _seen.append((disp, inc))
+                return _original(self, disp, inc)
+
+            def spy_add(self, disp, value, _original=original_add, _seen=add_imm8):
+                _seen.append((disp, value))
+                return _original(self, disp, value)
+
+            source = (ROOT / "examples" / "algorithms" / f"{name}.html").read_text(
+                encoding="utf-8")
+            with mock.patch.object(_Assembler, "mem_inc_dec", spy_inc_dec), \
+                    mock.patch.object(_Assembler, "mem_add_imm8", spy_add):
+                compile_source(source)
+            self.assertGreaterEqual(len(inc_dec), at_least, name)
+            self.assertEqual(add_imm8, [], name)
+
+    def test_delta_one_conditional_increment_adds_instead_of_lea(self) -> None:
+        loop = ('<program><function name="mix" params="x:u64" returns="u64">'
+                '<let name="v" value="x"/><repeat times="64">'
+                '<if test="(v &amp; 1) == 0"><set name="v" value="v + {delta}"/></if>'
+                '</repeat><return value="v"/></function>'
+                '<main><print value="mix(20261212)"/><halt/></main></program>')
+        counts = {}
+        for delta in (1, 2):
+            calls: list[tuple] = []
+            original = _Assembler.lea_scaled_disp
+
+            def spy(self, *arguments, _original=original, _seen=calls):
+                _seen.append(arguments)
+                return _original(self, *arguments)
+
+            with mock.patch.object(_Assembler, "lea_scaled_disp", spy):
+                gen = generated(loop.format(delta=delta))
+            counts[delta] = len(calls)
+            region, _ = function_region(gen, "mix")
+            self.assertIn(bytes.fromhex("0f 94"), region)          # SETE
+        # delta == 1 uses ADD r, spare; delta == 2 keeps the scaled LEA.
+        self.assertEqual(counts[2] - counts[1], 1)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n267-") as directory:
+            observed = run_native(loop.format(delta=1), Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"20261213\n", b""))

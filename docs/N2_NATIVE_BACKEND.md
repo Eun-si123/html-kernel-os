@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -6248,3 +6248,115 @@ Ring3 and kernel images are byte-identical. The QEMU Ring3 opt-in test was
 skipped in the local sandbox. A pre-existing store RCX-clobber miscompilation
 found by the round-4 fuzzer (#482: seed `202612338` case `760`) is still open
 at this snapshot and is not addressed by #481.
+
+## 70. N2.67 — loop-head test bounds, in-place BSS count add and loop counter INC/DEC (2026-12-31)
+
+Linux-only change behind the existing `_optimize_operands` gate (the range
+facts stay inside the Linux-only range analysis), so Ring3 and kernel emission
+is byte-identical. One range-analysis extension and three small codegen trims:
+
+- **Loop-head test range facts** (`_head_test_facts`, `_expr_read_bindings`):
+  at a loop head the loop test now also contributes its range fact for a
+  binding the loop writes, as long as the other side of the test reads no
+  binding the loop writes. Previously only relational facts (`a < b` → diff)
+  were added at the head, and `_test_range_facts` was precomputed for
+  `stable` (loop-invariant) bindings only, so a loop's own counter never got a
+  head range from its test. Now `while i > 0` with the counter range `i ∈ (0,8)`
+  gives `i ∈ (1,8)` through `_lower_bound_fact` (which needs an upper end
+  before it answers for u64). `_expr_read_bindings` counts the array a load
+  names (`ArrayLoadIR`/`ArrayFieldIR`) and a field's binding, unlike the
+  narrower `_expr_bindings`, so `i < a[0]` with `a[0] = i` in the body is still
+  not used. The fact is merged both in the settle fixed point and in the head
+  range update. Result: `sort-search` `while j > 0` keeps `j ∈ (1,7)` and
+  `min-heap`'s inner `i`/`parent` ranges follow, removing **15 of the 17**
+  remaining runtime bounds guards (`min-heap` 11, `sort-search` 4; the two
+  left need element-level content reasoning).
+- **In-place `.bss` count add** (`_Assembler.alu_store_rip_bss`): the
+  `out_bytes` append path adds the copied length straight into the `.bss`
+  count (`ADD qword [RIP+disp32], RCX`, 7 B) before `REP MOVSB`, instead of
+  `ADD R8, RCX; REP MOVSB; MOV [RIP+disp32], R8` — −3 B and −1 instruction per
+  program (REP MOVSB leaves RCX at zero, so the length is added first; the
+  ADD's flags are not read before the helper returns).
+- **Loop counter INC/DEC in memory** (`_emit_repeat`, `_emit_while`,
+  `_emit_while` rotated): a loop counter that lives in a frame slot advances
+  with `INC/DEC qword [rbp+disp]` (4 B) instead of `ADD qword [rbp+disp], ±1`
+  (5 B). The following `JNE` re-tests its own flags, so INC/DEC's ZF is the
+  same and its CF is not read. 6 sites: `monte-carlo-pi` 2, `xoshiro256` 4.
+- **`delta == 1` conditional increment**: the branchless
+  `<if test="CMP"><set name="x" value="x + 1"/></if>` adds the 0/1 spare
+  register directly (`ADD dst, spare`, 3 B) instead of `LEA dst, [dst+spare*1]`
+  (4–5 B). `xoshiro256` 1 site.
+
+### 70.1 Size (compute kernels, algorithm corpus and whole Linux corpus)
+
+14 algorithm programs (`.text`) before -> after.
+
+| program | instructions | bytes | `.data` |
+| --- | ---: | ---: | ---: |
+| bitset-sieve | 154 -> **153** (-1) | 479 -> **476** (-3) | 8 -> 8 |
+| crc32 | 118 -> **117** (-1) | 370 -> **367** (-3) | 80 -> 80 |
+| fibonacci | 128 -> **127** (-1) | 400 -> **397** (-3) | 54 -> 54 |
+| graph-bfs | 155 -> **154** (-1) | 494 -> **491** (-3) | 155 -> 155 |
+| hash-table | 175 -> **174** (-1) | 572 -> **569** (-3) | 176 -> 176 |
+| memory-pool | 209 -> **208** (-1) | 709 -> **706** (-3) | 256 -> 256 |
+| min-heap | 206 -> **165** (-41) | 727 -> **558** (-169) | 91 -> **72** (-19) |
+| monte-carlo-pi | 271 -> **270** (-1) | 910 -> **905** (-5) | 148 -> 148 |
+| ring-buffer | 144 -> **143** (-1) | 458 -> **455** (-3) | 120 -> 120 |
+| rle-roundtrip | 181 -> **180** (-1) | 585 -> **582** (-3) | 91 -> 91 |
+| rule30 | 274 -> **273** (-1) | 892 -> **889** (-3) | 140 -> 140 |
+| sort-search | 171 -> **148** (-23) | 563 -> **479** (-84) | 123 -> **104** (-19) |
+| tiny-cpu | 246 -> **245** (-1) | 828 -> **825** (-3) | 80 -> 80 |
+| xoshiro256 | 432 -> **429** (-3) | 1,548 -> **1,539** (-9) | 410 -> 410 |
+| **TOTAL (14 programs)** | **2,864 -> 2,786 (-78, -2.72%)** | **9,535 -> 9,238 (-297, -3.11%)** | **1,932 -> 1,894 (-38)** |
+
+Runtime bounds guards (`fault_array_bounds` helper references) **17 -> 2**
+(remaining: `graph-bfs` 1, `rle-roundtrip` 1); the helper and its 19 B
+`HTMLK_ARRAY_BOUNDS\n` message disappear from `min-heap` and `sort-search`.
+All 14 algorithm programs keep identical stdout/stderr and exit status before
+vs after. No timing measurement is claimed (code-size slice).
+
+Whole Linux corpus (`examples/**`, 63 Linux-compiled programs): `.text` total
+**35,828 -> 35,378 B (-450 B, -1.26%)**, 63/63 programs smaller, 0 larger;
+`.data` **4,431 -> 4,393 B (-38 B)**. Largest reductions:
+`examples/algorithms/min-heap.html` 727 -> 558 (-169),
+`examples/algorithms/sort-search.html` 563 -> 479 (-84),
+`examples/algorithms/xoshiro256.html` 1,548 -> 1,539 (-9),
+`examples/algorithms/monte-carlo-pi.html` 910 -> 905 (-5),
+`examples/primes-input.html` 1,167 -> 1,162 (-5),
+`examples/read-line-words-upper.html` 878 -> 873 (-5),
+`examples/sort-input.html` 1,775 -> 1,770 (-5); the other 56 programs shrink
+by 3 B each.
+
+14 compute kernels (`benchmark_compute.function_bytes`): all 14 extractable,
+total **381 insns / 1,183 B unchanged** (`mix` 87, `branch` 51, `array` 89,
+`calls` 61, `compound` 80, `phases` 199, `dead-stores` 34, `loop-constants` 55,
+`invariant-prefix` 57, `local-cse` 45, `constant-branch` 31, `dyn-array` 173,
+`noninline` 61, `stream` 160).
+
+Ring3 HKEX and kernel objects: **0 changed** — all 162 `user`/`kernel` example
+hashes are identical to baseline.
+
+### 70.2 Correctness evidence
+
+- New `LoopHeadTestBoundsAndTrimN267Tests` in `tests/test_native_perf_n2.py`
+  (6 tests): `alu_store_rip_bss` and `mem_inc_dec` encodings, the guard-free
+  `min-heap`/`sort-search` helpers vs the two guarded programs, the `out_bytes`
+  helper's in-place RIP-relative add (and no `MOV [RIP], R8`), loop-counter
+  INC/DEC in `monte-carlo-pi`/`xoshiro256`, and `delta == 1` using one LEA
+  fewer with an execution check (`mix(20261212)` -> `20261213`).
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — **878 tests
+  OK, 1 skipped** (the QEMU Ring3 opt-in).
+- `python3 scripts/test_native_linux.py` — **ALL NATIVE PROOFS PASS**.
+- `python3 scripts/test_native_fuzz.py --cases 200 --seed 20261214` — **PASS**
+  (200 compared cases, 40 agreed runtime faults).
+- `python3 scripts/check_docs.py` — OK (23 documents).
+
+### 70.3 Not claimed
+
+This is a code-size slice: there is no timing claim. The guard removal relies
+on the existing loop-invariant range analysis and only applies on the Linux
+`_optimize_operands` path; the two remaining guards (`graph-bfs` queue tail,
+`rle-roundtrip` decoded index) need element-level content reasoning and are
+left for a later slice. Ring3 and kernel images are byte-identical. The QEMU
+Ring3 opt-in test was skipped in the local sandbox. The pre-existing store
+RCX-clobber miscompilation (#482) is still open at this snapshot.
