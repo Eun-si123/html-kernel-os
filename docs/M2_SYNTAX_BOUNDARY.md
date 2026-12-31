@@ -356,6 +356,12 @@ backslash escapes (`\n`, `\t`, `\\`, `\"`) to that decoded text.
 `python3 scripts/htmlk_check.py --describe --json` is the canonical source of
 these numbers; the table mirrors its `limits` object.
 
+On default (timed) Ring3, `estimated_output_bytes`, `estimated_steps` and
+`loop_max` take the Linux values (lifted, lifted, 2147483647) and reports are
+not counted; the Kernel / Ring3 column applies to Ring3 only in the browser
+`/live/` guest and in `--user-untimed-bounded` images (see the paragraph above
+the tag table).
+
 `open_elements` (16 simultaneously open elements on Kernel/Ring3, 64 on Linux)
 is a structural limit of the parser, reported as `nesting` / `linux_nesting`
 in the JSON limit table: under `<kernel><onboot>` this allows 13 nested
