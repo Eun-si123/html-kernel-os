@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -7226,3 +7226,77 @@ element updates) were audited for the same missing alias guard and needed no cha
   shape absent from every `examples/**` and benchmark program.
 - No QEMU Ring3/kernel boot run locally (opt-in; covered by the CI full-validation
   lane).
+
+## 78. Correctness fix — nested array-load index keeps its own bounds check (PR #521, 2026-12-31)
+
+Linux-only correctness fix with **no size or timing claim** (`compiler/native_x86.py`,
+`+60/−8`). In the `_proven_array_bounds` pass inside `_optimize_operands`, an array
+load used as an index (`a[b[i]]`, `<store name="a" index="b[i]" value="i"/>`) could
+lose its own bounds check and have the outer access folded away:
+
+- `_index_range(ArrayLoadIR)` returned `facts[array.id]` — the hull of the values
+  stored in that array (0 at declaration, then the union of stored values) — as the
+  load's index range without looking at the load's own index. When that hull was a
+  single point (e.g. 0), `prove()`'s literal fold replaced the whole index expression
+  with `LiteralIR`, so the `b[i]` load and its bounds guard disappeared with it.
+- The `MOD`/`AND`/`SHR` branches of `_index_range` answered without inspecting the
+  left operand at all (`x % 1` → `(0,0)`, `x & 0` → `(0,0)`, `x >> 64` → `(0,0)`,
+  unsigned `x >> s` over an unknown `x`), so the same fold erased a faulting `b[i]`.
+
+`_index_range` now answers only when the expression itself is proven to evaluate
+without a fault:
+
+- `ArrayLoadIR` returns its value hull only when the array has a known length (not a
+  by-reference view) and the load's index range is proven inside `0..length-1`;
+  otherwise `None`, so the load keeps its runtime guard and no outer fold happens.
+- New helper `_index_total(expr, facts)` accepts literals, variables, struct fields,
+  conversions, unary/comparison/boolean nodes, `/` and `%` whose divisor is pinned to
+  one nonzero value, and array loads proven inside their array; `CallIR` is never
+  total.
+- `MOD`/`AND` answer only when the left operand is `_index_total`; unsigned `SHR`
+  over an unknown left and overshift (`shift >= width`) also require
+  `_index_total(left)`.
+
+Safe removals are kept and pinned by tests: `a[b[i]]` inside `for i from 0 to 19`
+still folds to `a[0]` with 0 guards; `a[q[0]]` (hull 0..3) drops only the outer guard;
+`a[n % 8]`, `a[n & 7]`, `a[n >> 61]` and `~i & 63` keep 0 guards.
+
+### 78.1 Evidence (PR #521, merged `b6b15fa`; base `5a8b7fb`)
+
+- On base `5a8b7fb`, with `b:u64[20]`, `a:u64[128]` and a loop `i < n` (n=60),
+  `--native` printed 60 lines and exited 0 for `<print value="a[b[i]]"/>`,
+  `<store name="a" index="b[i]" value="i"/>` (storing 59 at `a[0]`),
+  `a[(b[i] + 1) * 2]`, `a[b[i] % 1]`, `a[b[i] & 0]`, `a[b[i] >> 64]` and
+  `a[b[i] >> 60]`, while generated C (gcc -O2) printed 20 lines and exited 66
+  `HTMLK_ARRAY_BOUNDS`. The fixed backend exits 66 with the same 20 lines and matches
+  C for n=20 (all indexes inside `b`, exit 0). The `let`/`set` path (`let x = b[i] + 1`)
+  already exited 66 on base but had its `a[x]` guard folded; it keeps the guard now.
+- New `tests/test_native_nested_index_bounds.py` (16 tests): the `_index_range`
+  contract (hull only inside the array, inside/outside boundaries, by-ref view,
+  two-level nesting, MOD/AND/SHR left-total requirement, zero/unknown divisor
+  rejection), guard counts and rewritten IR (unproven `a[b[i]]`, store, composite
+  expressions and `let`/`set` paths keep 2 guards; a proven `for` loop has 0 guards
+  and index `LiteralIR(0)`/STATIC_IN_RANGE; `a[q[0]]` drops only the outer guard),
+  and C ↔ `--native` differential runs (exit 66 + `HTMLK_ARRAY_BOUNDS` and 20 stdout
+  lines at i=20, n=20 safe run exit 0, five composite forms, `let` path, values
+  190..0, pass disabled faults). 8 tests fail on unfixed `5a8b7fb`; 16/16 OK after.
+- PR local: `python3 -m unittest discover -s tests -p 'test_native*.py'` — 954 tests
+  OK (7 skipped); `scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS;
+  `scripts/test_native_fuzz.py` — PASS on fresh seeds `2026123101`–`2026123103`
+  (3 × 1,200 cases, 0 refused, runtime faults 287/273/249 agreed by both backends);
+  Ring3/kernel 164/164 example hashes identical to `5a8b7fb` (the pass runs only
+  inside Linux `_optimize_operands`); `.agents/check_standards.py .` PASS,
+  `scripts/check_docs.py` OK, `scripts/agent_feature_map.py validate` 48 features.
+- PR #521 CI: all required checks pass (`test`, Full compiler/kernel/site validation,
+  CodeQL, Agent standards integrity, Change scope, Dependency review, Gitleaks).
+- This docs sync re-ran `tests/test_native_nested_index_bounds.py` on `2df173e`: 16
+  tests OK without gcc on PATH (the parity tests then run the native binary's own
+  exit/stdout/stderr assertions and skip only the gcc C-oracle comparison; CI covers
+  the C side).
+
+### 78.2 Not claimed
+
+- No performance or size claim: the fix only restores a missing bounds check on
+  programs whose nested array-load index can leave the array.
+- No QEMU Ring3/kernel boot run locally (the pass is Linux-only; covered by the CI
+  full-validation lane).
