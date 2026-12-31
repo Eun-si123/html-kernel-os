@@ -28,6 +28,9 @@ class BenchmarkLinuxTests(unittest.TestCase):
         self.assertEqual(len(text), 23068672)
         self.assertEqual(bench.digest(text), "4a26a79b1b74577f4333a9209fb14b81d089e969edea8f16fccca4f8090dd466")
         self.assertEqual(bench.oracle("wordcount", text), b"4352580\n18716093\n")
+        self.assertEqual(bench.oracle("sieve", bench.sieve_input(100)), b"25\n1060\n")
+        self.assertEqual(bench.oracle("sieve", bench.sieve_input(1000)), b"168\n76127\n")
+        self.assertEqual(bench.oracle("sieve", bench.sieve_input(10000)), b"1229\n5736396\n")
 
     def test_wordcount_generator_is_deterministic_and_bounded(self):
         small = bench.wordcount_text(1024)
@@ -40,6 +43,15 @@ class BenchmarkLinuxTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bench.wordcount_text(bad)
 
+    def test_sieve_generator_is_deterministic_and_bounded(self):
+        self.assertEqual(bench.sieve_input(100), b"100\n")
+        self.assertEqual(bench.sieve_input(bench.MAX_SIEVE_N),
+                         f"{bench.MAX_SIEVE_N}\n".encode("ascii"))
+        for bad in (1, bench.MAX_SIEVE_N + 1, True, 1.5, "100"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    bench.sieve_input(bad)
+
     def test_oracle_rejects_unknown_workload_and_bad_input(self):
         with self.assertRaises(ValueError):
             bench.oracle("missing")
@@ -47,6 +59,12 @@ class BenchmarkLinuxTests(unittest.TestCase):
             bench.oracle("bytes-upper-loop", b"x")
         with self.assertRaises(ValueError):
             bench.oracle("wordcount")
+        with self.assertRaises(ValueError):
+            bench.oracle("sieve")
+        for bad in (b"abc\n", b"1\n", f"{bench.MAX_SIEVE_N + 1}\n".encode("ascii"), b"\xff\n"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    bench.oracle("sieve", bad)
 
     def test_check_output_fails_closed_on_mismatch_stderr_or_exit(self):
         for code, stdout, stderr in [(0, b"wrong", b""), (0, b"ok", b"warning"), (1, b"ok", b"")]:
@@ -57,7 +75,7 @@ class BenchmarkLinuxTests(unittest.TestCase):
 
     def test_parameter_bounds_are_enforced(self):
         good = dict(trials=3, warmups=0, seed=0, timeout_s=1, wordcount_bytes=bench.MIN_WORDCOUNT_BYTES,
-                    order="abba", workloads=["bytes-upper-loop"])
+                    order="abba", workloads=["bytes-upper-loop"], sieve_n=bench.MIN_SIEVE_N)
         self.assertEqual(bench.validate_parameters(**good), ["bytes-upper-loop"])
         bad_changes = [
             {"trials": 2}, {"trials": 52}, {"trials": True},
@@ -65,6 +83,7 @@ class BenchmarkLinuxTests(unittest.TestCase):
             {"seed": -1}, {"seed": 1 << 64},
             {"timeout_s": 0}, {"timeout_s": 121},
             {"wordcount_bytes": 1023}, {"wordcount_bytes": bench.MAX_WORDCOUNT_BYTES + 1},
+            {"sieve_n": 1}, {"sieve_n": bench.MAX_SIEVE_N + 1}, {"sieve_n": True}, {"sieve_n": 1.5},
             {"order": "random"},
             {"workloads": []}, {"workloads": ["bytes-upper-loop", "bytes-upper-loop"]},
             {"workloads": ["missing"]},
@@ -205,6 +224,21 @@ class BenchmarkLinuxTests(unittest.TestCase):
         self.assertEqual(wordcount["input"]["bytes"], 65536)
         expected = bench.oracle("wordcount", bench.wordcount_text(65536))
         self.assertEqual(wordcount["expected_stdout"]["sha256"], bench.digest(expected))
+
+    @unittest.skipUnless(HOST, "requires x86-64 Linux")
+    def test_real_direct_sieve_run_matches_oracle(self):
+        report = bench.run(workloads=["sieve"], trials=3, warmups=1, seed=5, order="abba",
+                           aa=False, htmlk_only=True, sieve_n=10000, timeout_s=10)
+        case = report["cases"]["sieve"]
+        self.assertEqual(report["sieve_n"], 10000)
+        self.assertEqual(case["input"]["bytes"], 6)
+        self.assertEqual(case["input"]["generator"],
+                         "sieve_input(n): decimal n followed by a newline")
+        self.assertEqual(case["expected_stdout"]["sha256"], bench.digest(b"1229\n5736396\n"))
+        row = case["backends"]["direct"]
+        self.assertEqual(row["status"], "ok")
+        self.assertGreater(row["text_bytes"], 0)
+        self.assertEqual(len(row["run"]["samples_ns"]), 3)
 
     @unittest.skipUnless(HOST, "requires x86-64 Linux")
     def test_reference_backends_degrade_honestly_or_match_oracle(self):

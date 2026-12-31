@@ -25,8 +25,8 @@ taskset -c 2 python3 scripts/benchmark_linux.py --aa --trials 21 --out /tmp/html
   `PATH`. A missing tool or missing reference source is recorded as `unavailable` with a
   reason and never aborts the run; a present tool whose build fails is a hard error.
 - `--order shuffle --seed N` selects seeded-shuffle trial ordering instead of ABBA.
-  `--workloads a,b`, `--wordcount-bytes N`, `--timeout S`, `--warmups N`, `--trials N`
-  tune the run within fixed bounds.
+  `--workloads a,b`, `--wordcount-bytes N`, `--sieve-n N`, `--timeout S`, `--warmups N`,
+  `--trials N` tune the run within fixed bounds.
 - `--out` must be a **new** path (existing files, symlinks and missing parent
   directories are refused before any work; the report is written with exclusive create).
 
@@ -37,10 +37,17 @@ taskset -c 2 python3 scripts/benchmark_linux.py --aa --trials 21 --out /tmp/html
 | [bytes-upper-loop.html](bytes-upper-loop.html) | 64 KiB bytes buffer × 64 rounds of `97 + i % 26` fill then `-32` | none | 6 B `65\n80\n` | `72cba03e8ecd3e86766b4414a0feb517a0a9032f5e88f832cac96a8499dc7d8e` |
 | [fizzbuzz.html](fizzbuzz.html) | FizzBuzz over 1,000,000 lines | none | 6,274,073 B | `95195a65da8ddd2b9147e90a13efc6bade06c20a7c64a41b247d23a487e14d06` |
 | [wordcount.html](wordcount.html) | `<read mode="word">` word and byte count over stdin | generated text (default 22 MiB) | 17 B `4352580\n18716093\n` | `ea05fa9a3f08379751130bc4c1f1e19824f230a89216dde1664ec9db3f81100e` |
+| [sieve.html](sieve.html) | Eratosthenes sieve (bitset in a 1,562,501-word `u64` array) over 2..n for the stdin limit n; prints prime count and prime sum | generated decimal n + newline (default 100,000,000) | 24 B `5761455\n279209790387276\n` | `c3fc390500d8870b53ecf36983cfddd4fb93a11a32862bd3f33c9c5df72f8867` |
 
-The three HTML fixtures are byte-identical to the audit fixtures whose hashes are cited in
-the 2026-12-20 and 2026-12-21 sections of [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md):
-`5a625519…`, `902d18b4…`, `f5d376a3…`.
+The three HTML fixtures `bytes-upper-loop`, `fizzbuzz` and `wordcount` are byte-identical
+to the audit fixtures whose hashes are cited in the 2026-12-20 and 2026-12-21 sections of
+[docs/PERFORMANCE.md](../../docs/PERFORMANCE.md): `5a625519…`, `902d18b4…`, `f5d376a3…`.
+`sieve` is an algorithm-centred (compute-heavy) whole-process workload added 2026-12-31:
+its stdin is a single runtime value so a reference compiler cannot fold the fixed answer,
+its output is 24 bytes so output serialisation does not dominate, and its default
+`n = 100,000,000` runs for a measurable time (roughly 1.1 s on the direct backend and
+0.7 s for the G++ `-O2` reference on one shared host — a descriptive single observation,
+not a recorded ledger entry).
 
 **Wordcount input formula (no large input files are committed).** `wordcount_text(size)`
 cycles the 20 Greek words `alpha beta gamma delta epsilon zeta eta theta iota kappa
@@ -50,6 +57,13 @@ default `size` is 22 MiB (`23068672` bytes), sha256
 `4a26a79b1b74577f4333a9209fb14b81d089e969edea8f16fccca4f8090dd466` — the same generator
 and hash as the recorded 22 MiB audit text. `--wordcount-bytes` changes the size within
 `[1024, 67108864]`.
+
+**Sieve input (no input file is committed).** `sieve_input(n)` is the ASCII decimal `n`
+followed by one newline, so the default input is 10 bytes `100000000\n` (sha256
+`58b91a9ac77798a99aa0b71e99ce203c72f7dfd33d54e5fb2e6fdeec5379c95b`). `--sieve-n` changes
+`n` within `[2, 100000000]`; the fixture's `u64` bitset array is sized for the maximum
+(the index `n / 64` must stay below 1,562,501). The independent Python oracle runs the
+same sieve in a `bytearray` and prints the prime count and the sum of the primes.
 
 The optional [C++20](bytes-upper-loop.cpp) and [Rust](bytes-upper-loop.rs) reference
 sources (`.cpp` / `.rs` beside each fixture) are independent implementations of the same
@@ -109,7 +123,7 @@ such a row measures the optimized fixed program, not the algorithm's runtime.
 Recorded fields:
 
 - `head`, `harness_sha256`, `htmlk_only`, `aa_enabled`, `seed`, `trials`, `warmups`,
-  `order`, `wordcount_bytes`, `timeout_s`, `compile_timeout_s`, `flags`
+  `order`, `wordcount_bytes`, `sieve_n`, `timeout_s`, `compile_timeout_s`, `flags`
 - `host`: CPU model, microcode, CPU count, kernel, machine, Python version, affinity
   mask, cpufreq governor/min/max when available, `load_before` / `load_after`
 - `backends`: per-backend availability status, path, version, linkage, or unavailable

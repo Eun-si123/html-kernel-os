@@ -32,7 +32,7 @@ from compiler.htmlk import compile_html
 from compiler.native_x86 import compile_source
 
 FIX = ROOT / "benchmarks" / "linux"
-WORKLOADS = ("bytes-upper-loop", "fizzbuzz", "wordcount")
+WORKLOADS = ("bytes-upper-loop", "fizzbuzz", "wordcount", "sieve")
 REFERENCE_KINDS = ("gcc", "g++", "rustc")
 GCC_FLAGS = ["-std=c11", "-O2", "-static", "-Wall", "-Wextra"]
 GXX_FLAGS = ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"]
@@ -42,6 +42,9 @@ REFERENCE_EXT = {"g++": ".cpp", "rustc": ".rs"}
 DEFAULT_WORDCOUNT_BYTES = 22 * 1024 * 1024
 MIN_WORDCOUNT_BYTES = 1024
 MAX_WORDCOUNT_BYTES = 64 * 1024 * 1024
+DEFAULT_SIEVE_N = 100_000_000
+MIN_SIEVE_N = 2
+MAX_SIEVE_N = 100_000_000
 MIN_TRIALS, MAX_TRIALS = 3, 51
 MAX_WARMUPS = 10
 MIN_TIMEOUT_S, MAX_TIMEOUT_S = 1, 120
@@ -69,6 +72,13 @@ def wordcount_text(size: int) -> bytes:
         index += 1
         out += b"\n" if index % 12 == 0 else b" "
     return bytes(out[:size])
+
+
+def sieve_input(n: int) -> bytes:
+    """Deterministic stdin for sieve: the decimal limit n followed by a newline."""
+    if isinstance(n, bool) or not isinstance(n, int) or not MIN_SIEVE_N <= n <= MAX_SIEVE_N:
+        raise ValueError(f"sieve n must be an integer in [{MIN_SIEVE_N}, {MAX_SIEVE_N}]")
+    return f"{n}\n".encode("ascii")
 
 
 def oracle(name: str, stdin_bytes: bytes | None = None) -> bytes:
@@ -99,6 +109,26 @@ def oracle(name: str, stdin_bytes: bytes | None = None) -> bytes:
         words = stdin_bytes.split()
         chars = sum(len(word) for word in words)
         return f"{len(words)}\n{chars}\n".encode("ascii")
+    if name == "sieve":
+        if stdin_bytes is None:
+            raise ValueError("sieve requires generated stdin")
+        try:
+            n = int(stdin_bytes.decode("ascii").strip())
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("sieve stdin must be a decimal integer followed by a newline") from exc
+        if not MIN_SIEVE_N <= n <= MAX_SIEVE_N:
+            raise ValueError(f"sieve n must be an integer in [{MIN_SIEVE_N}, {MAX_SIEVE_N}]")
+        prime = bytearray(b"\x01") * (n + 1)
+        prime[0:2] = b"\x00\x00"
+        p = 2
+        while p * p <= n:
+            if prime[p]:
+                start = p * p
+                prime[start:n + 1:p] = b"\x00" * (((n - start) // p) + 1)
+            p += 1
+        count = prime.count(1)
+        total = sum(k for k, flag in enumerate(prime) if flag)
+        return f"{count}\n{total}\n".encode("ascii")
     raise ValueError(f"unknown workload: {name}")
 
 
@@ -314,7 +344,8 @@ def build_reference(kind: str, name: str, text: str, work: Path, binary: Path, t
 
 
 def validate_parameters(*, trials: int, warmups: int, seed: int, timeout_s: int,
-                        wordcount_bytes: int, order: str, workloads: list[str]) -> list[str]:
+                        wordcount_bytes: int, order: str, workloads: list[str],
+                        sieve_n: int = DEFAULT_SIEVE_N) -> list[str]:
     if isinstance(trials, bool) or not isinstance(trials, int) or not MIN_TRIALS <= trials <= MAX_TRIALS:
         raise ValueError(f"trials must be an integer in [{MIN_TRIALS}, {MAX_TRIALS}]")
     if isinstance(warmups, bool) or not isinstance(warmups, int) or not 0 <= warmups <= MAX_WARMUPS:
@@ -325,6 +356,8 @@ def validate_parameters(*, trials: int, warmups: int, seed: int, timeout_s: int,
         raise ValueError(f"timeout must be an integer in [{MIN_TIMEOUT_S}, {MAX_TIMEOUT_S}] seconds")
     if isinstance(wordcount_bytes, bool) or not isinstance(wordcount_bytes, int) or not MIN_WORDCOUNT_BYTES <= wordcount_bytes <= MAX_WORDCOUNT_BYTES:
         raise ValueError(f"wordcount bytes must be an integer in [{MIN_WORDCOUNT_BYTES}, {MAX_WORDCOUNT_BYTES}]")
+    if isinstance(sieve_n, bool) or not isinstance(sieve_n, int) or not MIN_SIEVE_N <= sieve_n <= MAX_SIEVE_N:
+        raise ValueError(f"sieve n must be an integer in [{MIN_SIEVE_N}, {MAX_SIEVE_N}]")
     if order not in ("abba", "shuffle"):
         raise ValueError("order must be 'abba' or 'shuffle'")
     if not workloads or len(set(workloads)) != len(workloads) or any(name not in WORKLOADS for name in workloads):
@@ -355,12 +388,14 @@ def guard_output_path(path: Path) -> Path:
 
 def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 3,
         seed: int = 118, order: str = "abba", aa: bool = False, htmlk_only: bool = False,
-        wordcount_bytes: int = DEFAULT_WORDCOUNT_BYTES, timeout_s: int = 30) -> dict:
+        wordcount_bytes: int = DEFAULT_WORDCOUNT_BYTES, timeout_s: int = 30,
+        sieve_n: int = DEFAULT_SIEVE_N) -> dict:
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise RuntimeError("requires x86-64 Linux")
     chosen = validate_parameters(trials=trials, warmups=warmups, seed=seed, timeout_s=timeout_s,
                                  wordcount_bytes=wordcount_bytes, order=order,
-                                 workloads=list(WORKLOADS) if workloads is None else workloads)
+                                 workloads=list(WORKLOADS) if workloads is None else workloads,
+                                 sieve_n=sieve_n)
     rng = random.Random(seed)
     report = {
         "schema": 1,
@@ -376,6 +411,7 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
         "warmups": warmups,
         "order": order,
         "wordcount_bytes": wordcount_bytes,
+        "sieve_n": sieve_n,
         "timeout_s": timeout_s,
         "compile_timeout_s": COMPILE_TIMEOUT_S,
         "flags": {"gcc": GCC_FLAGS, "g++": GXX_FLAGS, "rustc": RUSTC_FLAGS},
@@ -412,7 +448,16 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
         for name in chosen:
             source = FIX / f"{name}.html"
             text = source.read_text(encoding="utf-8")
-            input_bytes = wordcount_text(wordcount_bytes) if name == "wordcount" else None
+            input_generator = None
+            if name == "wordcount":
+                input_bytes = wordcount_text(wordcount_bytes)
+                input_generator = ("wordcount_text(size): 20 cycling Greek words, "
+                                   "newline every 12 words, truncated to size")
+            elif name == "sieve":
+                input_bytes = sieve_input(sieve_n)
+                input_generator = "sieve_input(n): decimal n followed by a newline"
+            else:
+                input_bytes = None
             expected = oracle(name, input_bytes)
             input_path = None
             if input_bytes is not None:
@@ -519,7 +564,7 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
                 "args": list(args),
                 "input": None if input_bytes is None else {
                     "bytes": len(input_bytes), "sha256": digest(input_bytes),
-                    "generator": "wordcount_text(size): 20 cycling Greek words, newline every 12 words, truncated to size",
+                    "generator": input_generator,
                 },
                 "expected_stdout": {"bytes": len(expected), "sha256": digest(expected)},
                 "order_schedule": schedule,
@@ -551,6 +596,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="also run an A/A noise-floor arm (same direct binary in both slots)")
     parser.add_argument("--wordcount-bytes", type=int, default=DEFAULT_WORDCOUNT_BYTES,
                         help="generated stdin size for wordcount in bytes")
+    parser.add_argument("--sieve-n", type=int, default=DEFAULT_SIEVE_N,
+                        help=f"sieve upper limit n written to stdin ({MIN_SIEVE_N}..{MAX_SIEVE_N})")
     parser.add_argument("--timeout", type=int, default=30, help="per-process timeout in seconds")
     args = parser.parse_args(argv)
     try:
@@ -558,7 +605,8 @@ def main(argv: list[str] | None = None) -> int:
         names = [part.strip() for part in args.workloads.split(",") if part.strip()]
         report = run(workloads=names, trials=args.trials, warmups=args.warmups, seed=args.seed,
                      order=args.order, aa=args.aa, htmlk_only=args.htmlk_only,
-                     wordcount_bytes=args.wordcount_bytes, timeout_s=args.timeout)
+                     wordcount_bytes=args.wordcount_bytes, timeout_s=args.timeout,
+                     sieve_n=args.sieve_n)
         with args.out.open("x", encoding="utf-8") as handle:
             json.dump(report, handle, indent=2)
             handle.write("\n")
