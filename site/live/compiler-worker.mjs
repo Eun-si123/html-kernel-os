@@ -25,9 +25,9 @@ const SCHEMA_VERSION = 2;
  * and `compiler.target_matrix` (PR-M2b), so a bundle without either file cannot
  * even be imported, and the manifest's exact file count is checked below.
  * tests/test_target_parity.py fails if the two lists ever differ again. */
-const FILES = ['__init__.py','numeric_types.py','value_types.py','language.py',
-               'function_codegen.py','htmlk.py','modules.py','target_matrix.py',
-               'hint_rules.py','diagnostics.py'];
+const FILES = ['__init__.py','numeric_types.py','value_types.py','parser_core.py',
+               'language.py','function_codegen.py','htmlk.py','modules.py',
+               'target_matrix.py','hint_rules.py','diagnostics.py'];
 /* Exported front end + IR serialiser: the same canonical bytes the offline
  * proof uses, so the browser cannot diverge from `scripts/build_browser_hkex.py`. */
 const SUPPLEMENTAL = {'compiler/ir.py':'ir.py','scripts/ir_export.py':'ir_export.py',
