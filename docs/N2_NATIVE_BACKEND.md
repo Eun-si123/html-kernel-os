@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31) · [§79 N2.73](#79-n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -7300,3 +7300,105 @@ still folds to `a[0]` with 0 guards; `a[q[0]]` (hull 0..3) drops only the outer 
   programs whose nested array-load index can leave the array.
 - No QEMU Ring3/kernel boot run locally (the pass is Linux-only; covered by the CI
   full-validation lane).
+
+## 79. N2.73 — drop the redundant shift-count mask on bounded `u64` shifts (2026-12-31)
+
+Linux-only measured speedup that also shrinks the one example using the shape
+(`compiler/native_x86.py`, `+29/−0`; PR #523, merged `0511564`). `SHL/SHR r64, CL`
+already reads only the low six bits of CL, so a 64-bit shift whose count is
+`x % 64` or `x & 63` needs no mask instruction to build that count: loading `x`
+straight into RCX shifts by the same amount. The sieve loops now emit
+`MOV RCX, k` / `SHL RAX, CL` instead of `MOV RCX, k` / `AND RCX, 0x3F` /
+`SHL RAX, CL`.
+
+- Where: `_CodeGen._emit_binary`, behind the Linux-only `_optimize_operands` gate.
+  After the shift's left side is evaluated into RAX, the elision applies when the
+  shift is `SHL`/`SHR` with a 64-bit result (`expr.type.width == 64`), its count
+  is a `Type.U64` `x % 64` or `x & 63` with literal 64 / 63, `id(expr)` is in
+  `_bounded_shifts` (count proven below 64, so the language's overshift-to-zero
+  rule cannot fire), and `x` is a leaf (single non-faulting load, not forwarded):
+  `x` is loaded into RCX via `_emit_leaf` and `_emit_shift(expr)` +
+  `_normalize_binary(expr)` run unchanged, skipping the count's mask.
+- Soundness boundaries:
+  - **64-bit shift width only** — a 32-bit shift masks CL to 5 bits and needs
+    `count >= 32 -> 0`, which its mask and guard still handle.
+  - **Count type `Type.U64` only** — a signed `x % 64` can be negative, and the
+    checker also rejects signed shift counts (`bitwise operations require
+    unsigned integers`).
+  - **`_bounded_shifts` required** — without the proof `_emit_shift` falls back
+    to its runtime `CMP RCX, 64` / `JAE zero` check, which reads RCX unmasked;
+    the elision would turn `x >= 64` into zero.
+  - **Leaf only** — the left side has already been evaluated and a leaf is one
+    non-faulting load, so evaluation order, faults and calls are unchanged.
+    Runtime-checked array loads (`a[i] % 64`) and calls (`bump(x) % 64`) keep the
+    general path (bounds fault exit 66 / call result preserved).
+  - Ring3 and kernel builds leave `_optimize_operands` off and `_bounded_shifts`
+    empty — byte-identical.
+- Rejected candidates from the post-#519 audit, same hardware: `BTS` for the
+  marking update (+16.4 ms full, +5.5 %), register `BT` for counting (tie ±3 %),
+  memory `BT` (+45 %).
+
+### 79.1 Evidence (PR #523, merged `0511564`; base `b6b15fa`)
+
+- Timing: same VM (4-vCPU EPYC sandbox), 5 warmups + **101 ABBA-interleaved paired
+  trials**, child CPU time (`ru_utime + ru_stime`), stdout sha256 checked against
+  the oracle before timing (`sieve` → `c3fc390500d8…` = `5761455\n279209790387276\n`,
+  `fizzbuzz` → `95195a65da8d…`, `bytes-upper-loop` → `72cba03e8ecd…`, `wordcount`
+  → `ea05fa9a3f08…`, `compute` → `3746beb60a15…`, identical for both builds).
+  `sieve` (n = 100,000,000) 292.280 (287.608–297.048) → **285.560
+  (282.255–290.712) ms**, ratio **0.9770**, paired median **0.9829** (−6.72 ms,
+  −2.3 % CPU time), consistent with the audit's prototype-B sessions (306.0 →
+  299.7 ms, ratio 0.977, paired −7.2 ms; second session −10.4 ms). `fizzbuzz`
+  5.294 → 5.290 (0.9992), `bytes-upper-loop` 3.444 → 3.459 (1.0044), `wordcount`
+  13.023 → 12.884 (0.9893) and `compute` control 18.560 → 18.558 (0.9999) are
+  byte-identical ELF noise-floor controls. Single-VM signal, not a certified
+  benchmark; no GCC ratio is claimed.
+- Size: `sieve` `.text` 1,271 → **1,251 B** (−20; three `AND RCX, 0x3F` sites at
+  4 B each plus 8 B of branch relaxation), `.data` 139 B unchanged; `fizzbuzz`
+  436/251, `bytes-upper-loop` 404/16, `wordcount` 742/319 and `compute` control
+  292/8 are identical. `examples/algorithms/bitset-sieve.html` is the one example
+  using the shape: `.text` **499 → 491 B** (−8), `.data` 208 B unchanged; 14
+  `examples/algorithms/` programs `.text` 9,400 → 9,392 B (−8), `.data` 4,294 B;
+  whole 64-program Linux `examples/**` corpus `.text` 35,765 → 35,757 B (−8),
+  `.data` 9,432 B; 14 fixed compute kernels (`benchmark_compute.function_bytes`)
+  unchanged at 1,183 B. Ring3 + kernel example images over `examples/**`:
+  **164/164 sha256 identical** to `b6b15fa` (user: 35 compiled hashes + 47
+  identical errors; kernel: 23 + 59).
+- New `tests/test_native_shift_mask_n273.py` — **16 tests** (7 encoding, 9
+  C ↔ `--native` parity): no `AND r64, 0x3F` and `SHL/SHR RAX, CL` kept for
+  `x % 64` and `x & 63`; a count bound to a variable first keeps its mask; a
+  sieve-shaped bitset loop drops both masks; `x % 32` keeps `AND RCX, 0x1F`;
+  `u32` counts keep `AND 0x3F`; signed `i64` shift count rejected by the checker;
+  with the boundedness pass patched off the mask stays and `x = 0, 5, 63, 64,
+  65, 100` still shift by `x % 64`; Ring3/kernel builds never call the Linux
+  leaf load; C ↔ `--native` boundary parity for `0, 1, 5, 31, 32, 63, 64, 65,
+  100, 127, 128, 1000, 2^64−1`; sieve-shaped loop (n = 200, 1000); `u32`
+  overshift (`x = 40` → 0); `x % 32`, `x % 65`, `x & 64` overshift; signed
+  `i64 % 64` cast to `u64`; faulting `a[i] % 64` / `a[i] & 63` (exit 66,
+  `HTMLK_ARRAY_BOUNDS`, marker compared to C); faulting left operand
+  `a[i] << (i % 64)`; calling count `bump(x) % 64` keeps the call result;
+  `benchmarks/linux/sieve.html` builds without the mask and n = 1000 →
+  `168\n76127\n`.
+- PR local: `PATH=/workspace/gcctool/bin:$PATH python3 -m unittest discover -s
+  tests -p 'test_native*.py'` — **970 tests OK (skipped=7)**;
+  `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS;
+  `python3 scripts/test_native_fuzz.py --cases 1000` on fresh seeds `20261291`,
+  `20261292`, `20261293` — PASS (1000 compared each, 0 refused, 220/219/228
+  runtime-fault agreements); `python3 -m unittest tests.test_bitset_rle_examples`
+  — 6 tests OK (2 skipped without the CI gcc sanitizer toolchain);
+  `.agents/check_standards.py .` — PASS.
+- PR #523 CI: all required checks pass (`test`, Full compiler/kernel/site
+  validation, CodeQL, Agent standards integrity, Change scope, Dependency
+  review, Gitleaks).
+- This docs sync re-ran `tests/test_native_shift_mask_n273.py` on `0511564`
+  (16 tests OK with gcc on PATH), `test_native*.py` (970 tests OK, skipped=7)
+  and re-measured the sizes above (`sieve` 1,251/139 B, `bitset-sieve` 491/208 B,
+  14 algorithm programs 9,392/4,294 B, 64-program Linux corpus 35,757/9,432 B).
+
+### 79.2 Not claimed
+
+- No GCC ratio; the timing is a single-VM signal on `sieve` only.
+- No kernel/Ring3 timing; those builds are byte-identical.
+- No size or timing change for programs without a bounded 64-bit `x % 64` /
+  `x & 63` shift count (`fizzbuzz`, `bytes-upper-loop`, `wordcount` and
+  `compute` binaries are identical).
