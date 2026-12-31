@@ -147,7 +147,12 @@ AST_SYNTAX_PLAIN = {
     "DictComp": "dict comprehension is not supported",
 }
 DECLARED_NAME = re.compile(r"<(?:let|array|input|for)\b[^>]*?\bname=\"([A-Za-z_][A-Za-z_0-9]*)\"")
+FUNCTION_NAMES = re.compile(r"<function\b[^>]*?\bname=\"([A-Za-z_][A-Za-z_0-9]*)\"")
 FUNCTION_PARAMS = re.compile(r"params=\"([^\"]*)\"")
+UNKNOWN_ATTR = re.compile(r"unknown=\[([^\]]*)\]")
+STRUCT_ARGUMENT = re.compile(
+    r"function '[^']*' parameter '[^']*' (?:requires struct|takes a struct) "
+    r"([A-Za-z_][A-Za-z_0-9]*)")
 ATTR_VALUE = re.compile(r'="([^"]*)"')
 EXPRESSION_ALPHABET = frozenset(
     "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_ "
@@ -257,6 +262,26 @@ def _declared_names(source: str | None) -> list[str]:
             if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
                 names.add(name)
     return sorted(names)
+
+
+def _function_names(source: str | None) -> list[str]:
+    """Function names declared in the source, for undefined-call typo matches."""
+    if not source:
+        return []
+    return sorted(set(FUNCTION_NAMES.findall(source)))
+
+
+def _unknown_attr_suggestion(tag: str, message: str) -> str:
+    """'Did you mean ...? ' for a misspelled attribute, or empty when far."""
+    listed = UNKNOWN_ATTR.search(message)
+    if not listed:
+        return ""
+    allowed = sorted(ALLOWED.get(tag, set()))
+    for unknown in re.findall(r"'([^']*)'", listed.group(1)):
+        close = get_close_matches(unknown, allowed, n=1, cutoff=0.6)
+        if close:
+            return f"Did you mean '{close[0]}'? "
+    return ""
 
 
 def _user_missing_halt(source: str | None) -> bool:
@@ -957,7 +982,8 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
                 '(1..64 iterations): <while test="x &lt; 3" max="64">. On Linux and '
                 'Ring3 max= is optional, so the same loop compiles there without it.')
         allowed = ", ".join(sorted(ALLOWED.get(attrs.group(1), set())))
-        return "HK102_ATTRS", (f"Allowed attributes: {allowed or '(none)'}. "
+        suggestion = _unknown_attr_suggestion(attrs.group(1), message)
+        return "HK102_ATTRS", (f"{suggestion}Allowed attributes: {allowed or '(none)'}. "
                               "Use documented names and quoted values; value semantics are target-specific.")
     if "<let> requires value= or a struct type=" in message or "requires value=; only a declared" in message:
         allowed = ", ".join(sorted(ALLOWED.get("let", set())))
@@ -1158,6 +1184,31 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             return "HK100_COMPILE", declare
         return "HK100_COMPILE", (
             f'{declare} To print text instead of a variable, write <print>text</print>.')
+    undefined_fn = re.match(r"undefined function '([^']*)'", message)
+    if undefined_fn:
+        name = undefined_fn.group(1)
+        close = get_close_matches(name, _function_names(ctx.source), n=1, cutoff=0.6)
+        if close:
+            return "HK100_COMPILE", (
+                f"Did you mean '{close[0]}'? Declare it with "
+                f'<function name="{close[0]}" params="x:u64" returns="u64"> at the '
+                "document root.")
+        return "HK100_COMPILE", (
+            f'Declare it with <function name="{name}" params="x:u64" returns="u64"> '
+            "at the document root outside <main>, or import the file that defines it "
+            'with <import path="./lib.html"/> before use.')
+    struct_arg = STRUCT_ARGUMENT.search(message)
+    if struct_arg:
+        required = struct_arg.group(1)
+        if "takes a struct" in message:
+            return "HK100_COMPILE", (
+                f"Pass a {required} variable, not a number or expression: "
+                f'<let name="p" type="{required}"/> declares one (or copy a whole struct '
+                f'value with <let name="q" type="{required}" value="p"/>), then call '
+                f"the function with it.")
+        return "HK100_COMPILE", (
+            f"Pass a {required} variable, or copy a whole struct value with "
+            f'<let name="q" type="{required}" value="p"/>.')
     unknown_type = re.search(r"unknown struct type '([^']+)'", message)
     if unknown_type:
         name = unknown_type.group(1)

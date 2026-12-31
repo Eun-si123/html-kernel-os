@@ -245,5 +245,142 @@ class ExistingHintsAreKept(unittest.TestCase):
                          "Reduce input size, nesting, loop count, or static output budget.")
 
 
+class RepairHintDiagnostics(unittest.TestCase):
+    """PR-M3: the last two hint gaps — a misspelled function and a struct argument.
+
+    The message text is unchanged (scripts/eval_language_comparison.py keys on
+    the `undefined function ` prefix); the hint carries the repair and each
+    hinted repair compiles here with the same compiler.
+    """
+
+    POINT = ('<struct name="Point"><field name="x" type="u64"/>'
+             '<field name="y" type="u64"/></struct>')
+
+    def diagnose(self, source: str) -> dict:
+        report = check(source, target="linux", file="agent.html")
+        self.assertFalse(report["ok"])
+        return report["diagnostics"][0]
+
+    def test_misspelled_function_call_suggests_the_declared_function(self):
+        source = ('<program>\n'
+                  '  <function name="double" params="x:u64" returns="u64">\n'
+                  '    <return value="x * 2"/>\n'
+                  '  </function>\n'
+                  '  <main>\n    <print value="doubel(2)"/>\n    <halt/>\n'
+                  '  </main>\n'
+                  '</program>\n')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertEqual(diagnostic["message"], "undefined function 'doubel'")
+        self.assertEqual(
+            diagnostic["hint"],
+            "Did you mean 'double'? Declare it with "
+            "<function name=\"double\" params=\"x:u64\" returns=\"u64\"> at the "
+            "document root.")
+        fixed = source.replace("doubel(2)", "double(2)")
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+    def test_unknown_function_without_a_close_name_names_the_declaration_form(self):
+        diagnostic = self.diagnose(program(
+            '    <print value="totally_other(2)"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertEqual(diagnostic["message"], "undefined function 'totally_other'")
+        self.assertNotIn("Did you mean", diagnostic["hint"])
+        self.assertIn('<function name="totally_other" params="x:u64" returns="u64">',
+                      diagnostic["hint"])
+        self.assertIn("at the document root", diagnostic["hint"])
+        self.assertIn('<import path="./lib.html"/>', diagnostic["hint"])
+        # The hinted declaration shape compiles at the document root.
+        fixed = ('<program>\n'
+                 '  <function name="totally_other" params="x:u64" returns="u64">\n'
+                 '    <return value="x"/>\n'
+                 '  </function>\n'
+                 '  <main>\n    <print value="totally_other(2)"/>\n    <halt/>\n'
+                 '  </main>\n'
+                 '</program>\n')
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+    def test_struct_argument_wrong_variable_offers_the_whole_struct_copy(self):
+        source = ('<program>\n'
+                  '  ' + self.POINT + '\n'
+                  '  <function name="f" params="p:Point" returns="u64">\n'
+                  '    <return value="p.x"/>\n'
+                  '  </function>\n'
+                  '  <main>\n    <let name="a" value="3"/>\n'
+                  '    <print value="f(a)"/>\n    <halt/>\n'
+                  '  </main>\n'
+                  '</program>\n')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertEqual(
+            diagnostic["message"],
+            "function 'f' parameter 'p' requires struct Point; pass a Point variable")
+        self.assertEqual(
+            diagnostic["hint"],
+            "Pass a Point variable, or copy a whole struct value with "
+            "<let name=\"q\" type=\"Point\" value=\"p\"/>.")
+        # The hinted copy shape compiles and passes a whole struct value.
+        fixed = ('<program>\n'
+                 '  ' + self.POINT + '\n'
+                 '  <function name="f" params="p:Point" returns="u64">\n'
+                 '    <return value="p.x"/>\n'
+                 '  </function>\n'
+                 '  <main>\n    <let name="p" type="Point"/>\n'
+                 '    <set name="p.x" value="3"/>\n'
+                 '    <let name="q" type="Point" value="p"/>\n'
+                 '    <print value="f(q)"/>\n    <halt/>\n'
+                 '  </main>\n'
+                 '</program>\n')
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+    def test_struct_argument_member_access_asks_for_the_whole_value(self):
+        source = ('<program>\n'
+                  '  ' + self.POINT + '\n'
+                  '  <function name="f" params="p:Point" returns="u64">\n'
+                  '    <return value="p.x"/>\n'
+                  '  </function>\n'
+                  '  <main>\n    <let name="a" type="Point"/>\n'
+                  '    <print value="f(a.x)"/>\n    <halt/>\n'
+                  '  </main>\n'
+                  '</program>\n')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertIn("that member is u64, not a whole Point value",
+                      diagnostic["message"])
+        self.assertEqual(
+            diagnostic["hint"],
+            "Pass a Point variable, or copy a whole struct value with "
+            "<let name=\"q\" type=\"Point\" value=\"p\"/>.")
+        fixed = source.replace("f(a.x)", "f(a)")
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+    def test_struct_argument_expression_says_a_variable_not_a_number(self):
+        diagnostic = self.diagnose('<program>\n'
+            '  ' + self.POINT + '\n'
+            '  <function name="f" params="p:Point" returns="u64">\n'
+            '    <return value="p.x"/>\n'
+            '  </function>\n'
+            '  <main>\n    <print value="f(1 + 2)"/>\n    <halt/>\n'
+            '  </main>\n'
+            '</program>\n')
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertEqual(
+            diagnostic["message"],
+            "function 'f' parameter 'p' takes a struct Point value; pass a Point variable")
+        self.assertIn("Pass a Point variable, not a number or expression",
+                      diagnostic["hint"])
+        self.assertIn('<let name="p" type="Point"/>', diagnostic["hint"])
+        fixed = ('<program>\n'
+                 '  ' + self.POINT + '\n'
+                 '  <function name="f" params="p:Point" returns="u64">\n'
+                 '    <return value="p.x"/>\n'
+                 '  </function>\n'
+                 '  <main>\n    <let name="p" type="Point"/>\n'
+                 '    <print value="f(p)"/>\n    <halt/>\n'
+                 '  </main>\n'
+                 '</program>\n')
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
