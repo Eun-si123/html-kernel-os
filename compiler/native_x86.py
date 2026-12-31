@@ -10398,7 +10398,11 @@ class _CodeGen:
                 return True
             if slot is not None:
                 other = self._slot_operand(rhs, frame)
-                if other is not None:
+                if other is not None and other != slot:
+                    # A second read of the destination itself still needs the
+                    # value from before the chain updated the slot, so it
+                    # keeps the general load / apply / store path (as the
+                    # register branch above excludes its own home).
                     ops.append(("slot", expr.op, other))
                     return True
             if not ops and expr.op in _BINARY_ALU and dst != RAX:
