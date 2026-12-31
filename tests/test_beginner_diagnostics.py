@@ -437,5 +437,83 @@ class UX4ConfusionDiagnosticsTest(unittest.TestCase):
         self.assertNotIn("ASCII", diagnostic["hint"])
 
 
+class AttributeTypoDiagnosticsTest(unittest.TestCase):
+    """PR-M3: a misspelled attribute name names the attribute it meant.
+
+    The suggestion is prepended to the existing `Allowed attributes: ...`
+    sentence, so callers that assert the list still match, and a name that is
+    far from every allowed attribute keeps the hint byte-for-byte as before.
+    """
+
+    def diagnose(self, source: str) -> dict:
+        report = check(source, target="linux", file="attrs.html")
+        self.assertFalse(report["ok"])
+        return report["diagnostics"][0]
+
+    def test_let_attribute_typo_suggests_value(self):
+        diagnostic = self.diagnose(program(
+            '    <let name="x" valu="1"/>\n    <print value="x"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+        self.assertEqual(diagnostic["message"],
+                         "invalid attributes on <let>; unknown=['valu'], missing=[]")
+        self.assertTrue(diagnostic["hint"].startswith("Did you mean 'value'? "))
+        self.assertIn("Allowed attributes: count, length, name, text, type, value.",
+                      diagnostic["hint"])
+        fixed = program(
+            '    <let name="x" value="1"/>\n    <print value="x"/>\n    <halt/>\n')
+        self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+    def test_print_attribute_typo_suggests_value(self):
+        diagnostic = self.diagnose(program(
+            '    <let name="x" value="1"/>\n    <print valu="x"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+        self.assertEqual(
+            diagnostic["hint"],
+            "Did you mean 'value'? Allowed attributes: length, newline, stream, "
+            "value. Use documented names and quoted values; value semantics are "
+            "target-specific.")
+
+    def test_far_attribute_name_keeps_the_plain_allowed_list(self):
+        diagnostic = self.diagnose(program(
+            '    <let name="x" zzzz="1"/>\n    <print value="x"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+        self.assertEqual(diagnostic["message"],
+                         "invalid attributes on <let>; unknown=['zzzz'], missing=[]")
+        self.assertEqual(
+            diagnostic["hint"],
+            "Allowed attributes: count, length, name, text, type, value. Use "
+            "documented names and quoted values; value semantics are target-specific.")
+        self.assertNotIn("Did you mean", diagnostic["hint"])
+
+    def test_non_attribute_word_like_colour_is_not_forced_into_a_suggestion(self):
+        diagnostic = self.diagnose(program(
+            '    <print value="42" colour="red"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+        self.assertNotIn("Did you mean", diagnostic["hint"])
+        self.assertTrue(diagnostic["hint"].startswith("Allowed attributes: "))
+
+    def test_missing_attribute_without_unknown_keeps_the_plain_list(self):
+        # unknown=[] has no misspelling to suggest, so the hint stays as it was.
+        diagnostic = self.diagnose(program(
+            '    <let value="1"/>\n    <print value="1"/>\n    <halt/>\n'))
+        self.assertEqual(diagnostic["code"], "HK102_ATTRS")
+        self.assertEqual(diagnostic["message"],
+                         "invalid attributes on <let>; unknown=[], missing=['name']")
+        self.assertEqual(
+            diagnostic["hint"],
+            "Allowed attributes: count, length, name, text, type, value. Use "
+            "documented names and quoted values; value semantics are target-specific.")
+        # The kernel <while> missing max= keeps its dedicated hint too.
+        report = check(program(
+            '    <let name="x" value="1"/>\n    <while test="x &lt; 2">'
+            '<set name="x" value="x + 1"/></while>\n    <halt/>\n'),
+            target="kernel", file="kernel.html")
+        missing = report["diagnostics"][0]
+        self.assertEqual(missing["code"], "HK102_ATTRS")
+        self.assertNotIn("Did you mean", missing["hint"])
+        self.assertIn('max="64"', missing["hint"])
+
+
 if __name__ == "__main__":
+    unittest.main()
     unittest.main()
