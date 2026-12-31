@@ -49,30 +49,35 @@ static bool user_enable_nx(void) {
     uint32_t a,b,c,d;
     __asm__ volatile("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d)
                      : "a"(0x80000000U),"c"(0U));
-    if (a < 0x80000001U) return false;
-    __asm__ volatile("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d)
-                     : "a"(0x80000001U),"c"(0U));
-    if ((d & (1U << 20)) == 0) return false;
-    __asm__ volatile("rdmsr" : "=a"(a),"=d"(d) : "c"(0xc0000080U));
-    user_saved_efer = ((uint64_t)d << 32) | a;
-    user_efer_guarded = false;
-    /* M5 F-3: enable EFER.NXE for the NX stack and force EFER.SCE (bit 0)
-     * clear. If the firmware/bootloader handoff leaves SCE set, a CPL3
-     * SYSCALL/SYSRET pair bypasses the IDT gates and enters ring 0 on the
-     * user RSP; STAR/LSTAR are inert once SCE is clear. The exact previous
+    bool have_nx = false;
+    if (a >= 0x80000001U) {
+        __asm__ volatile("cpuid" : "=a"(a),"=b"(b),"=c"(c),"=d"(d)
+                         : "a"(0x80000001U),"c"(0U));
+        have_nx = (d & (1U << 20)) != 0;
+    }
+    /* M5 F-3/N-2: force EFER.SCE (bit 0) clear for the whole Ring3 lifetime
+     * even on a CPU that does not advertise NX. If the firmware/bootloader
+     * handoff leaves SCE set, a CPL3 SYSCALL/SYSRET pair bypasses the IDT
+     * gates and enters ring 0 on the user RSP; STAR/LSTAR are inert once SCE
+     * is clear. Enable EFER.NXE only when NX is advertised, read back the
+     * whole guarded value and fail closed on mismatch. The exact previous
      * EFER is restored with the X87/NX teardown after the app returns. */
-    const uint32_t guarded = (a | (1U << 11)) & ~1U;
-    if (guarded != a) {
-        __asm__ volatile("wrmsr" :: "a"(guarded), "d"(d),
+    uint32_t lo,hi;
+    __asm__ volatile("rdmsr" : "=a"(lo),"=d"(hi) : "c"(0xc0000080U));
+    user_saved_efer = ((uint64_t)hi << 32) | lo;
+    user_efer_guarded = false;
+    const uint32_t guarded = (lo & ~1U) | (have_nx ? (1U << 11) : 0U);
+    if (guarded != lo) {
+        __asm__ volatile("wrmsr" :: "a"(guarded), "d"(hi),
                          "c"(0xc0000080U) : "memory");
         user_efer_guarded = true;
     }
     uint32_t check_lo,check_hi;
     __asm__ volatile("rdmsr" : "=a"(check_lo),"=d"(check_hi)
                      : "c"(0xc0000080U));
-    if (check_lo != guarded || check_hi != d)
+    if (check_lo != guarded || check_hi != hi)
         reject("M5_C_EFER_NOT_ACTIVE\n");
-    return true;
+    return have_nx;
 }
 static void user_restore_nx(void) {
     if (user_efer_guarded)
