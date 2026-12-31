@@ -268,6 +268,50 @@ __attribute__((interrupt)) static void vector_11(struct interrupt_frame *f, unsi
 }
 
 __attribute__((interrupt)) static void vector_12(struct interrupt_frame *f, unsigned long code) {
+#ifdef HTMLK_M5_USER_FAULT_RECOVER
+    /* Defined in boot/user_probe.c and kept local to this handler so the #SS
+     * path reuses the exact #GP error-word frame proof without widening the
+     * shared user_probe.h interface. */
+    bool htmlk_m5_accept_bad_user_rsp_ss(uintptr_t cpu_frame,
+                                         uintptr_t cpu_error_word,
+                                         uint64_t rip, uint64_t cs,
+                                         uint64_t flags, uint64_t user_rsp,
+                                         uint64_t ss, uint64_t error);
+    bool htmlk_m5_accept_offimage_ss(uintptr_t cpu_frame,
+                                     uintptr_t cpu_error_word,
+                                     uint64_t rip, uint64_t cs,
+                                     uint64_t flags, uint64_t user_rsp,
+                                     uint64_t ss, uint64_t error);
+#endif
+#ifdef HTMLK_M5_DUAL_HKEX
+    /* A CPL3 non-canonical RSP/RBP stack reference is #SS(0) on real hardware
+     * and KVM (QEMU TCG misreports it as #GP(0)); nonzero #SS words, including
+     * segment-selector faults, stay fail-stop in the dual policy. */
+    (void)htmlk_m5_dual_fault(12U,(uintptr_t)f,f->cs,f->ss,f->rflags,(uint64_t)code);
+#endif
+#ifdef HTMLK_M5_USER_FAULT_RECOVER
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_user_fault(12U, f->rip, f->cs, f->rflags,
+                                    f->rsp, f->ss, (uint64_t)code, 0U))
+        htmlk_m4_user_return();
+    /* #SS(0) has an extra CPU error-code word at f-8, identical to #GP.
+     * Only retire the one current task with poisoned *user* RSP after
+     * verifying BOTH the exact 48-byte CPU frame and owned CR3/TSS. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_bad_user_rsp_ss((uintptr_t)f,
+                                        (uintptr_t)f - sizeof(uint64_t),
+                                        f->rip, f->cs, f->rflags,
+                                        f->rsp, f->ss, (uint64_t)code))
+        htmlk_m4_user_return();
+    /* M5-E3-S: #SS(0) raised while executing the code-page tail keeps the same
+     * RSP0-48 error word / RSP0-40 frame layout. */
+    if ((f->cs & 3U) == 3U &&
+        htmlk_m5_accept_offimage_ss((uintptr_t)f,
+                                     (uintptr_t)f - sizeof(uint64_t),
+                                     f->rip, f->cs, f->rflags,
+                                     f->rsp, f->ss, (uint64_t)code))
+        htmlk_m4_user_return();
+#endif
     panic(12, f->rip, (uint64_t)code);
 }
 

@@ -1,6 +1,7 @@
 /* Host UBSan oracle for the M5 dual-runtime CPL3 exception classification.
  * The dual build does not link user_fault_policy.c; user_dual.c uses the
- * header-inline predicate checked here. */
+ * header-inline predicates checked here (#GP/#SS error words and no-error
+ * vectors). */
 #include "user_dual_policy.h"
 #include <assert.h>
 #include <stdio.h>
@@ -13,13 +14,15 @@ int main(void) {
         const bool noerr_base = v == 0U || v == 1U || v == 6U || v == 7U;
         for (unsigned e = 0; e < 256U; ++e) {
             const bool gp = v == 13U && htmlk_m5_gp_user_error_inline((uint64_t)e);
+            const bool ss = v == 12U && e == 0U;
             assert(htmlk_m5_dual_noerr_vector(v, false) == noerr_base);
             assert(htmlk_m5_dual_noerr_vector(v, true) ==
                    (noerr_base || v == 16U));
             assert(htmlk_m5_dual_fault_error(v, (uint64_t)e, false) ==
-                   (v == 13U ? gp : (noerr_base && e == 0U)));
+                   (v == 13U ? gp : (v == 12U ? ss : (noerr_base && e == 0U))));
             assert(htmlk_m5_dual_fault_error(v, (uint64_t)e, true) ==
-                   (v == 13U ? gp : ((noerr_base || v == 16U) && e == 0U)));
+                   (v == 13U ? gp : (v == 12U ? ss :
+                                     ((noerr_base || v == 16U) && e == 0U))));
         }
     }
     /* #DE (0) and the trap-class #DB (1) are owned CPL3 vectors: they carry
@@ -66,12 +69,36 @@ int main(void) {
         for (unsigned v = 0; v < 32U; ++v)
             if (v != 13U) assert(!htmlk_m5_dual_fault_error(v, fatal_errors[i], true));
     }
+    /* N-1: #SS (12) is the real-hardware/KVM vector for a CPL3 non-canonical
+     * RSP/RBP stack reference. It shares #GP's RSP0-48 error word / RSP0-40
+     * frame but admits error word 0 only; any nonzero #SS word, including the
+     * selector and IDT words #GP admits, stays fail-stop in both builds. */
+    assert(htmlk_m5_dual_fault_error(12U, 0U, false));
+    assert(htmlk_m5_dual_fault_error(12U, 0U, true));
+    assert(htmlk_m5_ss_user_error_inline(0U));
+    const uint64_t ss_fatal_errors[] = {
+        1U, 2U, 3U, 4U, 5U, 6U, 7U, 0x8U, 0x10U, 0x18U, 0x28U, 0x2bU,
+        0x7fbU, 0x802U, 0xfff8U, 0x10000U, 0x1fffaU,
+        UINT64_C(0x8000000000000002), UINT64_C(0xffffffffffffffff)
+    };
+    for (unsigned i = 0; i < sizeof(ss_fatal_errors) / sizeof(ss_fatal_errors[0]);
+         ++i) {
+        assert(!htmlk_m5_ss_user_error_inline(ss_fatal_errors[i]));
+        assert(!htmlk_m5_dual_fault_error(12U, ss_fatal_errors[i], false));
+        assert(!htmlk_m5_dual_fault_error(12U, ss_fatal_errors[i], true));
+    }
+    for (unsigned n = 0; n <= 255U; ++n) {
+        const uint64_t idt = (uint64_t)n * 8U + 2U;
+        assert(!htmlk_m5_ss_user_error_inline(idt));
+        assert(!htmlk_m5_dual_fault_error(12U, idt, false));
+        assert(!htmlk_m5_dual_fault_error(12U, idt, true));
+    }
     /* Unlisted CPU vectors remain fail-stop even with error zero, in both
      * builds (e.g. #NMI 2, #BP 3 without a DPL3 gate, #OF 4, #BR 5, #DF 8,
-     * #TS 10, #NP 11, #SS 12, #PF 14 is handled by the separate IST2 gate,
+     * #TS 10, #NP 11, #PF 14 is handled by the separate IST2 gate,
      * #AC 17, #XM 19, #CP 21). */
     const unsigned fatal_vectors[] = {
-        2U, 3U, 4U, 5U, 8U, 9U, 10U, 11U, 12U, 15U, 17U, 18U, 19U, 20U, 21U,
+        2U, 3U, 4U, 5U, 8U, 9U, 10U, 11U, 15U, 17U, 18U, 19U, 20U, 21U,
         22U, 23U, 24U, 25U, 26U, 27U, 28U, 29U, 30U, 31U, 32U, 0x40U, 0xffU
     };
     for (unsigned i = 0; i < sizeof(fatal_vectors) / sizeof(fatal_vectors[0]);

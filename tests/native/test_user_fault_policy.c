@@ -14,11 +14,39 @@ static bool ok(unsigned vec,uint64_t rip,uint64_t cs,uint64_t flags,
 int main(void) {
     assert(GOOD(0U,0)); assert(GOOD(1U,0)); assert(GOOD(3U,0));
     assert(GOOD(6U,0)); assert(GOOD(13U,0));
+    assert(GOOD(12U,0));
     assert(GOOD(14U,4)); assert(GOOD(14U,5));
     assert(GOOD(14U,6)); assert(GOOD(14U,7));
     assert(!GOOD(14U,0)); assert(!GOOD(14U,1));
     assert(!GOOD(14U,0x84)); assert(!GOOD(13U,1));
     assert(!GOOD(0U,1)); assert(!GOOD(1U,1)); assert(!GOOD(3U,1));
+    /* N-1: a CPL3 non-canonical RSP/RBP stack reference is #SS(0) on real
+     * hardware/KVM (QEMU TCG misreports it as #GP(0)). Vector 12 admits error
+     * word 0 only; every nonzero #SS word, including the selector and IDT
+     * forms #GP admits, stays fail-stop. */
+    assert(GOOD(12U,0));
+    for (uint64_t err=0; err<256U; ++err)
+        assert(GOOD(12U,err) == (err == 0U));
+    assert(!GOOD(12U,1U)); assert(!GOOD(12U,2U)); assert(!GOOD(12U,4U));
+    assert(!GOOD(12U,0x10U)); assert(!GOOD(12U,0x10000U));
+    assert(!GOOD(12U,UINT64_C(0x8000000000000000)));
+    assert(!GOOD(12U,UINT64_C(0xffffffffffffffff)));
+    for (unsigned vector=0;vector<=255U;++vector)
+        assert(!GOOD(12U,(uint64_t)vector*8U+2U)); /* #GP IDT words */
+    assert(!ok(12U,HTMLK_M4_USER_BASE,0x08,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x2000,0x2000,64));
+    assert(!ok(12U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x10,0,0x2000,0x2000,64));
+    assert(!ok(12U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x3000,0x2000,64));
+    assert(!ok(12U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x2000,0x2000,0));
+    assert(!ok(12U,HTMLK_M4_USER_BASE+64,0x2b,2,HTMLK_M4_USER_STACK-16,
+               0x33,0,0x2000,0x2000,64)); /* fault-class RIP bound */
+    assert(!ok(12U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_BASE+4096,
+               0x33,0,0x2000,0x2000,64)); /* poisoned RSP is not strict */
+    assert(!ok(12U,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK+1,
+               0x33,0,0x2000,0x2000,64));
     /* Strict #PF error word: exactly the four CPU P|W|U data forms this
      * kernel's private mappings can produce from an in-image CPL3 instruction.
      * RSVD/I/PK/SS bits (0x0c..0x7f with U=1) are never produced by valid user
@@ -286,6 +314,65 @@ int main(void) {
         assert(GOOD(13U,(uint64_t)vector*8U+2U));
     assert(!GOOD(13U,0x7fbU)); assert(!GOOD(13U,0x802U));
     assert(!GOOD(13U,0x1fffaU));
+
+    /* N-1: CPL3 #SS(0) shares the #GP RSP0-48 error word / RSP0-40 frame
+     * layout and bad-user-RSP owner proof, but admits error word 0 only. */
+    gp.error_code=0U;
+    assert(htmlk_m5_ss_user_error(0U));
+    assert(htmlk_m5_bad_ss_stack_owned(&gp));
+    const uint64_t ss_fatal_words[] = {
+        1U, 2U, 3U, 4U, 5U, 6U, 7U, 0x8U, 0x10U, 0x18U, 0x28U, 0x2bU,
+        0x7fbU, 0x802U, 0xfff8U, 0x10000U,
+        UINT64_C(0x8000000000000002), UINT64_C(0xffffffffffffffff)
+    };
+    for (unsigned i=0;i<sizeof(ss_fatal_words)/sizeof(ss_fatal_words[0]);++i) {
+        assert(!htmlk_m5_ss_user_error(ss_fatal_words[i]));
+        gp.error_code=ss_fatal_words[i];
+        assert(!htmlk_m5_bad_ss_stack_owned(&gp));
+    }
+    /* Exhaustive 16-bit matrix: only word 0 passes the real #SS gate, while
+     * the #GP gate still admits its three architected user forms. */
+    for (uint64_t word=0;word<=UINT64_C(0xffff);++word) {
+        const bool want = word == 0U;
+        assert(htmlk_m5_ss_user_error(word) == want);
+        assert(htmlk_m5_ss_user_error_inline(word) == want);
+        gp.error_code=word;
+        assert(htmlk_m5_bad_ss_stack_owned(&gp) == want);
+    }
+    gp.error_code=0U;
+    assert(!htmlk_m5_ss_user_error(UINT64_C(0x10000)));
+    assert(!htmlk_m5_ss_user_error(UINT64_C(0x8000000000000000)));
+    assert(!htmlk_m5_ss_user_error_inline(UINT64_C(0x10000)));
+    /* Every frame geometry and owner axis rejects #SS as well. */
+    gp.error_word_address+=8U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.error_word_address-=8U;
+    gp.error_word_address-=8U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.error_word_address+=8U;
+    gp.frame.frame_address=gp.frame.tss_rsp0-48U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));
+    gp.frame.frame_address=gp.frame.tss_rsp0-40U;
+    gp.frame.cs=0x08U;assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.cs=0x2bU;
+    gp.frame.ss=0x10U;assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.ss=0x33U;
+    gp.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.user_rsp=0U;
+    gp.frame.rip=HTMLK_M4_USER_BASE+64U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.rip=HTMLK_M4_USER_BASE+3U;
+    gp.frame.active_cr3=0x3000U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.active_cr3=0x2000U;
+    gp.frame.live_frames=5U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.live_frames=6U;
+    gp.frame.has_active_app=false;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.has_active_app=true;
+    gp.frame.already_terminated=true;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.already_terminated=false;
+    gp.frame.expected_if=false;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.expected_if=true;
+    gp.frame.rflags=0x3002U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));gp.frame.rflags=0x202U;
+    gp.frame.saved_main_rsp=0U;
+    assert(!htmlk_m5_bad_ss_stack_owned(&gp));
+    gp.frame.saved_main_rsp=UINT64_C(0xffff800000300000);
+    assert(!htmlk_m5_bad_ss_stack_owned(NULL));
 
     /* M5-E3-H: #PF has an ERROR word and MUST use trusted IST2 (not RSP0).
      * The shared owner gate alone never substitutes for exact IST2 frame. */
@@ -663,6 +750,58 @@ int main(void) {
     gpt.frame.has_active_app=true;
     assert(!htmlk_m5_offimage_gp_owned(NULL,false));
     assert(!htmlk_m5_offimage_gp_owned(NULL,true));
+    /* N-1: out-of-image #SS(0) keeps the same RSP0-48 error word / RSP0-40
+     * frame geometry and owner rules as out-of-image #GP, error word 0 only. */
+    struct htmlk_m5_bad_gp_owner sst = gpt;
+    assert(htmlk_m5_offimage_ss_owned(&sst,false));
+    sst.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
+    assert(htmlk_m5_offimage_ss_owned(&sst,false)); /* valid RSP owned */
+    sst.frame.user_rsp=0U;
+    const uint64_t sst_fatal_words[] = {
+        1U, 2U, 4U, 5U, 6U, 7U, 0x8U, 0x10U, 0x28U, 0x2bU, 0x7fbU, 0x802U,
+        0x10000U, UINT64_C(0x8000000000000002), UINT64_C(0xffffffffffffffff)
+    };
+    for (unsigned i=0;i<sizeof(sst_fatal_words)/sizeof(sst_fatal_words[0]);
+         ++i) {
+        sst.error_code=sst_fatal_words[i];
+        assert(!htmlk_m5_offimage_ss_owned(&sst,false));
+    }
+    for (uint64_t word=0;word<=UINT64_C(0xffff);++word) {
+        sst.error_code=word;
+        assert(htmlk_m5_offimage_ss_owned(&sst,false)==(word==0U));
+    }
+    sst.error_code=0U;
+    sst.error_word_address+=8U;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));sst.error_word_address-=8U;
+    sst.error_word_address-=8U;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));sst.error_word_address+=8U;
+    sst.frame.frame_address=sst.frame.tss_rsp0-48U;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));
+    sst.frame.frame_address=sst.frame.tss_rsp0-40U;
+    sst.frame.rip=user_base+63U;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));
+    sst.frame.rip=user_base+4096U;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false)); /* NX: fetch refused */
+    assert(htmlk_m5_offimage_ss_owned(&sst,true));   /* no NX: exec stack */
+    sst.frame.rip=user_base+64U;
+    sst.frame.cs=8U;assert(!htmlk_m5_offimage_ss_owned(&sst,false));
+    sst.frame.cs=0x2bU;
+    sst.frame.ss=0x10U;assert(!htmlk_m5_offimage_ss_owned(&sst,false));
+    sst.frame.ss=0x33U;
+    sst.frame.active_cr3=sst.frame.saved_cr3;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));
+    sst.frame.active_cr3=sst.frame.owned_cr3;
+    sst.frame.live_frames=5U;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));sst.frame.live_frames=6U;
+    sst.frame.has_active_app=false;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));sst.frame.has_active_app=true;
+    sst.frame.already_terminated=true;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));
+    sst.frame.already_terminated=false;
+    sst.frame.expected_if=false;
+    assert(!htmlk_m5_offimage_ss_owned(&sst,false));sst.frame.expected_if=true;
+    assert(!htmlk_m5_offimage_ss_owned(NULL,false));
+    assert(!htmlk_m5_offimage_ss_owned(NULL,true));
     struct htmlk_m5_bad_pf_owner off = pf;
     off.ist2_top=UINT64_C(0xffff800000200000);
     off.frame.tss_rsp0=off.ist2_top;
@@ -787,6 +926,7 @@ int main(void) {
     assert(NT_GOOD(1U,0,0x4302U)); assert(NT_GOOD(3U,0,0x4202U));
     assert(NT_GOOD(13U,0,0x4202U)); assert(NT_GOOD(13U,0x4U,0x4202U));
     assert(NT_GOOD(14U,7,0x4202U)); assert(NT_GOOD(16U,0,0x4202U));
+    assert(NT_GOOD(12U,0,0x4202U)); assert(!NT_GOOD(12U,1,0x4202U));
     assert(!NT_GOOD(6U,0,0x4200U)); assert(!NT_GOOD(6U,0,0x7202U));
     assert(!NT_GOOD(6U,0,0x24202U)); assert(!NT_GOOD(13U,1,0x4202U));
     assert(!NT_GOOD(14U,0x14,0x4202U));

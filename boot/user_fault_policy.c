@@ -34,6 +34,12 @@ bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
          * user-origin form that must not fail-stop the shell; a CPL3
          * `int n` gate fault adds the IDT index form. */
         return htmlk_m5_gp_user_error(error);
+    if (vector == 12U)
+        /* On real hardware and KVM a CPL3 non-canonical RSP/RBP stack
+         * reference is #SS(0), not #GP(0) (QEMU TCG misreports it, #928/#4205).
+         * Only error word 0 is owned user state; every nonzero #SS word
+         * stays fail-stop. */
+        return htmlk_m5_ss_user_error(error);
     if (vector == 14U)
         /* Exactly the four CPL3 data forms this kernel's private page tables
          * can produce from an in-image instruction: not-present read/write
@@ -157,6 +163,11 @@ bool htmlk_m5_gp_user_error(uint64_t error) {
     return htmlk_m5_gp_user_error_inline(error);
 }
 
+/* #SS(0) is the only CPL3 #SS form this kernel can raise. */
+bool htmlk_m5_ss_user_error(uint64_t error) {
+    return htmlk_m5_ss_user_error_inline(error);
+}
+
 /* CPU #GP pushes an extra 8-byte error word BEFORE five IRET words.
  * GCC passes f pointing at the first IRET word (RIP), NOT the error code.
  * Require both exact words relative to the *trusted* TSS.RSP0, plus a CPU
@@ -166,6 +177,20 @@ bool htmlk_m5_gp_user_error(uint64_t error) {
 bool htmlk_m5_bad_gp_stack_owned(const struct htmlk_m5_bad_gp_owner *ctx) {
     if (!ctx || ctx->frame.tss_rsp0 < UINT64_C(48) ||
         !htmlk_m5_gp_user_error(ctx->error_code) ||
+        ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
+        ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
+        ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))
+        return false;
+    return bad_rsp_owner_valid(&ctx->frame);
+}
+
+/* #SS(0) pushes its error word at RSP0-48 and the five-word IRET frame at
+ * RSP0-40, exactly like #GP. The frame geometry and bad-user-RSP owner proof
+ * are identical; only error word 0 is admitted, so no #GP selector/IDT word
+ * can ever enter through this gate. */
+bool htmlk_m5_bad_ss_stack_owned(const struct htmlk_m5_bad_gp_owner *ctx) {
+    if (!ctx || ctx->frame.tss_rsp0 < UINT64_C(48) ||
+        !htmlk_m5_ss_user_error(ctx->error_code) ||
         ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
         ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
         ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))
@@ -312,6 +337,21 @@ bool htmlk_m5_offimage_gp_owned(const struct htmlk_m5_bad_gp_owner *ctx,
     if (!ctx || !cpu_owner_valid(&ctx->frame) ||
         ctx->frame.tss_rsp0 < UINT64_C(48) ||
         !htmlk_m5_gp_user_error(ctx->error_code) ||
+        ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
+        ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
+        ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))
+        return false;
+    return htmlk_m5_code_tail_rip(ctx->frame.rip, ctx->frame.code_bytes) ||
+           htmlk_m5_exec_stack_rip(ctx->frame.rip, stack_executable);
+}
+
+/* Out-of-image #SS(0): same RSP0-48 error word / RSP0-40 frame geometry and
+ * owner rules as the out-of-image #GP gate, but error word 0 only. */
+bool htmlk_m5_offimage_ss_owned(const struct htmlk_m5_bad_gp_owner *ctx,
+                                bool stack_executable) {
+    if (!ctx || !cpu_owner_valid(&ctx->frame) ||
+        ctx->frame.tss_rsp0 < UINT64_C(48) ||
+        !htmlk_m5_ss_user_error(ctx->error_code) ||
         ctx->error_word_address != ctx->frame.tss_rsp0 - UINT64_C(48) ||
         ctx->frame.frame_address != ctx->frame.tss_rsp0 - UINT64_C(40) ||
         ctx->error_word_address != ctx->frame.frame_address - UINT64_C(8))
