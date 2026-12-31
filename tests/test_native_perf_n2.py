@@ -4387,3 +4387,77 @@ class RepeatIndexAliasAndHelperTrimN269Tests(unittest.TestCase):
             observed = run_native(source, Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                          (0, b"-5\n-5", b"-5\n-5"))
+
+    def test_read_count_into_the_index_declines_the_counter_alias(self) -> None:
+        # Audit 2026-12-31 (P1 #500 regression): <read count="i"> writes i,
+        # which must count as a write so the index never shares the counter slot.
+        source = self._crowded_loop(
+            '<let name="b" type="bytes" length="16"/>'
+            '<for name="i" from="0" to="2">'
+            '<read into="b" count="i" mode="line"/>'
+            '<print value="i + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7"/>'
+            '</for>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        self.assertEqual(frame.repeat_index_aliases, frozenset())
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n269-readcount-") as directory:
+            observed = run_native(source, Path(directory), stdin=b"aa\nbb\ncc\n")
+        self.assertEqual((observed.returncode, observed.stderr), (0, b""))
+        self.assertEqual(observed.stdout, b"30\n30\n30\n")
+
+    def test_bytes_count_into_the_index_declines_the_counter_alias(self) -> None:
+        source = self._crowded_loop(
+            '<for name="i" from="0" to="2">'
+            '<let name="s" type="bytes" length="16" text="hello" count="i"/>'
+            '<print value="i + v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7"/>'
+            '</for>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        self.assertEqual(frame.repeat_index_aliases, frozenset())
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n269-bytescount-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"33\n33\n33\n", b""))
+
+    def test_register_alias_also_declines_a_read_count_write(self) -> None:
+        source = native_program(
+            '<let name="b" type="bytes" length="16"/>'
+            '<for name="i" from="0" to="1">'
+            '<read into="b" count="i" mode="line"/><print value="i"/>'
+            '</for><halt/>')
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        loop = next(node for node in entry if type(node).__name__ == "RepeatIR")
+        self.assertNotIn(loop.index.id, frame.registers or {})
+        self.assertNotEqual(frame.slots.get(loop.index.id), frame.temps.get(id(loop)))
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n269-regread-") as directory:
+            observed = run_native(source, Path(directory), stdin=b"hello\nworld\n")
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"5\n5\n", b""))
+
+    def test_binding_written_matches_written_bindings_on_every_effect(self) -> None:
+        source = native_program(
+            '<let name="a" type="u64" value="0"/><let name="b" type="u64" value="0"/>'
+            '<let name="c" type="u64" value="0"/><let name="d" type="u64" value="0"/>'
+            '<let name="buf" type="bytes" length="8"/>'
+            '<if test="a &lt; 1"><set name="a" value="1"/></if>'
+            '<for name="j" from="0" to="1"><set name="b" value="j"/></for>'
+            '<while test="c &lt; 1"><set name="c" value="1"/><set name="d" value="2"/></while>'
+            '<print value="a"/>')
+        entry = lower(source, target="linux").entry
+        written = native_x86._written_bindings(entry)
+        for node in entry:
+            binding = getattr(node, "binding", None)
+            if binding is not None and hasattr(binding, "id"):
+                self.assertEqual(native_x86._binding_written(entry, binding.id),
+                                 binding.id in written, binding.name)
+        for name in ("a", "b", "c", "d"):
+            binding = next(node.binding for node in entry
+                           if getattr(getattr(node, "binding", None), "name", None) == name)
+            self.assertIn(binding.id, written)

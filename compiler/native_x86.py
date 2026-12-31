@@ -3239,16 +3239,7 @@ def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
     aliases: dict[int, int] = {}
 
     def writes(nodes, binding_id: int) -> bool:
-        for node in nodes:
-            if isinstance(node, SetIR) and node.binding.id == binding_id:
-                return True
-            if isinstance(node, IfIR):
-                if writes(node.body, binding_id) or writes(node.alternative, binding_id):
-                    return True
-            elif isinstance(node, (RepeatIR, WhileIR)):
-                if writes(node.body, binding_id):
-                    return True
-        return False
+        return _binding_written(nodes, binding_id)
 
     def walk(nodes) -> None:
         for node in nodes:
@@ -3268,19 +3259,42 @@ def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
     return aliases
 
 
-def _repeat_index_written(nodes, binding_id: int) -> bool:
-    """True when a node in this subtree stores to the binding (N2.69)."""
+def _binding_written(nodes, binding_id: int) -> bool:
+    """True when any node in this subtree writes the binding (N2.69 fix).
+
+    Every write effect counts, not only ``<set>``: ``<read count=.../>``,
+    ``<read eof=.../>``, ``<input ok=.../>`` and a bytes ``<let count=.../>``
+    all store into an existing binding, so an alias that shares the binding's
+    slot with a loop counter would be corrupted by them. The same walk as
+    ``_written_bindings`` decides; a unit test pins that they agree.
+    """
     for node in nodes:
         if isinstance(node, SetIR) and node.binding.id == binding_id:
             return True
-        if isinstance(node, IfIR):
-            if (_repeat_index_written(node.body, binding_id)
-                    or _repeat_index_written(node.alternative, binding_id)):
+        if isinstance(node, ArrayDeclIR):
+            if node.count is not None and node.count.id == binding_id:
+                return True
+        elif isinstance(node, InputIR):
+            if node.ok is not None and node.ok.id == binding_id:
+                return True
+        elif isinstance(node, ReadIR):
+            if node.count.id == binding_id:
+                return True
+            if node.eof is not None and node.eof.id == binding_id:
+                return True
+        elif isinstance(node, IfIR):
+            if (_binding_written(node.body, binding_id)
+                    or _binding_written(node.alternative, binding_id)):
                 return True
         elif isinstance(node, (RepeatIR, WhileIR)):
-            if _repeat_index_written(node.body, binding_id):
+            if _binding_written(node.body, binding_id):
                 return True
     return False
+
+
+def _repeat_index_written(nodes, binding_id: int) -> bool:
+    """True when a node in this subtree writes the binding (N2.69)."""
+    return _binding_written(nodes, binding_id)
 
 
 def _make_frame(statements: tuple, params: tuple = (),
