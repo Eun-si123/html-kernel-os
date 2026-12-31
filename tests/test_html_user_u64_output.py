@@ -42,10 +42,15 @@ class HtmlUserU64OutputTests(unittest.TestCase):
                 self.assertIn('htmlk_print_u64(',generated)
                 self.assertNotIn('htmlk_user_call',generated)
 
-    def test_report_budget_remains_eight_in_user_target(self):
+    def test_report_budget_is_eight_only_in_the_untimed_browser_guest(self):
+        # Owner decision 2026-12-31: Ring3 reports stream under the mandatory
+        # x2APIC CPU-time limit; the browser guest has no user timer.
+        from compiler.numeric_types import check_untimed_user
         source=SOURCE.replace('times="2"','times="7"')
         self.assertIn('htmlk_user_call',compile_html(source,target='user'))
+        many=source.replace('times="7"','times="8"')
+        self.assertIn('htmlk_user_call',compile_html(many,target='user'))
         with self.assertRaisesRegex(CompileError,'budget exceeds 8'):
-            compile_html(source.replace('times="7"','times="8"'),target='user')
+            check_untimed_user(many)
 
 if __name__=='__main__':unittest.main()

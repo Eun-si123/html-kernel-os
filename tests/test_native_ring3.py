@@ -317,10 +317,13 @@ class BudgetAndFailClosedTests(unittest.TestCase):
         with self.assertRaisesRegex(NativeBackendError, "stack"):
             compile_user_source(source.format(extra='<let name="s" value="0"/>'))
 
-    def test_ninth_report_exceeds_the_kernel_budget(self) -> None:
-        prints = '<print value="1"/>' * (RING3_REPORT_LIMIT + 1)
-        with self.assertRaisesRegex(CompileError, "8|budget"):
-            compile_user_source(f'<program><main>{prints}<halt/></main></program>')
+    def test_reports_stream_with_no_fixed_count(self) -> None:
+        # Owner decision 2026-12-31: the kernel bounds a Ring3 run with the
+        # mandatory x2APIC CPU-time limit, not a report count.
+        self.assertIsNone(RING3_REPORT_LIMIT)
+        prints = '<print value="1"/>' * 40
+        image = compile_user_source(f'<program><main>{prints}<halt/></main></program>')
+        self.assertLessEqual(len(image.image), HKE_MAX_IMAGE_BYTES)
 
     def test_over_long_or_unprintable_text_is_refused(self) -> None:
         too_long = "A" * RING3_TEXT_MAX_BYTES

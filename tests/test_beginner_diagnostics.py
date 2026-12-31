@@ -246,7 +246,8 @@ class BeginnerDiagnosticsTest(unittest.TestCase):
         self.assertEqual(
             diagnostic["hint"],
             "Ring3 user programs need a final unconditional <print> followed by "
-            "<halt/>; at most eight report syscalls.")
+            "<halt/>; the browser /live/ guest (no user timer) also allows at "
+            "most eight reports.")
 
     def test_functions_without_main_say_main_is_missing(self):
         diagnostic = self.diagnose(
@@ -280,16 +281,19 @@ class BeginnerDiagnosticsTest(unittest.TestCase):
         self.assertEqual(diagnostic["code"], "HK100_COMPILE")
         self.assertIn("merge both roots", diagnostic["hint"])
 
-    def test_while_missing_max_on_user_target_says_add_max(self):
+    def test_while_missing_max_on_kernel_target_says_add_max(self):
+        # Owner decision 2026-12-31: only ring0 Kernel (and the untimed browser
+        # guest) still needs max=; Linux and timed Ring3 loops run until false.
         source = program(
             '    <let name="x" value="0"/>\n'
             '    <while test="x &lt; 3">\n'
             '      <set name="x" value="x + 1"/>\n      <print value="x"/>\n'
-            '    </while>\n    <halt/>\n')
-        diagnostic = self.diagnose(source, target="user")
+            '    </while>\n    <print value="x"/>\n    <halt/>\n')
+        diagnostic = self.diagnose(source.replace("    <halt/>\n", ""), target="kernel")
         self.assertEqual(diagnostic["code"], "HK102_ATTRS")
         self.assertIn('max="64"', diagnostic["hint"])
         self.assertTrue(check(source, target="linux", file="linux.html")["ok"])
+        self.assertTrue(check(source, target="user", file="user.html")["ok"])
 
     # 8. describe() reports only true alias spellings.
     def test_describe_tag_aliases_exclude_for(self):

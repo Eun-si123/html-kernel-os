@@ -97,9 +97,9 @@ MAX_NODES = 1024
 MAX_OUTPUT_BYTES = 16384
 MAX_RUNTIME_STEPS = 20000
 MAX_LOOP_TIMES = 64
-#: The Linux target lifts the flat 64-iteration cap and the 20,000-step work
-#: budget: a Linux program reads its own runtime input and loops over it. One
-#: loop still has to fit a signed 32-bit counter in the direct backend.
+#: Linux and Ring3 lift the flat 64-iteration cap and the 20,000-step work
+#: budget (Ring3 runs under a mandatory x2APIC CPU-time limit); only ring0
+#: Kernel keeps them. One loop fits a signed 32-bit counter in the backends.
 MAX_LINUX_LOOP_TIMES = 2147483647
 #: <input> type -> the numeric kind the generated C and direct backend pass to
 #: their shared token reader. bool reads 0 or 1 as its one canonical slot value.
@@ -587,9 +587,9 @@ class KernelParser(HTMLParser):
                        + ", ".join(repr(name) for name in valueless) + f" on <{tag}>")
         unknown = set(pairs) - ALLOWED[table_tag]
         required = REQUIRED.get(table_tag, set())
-        if table_tag == "while" and self.target == "linux":
-            # Linux loops run until their guard is false: max= is optional
-            # and, when written, stays a compile-time iteration cap.
+        if table_tag == "while" and self.target != "kernel":
+            # Linux and timed Ring3 loops run until their guard is false:
+            # max= is optional and, when written, stays an iteration cap.
             required = required - {"max"}
         missing = required - set(pairs)
         if unknown or missing:
@@ -867,8 +867,8 @@ class KernelParser(HTMLParser):
             if any(not re.fullmatch(r"[0-9]{1,20}", v) for v in (start, end)):
                 fail(node, "for from/to must be unsigned decimal integer literals")
             first, last = int(start), int(end)
-            loop_limit = (MAX_LINUX_LOOP_TIMES if self.target == "linux"
-                          else MAX_LOOP_TIMES)
+            loop_limit = (MAX_LOOP_TIMES if self.target == "kernel"
+                          else MAX_LINUX_LOOP_TIMES)
             if not 0 <= first <= last <= UINT64_MAX:
                 fail(node, "for requires ascending inclusive u64 bounds and at most "
                            f"{loop_limit} iterations (got from={first} to={last})")
@@ -885,9 +885,9 @@ class KernelParser(HTMLParser):
             limit_attr = "times" if tag == "repeat" else "max"
             if limit_attr in pairs:
                 count = pairs[limit_attr]
-                loop_limit = (MAX_LINUX_LOOP_TIMES if self.target == "linux"
-                              else MAX_LOOP_TIMES)
-                digits = 10 if self.target == "linux" else 3
+                loop_limit = (MAX_LOOP_TIMES if self.target == "kernel"
+                              else MAX_LINUX_LOOP_TIMES)
+                digits = 3 if self.target == "kernel" else 10
                 if (not count.isascii() or not count.isdecimal()
                         or len(count) > digits):
                     fail(node, f"{tag} {limit_attr} must be a decimal integer "
@@ -1169,14 +1169,12 @@ class KernelParser(HTMLParser):
         # Both branches are still parsed and type-checked. The bound counts
         # the largest possible path, not the sum of mutually exclusive paths.
         def enforce(node: Node, output: int, steps: int) -> None:
-            # The Linux target lifts the static output cap along with the step
-            # budget: a process writes to stdout and may print in a loop or an
-            # unbounded <while> for as long as it runs. Kernel and Ring3 keep
-            # MAX_OUTPUT_BYTES unchanged.
-            if self.target != "linux" and output > MAX_OUTPUT_BYTES:
+            # Only ring0 Kernel keeps the static output and work caps: Linux
+            # and Ring3 run preemptible (Ring3 under a mandatory x2APIC timer).
+            if self.target == "kernel" and output > MAX_OUTPUT_BYTES:
                 fail(node, f"estimated output exceeds {MAX_OUTPUT_BYTES} bytes "
                            f"(worst case {output}: {output - MAX_OUTPUT_BYTES} over)")
-            if self.target != "linux" and steps > MAX_RUNTIME_STEPS:
+            if self.target == "kernel" and steps > MAX_RUNTIME_STEPS:
                 fail(node, f"estimated work exceeds {MAX_RUNTIME_STEPS} steps "
                            f"(worst case {steps}: {steps - MAX_RUNTIME_STEPS} over)")
         estimate_bounds(self.program, enforce=enforce)

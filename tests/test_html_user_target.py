@@ -32,8 +32,6 @@ class HtmlUserTargetTests(unittest.TestCase):
         samples=[
           EXAMPLE.replace('<print value="triple(score) - 1046"/>', '<print>한글</print>'),
           EXAMPLE.replace('<print value="triple(score) - 1046"/>',
-                          '<repeat times="8"><print value="1"/></repeat><print value="2"/>'),
-          EXAMPLE.replace('<print value="triple(score) - 1046"/>',
                           '<repeat times="2"><print value="2"/></repeat>'),
           EXAMPLE.replace('<print value="triple(score) - 1046"/>',
                           '<let name="neg" type="i64" value="-9223372036854775809"/><print value="neg"/>'),
@@ -46,6 +44,14 @@ class HtmlUserTargetTests(unittest.TestCase):
             with self.subTest(sample=sample[-165:]):
                 with self.assertRaises(CompileError):
                     compile_html(sample,target='user')
+        # Nine reports stream on timed Ring3 (owner decision 2026-12-31); only
+        # the untimed browser guest still refuses them.
+        from compiler.numeric_types import check_untimed_user
+        nine=EXAMPLE.replace('<print value="triple(score) - 1046"/>',
+                             '<repeat times="8"><print value="1"/></repeat><print value="2"/>')
+        compile_html(nine,target='user')
+        with self.assertRaises(CompileError):
+            check_untimed_user(nine)
 
     def test_build_html_hkex_deterministic_and_header_checksum(self):
         script=ROOT/'scripts/build_html_user_image.py'

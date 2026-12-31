@@ -54,9 +54,10 @@ def compile_functions(functions: dict[str, FunctionDef],
                       *, target: str = "kernel"
                       ) -> tuple[list[str], dict[str, int]]:
     structs = structs or {}
-    # The Linux target lifts the 20,000-step work budget and the 64-iteration
-    # loop cap; kernel and Ring3 functions keep both unchanged.
+    # Linux and timed Ring3 lift the 20,000-step work budget and the
+    # 64-iteration loop cap; only ring0 Kernel functions keep both.
     linux = target == "linux"
+    kernel = target == "kernel"
     lines: list[str] = []
     calls_by_function: dict[str, dict[int, Counter[str]]] = {}
 
@@ -115,7 +116,7 @@ def compile_functions(functions: dict[str, FunctionDef],
 
             for node in nodes:
                 body_steps += weight
-                if not linux and body_steps > MAX_RUNTIME_STEPS:
+                if kernel and body_steps > MAX_RUNTIME_STEPS:
                     fail(node, "function statement work budget exceeded")
 
                 def checked(expr: str, *, boolean: bool = False,
@@ -543,7 +544,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                     type_scopes.append({})
                     if node.source_tag == "for":
                         body_steps += weight * count
-                        if not linux and body_steps > MAX_RUNTIME_STEPS:
+                        if kernel and body_steps > MAX_RUNTIME_STEPS:
                             fail(node, "function statement work budget exceeded")
                         name = node.attrs["name"]
                         symbol = f"htmlk_local_{fn.name}_{bindings}"
@@ -561,7 +562,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                     condition = checked(node.attrs["test"], boolean=True)
                     steps = count if count is not None else 1
                     body_steps += weight * steps  # guard evaluations
-                    if not linux and body_steps > MAX_RUNTIME_STEPS:
+                    if kernel and body_steps > MAX_RUNTIME_STEPS:
                         fail(node, "function statement work budget exceeded")
                     if count is None:
                         code.append(f"{pad}while ({condition}) {{")

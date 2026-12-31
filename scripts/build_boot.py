@@ -22,6 +22,26 @@ LIMINE_URL = f"https://github.com/Limine-Bootloader/Limine/releases/download/{LI
 HEADER_URL = f"https://raw.githubusercontent.com/limine-bootloader/limine-protocol/{PROTOCOL_REV}/include/limine.h"
 
 
+#: HTML-compiled Ring3 programs have no static loop, work or report caps; the
+#: real x2APIC CPU-time limit is what ends a runaway run, so it is mandatory.
+HTML_RING3_TIMEOUT_REQUIRED = (
+    "HTML Ring3 programs run only in the guarded --romfs-run-console mode, "
+    "where the x2APIC CPU-time limit (--user-timeout) is on by default")
+HTML_RING3_UNTIMED_USAGE = (
+    "--user-untimed-bounded needs --user-app-html and excludes --user-timeout "
+    "and the --user-app-html-proof backends")
+
+
+def untimed_bounded_check(source: Path) -> None:
+    """An untimed HTML Ring3 build must prove termination statically."""
+    sys.path.insert(0, str(ROOT))
+    from compiler.language import CompileError
+    from compiler.numeric_types import check_untimed_user
+    try:
+        check_untimed_user(source.read_text(encoding="utf-8"))
+    except CompileError as error:
+        raise ValueError(f"--user-untimed-bounded: {error}") from None
+
 def run(*args: str, cwd: Path | None = None) -> None:
     print("+", " ".join(map(str, args)), flush=True)
     subprocess.run(list(map(str, args)), cwd=cwd, check=True)
@@ -104,7 +124,8 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
           heap_vm_guard_fault: bool = False,
           dual_hkex: bool = False,
           dual_console: bool = False,
-          dual_fxstate: bool = False) -> None:
+          dual_fxstate: bool = False,
+          user_untimed_bounded: bool = False) -> None:
     if dual_fxstate and not dual_hkex:
         raise ValueError("dual FX state requires --dual-hkex")
     if dual_console and not dual_hkex:
@@ -159,6 +180,19 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             user_timeout_mask))):
         raise ValueError("the M3 kernel-window heap probe runs alone apart from an "
                          "optional exception IDT; other proof images are separate")
+    if user_untimed_bounded and (user_app_html is None or user_timeout
+                                 or user_app_html_proof is not None):
+        raise ValueError(HTML_RING3_UNTIMED_USAGE)
+    if user_app_html is not None or user_app_html_proof is not None:
+        # The x2APIC CPU-time limit is mandatory for every HTML Ring3 run
+        # (see main), unless the program is statically bounded and the
+        # untimed build is asked for explicitly.
+        if not interactive_run:
+            raise ValueError(HTML_RING3_TIMEOUT_REQUIRED)
+        if user_untimed_bounded:
+            untimed_bounded_check(user_app_html)
+        else:
+            user_fault_recover = user_timeout = True
     if sum(p is not None for p in
            (user_app_html,user_app_source,user_app_image)) > 1:
         raise ValueError("M5 user app HTML, assembly and binary are exclusive")
@@ -808,6 +842,12 @@ def main() -> None:
                         help="M5-C1 relocation-free x86-64 assembly for external Ring3 program")
     parser.add_argument("--user-app-html", type=Path,
                         help="M5-F1 compile shared typed HTML-like language into a separate Ring3 HKEX app")
+    parser.add_argument("--user-untimed-bounded", action="store_true",
+                        help="build the --user-app-html program WITHOUT the x2APIC "
+                             "CPU-time limit; only a statically bounded program is "
+                             "accepted (64-iteration loops, 20000 steps, 8 reports, "
+                             "as in the browser guest), and the kernel keeps its "
+                             "8-report cap")
     parser.add_argument("--user-app-image", type=Path,
                         help="M5-C1 prebuilt HKEX file (guest validates integrity/format)")
     parser.add_argument("--user-app-html-proof", type=Path,
@@ -876,7 +916,19 @@ def main() -> None:
     if a.user_app_js_node is not None and not a.user_app_js_proof:
         parser.error('--user-app-js-node is only valid with --user-app-js-proof')
     if a.user_app_html is not None and not (a.user_loader_probe or a.romfs_run_console):
-        parser.error("--user-app-html requires --user-loader-probe or --romfs-run-console")
+        parser.error("--user-app-html requires --romfs-run-console")
+    if a.user_untimed_bounded and (a.user_app_html is None or a.user_timeout
+                                   or a.user_app_html_proof is not None):
+        parser.error(HTML_RING3_UNTIMED_USAGE)
+    if a.user_app_html is not None or a.user_app_html_proof is not None:
+        # Owner decision 2026-12-31: an HTML-compiled Ring3 run is bounded by
+        # the real x2APIC CPU-time limit instead of static loop/step/report
+        # caps, so the guarded timeout mode is on by default. The only way
+        # out is --user-untimed-bounded, which re-imposes the static caps.
+        if not a.romfs_run_console:
+            parser.error(HTML_RING3_TIMEOUT_REQUIRED)
+        if not a.user_untimed_bounded:
+            a.user_fault_recover = a.user_timeout = True
     if a.user_timeout and not (a.user_fault_recover and a.romfs_run_console and
                                a.exception_idt and a.tss_ist):
         parser.error("M5-E2 needs --user-fault-recover plus interactive IDT/TSS")
@@ -1092,7 +1144,8 @@ def main() -> None:
           a.user_app_js_proof, a.user_app_js_node,
           a.user_app_native_proof, a.kernel_native, a.heap_probe,
           a.heap_vm_probe, a.heap_vm_revoke_fault, a.heap_vm_nx_fault,
-          a.heap_vm_guard_fault, a.dual_hkex, a.dual_console, a.dual_fxstate)
+          a.heap_vm_guard_fault, a.dual_hkex, a.dual_console, a.dual_fxstate,
+          user_untimed_bounded=a.user_untimed_bounded)
 
 
 if __name__ == "__main__":

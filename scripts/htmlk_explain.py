@@ -842,15 +842,17 @@ CATALOG: tuple[Entry, ...] = (
         title="A Ring3 program does not end with an unconditional print",
         category="target",
         meaning=(
-            "A native Ring3 program reports its result to the kernel exactly once "
-            "at the end, so --target user requires the last two top-level "
-            "statements to be a <print> and then <halt/>, with at most eight "
-            "bounded reports in total."),
+            "A native Ring3 program must end with a report the kernel can see, so "
+            "--target user requires the last two top-level statements to be a "
+            "<print> and then <halt/>. Reports before it stream under the "
+            "mandatory x2APIC CPU-time limit; the browser /live/ guest has no "
+            "user timer and also allows at most eight reports."),
         causes=("an <if> or <repeat> after the final <print>",
                 "a <halt/> without a final unconditional <print>",
-                "more than eight possible report events"),
-        fix=("Print the final value unconditionally, directly before <halt/>, and "
-             "keep the worst-case number of reports at eight or fewer."),
+                "in the browser /live/ guest: more than eight possible report events"),
+        fix=("Print the final value unconditionally, directly before <halt/>; for "
+             "the browser /live/ guest also keep the worst-case number of reports "
+             "at eight or fewer."),
         failing=Example(
             kind="source",
             description="An <if> follows the final print, so the last report is "
@@ -861,8 +863,9 @@ CATALOG: tuple[Entry, ...] = (
                    '    <halt/>\n  </main>\n</program>\n',
             produces=Observed("HK210_USER_TARGET", None, None,
                               "Ring3 user programs need a final unconditional "
-                              "<print> followed by <halt/>; at most eight report "
-                              "syscalls.")),
+                              "<print> followed by <halt/>; the browser /live/ "
+                              "guest (no user timer) also allows at most eight "
+                              "reports.")),
         fixed=Example(
             kind="source",
             description="The final print is unconditional and directly before "
@@ -945,8 +948,8 @@ CATALOG: tuple[Entry, ...] = (
                 "a text line longer than 95 bytes",
                 "a tab, newline or other control character inside the text"),
         fix=("Print one printable-ASCII line of at most 95 bytes. Split long text "
-             "into several <print> lines (at most eight reports; the final <print> "
-             "stays unconditional just before <halt/>), or build with --target "
+             "into several <print> lines (the final <print> stays unconditional "
+             "just before <halt/>), or build with --target "
              "linux to print any UTF-8 text."),
         failing=Example(
             kind="source",
@@ -959,8 +962,8 @@ CATALOG: tuple[Entry, ...] = (
                 "A Ring3/browser text <print> is one line of printable ASCII, 95 bytes "
                 "at most (the compiler adds the final LF): remove non-ASCII text such "
                 "as Hangul, tabs and control characters, or split the message into "
-                "several <print> lines (at most eight reports, with the last <print> "
-                "just before <halt/>). Build with --target linux to print any UTF-8 "
+                "several <print> lines (the last <print> sits just before "
+                "<halt/>). Build with --target linux to print any UTF-8 "
                 "text.")),
         fixed=Example(
             kind="source",
@@ -1196,11 +1199,13 @@ CATALOG: tuple[Entry, ...] = (
             "output bytes, estimated work, source bytes, node count and the "
             "literal loop/array/function limits. The bound is checked on the "
             "worst branch and adds up sequential work, so the message names the "
-            "budget that ran out. On the Linux target only, the 16384-byte "
-            "static output cap, the 20000-step work budget and the 64-iteration "
-            "loop cap are lifted; the kernel and Ring3 targets keep them."),
+            "budget that ran out. The 16384-byte static output cap, the "
+            "20000-step work budget and the 64-iteration loop cap hold only on "
+            "the ring0 kernel target (no preemption or fault isolation yet) and "
+            "in the browser /live/ guest (no user timer); Linux and Ring3 lift "
+            "them (Ring3 runs under the mandatory x2APIC CPU-time limit)."),
         causes=("nested <repeat> bodies whose prints multiply past the output budget "
-                "(kernel and Ring3 targets)",
+                "(kernel target and browser /live/ guest)",
                 ("a source larger than the byte limit, or more than 1024 nodes "
                  "(1000000 on Linux)")),
         fix=("Reduce the multiplied work: a smaller times value, fewer prints "
@@ -1208,8 +1213,8 @@ CATALOG: tuple[Entry, ...] = (
              "step. `htmlk describe --json` lists every limit."),
         failing=Example(
             kind="source",
-            description="64 x 64 prints exceed the 16384-byte output budget kept by the Ring3 target.",
-            target="user",
+            description="64 x 64 prints exceed the 16384-byte output budget kept by the kernel target.",
+            target="kernel",
             source='<program>\n  <main>\n    <repeat times="64">\n'
                    '      <repeat times="64">\n        <print value="1"/>\n'
                    '      </repeat>\n    </repeat>\n    <halt/>\n  </main>\n</program>\n',

@@ -1,0 +1,13 @@
+<!-- A Ring3 program that never stops. It compiles (Ring3 has no static loop
+     cap); the kernel's mandatory x2APIC CPU-time limit ends it, reclaims its
+     pages and returns to the shell. The final print is never reached. -->
+<program>
+  <main>
+    <let name="n" type="u64" value="0"/>
+    <while test="true">
+      <set name="n" value="n + 1"/>
+    </while>
+    <print value="n"/>
+    <halt/>
+  </main>
+</program>

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M5-F3 real QEMU: bounded repeated HTML reports and guarded 9th syscall."""
+"""M5-F3 real QEMU: repeated HTML reports stream; a 9th syscall is no longer refused."""
 from __future__ import annotations
 import os
 from pathlib import Path
@@ -31,7 +31,7 @@ def main()->None:
         for trial in range(3):
             operations=[
                 (b'run /apps/hello.hke\r',NUMERIC),
-                (b'run /badbudget.hke\r',b'M5_ERR_USER_SYSCALL\n'),
+                (b'run /badbudget.hke\r',b'M5_RUN_DONE\nM5_PROMPT> '),
                 (b'help\r',b'M5_HELP help ls cat /path run /path exit'),
                 (b'run /apps/hello.hke\r',NUMERIC),
                 (b'run /apps/spin.hke\r',SPIN_TRACE),
@@ -41,15 +41,15 @@ def main()->None:
             assert log.startswith(BASE) and log.endswith(b'M5_CONSOLE_EXIT\n'+HTML)
             assert log.count(TEXT)==4,(trial,log)
             assert log.count(NUMERIC)==2,(trial,log)
-            assert log.count(b'M5_C_USER_VALUE=777\n')==8,(trial,log)
-            assert log.count(b'M5_ERR_USER_SYSCALL\n')==1,(trial,log)
-            assert log.count(b'M5_E_BAD_SYSCALL_FRAMES_RECLAIMED\n')==1
-            assert log.count(b'M5_C_USER_FRAMES_RECLAIMED\n')==2
+            assert log.count(b'M5_C_USER_VALUE=777\n')==9,(trial,log)
+            assert log.count(b'M5_ERR_USER_SYSCALL\n')==0,(trial,log)
+            assert log.count(b'M5_E_BAD_SYSCALL_FRAMES_RECLAIMED\n')==0
+            assert log.count(b'M5_C_USER_FRAMES_RECLAIMED\n')==3
             assert log.count(b'M5_E2_TIMEOUT_FRAMES_RECLAIMED\n')==1
             assert uart.count(TEXT)==4 and uart.count(NUMERIC)==2
-            assert uart.count(b'M5_C_USER_VALUE=777\n')==8
-            assert uart.count(b'M5_ERR_USER_SYSCALL\n')==1
-        print('M5-F3 REAL QEMU 3x TWO HTML MULTIREPORT APPS + 9TH SYSCALL ABORT + x2APIC PASS')
+            assert uart.count(b'M5_C_USER_VALUE=777\n')==9
+            assert uart.count(b'M5_ERR_USER_SYSCALL\n')==0
+        print('M5-F3 REAL QEMU 3x TWO HTML MULTIREPORT APPS + 9 STREAMED REPORTS + x2APIC PASS')
         edited=work/'changed-user.html';source=app.read_text()
         assert source.count('tick')==1 and source.count('2026')==1
         edited.write_text(source.replace('tick','tock').replace('2026','2027'))
@@ -85,10 +85,11 @@ def main()->None:
                  '--exception-idt','--tss-ist','--romfs-run-console',
                  '--user-fault-recover','--user-timeout',
                  '--out',str(invalid)]
-        result=subprocess.run(command,capture_output=True,text=True,timeout=40)
-        assert result.returncode != 0 and not invalid.exists()
-        assert 'budget exceeds 8' in result.stderr
-        print('M5-F3 9-REPORT HTML SOURCE REJECTED BEFORE ISO OUTPUT')
+        result=subprocess.run(command,capture_output=True,text=True,timeout=150)
+        # Owner decision 2026-12-31: reports stream under the mandatory x2APIC
+        # CPU-time limit, so a 9-report HTML source now builds.
+        assert result.returncode == 0 and invalid.exists(),(result.stdout,result.stderr)
+        print('M5-F3 9-REPORT HTML SOURCE BUILDS (STREAMING REPORTS)')
     print('M5-F3 BOUNDED MULTI-OUTPUT HTML USER APP NATIVE ACCEPTANCE PASS')
 
 if __name__=='__main__':main()

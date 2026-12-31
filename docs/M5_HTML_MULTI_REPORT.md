@@ -2,6 +2,8 @@
 
 **Status:** local native BIOS QEMU/host source tests PASS. CI and merge must be verified at the exact new PR head. This extends trusted build-time M5-F1/F2 user programs; it is not a general-purpose user-space driver or safe arbitrary-code sandbox.
 
+> **Update (owner direction, 2026-12-31):** the eight-report budget below now applies only to the browser `/live/` guest and to images built with `build_boot.py --user-untimed-bounded`. Default HTML Ring3 builds always enable the M5-E2 x2APIC CPU-time limit, the compiler no longer counts reports for `target="user"`, and the timed kernel streams reports (64-bit accounting) instead of retiring a task at its ninth report; a runaway report stream is ended by the timer. See [M5_USER_TIMEOUT.md](M5_USER_TIMEOUT.md#default-for-html-ring3-apps-owner-direction-2026-12-31) and `scripts/test_m5_ring3_timed_runtime.py`. `scripts/test_m5_html_multi_report.py` now expects the hand-assembled `bad-report-budget.hke` to deliver all nine reports and finish on a timed image, and a 9-report HTML source to build; the untimed 8-report cap stays in `boot/user_probe.c` behind `#ifndef HTMLK_M5_USER_TIMEOUT`, and the compiler side of it is checked by `tests/test_target_parity.py` and `tests/test_html_user_multi_report.py`.
+
 ## One-command interactive proof
 
 ```sh

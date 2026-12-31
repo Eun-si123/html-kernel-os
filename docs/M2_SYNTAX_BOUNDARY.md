@@ -74,10 +74,18 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<switch>` | `expr` | `expr` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<while>` | `max`, `test` | `max`, `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 
-On the Linux target only, `<while max>` is optional and the 64-iteration and
-20,000-step limits below are lifted (a single Linux loop may run up to
-2,147,483,647 iterations; `<while>` without `max=` runs until its guard is
-false). The `kernel` and Ring3 targets keep every bound below unchanged.
+On the Linux and Ring3 (`user`) targets, `<while max>` is optional and the
+64-iteration, 20,000-step and 16,384-byte static output limits below are
+lifted (a single loop may run up to 2,147,483,647 iterations; `<while>`
+without `max=` runs until its guard is false). Ring3 reports also stream with
+no fixed count: since the owner decision of 2026-12-31 a Ring3 run is bounded
+by the kernel's mandatory x2APIC CPU-time limit instead of static counts
+([M5_USER_TIMEOUT.md](M5_USER_TIMEOUT.md)). The ring0 `kernel` target (no
+preemption or fault isolation yet) and the browser `/live/` v86 guest (no
+x2APIC user timer) keep the bounded profile: `max=` required, 64 iterations,
+20,000 steps, 16,384 output bytes and, for Ring3 in the browser or an explicit
+`build_boot.py --user-untimed-bounded` image, at most 8 reports. Ring3 keeps
+its small structural counts (arrays, structs, functions, 4 KiB code/stack).
 
 Since the owner decision of 2026-12-31 ([DECISIONS.md](DECISIONS.md)) the
 Linux target is treated as an ordinary general-purpose process: the small
@@ -348,6 +356,12 @@ backslash escapes (`\n`, `\t`, `\\`, `\"`) to that decoded text.
 `python3 scripts/htmlk_check.py --describe --json` is the canonical source of
 these numbers; the table mirrors its `limits` object.
 
+On default (timed) Ring3, `estimated_output_bytes`, `estimated_steps` and
+`loop_max` take the Linux values (lifted, lifted, 2147483647) and reports are
+not counted; the Kernel / Ring3 column applies to Ring3 only in the browser
+`/live/` guest and in `--user-untimed-bounded` images (see the paragraph above
+the tag table).
+
 `open_elements` (16 simultaneously open elements on Kernel/Ring3, 64 on Linux)
 is a structural limit of the parser, reported as `nesting` / `linux_nesting`
 in the JSON limit table: under `<kernel><onboot>` this allows 13 nested
@@ -355,10 +369,12 @@ loop/branch levels around a statement. `ast_nodes` counts parsed
 elements, including the implicit entrypoint and each element produced by an
 `<array values="...">` initializer. Values exactly at a limit are accepted; one
 byte, element or step beyond it is rejected. `estimated_output_bytes` (16384)
-is enforced on the `kernel` and Ring3 (`user`) targets; the Linux target lifts
-the static output cap together with the 64-iteration loop cap and
-`estimated_steps`, so a Linux program may print inside loops or an unbounded
-`<while>`.
+is enforced on the `kernel` target and on untimed Ring3 (the browser `/live/`
+guest and `--user-untimed-bounded` images); Linux and default (timed) Ring3
+lift the static output cap together with the 64-iteration loop cap and
+`estimated_steps`, so a program may print inside loops or an unbounded
+`<while>`. On timed Ring3 the x2APIC CPU-time limit ends a runaway run
+(`scripts/test_m5_ring3_timed_runtime.py`).
 
 ## Rejection boundary
 

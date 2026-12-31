@@ -156,7 +156,9 @@ def _browser_guidance(codes):
 `;
 
 const PYTHON_COMPILE = `
-checked, generated_c = check_with_c(_htmlk_source, target='user', file='editor://htmlk-program.html')
+# untimed=True: the v86 guest has no x2APIC user timer, so the bounded
+# Ring3 profile (loop caps, work/output budget, 8 reports) stays here.
+checked, generated_c = check_with_c(_htmlk_source, target='user', file='editor://htmlk-program.html', untimed=True)
 result = {'schema_version': 1, 'target':'user', 'source_sha256': checked['source_sha256'],
           'generated_c_sha256': checked['generated_c_sha256'],
           'ok': checked['ok'], 'diagnostics': checked['diagnostics'], 'c': generated_c}

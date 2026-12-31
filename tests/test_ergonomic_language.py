@@ -86,7 +86,7 @@ class ErgonomicLanguageTests(unittest.TestCase):
             with self.subTest(body=body),self.assertRaises(CompileError):
                 compile_html(program(body+'<print>done</print>'),target='linux')
         # The 64-iteration loop cap and the 20,000-step budget are lifted on
-        # Linux only; the kernel target still refuses both shapes.
+        # Linux and timed Ring3; the ring0 kernel target still refuses both.
         lifted = (
             '<for name="i" from="0" to="64"/>',
             '<for name="i" from="1" to="64"><for name="j" from="1" to="64">'
@@ -97,6 +97,7 @@ class ErgonomicLanguageTests(unittest.TestCase):
                 compile_html('<kernel><onboot>'+body+'<print>done</print></onboot></kernel>',
                              target='kernel')
             compile_html(program(body+'<print>done</print>'),target='linux')
+            compile_html(program(body+'<print>done</print><halt/>'),target='user')
         for source in ('<program><print>hi</print><main><print>bye</print></main></program>',
             '<program><main><print>hi</print></main><print>bye</print></program>',
             '<program><print>hi</print><halt/><print>bye</print></program>',
@@ -105,8 +106,13 @@ class ErgonomicLanguageTests(unittest.TestCase):
             '<kernel><print>hi</print></kernel>'):
             with self.subTest(source=source),self.assertRaises(CompileError):
                 compile_html(source,target='linux')
+        # Timed Ring3 streams reports (owner decision 2026-12-31); only the
+        # untimed browser guest keeps the 8-report static budget.
+        nine=program('<for name="i" from="1" to="8"><print value="i"/></for><print value="0"/><halt/>')
+        compile_html(nine,target='user')
+        from compiler.numeric_types import check_untimed_user
         with self.assertRaisesRegex(CompileError,'8 syscall'):
-            compile_html(program('<for name="i" from="1" to="8"><print value="i"/></for><print value="0"/><halt/>'),target='user')
+            check_untimed_user(nine)
         with self.assertRaises(CompileError):
             compile_html('<program><print value="1"/></program>',target='user')
 

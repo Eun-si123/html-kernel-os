@@ -53,7 +53,7 @@ static void history_contract(void) {
     assert(!htmlk_run_record_append(&h, "/bad", HTMLK_RUN_FAULT, 0,
         (struct htmlk_user_run_usage){0,6,1,false}));
     assert(!htmlk_run_record_append(&h, "/bad", HTMLK_RUN_FAULT, 0,
-        (struct htmlk_user_run_usage){9,6,0,true}));
+        (struct htmlk_user_run_usage){9,6,0,false}));
     assert(!htmlk_run_record_append(&h, "/bad", HTMLK_RUN_FAULT, 0,
         (struct htmlk_user_run_usage){0,6,5,true}));
     assert(h.total == 25);

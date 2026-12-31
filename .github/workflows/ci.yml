@@ -250,6 +250,7 @@ jobs:
             scripts/test_m5_user_bad_irq.py
             scripts/test_m5_html_exit_status.py
             scripts/test_m5_html_u64_output.py
+            scripts/test_m5_ring3_timed_runtime.py
             scripts/test_m5_html_i64_output.py
             scripts/test_m5_user_guard_page.py
             scripts/test_m5_user_entry_context.py

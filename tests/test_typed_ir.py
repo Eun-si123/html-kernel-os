@@ -657,7 +657,9 @@ class TargetContractTests(unittest.TestCase):
         user_source = (EXAMPLES / "user-programs/html-u64-report.html").read_text(encoding="utf-8")
         user = lower(user_source, target="user")
         self.assertEqual(user.privilege.ring, "ring3")
-        self.assertEqual(user.privilege.report_budget, 8)
+        # Reports stream under the mandatory x2APIC CPU-time limit (owner
+        # decision 2026-12-31): no fixed report count on Ring3.
+        self.assertIsNone(user.privilege.report_budget)
         self.assertEqual(user.privilege.text_byte_limit, 95)
 
     def test_target_rules_match_the_c_backend(self):
@@ -678,7 +680,7 @@ class TargetContractTests(unittest.TestCase):
         wide_user_text = ('<program><main><let name="n" value="1"/>'
                           '<print value="n"/><halt/></main></program>')
         good = lower(wide_user_text, target="user")
-        self.assertEqual(good.privilege.report_budget, 8)
+        self.assertIsNone(good.privilege.report_budget)
 
     def test_user_program_examples_lower_under_user_target(self):
         for path in sorted((EXAMPLES / "user-programs").glob("*.html")):

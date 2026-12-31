@@ -1,4 +1,4 @@
-"""M5-F3: shared HTML grammar, bounded report count and loop expansion."""
+"""M5-F3: shared HTML grammar, streaming reports and loop expansion."""
 from __future__ import annotations
 from pathlib import Path
 import unittest
@@ -29,12 +29,10 @@ class HtmlUserMultiReportTests(unittest.TestCase):
         self.assertIn('if (',output)
         self.assertIn('for (',output)
 
-    def test_static_estimate_denies_nine_reports_and_no_mandatory_final(self):
+    def test_final_report_contract_still_refuses_a_missing_final_print(self):
         samples=[
-          SOURCE.replace('times="2"','times="8"'),
           SOURCE.replace('<print value="2026"/>',
                          '<repeat times="2"><print value="2026"/></repeat>'),
-          SOURCE.replace('times="2"','times="64"'),
           SOURCE.replace('<print value="2026"/>',
                          '<if test="1 == 1"><print value="2026"/></if>'),
           SOURCE.replace('<print value="2026"/>',''),
@@ -43,11 +41,18 @@ class HtmlUserMultiReportTests(unittest.TestCase):
             with self.subTest(sample=sample[-130:]):
                 with self.assertRaises(CompileError):compile_html(sample,target='user')
 
-    def test_eight_total_reports_are_allowed_but_no_more(self):
+    def test_reports_stream_on_ring3_and_stay_eight_in_the_browser(self):
+        # Owner decision 2026-12-31: the mandatory x2APIC CPU-time limit bounds
+        # a Ring3 run, so the report count is not capped there; the untimed
+        # browser guest keeps the 8-report static budget.
+        from compiler.numeric_types import check_untimed_user
         content=SOURCE.replace('times="2"','times="7"')
         self.assertIn('htmlk_user_call_text',compile_html(content,target='user'))
-        with self.assertRaisesRegex(CompileError,'budget'):
-            compile_html(content.replace('times="7"','times="8"'),target='user')
-
+        check_untimed_user(content)
+        for times in ('8','64','100000'):
+            many=content.replace('times="7"',f'times="{times}"')
+            self.assertIn('htmlk_user_call_text',compile_html(many,target='user'))
+            with self.assertRaises(CompileError):
+                check_untimed_user(many)
 
 if __name__=='__main__':unittest.main()
