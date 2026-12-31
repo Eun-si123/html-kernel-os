@@ -5239,6 +5239,34 @@ def _midpoint_range(expr: ExprIR, facts: dict) -> tuple[int, int] | None:
     return (bottom, top)
 
 
+def _index_total(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> bool:
+    """True when evaluating ``expr`` here cannot raise a fault.
+
+    A literal, variable read, struct field, conversion, unary operation or
+    comparison over total operands never faults. A divide or remainder also
+    needs a divisor the facts pin to one nonzero value, and an array load
+    needs an index that ``_index_range`` places inside the array's own length.
+    Calls are never assumed total; an unknown node is not either.
+    """
+    if isinstance(expr, (LiteralIR, VarIR, FieldIR)):
+        return True
+    if isinstance(expr, (ArrayLoadIR, ArrayFieldIR)):
+        array_type = expr.array.type
+        if not isinstance(array_type, ArrayType) or array_type.length is None:
+            return False
+        span = _index_range(expr.index, facts)
+        return span is not None and 0 <= span[0] and span[1] < array_type.length
+    if isinstance(expr, (ConvertIR, UnaryIR, NotIR, CompareIR, BoolOpIR)):
+        return all(_index_total(child, facts) for child in expr.children())
+    if isinstance(expr, BinaryIR):
+        if expr.op in (BinaryOp.DIV, BinaryOp.MOD):
+            divisor = _index_range(expr.right, facts)
+            if divisor is None or divisor[0] != divisor[1] or divisor[0] <= 0:
+                return False
+        return _index_total(expr.left, facts) and _index_total(expr.right, facts)
+    return False
+
+
 def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, int] | None:
     """The closed interval an index expression always lands in, else None.
 
@@ -5247,16 +5275,32 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
     remainder of an unsigned divide is below its divisor, an ``AND`` result is
     at most its mask, and a sum, difference, product or shift is answered only
     while the mathematical result stays in that same range.
+
+    An answer also certifies that the expression itself evaluates without a
+    fault here: a divide has a nonzero constant divisor and every array load it
+    contains is proven inside its array. That is what lets a caller drop an
+    expression pinned to one value without losing the fault it would raise.
     """
     if isinstance(expr, LiteralIR):
         return (expr.value, expr.value) if 0 <= expr.value < _PROVEN_LIMIT else None
     if isinstance(expr, VarIR):
         return facts.get(expr.binding.id)
     if isinstance(expr, ArrayLoadIR):
-        if (isinstance(expr.type, Type) and expr.type.integer
+        # The stored-value hull in ``facts`` is the value of a loaded element
+        # only when the load completes: an out-of-range index faults first.
+        # Answer only once the index is proven inside the array, so an index
+        # that may fault (``a[b[i]]`` with ``b[i]`` out of range) is never
+        # folded away or stripped of its own check.
+        if not (isinstance(expr.type, Type) and expr.type.integer
                 and not expr.type.signed and expr.array.id in facts):
-            return facts[expr.array.id]
-        return None
+            return None
+        array_type = expr.array.type
+        if not isinstance(array_type, ArrayType) or array_type.length is None:
+            return None
+        index = _index_range(expr.index, facts)
+        if index is None or index[0] < 0 or index[1] >= array_type.length:
+            return None
+        return facts[expr.array.id]
     if isinstance(expr, ConvertIR):
         value = _index_range(expr.argument, facts)
         if value is None:
@@ -5279,15 +5323,19 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
     if expr.op is BinaryOp.MOD:
         divisor = _index_range(right, facts)
         # An unsigned remainder is below its divisor; a signed one can be
-        # negative, so it is not answered here.
+        # negative, so it is not answered here. The dividend's range is not
+        # needed (the result is below the divisor whatever it held), but it
+        # must still be fault-free at this point.
         if (divisor is not None and divisor[0] == divisor[1] and divisor[0] > 0
-                and not expr.type.signed):
+                and not expr.type.signed and _index_total(expr.left, facts)):
             return (0, divisor[0] - 1)
         return None
     if expr.op is BinaryOp.AND:
         mask = _index_range(right, facts)
         # Bitwise AND only clears bits: any value masked with m is in 0..m.
-        if mask is not None and mask[0] == mask[1]:
+        # The left side only has to be fault-free, not bounded.
+        if (mask is not None and mask[0] == mask[1]
+                and _index_total(expr.left, facts)):
             return (0, mask[0])
         return None
     if expr.op is BinaryOp.DIV:
@@ -5305,7 +5353,9 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
         if shift is None or shift[0] != shift[1]:
             return None
         if shift[0] >= expr.type.width:
-            return (0, 0)                      # the language defines this as 0
+            # the language defines this as 0; a left side that may fault is
+            # still not answered, because the zero would fold its fault away
+            return (0, 0) if _index_total(expr.left, facts) else None
         left = _index_range(expr.left, facts)
         if expr.op is BinaryOp.SHR and not expr.type.signed:
             # An unsigned logical shift drops the top bits, so the result is
@@ -5314,8 +5364,10 @@ def _index_range(expr: ExprIR, facts: dict[int, tuple[int, int]]) -> tuple[int, 
             if left is not None:
                 high = min(high, left[1] >> shift[0])
                 low = left[0] >> shift[0]
-            else:
+            elif _index_total(expr.left, facts):
                 low = 0
+            else:
+                return None
             return (low, high) if high < _PROVEN_LIMIT else None
         if left is None:
             return None
