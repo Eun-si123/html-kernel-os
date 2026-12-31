@@ -111,13 +111,18 @@ static bool origin(unsigned id) {
 static bool flags_valid(uint64_t flags) {
     return (flags&0x202U)==0x202U && !(flags&((3U<<12)|(1U<<14)|(1U<<17)));
 }
+/* Provenance of an INT80/IRQ frame: the retirement RFLAGS proof (IF set,
+ * IOPL/VM clear) admits CPL3-settable NT so an owned NT=1 frame is retired
+ * by the caller instead of failing the whole batch as a forged origin.
+ * `resumable` adds the strict flags_valid check: NT is never resumed. */
 static bool frame_owned(unsigned id,const struct htmlk_m4_d1_irq_frame *f) {
     return id<COUNT && tasks[id].live && kstack[id][0]==CANARY &&
         (uintptr_t)f==top(id)-sizeof(*f) && f->cs==0x2b && f->ss==0x33 &&
-        flags_valid(f->rflags);
+        (f->rflags&0x200U) && htmlk_m5_user_retire_rflags_inline(f->rflags);
 }
 static bool resumable(unsigned id,const struct htmlk_m4_d1_irq_frame *f) {
-    return frame_owned(id,f) && f->rip>=HTMLK_M4_USER_BASE &&
+    return frame_owned(id,f) && flags_valid(f->rflags) &&
+        f->rip>=HTMLK_M4_USER_BASE &&
         f->rip-HTMLK_M4_USER_BASE<tasks[id].length &&
         f->rsp>HTMLK_M4_USER_BASE+HTMLK_PAGE_SIZE && f->rsp<=HTMLK_M4_USER_STACK;
 }
@@ -327,7 +332,11 @@ struct htmlk_m4_d1_irq_frame *htmlk_m5_dual_syscall(struct htmlk_m4_d1_irq_frame
 bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
                          uint64_t ss,uint64_t flags,uint64_t error) {
     unsigned id=active;
-    if (!origin(id) || cs!=0x2b || ss!=0x33 || !flags_valid(flags)) return false;
+    /* Retire-only RFLAGS proof: IF must be set and IOPL/VM clear, but NT is
+     * CPL3-settable (POPFQ) and is admitted here. `resumable` still rejects
+     * NT, so such a task is retired and never resumed. */
+    if (!origin(id) || cs!=0x2b || ss!=0x33 || !(flags&0x200U) ||
+        !htmlk_m5_user_retire_rflags_inline(flags)) return false;
     if (vector==14) {
         if (address!=htmlk_tss_pf_ist2_top()-40U || !(error&4U) ||
             (error&~UINT64_C(0x17))) return false;

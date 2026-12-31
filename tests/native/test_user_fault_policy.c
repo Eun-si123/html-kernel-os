@@ -89,7 +89,8 @@ int main(void) {
     assert(!ok(13,HTMLK_M4_USER_BASE,0x08,2,HTMLK_M4_USER_STACK-16,0x33,0,0x2000,0x2000,64));
     assert(!ok(13,HTMLK_M4_USER_BASE,0x2b,2,HTMLK_M4_USER_STACK-16,0x10,0,0x2000,0x2000,64));
     assert(!ok(13,HTMLK_M4_USER_BASE,0x2b,0x3002,HTMLK_M4_USER_STACK-16,0x33,0,0x2000,0x2000,64));
-    assert(!ok(13,HTMLK_M4_USER_BASE,0x2b,0x4002,HTMLK_M4_USER_STACK-16,0x33,0,0x2000,0x2000,64));
+    /* NT=1 is CPL3-settable (POPFQ): owned user state, not a forged frame. */
+    assert(ok(13,HTMLK_M4_USER_BASE,0x2b,0x4002,HTMLK_M4_USER_STACK-16,0x33,0,0x2000,0x2000,64));
     assert(!ok(13,HTMLK_M4_USER_BASE,0x2b,0x20002,HTMLK_M4_USER_STACK-16,0x33,0,0x2000,0x2000,64));
     assert(!ok(13,HTMLK_M4_USER_BASE-1,0x2b,2,HTMLK_M4_USER_STACK-16,0x33,0,0x2000,0x2000,64));
     assert(!ok(13,HTMLK_M4_USER_BASE+64,0x2b,2,HTMLK_M4_USER_STACK-16,0x33,0,0x2000,0x2000,64));
@@ -142,8 +143,9 @@ int main(void) {
     ud.rip=user_base-1U;assert(!htmlk_m5_bad_noerr_stack_owned(&ud));ud.rip=user_base+3U;
     ud.rflags|=UINT64_C(3)<<12;
     assert(!htmlk_m5_bad_noerr_stack_owned(&ud));ud.rflags=0x202U;
+    /* NT (bit 14) is CPL3-settable with POPFQ: a retirement gate owns it. */
     ud.rflags|=UINT64_C(1)<<14;
-    assert(!htmlk_m5_bad_noerr_stack_owned(&ud));ud.rflags=0x202U;
+    assert(htmlk_m5_bad_noerr_stack_owned(&ud));ud.rflags=0x202U;
     ud.rflags|=UINT64_C(1)<<17;
     assert(!htmlk_m5_bad_noerr_stack_owned(&ud));ud.rflags=0x202U;
     ud.active_cr3=0x3000U;assert(!htmlk_m5_bad_noerr_stack_owned(&ud));ud.active_cr3=0x2000U;
@@ -764,5 +766,30 @@ int main(void) {
         assert(!htmlk_m5_gp_user_error_inline(word) &&
                !htmlk_m5_gp_user_error(word));
     }
+    /* Retirement-only RFLAGS ownership: every combination of the low 18
+     * bits. Bit 1 must be set; IOPL (12-13) and VM (17) are never
+     * CPL3-settable and stay fail-stop; NT (14) and the other user-settable
+     * bits (CF..OF, TF, DF, IF, RF, AC) are admitted. */
+    for (uint64_t f=0; f<(UINT64_C(1)<<19); ++f) {
+        const bool want = (f & 2U) != 0 && (f & (UINT64_C(3)<<12)) == 0 &&
+                          (f & (UINT64_C(1)<<17)) == 0;
+        assert(htmlk_m5_user_retire_rflags_inline(f) == want);
+    }
+    assert(htmlk_m5_user_retire_rflags_inline(UINT64_C(0x4202)));
+    assert(htmlk_m5_user_retire_rflags_inline(UINT64_C(0x44302)));
+    assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x4200)));
+    assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x5202)));
+    assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x24202)));
+    /* The strict frame gate admits an NT=1 CPL3 exception for every owned
+     * vector/error form, and still rejects IOPL/VM and a missing bit 1. */
+#define NT_GOOD(v,e,fl) ok(v,HTMLK_M4_USER_BASE,0x2bU,fl,HTMLK_M4_USER_STACK-16U,0x33U,e,0x2000U,0x2000U,64U)
+    assert(NT_GOOD(6U,0,0x4202U)); assert(NT_GOOD(0U,0,0x4202U));
+    assert(NT_GOOD(1U,0,0x4302U)); assert(NT_GOOD(3U,0,0x4202U));
+    assert(NT_GOOD(13U,0,0x4202U)); assert(NT_GOOD(13U,0x4U,0x4202U));
+    assert(NT_GOOD(14U,7,0x4202U)); assert(NT_GOOD(16U,0,0x4202U));
+    assert(!NT_GOOD(6U,0,0x4200U)); assert(!NT_GOOD(6U,0,0x7202U));
+    assert(!NT_GOOD(6U,0,0x24202U)); assert(!NT_GOOD(13U,1,0x4202U));
+    assert(!NT_GOOD(14U,0x14,0x4202U));
+#undef NT_GOOD
     puts("M5-E1 USER EXCEPTION FRAME/CR3/SEL/ERR GUARDS PASS");
 }

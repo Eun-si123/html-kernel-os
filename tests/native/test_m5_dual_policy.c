@@ -81,6 +81,16 @@ int main(void) {
             assert(!htmlk_m5_dual_fault_error(fatal_vectors[i], 0x2U, fx != 0U));
         }
     }
+    /* The dual retirement gate shares the header-inline RFLAGS predicate:
+     * NT (POPFQ-settable at CPL3) is owned user state; IOPL/VM and a clear
+     * reserved bit 1 are not. */
+    assert(htmlk_m5_user_retire_rflags_inline(UINT64_C(0x202)));
+    assert(htmlk_m5_user_retire_rflags_inline(UINT64_C(0x4202)));
+    assert(htmlk_m5_user_retire_rflags_inline(UINT64_C(0x4302)));
+    assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x4200)));
+    assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x1202)));
+    assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x2202)));
+    assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x20202)));
     puts("M5 DUAL USER FAULT CLASSIFICATION PASS");
     return 0;
 }
