@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -7173,3 +7173,56 @@ was **1.0003** for `sieve` (paired 0.9941) and 1.0010 for `fizzbuzz`.
 - The optimization covers static `.bss` word arrays only; the same source
   shape on a small stack array (`length <= 64`) or on a `.data` read-only
   array keeps the existing general path.
+
+## 77. Correctness fix — slot-homed in-place update excludes the destination's own slot (PR #518, 2026-12-31)
+
+Linux-only correctness fix with **no size or timing claim** (`compiler/native_x86.py`,
++5/−1). `_CodeGen._emit_scalar_update()` lowers a fault-free 64-bit `<set name="v">`
+left chain to in-place steps on `v`'s home; each right operand must be read from the
+value `v` had before the statement. The register branch already excluded its own home
+(`reg != dst`), but the stack-slot branch accepted any slot operand: with five hotter
+top-level scalars filling the callee-saved homes, a slot-homed `v` planned
+`(v + 3) - v` as `[("imm", ADD, 3), ("slot", SUB, slot)]` and emitted
+`ADD [v], 3; MOV RAX, [v]; SUB [v], RAX` = `(v + 3) - (v + 3)` (0 instead of 3; the
+same class for `&`, OR, `^`, `+`, `<<` and `>>`). Pre-existing since N2.34 (PR #374,
+`efd170d`); caught by the post-#513 audit fuzzer seed `20261261`, case `675`.
+
+The fix is one condition in `_emit_scalar_update()` —
+`if other is not None and other != slot:` — with a four-line comment: a right
+operand that names the destination's own slot rejects the in-place plan and keeps
+the general load / apply / store lowering, exactly as a register home does.
+Non-aliased slot operands (`(v + 3) - w`) still update in place; the other sibling
+branches (register home, the N2.59 `("eval", ...)` fallback, literal operands when
+allowed, `("xorshift", ...)`, N2.72's `_emit_flat_read_modify_write`, N2.36/N2.38
+element updates) were audited for the same missing alias guard and needed no change.
+
+### 77.1 Evidence (PR #518, branch HEAD `8a16c33`; local sandbox without gcc/node)
+
+- New `tests/test_native_slot_alias.py` (12 tests): 4 structural (the repro frame
+  keeps `v` in a stack slot while the register counterpart keeps it in a register;
+  the fixed code no longer emits the memory-destination `ADD [v], 3` /
+  `SUB [v], RAX` sequence; a different slot operand still updates in place) and 8
+  C ↔ `--native` parity cases (the two minimal repros, a 23-expression operator
+  matrix for slot-homed and register-homed `v`, i64 signed and u32 fallback cases,
+  the non-aliased slot operand). 14 assertions fail against unfixed `a45e4ec`; all
+  12 pass with the fix. This docs sync re-ran the file on `5a8b7fb`: 4 structural
+  tests OK, 8 C-parity tests skipped without gcc (CI covers them).
+- PR local: `python3 -m unittest discover -s tests -p 'test_native*.py'` — 938
+  tests OK (7 skipped); `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS
+  PASS; `python3 scripts/test_native_fuzz.py` — PASS on seeds `20261261`, `20261271`
+  and `20261272` (1000 cases each, incl. former mismatch case 675, which now
+  matches the C backend byte for byte); `.agents/check_standards.py .` — PASS.
+  PR #518 CI: all required checks pass (Full compiler, kernel, and site
+  validation, test, CodeQL, Agent standards integrity, Change scope, Dependency
+  review, Gitleaks).
+- No codegen footprint: the 82-file Linux `examples/**` corpus is identical
+  (`.text` 35,765 B / `.data` 9,432 B) and Ring3/kernel 164/164 example hashes are
+  identical to `a45e4ec` — no example uses the aliased shape. Programs that do hit
+  the bug fall back to the general path for that one `<set>`.
+
+### 77.2 Not claimed
+
+- No performance or size claim: the change only removes a miscompilation of a
+  shape absent from every `examples/**` and benchmark program.
+- No QEMU Ring3/kernel boot run locally (opt-in; covered by the CI full-validation
+  lane).
