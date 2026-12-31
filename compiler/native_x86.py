@@ -5022,10 +5022,15 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
                     overwritten = _select_overwritten_binding(node)
                     if overwritten is not None:
                         # Both arms unconditionally overwrite the same scalar
-                        # (a select), so its earlier value is dead unless an
-                        # arm value reads it (N2.51 probe).
+                        # (a select), so its earlier value is dead unless the
+                        # condition or an arm value reads it (N2.51 probe).
+                        # The condition runs before either arm writes, so a
+                        # test that reads ``key`` needs its prior value too:
+                        # dropping that read made the preceding pure store to
+                        # ``key`` look dead and silently changed the branch.
                         key, value_reads = overwritten
-                        live = (set(universe) - {key}) | value_reads
+                        live = ((set(universe) - {key}) | value_reads
+                                | reads(node.test))
                         continue
                 elif isinstance(node, (RepeatIR, WhileIR)):
                     scan(node.body, set(universe))
