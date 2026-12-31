@@ -795,10 +795,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'named after its struct and dotted path, so a struct name ending in "_" and '
             'a field starting with "_" can name one helper twice.')
     if "has no field" in message:
-        return "HK202_TYPE", (
-            'Read or write one member path that starts at the variable and ends at an '
-            'integer field: p.x, p.inner.x or p[index].inner.x. The message lists every '
-            'field the flattened struct declares.')
+        p, r = re.search(r"has no field '([^']*)'; it declares (.*)", message).groups()
+        a, d, b = p.rpartition(".")
+        s = [x.strip()[len(a) + 1:] if d else x.strip() for x in r.split(",") if x.strip() and (not d or x.strip().startswith(a + "."))]
+        c = get_close_matches(b, s, n=1, cutoff=0.6)
+        n = f"Did you mean '{a + '.' if d else ''}{c[0]}'? " if c else ""
+        return "HK202_TYPE", n + 'Read or write one member path that ends at an integer field (p.x, p.inner.x, p[index].inner.x).'
     if "not a struct;" in message and "has no fields" in message:
         return "HK202_TYPE", (
             'Stop the path at the integer field: only a member whose type is another '
@@ -1209,6 +1211,27 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK100_COMPILE", (
             f"Pass a {required} variable, or copy a whole struct value with "
             f'<let name="q" type="{required}" value="p"/>.')
+    ar = re.match(r"function '([^']*)' expects (\d+) arguments; got (\d+)", message)
+    if ar:
+        n, w, g = ar.group(1), int(ar.group(2)), int(ar.group(3))
+        t = re.search(r'<function\b(?=[^>]*\bname="' + re.escape(n) + r'")[^>]*>', ctx.source or "")
+        p = re.search(r'\bparams="([^"]*)"', t.group()) if t else None
+        s = f" ({p.group(1)})" if p and p.group(1) else ""
+        return "HK100_COMPILE", f"'{n}' expects {w} parameter{'' if w == 1 else 's'}{s}; got {g}. " + ("Pass one argument per parameter." if g < w else "Remove the extra argument(s).")
+    if message == '<function> must end with a top-level <return value="..."/>':
+        t = re.search(r"<function\b[^>]*>", ctx.line_text())
+        a = dict(re.findall(r'([a-z_]+)="([^"]*)"', t.group())) if t else {}
+        r = a.get("returns", "")
+        x = '<return value="true"/>' if r == "bool" else '<return value="0"/>' if r in SCALAR_TYPES else f'<return value="p"/> ({r} p)' if r else '<return value="..."/>'
+        return "HK100_COMPILE", f"'{a.get('name', 'function')}' returns {r or 'a value'}: add {x} as the last top-level statement."
+    arg = re.match(r"function arguments must be (\w+)", message)
+    if arg:
+        g = arg.group(1)
+        return "HK100_COMPILE", f"A bool or comparison is a condition, not a number, but this parameter is {g}. Pass a {g} value, or declare it params=\"b:bool\"."
+    mx = re.match(r"cannot mix (\w+) and (\w+) without an explicit conversion", message)
+    if mx:
+        a, b = mx.groups()
+        return "HK100_COMPILE", f"Use one type: convert one operand ({a}(y) or {b}(x)), or declare both the same type."
     unknown_type = re.search(r"unknown struct type '([^']+)'", message)
     if unknown_type:
         name = unknown_type.group(1)
