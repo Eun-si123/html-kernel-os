@@ -41,7 +41,10 @@ owned invalid IRQ frame retires only the current task. A genuine
 of the three architected CPL3 error words (0, a legacy 16-bit segment
 selector with EXT=0/IDT=0 and any TI/index — including LDT index 0, TI=1
 selector `0x4`–`0x7`, which the CPU reports as word `0x0004` — or a
-CPL3 `int n` IDT gate index `vector*8+2`) or a user #PF with supported error
+CPL3 `int n` IDT gate index `vector*8+2`), a CPL3 #SS with **error word 0
+only** (vector 12 — the real-hardware/KVM delivery for a non-canonical
+RSP/RBP stack reference, which QEMU TCG misreports as #GP(0), QEMU issues
+#928/#4205; PR #530) or a user #PF with supported error
 bits must have the exact hardware frame on the appropriate RSP0/IST2 stack,
 active CR3, CPL3 selectors and valid owner state before retirement; other
 faults are fail-stop. Kernel faults are not swallowed.
@@ -58,6 +61,19 @@ never ran. Resumption (`resumable`) still rejects NT, so an NT=1 task that
 reaches a syscall or timer tick is retired (`syscall=` / `bad-frame=0`) rather
 than resumed; `scripts/test_m5_dual_hkex.py`
 pins the `nt-*` offenders in both slots.
+
+#SS (vector 12) is an error-code exception with the same `RSP0-48` error word /
+`RSP0-40` five-word IRET frame layout as #GP. `htmlk_m5_dual_fault_error()`
+admits only `vector == 12 && error == 0` (via
+`htmlk_m5_ss_user_error_inline()`; `#SS` is not in the no-error-code vector
+list), and the existing `top(id)-40` frame check applies unchanged. Any nonzero
+#SS error word — including the #GP selector and IDT words — and any CPL0
+origin stay fail-stop. Host UBSan policy tests
+(`tests/native/test_m5_dual_policy.c`, exhaustive 256×256 vector×error matrix)
+verify that only vector 12 error 0 is admitted. QEMU TCG cannot raise #SS(0)
+for a non-canonical RSP/RBP reference (it raises #GP(0), issues #928/#4205), so
+existing QEMU dual probes remain regression-only on that #GP(0) path and
+KVM/physical-hardware #SS(0) delivery is NOT RUN (no `/dev/kvm`).
 
 Retirement switches away from the old address space before scrubbing and
 returning all six frames, retains the peer's saved frame, and never
