@@ -13,6 +13,7 @@ from typing import Any
 
 from .htmlk import compile_html
 from . import ir, modules
+from .numeric_types import check_untimed_user
 from .language import (
     ALLOWED, CHILDREN, REQUIRED, TAG_ALIASES, INT_TYPES, SCALAR_TYPES,
     CompileError,
@@ -34,6 +35,10 @@ from .language import (
     source_size_error,
 )
 
+#: Why only some targets keep the 64-iteration / 20000-step caps.
+CAP_REASON = (" These caps apply only to --target kernel (ring 0: no preemption or "
+              "fault isolation yet) and the browser /live/ guest (no user timer); "
+              "Linux and Ring3 run loops under real runtime limits.")
 LOCATION = re.compile(r"^line (?P<line>[0-9]+), column (?P<column>[0-9]+): (?P<message>.*)$", re.S)
 BAD_TAG = re.compile(r"<([a-z][a-z0-9_-]*)> is not allowed under ")
 BAD_ATTRS = re.compile(r"invalid attributes on <([a-z][a-z0-9_-]*)>")
@@ -839,14 +844,14 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             f'values: from={near.group("first")} to={near.group("last")} spans '
             f'{near.group("span")} steps. Split it into two loops that add into the '
             'same accumulator, e.g. from="0" to="63" then from="64" to="99", or '
-            'keep at most 64 items in one array and read it in two passes.')
+            'keep at most 64 items in one array and read it in two passes.' + CAP_REASON)
     near = REPEAT_LIMIT.search(message)
     if near:
         return "HK301_BOUNDS", (
             f'A <{near.group("tag")}> stops after 64 iterations ({near.group("attr")}=), and '
             f'{near.group("count")} was refused. Use nested loops of at most 64 each, move '
             'work that does not depend on the loop variable before the loop, or keep a '
-            'running value in an accumulator instead of repeating the whole body.')
+            'running value in an accumulator instead of repeating the whole body.' + CAP_REASON)
     near = INDEX_LIMIT.search(message)
     if near:
         length = int(near.group("length"))
@@ -861,7 +866,7 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             f'The compiler adds the worst-case work of every statement and needs '
             f'{near.group("steps")} of the 20000-step budget '
             f'({near.group("over")} over). Reduce iterations, move work out of a loop '
-            'body, or compute a value once before the loop instead of inside it.')
+            'body, or compute a value once before the loop instead of inside it.' + CAP_REASON)
     if BOOLEAN_AS_NUMBER in message:
         return "HK202_TYPE", (
             'A comparison is a condition, not a number: it belongs in test=..., a <case> '
@@ -948,9 +953,9 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         if (attrs.group(1) == "while" and "missing=['max']" in message
                 and "unknown=[]" in message):
             return "HK102_ATTRS", (
-                'The kernel and Ring3 user targets need max="N" on <while> (1..64 '
-                'iterations): <while test="x &lt; 3" max="64">. On the Linux target '
-                'max= is optional, so the same loop compiles there without it.')
+                'The kernel target and the browser /live/ guest need max="N" on <while> '
+                '(1..64 iterations): <while test="x &lt; 3" max="64">. On Linux and '
+                'Ring3 max= is optional, so the same loop compiles there without it.')
         allowed = ", ".join(sorted(ALLOWED.get(attrs.group(1), set())))
         return "HK102_ATTRS", (f"Allowed attributes: {allowed or '(none)'}. "
                               "Use documented names and quoted values; value semantics are target-specific.")
@@ -976,17 +981,17 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'A Ring3/browser text <print> is one line of printable ASCII, 95 bytes at '
             'most (the compiler adds the final LF): remove non-ASCII text such as '
             'Hangul, tabs and control characters, or split the message into several '
-            '<print> lines (at most eight reports, with the last <print> just before '
+            '<print> lines (the last <print> sits just before '
             '<halt/>). Build with --target linux to print any UTF-8 text.')
     if "user target requires" in message or "user output" in message:
         if "final unconditional" in message and _user_missing_halt(ctx.source):
             return "HK210_USER_TARGET", (
                 'The user target needs a top-level <print> and then <halt/> as its last '
                 'two statements. Your program already ends with <print>, so add <halt/> '
-                'right after it: <print value="x"/><halt/> (at most eight report syscalls).')
+                'right after it: <print value="x"/><halt/>.')
         return "HK210_USER_TARGET", (
             "Ring3 user programs need a final unconditional <print> followed by <halt/>; "
-            "at most eight report syscalls.")
+            "the browser /live/ guest (no user timer) also allows at most eight reports.")
     if "halt code is only valid" in message:
         return "HK211_TARGET", (
             'Use <halt/> on kernel, or <halt code="7"/> (0..255) on Linux and '
@@ -1214,13 +1219,17 @@ def check(source: str, *, target: str, file: str, anchor: bool = False) -> dict[
     return result
 
 
-def check_with_c(source: str, *, target: str, file: str,
-                 anchor: bool = False) -> tuple[dict[str, Any], str | None]:
+def check_with_c(source: str, *, target: str, file: str, anchor: bool = False,
+                 untimed: bool = False) -> tuple[dict[str, Any], str | None]:
     """Return diagnostics and the exact validated C from one compiler invocation.
 
     Keep the existing check() schema unchanged for CLI and LSP clients.  Module
     imports are resolved first, so exactly one composed document is compiled and
     every diagnostic is translated back to the file it came from.
+
+    `untimed` is for a Ring3 guest without the x2APIC user timer (the browser
+    /live/ v86 guest): it re-applies the bounded profile, see
+    numeric_types.check_untimed_user.
 
     `anchor` is for a client that can only show one document (the editor): a
     diagnostic from an imported module is then reported at the import
@@ -1240,6 +1249,8 @@ def check_with_c(source: str, *, target: str, file: str,
             raise source_size_error(size_limit)
         document = modules.prepare(source, path=file, fragment_ok=True)
         c = compile_html(document.text, target=target)
+        if untimed and target == "user":
+            check_untimed_user(document.text)
     except (CompileError, UnicodeError, ValueError) as error:
         if document is not None:
             error = modules.translate(error, document)
@@ -1725,7 +1736,7 @@ def describe() -> dict[str, Any]:
             "Use quoted attribute expressions; raw < and > or &lt; and &gt; are equivalent. Escape literal ampersands when needed.",
             "A let type is optional: infer from the initializer; literal-only expressions default to u64 or i64 when a negative literal is present. Assignments do not change the inferred type.",
             "In main/onboot and functions, if/else/repeat/while bodies have separate local scopes; initializers see earlier bindings and local names do not escape.",
-            "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations on Kernel/Ring3 (up to 2147483647 on Linux); its local index is reset each iteration.",
+            "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations on Kernel and in the browser (up to 2147483647 on Linux and Ring3); its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
             "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields and at most 16 structs on Kernel/Ring3; up to 4096 field slots and 65536 structs on Linux). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: a struct is passed by value (params=\"p:Point\", the argument is a struct variable, a whole nested member or a call that returns the struct), returned by value (returns=\"Point\") and copied whole (<let name=\"q\" type=\"Point\" value=\"p\"/>, <set name=\"q\" value=\"p\"/>, <set name=\"pts[i]\" value=\"p\"/>); there is no struct literal, pointer or struct field order yet, and == and != compare two values of one declared struct type.",
             "Struct equality compares two values of one declared struct type with == and != (test=\"a == b\", and the and/or/not forms): every field keeps one canonical 64-bit slot (unsigned zero-extended, signed sign-extended), so two values are equal exactly when every slot is bit-identical, and a value struct has no field order, so < is refused. Generated C compares any two comparable struct values with one static helper per struct. The typed IR lowers it to one per-slot comparison per field.",
@@ -1754,7 +1765,7 @@ def describe() -> dict[str, Any]:
              "refusing recursive cycles and max_depth= with HK211_TARGET."),
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. An optional ok=\"flag\" names a pre-declared bool variable: a valid token stores the value and sets it true, while EOF, MISSING_ARG, INVALID_TOKEN or OUT_OF_RANGE stores 0 (false for bool), sets it false and continues without stderr or exit 67. Without ok=, input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
-            "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
+            "On the Linux and Ring3 user targets, <while test=\"...\"> needs no max= (with max= it remains an iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. Ring3 reports stream with no count cap; the kernel's mandatory x2APIC CPU-time limit ends a runaway Ring3 run. The ring0 kernel target (no preemption or fault isolation yet) and the browser /live/ guest (no user timer) keep 64 iterations, 20000 steps, the 16384-byte output cap and, in the browser, at most 8 reports.",
             "The Linux target is an ordinary process, so the small Kernel/Ring3 counts do not apply there: up to 1000000 nodes, 64 element nesting levels, 65536 functions with non-recursive call chains up to 4096 deep, 65536 structs of up to 4096 slots nested 32 deep, 4096 switch cases, 65536 arrays and bytes buffers, and 1 MiB of <print> text. Real memory limits remain: top-level numeric arrays in <main> share 1 GiB of static storage (up to 134217728 elements each), stack arrays (in a function, a nested block or of structs) hold up to 65536 elements, every frame on the deepest non-recursive call path from <main> must fit 2 MiB together, and recursion keeps its own 4 MiB budget. Each overflow is a located HK301_BOUNDS compile error.",
             "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 65536 buffers within the stack budget; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer. Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "On the Linux target only, <print> accepts optional stream=\"stdout|stderr\" (default \"stdout\"): stream=\"stderr\" flushes buffered stdout first, then writes that print's text, number or bytes to stderr, so interleaved stdout/stderr bytes match between generated C and the direct x86-64 backend. Kernel and Ring3 refuse stream=\"stderr\" with HK211_TARGET. Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",

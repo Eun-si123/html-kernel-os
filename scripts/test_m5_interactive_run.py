@@ -32,7 +32,9 @@ def build(source: Path, dest: Path, root: Path, cache: Path,
 
 
 def exercise(iso: Path, instructions: list[tuple[bytes, bytes]], expected_html: bytes,
-             *, idle: bool = False, cpu: str | None = None) -> tuple[bytes, bytes]:
+             *, idle: bool = False, cpu: str | None = "qemu64,+x2apic") -> tuple[bytes, bytes]:
+    # HTML Ring3 images carry the x2APIC CPU-time limit by default, so the
+    # default guest CPU exposes x2APIC; pass cpu=None for the QEMU default.
     with tempfile.TemporaryDirectory(prefix="m5-d-serial-") as temporary:
         debug = Path(temporary) / "debugcon.log"
         command = ["qemu-system-x86_64", "-M", "q35", "-m", "256M",

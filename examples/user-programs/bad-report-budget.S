@@ -1,4 +1,7 @@
-/* Real Ring3: 9th numeric syscall exhausts 8-report per-task budget. */
+/* Real Ring3: nine numeric reports, then exit 0. HTML-app kernels no longer
+ * cap the report count (owner decision 2026-12-31): reports stream, and the
+ * mandatory x2APIC CPU-time limit bounds the run instead. The file name is
+ * kept so earlier evidence links still resolve. */
 .section .text
 .global htmlk_user_program_start
 htmlk_user_program_start:

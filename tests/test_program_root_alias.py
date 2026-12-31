@@ -92,16 +92,16 @@ class ProgramRootAliasTests(unittest.TestCase):
              ("linux", "user")),
             (PROGRAM.replace('value="4294967296"', 'value="18446744073709551616"'),
              ("linux", "user")),
-            # times=65 is still refused on Ring3 (64-iteration cap); the Linux
-            # target lifts that cap.
-            (PROGRAM.replace('times="3"', 'times="65"'), ("user",)),
         )
         for changed, targets in cases:
             with self.subTest(source=changed[-120:]):
                 for target in targets:
                     with self.assertRaises(CompileError):
                         compile_html(changed, target=target)
+        # Linux and timed Ring3 both lift the 64-iteration cap (owner decision
+        # 2026-12-31).
         compile_html(PROGRAM.replace('times="3"', 'times="65"'), target="linux")
+        compile_html(PROGRAM.replace('times="3"', 'times="65"'), target="user")
 
     def test_native_linux_process_executes_real_new_syntax(self):
         with tempfile.TemporaryDirectory() as td:

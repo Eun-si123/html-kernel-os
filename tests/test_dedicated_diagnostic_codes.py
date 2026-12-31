@@ -110,7 +110,13 @@ class UserTextBoundCodeTests(unittest.TestCase):
         ]
         for name, body, code in cases:
             with self.subTest(case=name):
-                result = check(program(body), "user")
+                # The report budget is the untimed browser guest's bound only
+                # (owner decision 2026-12-31): timed Ring3 streams reports.
+                untimed = name == "report budget"
+                if untimed:
+                    self.assertTrue(check(program(body), "user")["ok"])
+                result, _ = diagnostics.check_with_c(
+                    program(body), target="user", file="fixture.html", untimed=untimed)
                 self.assertFalse(result["ok"])
                 self.assertEqual(result["diagnostics"][0]["code"], code)
                 self.assertNotEqual(code, "HK214_USER_TEXT")

@@ -21,7 +21,7 @@ import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from compiler.diagnostics import check
+from compiler.diagnostics import check_with_c
 from compiler.htmlk import compile_html
 from scripts.build_browser_hkex import build as build_hkex
 from scripts.build_public_browser_compiler import build
@@ -100,7 +100,10 @@ def fixtures():
     ]
     items = []
     for name, source, valid in cases:
-        checked = check(source, target='user', file='editor://htmlk-program.html')
+        # The /live/ worker checks with untimed=True: its v86 guest has no
+        # x2APIC user timer, so the bounded Ring3 profile applies there.
+        checked, _ = check_with_c(source, target='user',
+                                  file='editor://htmlk-program.html', untimed=True)
         if checked['ok'] != valid:
             raise RuntimeError(f'fixture {name} has wrong native validity: {checked}')
         expected = {k: v for k, v in checked.items() if k != 'file'}

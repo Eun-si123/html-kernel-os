@@ -186,11 +186,17 @@ class BranchBoundsTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError,"recursive function calls"):
             compile_html(kernel_form(program('<print value="f()"/>',fn)),target="kernel")
 
-    def test_ring3_report_limit_not_changed(self):
+    def test_ring3_reports_stream_but_browser_keeps_eight(self):
+        # Owner decision 2026-12-31: timed Ring3 has no report count cap; the
+        # untimed browser guest keeps the 8-report branch-aware budget.
+        from compiler.numeric_types import check_untimed_user
         body='<if test="1 == 1">'+'<print value="1"/>'*7+'<else>'+'<print value="2"/>'*7+'</else></if><print value="0"/><halt/>'
+        over=body.replace('<else>','<else><print value="2"/>')
         compile_html(program(body),target="user")
+        compile_html(program(over),target="user")
+        check_untimed_user(program(body))
         with self.assertRaisesRegex(CompileError,"8 syscall reports"):
-            compile_html(program(body.replace('<else>','<else><print value="2"/>')),target="user")
+            check_untimed_user(program(over))
 
 
 if __name__=="__main__":

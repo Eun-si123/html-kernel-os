@@ -53,7 +53,8 @@ static inline bool htmlk_run_record_append(struct htmlk_run_history *h,
     if (!htmlk_run_can_start(h) || !htmlk_romfs_path_valid(path) ||
         (unsigned)result >= HTMLK_RUN_RESULT_COUNT ||
         ((result == HTMLK_RUN_NONZERO) != (exit_code != 0)) ||
-        usage.reclaimed_frames != 6U || usage.reports > 8U ||
+        usage.reclaimed_frames != 6U ||
+        (usage.reports > 8U && !usage.timer_enabled) ||
         usage.irq_ticks > 4U || (!usage.timer_enabled && usage.irq_ticks) ||
         (result == HTMLK_RUN_TIMEOUT && !usage.timer_enabled) ||
         ((result == HTMLK_RUN_OK || result == HTMLK_RUN_NONZERO) && !usage.reports))

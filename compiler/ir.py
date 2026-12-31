@@ -64,7 +64,7 @@ if __package__:
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse,
         parse_expression_ast, print_newline, print_stream, print_text_payload,
-        report_budget, set_target,
+        set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -88,7 +88,7 @@ else:
         check_read_targets, comparison_symbol,
         described_kind, estimate_bounds, fail, literal_constant_u64, parse,
         parse_expression_ast, print_newline, print_stream, print_text_payload,
-        report_budget, set_target,
+        set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
         struct_value_as_number, validate_name,
@@ -777,7 +777,7 @@ PRIVILEGES = {
         abi="int 0x80 register ABI (id, arg)",
         io=("bounded numeric report syscall", "bounded text report syscall",
             "exit status syscall"),
-        report_budget=8,
+        report_budget=None,
         text_byte_limit=95,
     ),
 }
@@ -1223,7 +1223,7 @@ class _Lowerer:
             size, work = estimate_bounds([node], call_cost=call_cost)
             output += size
             steps += work
-            if self.target is not Target.LINUX and steps > MAX_RUNTIME_STEPS:
+            if self.target is Target.KERNEL and steps > MAX_RUNTIME_STEPS:
                 fail(node, "expanded function work budget exceeded")
         return ProgramIR(
             target=self.target,
@@ -1235,8 +1235,8 @@ class _Lowerer:
             budget=Budget(
                 estimated_output_bytes=output,
                 estimated_steps=steps,
-                max_output_bytes=(None if self.target is Target.LINUX
-                                  else MAX_OUTPUT_BYTES),
+                max_output_bytes=(MAX_OUTPUT_BYTES if self.target is Target.KERNEL
+                                  else None),
                 max_runtime_steps=MAX_RUNTIME_STEPS,
                 max_function_steps=max(costs.values(), default=0),
             ),
@@ -1539,7 +1539,7 @@ class _Lowerer:
                             int(node.attrs["from"]) if node.source_tag == "for" else None)
         if tag == "while":
             maximum = int(node.attrs["max"]) if "max" in node.attrs else None
-            if maximum is None and self.target is not Target.LINUX:  # pragma: no cover
+            if maximum is None and self.target is Target.KERNEL:  # pragma: no cover
                 fail(node, "<while> requires max= on this target")
             test = self._lower_expr(node.attrs["test"], node, boolean=True)
             body = self._block(node.children,
@@ -2341,8 +2341,6 @@ def _check_target(program: Program, target: str) -> Target:
                 statements[-2].tag != "print":
             raise CompileError("user target requires a final unconditional "
                                "top-level <print> before <halt/>")
-        if not 1 <= report_budget(statements) <= 8:
-            raise CompileError("user target requires 1..8 bounded report events")
     return target_type
 
 

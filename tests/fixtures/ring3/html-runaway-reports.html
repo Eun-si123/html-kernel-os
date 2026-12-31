@@ -1,0 +1,13 @@
+<!-- A Ring3 program that reports forever. Reports stream (no fixed count), so
+     only the kernel's mandatory x2APIC CPU-time limit stops it. -->
+<program>
+  <main>
+    <let name="n" type="u64" value="0"/>
+    <while test="true">
+      <set name="n" value="n + 1"/>
+      <print value="n"/>
+    </while>
+    <print value="n"/>
+    <halt/>
+  </main>
+</program>

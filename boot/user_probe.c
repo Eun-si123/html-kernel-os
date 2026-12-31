@@ -156,10 +156,20 @@ static void user_x87_end(void) {
 static volatile uint8_t user_exit_code;
 #endif
 #ifdef HTMLK_M5_USER_MULTI_REPORT
-/* Actual per-task syscall budget, independent of source-level loop estimates.
- * Enforced even if a crafted executable bypasses the shared HTML compiler. */
+/* With the x2APIC CPU-time limit (the default for every HTML app build),
+ * reports stream: no fixed per-task count, because the timer ends a runaway
+ * task even if a crafted executable bypasses the shared HTML compiler. The
+ * counter is then usage accounting only and saturates instead of wrapping.
+ * An explicitly untimed build (--user-untimed-bounded, statically bounded
+ * programs only) keeps the independent 8-report kernel cap. */
+#ifdef HTMLK_M5_USER_TIMEOUT
+#define HTMLK_M5_USER_REPORT_ALLOWED() true
+#else
 enum { HTMLK_M5_USER_REPORT_LIMIT = 8 };
-static volatile unsigned user_report_count;
+#define HTMLK_M5_USER_REPORT_ALLOWED() \
+    (user_report_count < HTMLK_M5_USER_REPORT_LIMIT)
+#endif
+static volatile uint64_t user_report_count;
 #endif
 #ifdef HTMLK_M5_INTERACTIVE_RUN
 static const char *selected_app_path;
@@ -173,8 +183,7 @@ static volatile bool user_timed_out;
 #endif
 #endif
 #endif
-/* Worst-case uint64_t decimal is 20 bytes. The syscall count remains
- * independently capped at 8 for HTML-compiled user apps. */
+/* Worst-case uint64_t decimal is 20 bytes. */
 static void log_decimal(uint64_t number) {
     char digits[20];
     unsigned count = 0;
@@ -345,14 +354,14 @@ void htmlk_m4_syscall_dispatch(void *raw_frame) {
         f->rdi <= 9999U &&
 #endif
 #ifdef HTMLK_M5_USER_MULTI_REPORT
-        user_report_count < HTMLK_M5_USER_REPORT_LIMIT
+        HTMLK_M5_USER_REPORT_ALLOWED()
 #else
         !user_reported
 #endif
         ) {
         user_reported = true;
 #ifdef HTMLK_M5_USER_MULTI_REPORT
-        ++user_report_count;
+        if (user_report_count != UINT64_MAX) ++user_report_count;
 #endif
         log_text("M5_C_USER_VALUE=");
 #ifdef HTMLK_M5_USER_I64_OUTPUT
@@ -368,7 +377,7 @@ void htmlk_m4_syscall_dispatch(void *raw_frame) {
 #ifdef HTMLK_M5_USER_TEXT
     if (id == 3U && syscall_seen && !user_exited &&
 #ifdef HTMLK_M5_USER_MULTI_REPORT
-        user_report_count < HTMLK_M5_USER_REPORT_LIMIT &&
+        HTMLK_M5_USER_REPORT_ALLOWED() &&
 #else
         !user_reported &&
 #endif
@@ -383,7 +392,7 @@ void htmlk_m4_syscall_dispatch(void *raw_frame) {
         if (printable) {
             user_reported = true;
 #ifdef HTMLK_M5_USER_MULTI_REPORT
-            ++user_report_count;
+            if (user_report_count != UINT64_MAX) ++user_report_count;
 #endif
             log_text("M5_F2_USER_TEXT=");
             for (uint64_t i=0; i<f->rsi; ++i) user_text_emit_byte(text[i]);

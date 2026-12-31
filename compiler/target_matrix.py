@@ -137,10 +137,15 @@ BOUNDED_REASONS = {
     "library_bundle.browser": ("one /live/ document is limited to the 4096-byte "
                                "editor input (site/live/editor.mjs SOURCE_LIMIT; "
                                "refused before compiling, no HK code)"),
-    "text_output.ring3": "one line of 1..95 printable ASCII bytes; at most 8 reports; final <print> then <halt/>",
-    "text_output.browser": "one line of 1..95 printable ASCII bytes; at most 8 reports; final <print> then <halt/>",
-    "numeric_report.ring3": "at most 8 reports; final <print> then <halt/>",
-    "numeric_report.browser": "at most 8 reports; final <print> then <halt/>",
+    "text_output.ring3": ("one line of 1..95 printable ASCII bytes per report; reports "
+                          "stream under the mandatory x2APIC CPU-time limit; final "
+                          "<print> then <halt/>"),
+    "text_output.browser": ("one line of 1..95 printable ASCII bytes; at most 8 reports "
+                            "(the v86 guest has no user timer); final <print> then <halt/>"),
+    "numeric_report.ring3": ("reports stream (no count cap) under the mandatory x2APIC "
+                             "CPU-time limit; final <print> then <halt/>"),
+    "numeric_report.browser": ("at most 8 reports (the v86 guest has no user timer); "
+                               "final <print> then <halt/>"),
 }
 
 #: Named diagnostic codes this matrix cites. HK214_USER_TEXT and
@@ -151,7 +156,9 @@ REJECTION_CODES = {
                       "(Linux-only input/read/bytes/recursion/array references, "
                       "kernel halt code, Ring3/browser newline=false and stream=stderr)"),
     "HK230_IMPORT": "the /live/ browser workbench compiles one in-memory document and refuses <import> (no file system)",
-    "HK210_USER_TARGET": "Ring3/browser report contract: at most 8 reports and a final unconditional <print> immediately before <halt/>",
+    "HK210_USER_TARGET": ("Ring3/browser report contract: a final unconditional <print> "
+                          "immediately before <halt/>; the browser /live/ guest (no user "
+                          "timer) also allows at most 8 reports"),
     "HK214_USER_TEXT": "Ring3/browser text <print> is one line of 1..95 printable ASCII bytes (the compiler adds the final LF)",
     "HK203_ARRAY_SCALAR": 'an array name used where one scalar value belongs, on every target; the only whole-array argument is the Linux-only params="a:u64[]" reference form',
 }

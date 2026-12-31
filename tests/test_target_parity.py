@@ -670,12 +670,15 @@ class LanguageParityTests(unittest.TestCase):
 class PrivilegeBoundTests(unittest.TestCase):
     """Bounded cells refuse exactly what the document says they refuse."""
 
-    def test_report_budget_is_a_ring3_bound_only(self):
+    def test_report_budget_is_a_browser_bound_only(self):
+        # Owner decision 2026-12-31: timed Ring3 streams reports; the browser
+        # /live/ guest (no x2APIC user timer) keeps the 8-report budget.
         body = ''.join('<print value="1"/>' for _ in range(9))
-        user = check(wrap(body, 'user'), 'user')
-        self.assertFalse(user['ok'])
-        self.assertEqual(user['diagnostics'][0]['code'], 'HK210_USER_TARGET')
-        for target in ('linux', 'kernel'):
+        browser, _ = diagnostics.check_with_c(wrap(body, 'user'), target='user',
+                                  file='editor://x.html', untimed=True)
+        self.assertFalse(browser['ok'])
+        self.assertEqual(browser['diagnostics'][0]['code'], 'HK210_USER_TARGET')
+        for target in ('linux', 'kernel', 'user'):
             with self.subTest(target=target):
                 self.assertTrue(check(wrap(body, target), target)['ok'])
 

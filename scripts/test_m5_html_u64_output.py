@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M5-F5: real BIOS QEMU full u64 HTML user report and guarded legacy limit."""
+"""M5-F5: real BIOS QEMU full u64 HTML user report; reports stream under the x2APIC limit."""
 from __future__ import annotations
 import os
 from pathlib import Path
@@ -35,7 +35,7 @@ def main()->None:
         for attempt in range(3):
             cmds=[(b'run /apps/hello.hke\r',STATUS),
                   (b'run /ten-thousand.hke\r',b'M5_C_USER_VALUE=10000\n'),
-                  (b'run /bad-budget.hke\r',b'M5_ERR_USER_SYSCALL\n'),
+                  (b'run /bad-budget.hke\r',b'M5_RUN_DONE\nM5_PROMPT> '),
                   (b'run /apps/spin.hke\r',b'M5_ERR_USER_TIMEOUT\n'),
                   (b'help\r',b'M5_HELP help ls cat /path run /path exit'),
                   (b'run /apps/hello.hke\r',STATUS),
@@ -46,16 +46,16 @@ def main()->None:
             assert log.count(MAX)==2,(attempt,log)
             assert log.count(STATUS)==2,(attempt,log)
             assert log.count(b'M5_C_USER_VALUE=10000\n')==1,(attempt,log)
-            assert log.count(b'M5_C_USER_VALUE=777\n')==8,(attempt,log)
-            assert log.count(b'M5_ERR_USER_SYSCALL\n')==1,(attempt,log)
-            assert log.count(b'M5_E_BAD_SYSCALL_FRAMES_RECLAIMED\n')==1,(attempt,log)
+            assert log.count(b'M5_C_USER_VALUE=777\n')==9,(attempt,log)
+            assert log.count(b'M5_ERR_USER_SYSCALL\n')==0,(attempt,log)
+            assert log.count(b'M5_E_BAD_SYSCALL_FRAMES_RECLAIMED\n')==0,(attempt,log)
             assert log.count(b'M5_E2_TIMEOUT_FRAMES_RECLAIMED\n')==1,(attempt,log)
-            assert log.count(b'M5_C_USER_FRAMES_RECLAIMED\n')==3,(attempt,log)
+            assert log.count(b'M5_C_USER_FRAMES_RECLAIMED\n')==4,(attempt,log)
             for marker,count in ((LARGE,4),(MAX,2),(STATUS,2),
                                  (b'M5_C_USER_VALUE=10000\n',1)):
                 assert uart.count(marker)==count,(attempt,marker,uart)
             assert b'M4_UNKNOWN_SYSCALL_REJECTED' not in log
-            print(f'M5-F5 QEMU {attempt+1}/3: 64-BIT TEXT, EXIT7, 10K REPORT, 9TH REJECT, TRUE IRQ TIMEOUT, RERUN PASS',flush=True)
+            print(f'M5-F5 QEMU {attempt+1}/3: 64-BIT TEXT, EXIT7, 10K REPORT, 9 STREAMED REPORTS, TRUE IRQ TIMEOUT, RERUN PASS',flush=True)
         modified=work/'modified-user.html'
         previous=APP.read_text()
         assert previous.count('4294967296')==1

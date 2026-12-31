@@ -23,6 +23,10 @@ FAULTS=(
 )
 
 def build(source:Path,iso:Path,work:Path,cache:Path,*extra:str)->None:
+    # These images prove fault recovery with the x2APIC timer off. HTML Ring3
+    # apps get the timer by default, so ask for the bounded untimed opt-out.
+    if '--user-app-html' in extra and '--user-untimed-bounded' not in extra:
+        extra=(*extra,'--user-untimed-bounded')
     result=subprocess.run([
         sys.executable,str(ROOT/'scripts/build_boot.py'),
         '--source',str(source),'--out',str(iso),

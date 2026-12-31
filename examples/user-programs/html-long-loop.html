@@ -1,0 +1,20 @@
+<!-- Owner decision 2026-12-31: Ring3 has no static loop, work or report caps.
+     This program runs an unbounded <while>, 100000 iterations (five times the
+     old 20000-step budget), then streams 12 reports (the old cap was 8). The
+     mandatory x2APIC CPU-time limit, not a fixed count, bounds the run. -->
+<program>
+  <main>
+    <let name="i" type="u64" value="0"/>
+    <let name="sum" type="u64" value="0"/>
+    <while test="i &lt; 100000">
+      <set name="i" value="i + 1"/>
+      <set name="sum" value="sum + i"/>
+    </while>
+    <for name="k" from="1" to="10">
+      <print value="sum / k"/>
+    </for>
+    <print>loop done</print>
+    <print value="sum"/>
+    <halt/>
+  </main>
+</program>

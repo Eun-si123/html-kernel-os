@@ -172,18 +172,23 @@ class LinuxUnboundedOutputTests(unittest.TestCase):
             (native.returncode, native.stdout, native.stderr),
             (oracle.returncode, oracle.stdout, oracle.stderr))
 
-    def test_kernel_and_user_still_reject_output_over_16384_bytes(self):
+    def test_kernel_and_browser_still_reject_output_over_16384_bytes(self):
+        # Owner decision 2026-12-31: timed Ring3 output is bounded by the real
+        # x2APIC CPU-time limit; ring0 Kernel and the untimed browser guest
+        # keep the static 16384-byte estimate.
+        from compiler.numeric_types import check_untimed_user
         over = ("<print>" + "A" * 4096 + "</print>") * 4 + "<halt/>"
         with self.assertRaisesRegex(CompileError, "estimated output exceeds 16384 bytes"):
             compile_html(kernel_program(over), target="kernel")
-        with self.assertRaisesRegex(CompileError, "estimated output exceeds 16384 bytes"):
-            compile_html(program(over), target="user")
-        for target in ("kernel", "user"):
-            with self.subTest(target=target):
-                source = (kernel_program(over) if target == "kernel"
-                          else program(over))
-                with self.assertRaisesRegex(CompileError, "estimated output exceeds"):
-                    parse(source, target=target)
+        with self.assertRaisesRegex(CompileError, "estimated output exceeds"):
+            parse(kernel_program(over), target="kernel")
+        user_over = ("<print>" + "A" * 95 + "</print>") * 200
+        user_source = program('<repeat times="2">' + user_over + '</repeat><print>end</print><halt/>')
+        compile_html(user_source, target="user")
+        parse(user_source, target="user")
+        # In the browser the 8-report budget is reached before 16384 bytes.
+        with self.assertRaisesRegex(CompileError, "8 syscall reports"):
+            check_untimed_user(program(user_over + '<print>end</print><halt/>'))
 
     def test_kernel_exact_boundary_is_still_accepted(self):
         exact = ("<print>" + "A" * 4095 + "</print>") * 4 + "<halt/>"

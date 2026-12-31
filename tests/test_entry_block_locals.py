@@ -51,5 +51,9 @@ class EntryBlockTests(unittest.TestCase):
         self.assertIn("htmlk_repeat_adjust_0",c)
         self.assertIn("htmlk_v_print_u64",c)
         self.assertIn("htmlk_block_",c)
+        # Timed Ring3 streams reports; the untimed browser guest keeps 8.
+        many=wrap('<repeat times="8"><let name="x" value="1"/><print value="x"/></repeat>')
+        compile_html(many,target="user")
+        from compiler.numeric_types import check_untimed_user
         with self.assertRaisesRegex(CompileError,"8 syscall reports"):
-            compile_html(wrap('<repeat times="8"><let name="x" value="1"/><print value="x"/></repeat>'),target="user")
+            check_untimed_user(many)

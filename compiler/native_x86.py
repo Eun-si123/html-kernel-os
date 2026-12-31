@@ -34,15 +34,16 @@ What is lowered (all targets)
 Every statement and expression node of the typed IR, with the semantics the IR
 records: unsigned/signed two's-complement wrapping, truncating signed
 division, ``INT_MIN / -1 -> INT_MIN``, ``INT_MIN % -1 -> 0``, zero-divisor
-fault, ``shift >= width -> 0``, bounds-guarded arrays, bounded
-``repeat``/``while``, short-circuit boolean operators, ≤32 non-recursive
+fault, ``shift >= width -> 0``, bounds-guarded arrays, ``repeat``/``while``
+(64-iteration cap on the kernel target only), short-circuit boolean operators, ≤32 non-recursive
 functions. Unsupported IR shapes fail closed: an unknown node raises
 ``NativeBackendError`` instead of emitting a guessed instruction.
 
 Ring3 limits this module refuses rather than cheats around
 ----------------------------------------------------------
-The kernel loads exactly one 4 KiB read-only code page, one 4 KiB writable
-stack page, at most 8 report syscalls and at most 96 text bytes per report. An
+The kernel loads exactly one 4 KiB read-only code page and one 4 KiB writable
+stack page, and accepts at most 96 text bytes per report (reports stream; the
+mandatory x2APIC CPU-time limit, not a count, bounds a run). An
 image whose code+text data would exceed 4064 bytes, whose text payload is not
 printable ASCII plus one newline, or whose stack frames cannot fit the single
 stack page is refused at build time with a diagnostic naming the limit.
@@ -123,7 +124,9 @@ RING3_STACK_BYTES = 4096
 # up to four argument pushes per call level (depth <= 8) plus the expression
 # stack (<= 64 AST nodes => <= 32 balanced pushes).
 RING3_STACK_RESERVE = 768
-RING3_REPORT_LIMIT = 8
+#: Reports stream: the mandatory x2APIC CPU-time limit bounds a Ring3 run
+#: (owner decision 2026-12-31), so there is no fixed report count.
+RING3_REPORT_LIMIT = None
 RING3_TEXT_MAX_BYTES = 96
 
 SYS_PROBE = 0
@@ -8422,8 +8425,9 @@ class _CodeGen:
         if id(node) in self._simd_byte_sums:
             self._emit_sse2_bytes_sum_repeat(node, self._simd_byte_sums[id(node)], frame)
             return
-        limit = (MAX_LINUX_LOOP_TIMES if self.program.target is Target.LINUX
-                 and not (self.ring3 or self.kernel) else 64)
+        # Only ring0 Kernel keeps the 64-iteration cap; Linux and timed Ring3
+        # share the signed 32-bit counter range.
+        limit = 64 if self.kernel else MAX_LINUX_LOOP_TIMES
         if not 0 <= node.count <= limit:  # pragma: no cover - parser bound
             raise NativeBackendError(
                 f"native backend: repeat count outside 0..{limit}")
@@ -12196,9 +12200,10 @@ def build_hkex(program: ProgramIR) -> HkexImage:
     """Lower one typed Ring3 program into a position-independent HKEX image.
 
     Everything the kernel later validates is enforced here first: one 4 KiB
-    read-only code page (code plus literal data), one 4 KiB writable stack, the
-    8-report budget and 96-byte printable text reports (both already bounded by
-    the typed IR for the ``user`` target), and an exit status in 0..255.
+    read-only code page (code plus literal data), one 4 KiB writable stack,
+    96-byte printable text reports (already bounded by the typed IR for the
+    ``user`` target) and an exit status in 0..255. Reports stream: the kernel's
+    mandatory x2APIC CPU-time limit, not a count, bounds a Ring3 run.
     """
     if program.target is not Target.RING3:
         raise NativeBackendError(

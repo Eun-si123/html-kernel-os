@@ -16,7 +16,7 @@ if __package__:
                            element_code, expression, fail,
                            HALT_CODE_TARGET_ERROR,
                            nested_member_helpers, parse, print_newline, print_stream,
-                           print_text_payload, report_budget,
+                           print_text_payload,
                            scatter_name, set_target, struct_code, struct_details,
                            struct_equality_helpers, struct_member, struct_store,
                            struct_target_type, validate_name)
@@ -34,7 +34,7 @@ else:
                           element_code, expression, fail,
                           HALT_CODE_TARGET_ERROR,
                           nested_member_helpers, parse, print_newline, print_stream,
-                          print_text_payload, report_budget,
+                          print_text_payload,
                           scatter_name, set_target, struct_code, struct_details,
                           struct_equality_helpers, struct_member, struct_store,
                           struct_target_type, validate_name)
@@ -94,13 +94,11 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         fail(node, "user text output allows only printable ASCII <=95 bytes")
                 ensure_bounded_reports(node.children)
         ensure_bounded_reports(program)
-        # Bound *dynamic* user reports without inventing a second language:
-        # count worst-case loop iterations and the largest possible if branch.
-        # Final unconditional top-level print guarantees an exit-ready report.
+        # Reports stream: the mandatory x2APIC CPU-time limit, not a fixed
+        # report count, bounds a Ring3 run. The final unconditional top-level
+        # print still guarantees an exit-ready report.
         if len(program) < 2 or program[-1].tag != "halt" or program[-2].tag != "print":
             raise CompileError("user target requires a final unconditional top-level <print> before <halt/>")
-        if not 1 <= report_budget(program) <= 8:
-            raise CompileError("user target requires 1..8 bounded report events")
     if target == "kernel" and program and "code" in program[-1].attrs:
         fail(program[-1], HALT_CODE_TARGET_ERROR)
     for fn in functions.values():
@@ -578,7 +576,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         for node in nodes:
             tag = node.tag
             work_done += multiplier
-            if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+            if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
                 fail(node, "runtime statement budget exceeded")
 
             def checked(source: str, *, boolean: bool = False,
@@ -602,7 +600,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if called_out is not None:
                     called_out.extend(called)
                 work_done += multiplier * evaluations * sum(costs[name] for name in called)
-                if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+                if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return result
 
@@ -620,7 +618,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if called_out is not None:
                     called_out.extend(called)
                 work_done += multiplier * sum(costs[name] for name in called)
-                if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+                if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return text
 
@@ -638,7 +636,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if called_out is not None:
                     called_out.extend(called)
                 work_done += multiplier * sum(costs[name] for name in called)
-                if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+                if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return text
             if tag == "print":
@@ -1054,7 +1052,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 index = None
                 if node.source_tag == "for":
                     work_done += multiplier * count
-                    if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+                    if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
                         fail(node, "runtime statement budget exceeded")
                     index = (node.attrs["name"], f"UINT64_C({node.attrs['from']}) + {temp}")
                 block(node.children, indent + 1, multiplier * count, index)
@@ -1065,7 +1063,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     test = checked(node.attrs["test"], boolean=True, evaluations=count)
                     # Bound guard checks as well as statements, including early exit.
                     work_done += multiplier * count
-                    if target != "linux" and work_done > MAX_RUNTIME_STEPS:
+                    if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
                         fail(node, "runtime statement budget exceeded")
                     temp = f"htmlk_loop_{loop_id}"
                     loop_id += 1
