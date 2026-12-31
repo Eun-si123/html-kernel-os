@@ -10683,6 +10683,35 @@ class _CodeGen:
                 asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, RAX)
             self._normalize_binary(expr)
             return
+        # N2.73: a bounded 64-bit shift whose count is `x % 64` or `x & 63`
+        # keeps only the low six bits of `x`, and ``SHL/SHR r64, CL`` already
+        # reads exactly those six bits (x86 masks CL to 6 bits). Loading `x`
+        # straight into RCX and shifting therefore drops the ``AND RCX, 0x3F``
+        # the count would otherwise compute. Only when the count is already
+        # proven below 64 (``_bounded_shifts``, so the language's
+        # overshift-to-zero rule cannot fire), the shift is 64 bits wide (a
+        # 32-bit shift masks to 5 bits), the count is unsigned (a signed
+        # ``x % 64`` can be negative) and `x` is a leaf: one non-faulting load,
+        # so evaluating it after the shift's left side keeps fault and call
+        # order unchanged.
+        if (self._optimize_operands
+                and expr.op in (BinaryOp.SHL, BinaryOp.SHR)
+                and expr.type.width == 64
+                and id(expr) in self._bounded_shifts
+                and isinstance(expr.right, BinaryIR)
+                and expr.right.type is Type.U64
+                and ((expr.right.op is BinaryOp.MOD
+                      and isinstance(expr.right.right, LiteralIR)
+                      and expr.right.right.value == 64)
+                     or (expr.right.op is BinaryOp.AND
+                         and isinstance(expr.right.right, LiteralIR)
+                         and expr.right.right.value == 63))
+                and self._is_leaf(expr.right.left, frame)
+                and not self._is_forwarded_leaf(expr.right.left, frame)
+                and self._emit_leaf(expr.right.left, frame, RCX)):
+            self._emit_shift(expr)
+            self._normalize_binary(expr)
+            return
         # Division, remainder and shifts read their count/divisor from RCX, so
         # only the plain ALU and multiply forms can name a register directly.
         source = (None if expr.op in _RCX_OPERAND_OPERATORS
