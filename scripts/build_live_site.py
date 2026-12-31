@@ -32,6 +32,11 @@ def build(out_dir: Path, *, source: Path | None = None) -> tuple[Path, Path]:
     command = [sys.executable, str(ROOT / "scripts/build_boot.py"),
                "--source", str(KERNEL), "--romfs-run-console",
                "--exception-idt", "--tss-ist", "--user-fault-recover",
+               # The browser /live/ guest (v86) has no x2APIC, so this image
+               # takes the explicit untimed opt-out: the user source must pass
+               # the static bounded profile and the kernel keeps its 8-report
+               # cap (owner decision 2026-12-31; timer fallback pending).
+               "--user-untimed-bounded",
                "--out", str(iso), "--test-exit"]
     # Embed the *exact same* read-only HTML source bytes visible in Pages.
     # Do not mutate the shared examples/romfs tree or link through files from
