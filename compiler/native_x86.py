@@ -1179,17 +1179,18 @@ class _Assembler:
         self.code += b"\xC9"
 
     def enter_frame(self, frame_size: int) -> None:
-        """ENTER imm16, 0 — PUSH RBP; MOV RBP, RSP; SUB RSP, imm16 (4 B).
+        """PUSH RBP; MOV RBP, RSP; SUB RSP, imm32 — the frame prologue.
 
-        The three-instruction frame prologue the backend otherwise emits is
-        4 B for PUSH+MOV plus 4 B (imm8) or 7 B (imm32) for the stack
-        reservation; ENTER imm16, 0 performs exactly that sequence (nesting
-        level 0) in four bytes for any frame up to 65535 bytes.
+        N2.68 emitted ENTER imm16, 0 here (4 B). A 2026-12-31 execution-time
+        check (June Agent's PR #500 feedback) measured ENTER costing about
+        10 % CPU on output-heavy Linux programs that call helpers often
+        (fizzbuzz 1.17-1.19x, wordcount 1.06-1.08x, a compute-heavy loop
+        1.00x), so the prologue is the three instructions again.
         """
-        if not 0 <= frame_size <= 0xFFFF:
-            raise NativeBackendError(
-                f"native backend: frame size {frame_size} exceeds ENTER imm16")
-        self.code += b"\xC8" + struct.pack("<H", frame_size) + b"\x00"
+        self.push(RBP)
+        self.mov_rr(RBP, RSP)
+        if frame_size:
+            self.add_ri32(RSP, -frame_size)
 
     def ret(self) -> None:
         self.code += b"\xC3"

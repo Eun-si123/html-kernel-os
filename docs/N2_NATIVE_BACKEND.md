@@ -6574,3 +6574,74 @@ register-homed and never written in its body; `<repeat times>` loops have no
 index and are untouched. The tail jumps are emitted only under the Linux gate;
 Ring3 and kernel images are byte-identical. The QEMU Ring3 opt-in test was
 skipped in the local sandbox.
+
+## 73. Revert — the ENTER frame prologue is three instructions again (2026-12-31)
+
+N2.68 replaced the frame prologue (`PUSH RBP; MOV RBP, RSP; ADD RSP, -imm`)
+with `ENTER imm16, 0` (4 B) and claimed no timing result. A direct
+execution-time check on 2026-12-31 (prompted by June Agent's PR #500
+comment) measured the ENTER prologue costing CPU on output-heavy Linux
+programs, so `_Assembler.enter_frame` emits the three instructions again.
+This is a revert, not a new optimization slice; it is Linux-only and inside
+the existing `_optimize_operands` gate, so Ring3 and kernel emission is
+byte-identical.
+
+### 73.1 Timing measurement (same VM, one host)
+
+Method: the three `benchmarks/linux` programs built with
+`compiler.native_x86.compile_source` at `910501e` (N2.66), `af5623e`
+(N2.67), `38f865f` (N2.68), `917613f` (N2.69) and `38f865f` with
+`enter_frame` reverted; 5 warmups + 101 ABBA-interleaved trials each, child
+CPU time (`getrusage(RUSAGE_CHILDREN)`), stdout hash identical to the
+oracle, self-vs-self control ratio 1.00.
+
+| pair | fizzbuzz | wordcount (22 MiB stdin) | bytes-upper-loop |
+|---|---:|---:|---:|
+| 910501e -> af5623e (N2.67) | 0.99 | 0.99 | 0.99 |
+| af5623e -> 38f865f (N2.68, ENTER) | **1.17-1.19** | **1.06-1.08** | 1.00-1.03 |
+| 38f865f -> 917613f (N2.69) | 1.00 | 1.01 | 0.96 |
+| 38f865f -> ENTER reverted (all sites) | **0.89** | **0.90** | 1.06 |
+
+- A 20M-iteration compute-heavy loop was 1.00 across N2.67 -> N2.68 and
+  after the revert: the ENTER cost shows on programs that call helpers
+  often (`print_u64`, `stdin_getc`), not on tight loops.
+- Reverting only the helper-site ENTER recovers it; reverting only the
+  codegen frame sites does not (1.00 / 0.99).
+- This is a single-VM signal, not a certified benchmark; the repo harness
+  (`scripts/benchmark_linux.py`) was not used for the cross-commit
+  comparison. No claim beyond these workloads.
+
+### 73.2 Size cost of the revert
+
+- 14 algorithm programs `.text`: 2,662 insns / 8,888 B -> **2,738 / 9,064
+  (+76 insns, +176 B)**; `.data` 1,894 unchanged.
+- Fixed kernels (14): 371 insns / 1,157 B -> **381 / 1,183 (+10, +26)**
+  (`dyn-array` 166 -> 173, `invariant-prefix` 53 -> 57, `loop-constants`
+  51 -> 55, `stream` 153 -> 160).
+- Linux corpus (64 programs): 34,552 -> **35,186 B (+634)**, 62 programs
+  larger (2 unchanged), `.data` 4,432 unchanged.
+- Linux workloads: fizzbuzz 416 -> 424 B, wordcount 644 -> 651 B,
+  bytes-upper-loop 406 -> 410 B.
+- Ring3 HKEX and kernel objects: **0 changed** — all 164 `user`/`kernel`
+  example hashes identical to baseline.
+
+### 73.3 Correctness evidence
+
+- Updated assertions: `PrologueAndHelperTrimN268Tests` in
+  `tests/test_native_perf_n2.py` now checks the three-instruction helper
+  prologue (`55 48 89 e5 48 83 c4 e0`) and `enter_frame` encodings;
+  `test_native_frameless_return.py` and `test_native_backend.py` expect the
+  three-instruction framed prologue; `test_native_nested_let_homes.py`
+  expects `dyn-array` 173 B again.
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — see the
+  PR body.
+- `python3 scripts/test_native_linux.py`, `scripts/test_native_fuzz.py
+  --cases 200 --seed 20261214`, `scripts/check_docs.py` — see the PR body.
+
+### 73.4 Not claimed
+
+This is a revert of a size-only change after a timing signal; it does not
+claim a speedup beyond the measured ratios above, and the measurement is
+one VM. The other N2.68 changes (32-bit helper encodings, the `out_bytes`
+tail jump, merged literal prints) are untouched. Ring3 and kernel images
+are byte-identical.

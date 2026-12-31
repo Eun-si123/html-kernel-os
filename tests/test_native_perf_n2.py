@@ -4207,19 +4207,27 @@ class PrologueAndHelperTrimN268Tests(unittest.TestCase):
     """N2.68: ENTER frame prologues, 32-bit helper encodings, an out_bytes tail
     JMP and merged consecutive literal stdout prints."""
 
-    def test_helper_prologues_use_enter(self) -> None:
+    def test_helper_prologues_use_the_three_instruction_frame(self) -> None:
+        # N2.68's ENTER prologue was reverted after the 2026-12-31 timing check
+        # (it cost ~10 % CPU on output-heavy Linux programs).
         gen = generated(native_program('<print value="7"/><halt/>'))
         code = bytes(gen.asm.code)
         start = gen.asm._labels[gen._helper_labels["print_u64"]]
-        self.assertEqual(code[start:start + 4], b"\xc8\x20\x00\x00")  # ENTER 32, 0
-        self.assertEqual(code[start:start + 4], b"\xc8" + struct.pack("<H", 32) + b"\x00")
+        self.assertEqual(code[start:start + 8],
+                         b"\x55\x48\x89\xe5\x48\x83\xc4\xe0")  # PUSH RBP; MOV RBP,RSP; ADD RSP,-32
 
-    def test_enter_frame_encoding_and_imm16_limit(self) -> None:
+    def test_enter_frame_emits_push_mov_sub(self) -> None:
         assembler = _Assembler()
         assembler.enter_frame(0xFFFF)
-        self.assertEqual(bytes(assembler.code), b"\xc8\xff\xff\x00")
-        with self.assertRaises(native_x86.NativeBackendError):
-            assembler.enter_frame(0x10000)
+        self.assertEqual(bytes(assembler.code),
+                         b"\x55\x48\x89\xe5\x48\x81\xc4\x01\x00\xff\xff")
+        compact = _Assembler(compact_immediates=True)
+        compact.enter_frame(32)
+        self.assertEqual(bytes(compact.code),
+                         b"\x55\x48\x89\xe5\x48\x83\xc4\xe0")
+        bare = _Assembler()
+        bare.enter_frame(0)
+        self.assertEqual(bytes(bare.code), b"\x55\x48\x89\xe5")
 
     def test_out_bytes_tail_jumps_to_write_fd(self) -> None:
         source = (ROOT / "examples" / "algorithms" / "fibonacci.html").read_text(
