@@ -93,7 +93,7 @@ class FrameTests(unittest.TestCase):
         frame = frame_of(source, "g")
         self.assertEqual(frame.size, 16)
         emitted = region(source, "g")
-        self.assertEqual(emitted[:4], b"\x55\x48\x89\xe5")   # PUSH RBP; MOV RBP, RSP
+        self.assertEqual(emitted[:4], b"\xc8\x10\x00\x00")   # ENTER 16, 0 (N2.68)
         self.assertTrue(emitted.endswith(b"\xc9\xc3"))       # LEAVE; RET
 
     def test_a_single_read_parameter_stays_in_its_argument_register(self):
