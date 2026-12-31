@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import Enum
 import hashlib
@@ -854,6 +855,12 @@ def _nested_member(paths, path: str) -> bool:
     return any(name.startswith(prefix) for name in paths)
 
 
+def _simple_index_ast(item: ast.AST) -> bool:
+    """An index AST that builds to a plain variable or literal, never re-read."""
+    return isinstance(item, ast.Name) or (
+        isinstance(item, ast.Constant) and type(item.value) is int)
+
+
 class _Lowerer:
     """Lower one parsed ``Program`` into ``ProgramIR``."""
 
@@ -876,9 +883,16 @@ class _Lowerer:
         self._next_binding = 0
         self._next_scope = 0
         self._next_hidden = 0
-        # Statements a struct-returning call forces ahead of the statement that
-        # uses it (see ``_struct_temp``); ``_stmts`` splices them in order.
+        # Hidden temporaries for the statement being lowered (see ``_struct_temp``
+        # and ``_materialize``); ``_stmts`` splices them in evaluation order.
         self._hoisted: list[StmtIR] = []
+        # Non-zero while a type-only probe builds IR that is thrown away: hidden
+        # temporaries must stay side-effect free there.
+        self._probe_depth = 0
+        # True while an expression that carries struct temporaries is lowered in
+        # evaluation order (operands are captured before a later temporary runs).
+        self._anf = False
+        self._hidden_used: set[str] | None = None
         self._scopes: list[tuple[int, dict[str, Binding]]] = []
         self._return_type: Type | StructType | None = None  # while lowering a body
 
@@ -909,6 +923,79 @@ class _Lowerer:
             if name in scope:
                 return scope[name]
         return None
+
+    # -- hidden temporaries ---------------------------------------------
+    def _identifier_tokens(self) -> set[str]:
+        """Every name the source or parsed program spells, so a hidden binding never collides (Bug B)."""
+        if self._hidden_used is None:
+            tokens = set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", self.source))
+
+            def collect(nodes: list[Node]) -> None:
+                for node in nodes:
+                    for key in ("name", "params", "into", "count", "eof", "ok"):
+                        value = node.attrs.get(key)
+                        if value:
+                            tokens.update(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", value))
+                    collect(node.children)
+
+            collect(self.parsed.statements)
+            for definition in self.functions.values():
+                collect(definition.body)
+            self._hidden_used = tokens
+        return self._hidden_used
+
+    def _hidden_name(self) -> str:
+        used = self._identifier_tokens()
+        while True:
+            name = f"htmlk_value_{self._next_hidden}"
+            self._next_hidden += 1
+            if name not in used:
+                used.add(name)
+                return name
+
+    def _hidden_binding(self, node: Node, type_ref: TypeRef) -> Binding:
+        return self._declare(node, self._hidden_name(), type_ref, "local")
+
+    def _materialize(self, node: Node, expr: ExprIR) -> ExprIR:
+        """Capture a non-trivial expression in a hidden local at this point in source order.
+
+        Spills an operand before a later struct temporary and evaluates a
+        struct-equality index once before its slot loop (Bug C).
+        """
+        if self._probe_depth > 0 or isinstance(expr, (LiteralIR, VarIR)):
+            return expr
+        binding = self._hidden_binding(node, expr.type)
+        self._hoisted.append(LetIR(_pos(node), self._scope_path(), 1, binding, expr))
+        return VarIR(expr.type, _pos(node), binding)
+
+    @contextmanager
+    def _sequenced(self, item: ast.AST):
+        """Lower one expression in evaluation order when it can create a temporary."""
+        previous = self._anf
+        if self._may_create_temp(item):
+            self._anf = True
+        try:
+            yield
+        finally:
+            self._anf = previous
+
+    @contextmanager
+    def _sink(self, target: list[StmtIR]):
+        """Redirect hidden temporaries into one nested statement list."""
+        previous = self._hoisted
+        self._hoisted = target
+        try:
+            yield
+        finally:
+            self._hoisted = previous
+
+    def _operand(self, item: ast.AST, node: Node,
+                 preferred: Type | None = None, *, spill: bool = False) -> ExprIR:
+        """Build one eagerly evaluated operand, capturing it when a later one carries a temporary."""
+        expr = self._build(item, node, preferred=preferred)
+        if spill and self._anf:
+            return self._materialize(node, expr)
+        return expr
 
     def _param_type(self, kind: str) -> TypeRef:
         """One declared parameter type: scalar, struct, bytes or array reference."""
@@ -1038,6 +1125,13 @@ class _Lowerer:
         number; the diagnostics that quote the C path's wording need the kind
         itself, so the two struct shapes are classified here first.
         """
+        self._probe_depth += 1
+        try:
+            return self._symbolic_kind_inner(item, node)
+        finally:
+            self._probe_depth -= 1
+
+    def _symbolic_kind_inner(self, item: ast.AST, node: Node) -> str:
         if isinstance(item, ast.Attribute):
             type_ref = self._field_info(item, node, allow_member=True)[2]
             return (type_ref.value if isinstance(type_ref, Type)
@@ -1134,9 +1228,124 @@ class _Lowerer:
             fail(node, f"invalid expression {source!r}: {exc.msg}")
         if sum(1 for _ in ast.walk(tree)) > 64:
             fail(node, "expression too complex (over 64 AST nodes)")
-        expr = self._struct_value(tree.body, node, required)
-        self._record_calls(node, expr)
-        return expr
+        with self._sequenced(tree.body):
+            return self._struct_value(tree.body, node, required)
+
+    def _struct_equality_operand_index(self, item: ast.AST) -> ast.AST | None:
+        """Index AST of a struct-equality operand that must be bound once (Bug C); pure classification."""
+        if isinstance(item, ast.Subscript):
+            if not isinstance(item.value, ast.Name) or _simple_index_ast(item.slice):
+                return None
+            binding = self._lookup(item.value.id)
+            if (binding is not None and isinstance(binding.type, ArrayType)
+                    and isinstance(binding.type.element, StructType)):
+                return item.slice
+            return None
+        if isinstance(item, ast.Attribute):
+            parts: list[str] = []
+            head: ast.AST = item
+            while isinstance(head, ast.Attribute):
+                parts.append(head.attr)
+                head = head.value
+            parts.reverse()
+            if not (isinstance(head, ast.Subscript) and isinstance(head.value, ast.Name)
+                    and not _simple_index_ast(head.slice)):
+                return None
+            binding = self._lookup(head.value.id)
+            if not (binding is not None and isinstance(binding.type, ArrayType)
+                    and isinstance(binding.type.element, StructType)):
+                return None
+            definition = self.parsed.structs.get(binding.type.element.name)
+            if definition is None:
+                return None
+            path = ".".join(parts)
+            leaves = {leaf for leaf, _typ in definition.fields}
+            if path in leaves:
+                return None
+            if any(leaf.startswith(path + ".") for leaf in leaves):
+                return head.slice
+            return None
+        return None
+
+    def _may_create_temp(self, item: ast.AST) -> bool:
+        """True when lowering ``item`` emits a hidden temporary statement.
+
+        That is a struct-returning call, or a struct equality whose array index
+        must be evaluated once (Bugs A and C).
+        """
+        for node in ast.walk(item):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and not node.keywords:
+                    definition = self.functions.get(node.func.id)
+                    if (definition is not None
+                            and struct_details(definition.return_type) is not None):
+                        return True
+            elif (isinstance(node, ast.Compare) and len(node.ops) == 1
+                  and isinstance(node.ops[0], (ast.Eq, ast.NotEq))):
+                if (self._struct_equality_operand_index(node.left) is not None
+                        or self._struct_equality_operand_index(node.comparators[0])
+                        is not None):
+                    return True
+        return False
+
+    def _source_may_create_temp(self, node: Node, source: str) -> bool:
+        """Whether one later expression source will emit a hidden temporary."""
+        try:
+            tree = parse_expression_ast(node, source)
+        except CompileError:
+            return False
+        return self._may_create_temp(tree.body)
+
+    def _index_before_value(self, node: Node, index: ExprIR, value_source: str) -> ExprIR:
+        """Evaluate an array index before a value that emits a hidden temporary."""
+        if self._source_may_create_temp(node, value_source):
+            return self._materialize(node, index)
+        return index
+
+    # -- short-circuit lowerings for guarded expressions -----------------
+    def _bool_expr_root(self, item: ast.AST, node: Node) -> ExprIR:
+        """Build one boolean expression, lowering ``and``/``or`` to short-circuit blocks
+        when a struct temporary would otherwise be hoisted ahead of the test (Bug A).
+        """
+        with self._sequenced(item):
+            if isinstance(item, ast.BoolOp) and self._may_create_temp(item):
+                return self._bool_chain_root(item, node)
+            if (isinstance(item, ast.UnaryOp) and isinstance(item.op, ast.Not)
+                    and self._may_create_temp(item)):
+                return NotIR(Type.BOOL, _pos(node),
+                             self._bool_expr_root(item.operand, node))
+            return self._build(item, node)
+
+    def _bool_chain_root(self, item: ast.BoolOp, node: Node) -> ExprIR:
+        """One ``and``/``or`` chain computed into a hidden bool local."""
+        if self._probe_depth > 0:
+            # A probe build discards its IR; never leave a binding or statement.
+            return LiteralIR(Type.BOOL, _pos(node), 0)
+        kind = BoolOpKind.AND if isinstance(item.op, ast.And) else BoolOpKind.OR
+        pos = _pos(node)
+        result = self._hidden_binding(node, Type.BOOL)
+        initial = 1 if kind is BoolOpKind.OR else 0
+        self._hoisted.append(LetIR(pos, self._scope_path(), 1, result,
+                                   LiteralIR(Type.BOOL, pos, initial)))
+        self._bool_chain(item.values, node, kind, result)
+        return VarIR(Type.BOOL, pos, result)
+
+    def _bool_chain(self, values: list[ast.AST], node: Node, kind: BoolOpKind,
+                    result: Binding) -> None:
+        pos = _pos(node)
+        value = self._bool_expr_root(values[0], node)
+        if len(values) == 1:
+            self._hoisted.append(SetIR(pos, self._scope_path(), 1, result, value))
+            return
+        inner: list[StmtIR] = []
+        with self._sink(inner):
+            self._bool_chain(values[1:], node, kind, result)
+        if kind is BoolOpKind.AND:
+            self._hoisted.append(IfIR(pos, self._scope_path(), 1, value,
+                                      tuple(inner), ()))
+        else:
+            self._hoisted.append(IfIR(pos, self._scope_path(), 1, value,
+                                      (), tuple(inner)))
 
     def _struct_temp(self, node: Node, call: CallIR) -> ExprIR:
         """Bind one struct-returning call to a hidden local, in source order.
@@ -1144,15 +1353,16 @@ class _Lowerer:
         A struct value has no register form, and the two positions that read it
         as an operand (a by-value parameter and one side of ``==``) cannot hand
         the callee a destination block. One hidden ``<let>`` binds the result
-        once, so the call still runs a single time and in the order the source
-        evaluates it.
+        once, at the point the enclosing expression reaches it. A probe build
+        only needs a placeholder binding because its IR is discarded.
         """
         struct_type = call.struct_type
         assert struct_type is not None
-        self._record_calls(node, call)
-        name = f"htmlk_value_{self._next_hidden}"
-        self._next_hidden += 1
-        binding = self._declare(node, name, struct_type, "local")
+        if self._probe_depth > 0:
+            return VarIR(struct_type, _pos(node),
+                         Binding(-1, "htmlk_probe", struct_type, -1, "local",
+                                 _pos(node)))
+        binding = self._hidden_binding(node, struct_type)
         self._hoisted.append(LetIR(_pos(node), self._scope_path(), 1, binding,
                                    call))
         return VarIR(struct_type, _pos(node), binding)
@@ -1173,7 +1383,10 @@ class _Lowerer:
         name = item.func.id
         definition = self.functions[name]
         built: list[ExprIR] = []
-        for argument, param in zip(item.args, definition.params):
+        arguments = list(zip(item.args, definition.params))
+        temps = [self._may_create_temp(argument) for argument, _param in arguments]
+        spilled = [any(temps[index + 1:]) for index in range(len(temps))]
+        for index, (argument, param) in enumerate(arguments):
             required = definition.param_types.get(param, "u64")
             if required == BYTES_REF:
                 built.append(self._bytes_argument(argument, node, name, param))
@@ -1183,8 +1396,13 @@ class _Lowerer:
                 continue
             struct_name = struct_details(required)
             if struct_name is not None:
-                built.append(self._struct_argument_value(argument, node, name,
-                                                         param, struct_name))
+                value = self._struct_argument_value(argument, node, name,
+                                                    param, struct_name)
+                built.append(self._operand_value(node, value, spill=spilled[index]))
+                continue
+            if required == BOOL_TYPE and temps[index]:
+                value = self._bool_expr_root(argument, node)
+                built.append(self._operand_value(node, value, spill=spilled[index]))
                 continue
             if isinstance(argument, ast.Name):
                 existing = self._lookup(argument.id)
@@ -1192,13 +1410,25 @@ class _Lowerer:
                     fail(node, f"function {name!r} parameter {param!r} requires "
                                f"{required}; pass a {required} value, not bytes "
                                f"buffer {argument.id!r}")
-            built.append(self._build(argument, node, preferred=Type(required)))
+            built.append(self._operand(argument, node, preferred=Type(required),
+                                       spill=spilled[index]))
         args = tuple(built)
         return_name = struct_details(definition.return_type)
         return_type = (self.structs[return_name] if return_name is not None
                        else Type(definition.return_type))
-        return CallIR(return_type, _pos(node), name, args,
+        call = CallIR(return_type, _pos(node), name, args,
                       tuple(arg.type for arg in args))
+        # Count each completed CallIR once here, so a call moved into a hidden
+        # temporary or an operand spill is still in the call graph (Bug D).
+        if self._probe_depth == 0:
+            self._calls.setdefault(id(node), Counter())[name] += 1
+        return call
+
+    def _operand_value(self, node: Node, expr: ExprIR, *, spill: bool = True) -> ExprIR:
+        """Capture an already built operand when the surrounding expression is sequenced."""
+        if spill and self._anf:
+            return self._materialize(node, expr)
+        return expr
 
     # -- program --------------------------------------------------------
     def lower(self) -> ProgramIR:
@@ -1430,19 +1660,21 @@ class _Lowerer:
                 index = self._lower_expr(node.attrs["index"], node)
                 index = self._checked_index_ir(index, node, array.type.length,
                                                label="bytes")
+                bounds = self._bounds_rule(index, array.type.length)
+                index = self._index_before_value(node, index, node.attrs["value"])
                 value = self._lower_expr(node.attrs["value"], node,
                                          expected=Type.U64, byte_store=True)
                 return StoreIR(pos, scope, weight, array, index, value,
-                               self._bounds_rule(index, array.type.length),
-                               FaultRule.ARRAY_BOUNDS)
+                               bounds, FaultRule.ARRAY_BOUNDS)
             if isinstance(array.type.element, StructType):
                 fail(node, f"array {name!r} holds struct "
                            f"{array.type.element.name} elements; write one field "
                            f'with <set name="{name}[index].field">')
             load = self._lower_index(node, array, node.attrs["index"])
+            index = self._index_before_value(node, load.index, node.attrs["value"])
             value = self._lower_expr(node.attrs["value"], node,
                                      expected=array.type.element)
-            return StoreIR(pos, scope, weight, array, load.index, value,
+            return StoreIR(pos, scope, weight, array, index, value,
                            load.bounds, FaultRule.ARRAY_BOUNDS)
         if tag == "set":
             base, index_source, field = set_target(node)
@@ -1461,6 +1693,7 @@ class _Lowerer:
                     index = self._lower_index_source(index_source, node,
                                                      binding.type.length)
                     bounds = self._bounds_rule(index, binding.type.length)
+                    index = self._index_before_value(node, index, node.attrs["value"])
                     if field is None:
                         # A whole struct array element is a copy target.
                         value = self._lower_struct_value(node.attrs["value"], node,
@@ -1544,10 +1777,37 @@ class _Lowerer:
             maximum = int(node.attrs["max"]) if "max" in node.attrs else None
             if maximum is None and self.target is Target.KERNEL:  # pragma: no cover
                 fail(node, "<while> requires max= on this target")
-            test = self._lower_expr(node.attrs["test"], node, boolean=True)
+            tree = parse_expression_ast(node, node.attrs["test"])
+            if self._kind(tree.body, node) not in CONDITIONS:
+                fail(node, "expected boolean expression, got number")
+            if not self._may_create_temp(tree.body):
+                with self._sequenced(tree.body):
+                    test = self._build(tree.body, node)
+                if test.type is not Type.BOOL:
+                    fail(node, "expected boolean expression, got number")
+                body = self._block(node.children,
+                                   weight * (maximum if maximum is not None else 1))
+                return WhileIR(pos, scope, weight, maximum, test, body)
+            # The guard carries a temporary, so recompute it at the top of every
+            # iteration (including after <continue>) and break when it is false;
+            # the iteration cap is unchanged.
+            test_sink: list[StmtIR] = []
+            with self._sink(test_sink):
+                test = self._bool_expr_root(tree.body, node)
+            if test.type is not Type.BOOL:
+                fail(node, "expected boolean expression, got number")
+            cond = self._hidden_binding(node, Type.BOOL)
+            self._hoisted.append(LetIR(pos, scope, 1, cond,
+                                       LiteralIR(Type.BOOL, pos, 1)))
             body = self._block(node.children,
                                weight * (maximum if maximum is not None else 1))
-            return WhileIR(pos, scope, weight, maximum, test, body)
+            guard = (SetIR(pos, scope, 1, cond, test),
+                     IfIR(pos, scope, 1,
+                          NotIR(Type.BOOL, pos, VarIR(Type.BOOL, pos, cond)),
+                          (BreakIR(pos, scope, 1),), ()))
+            return WhileIR(pos, scope, weight, maximum,
+                           VarIR(Type.BOOL, pos, cond),
+                           tuple(test_sink) + guard + body)
         if tag == "break":
             return BreakIR(pos, scope, weight)
         if tag == "continue":
@@ -1583,12 +1843,6 @@ class _Lowerer:
             self._pop_scope()
 
     # -- expressions ----------------------------------------------------
-    def _record_calls(self, node: Node, expr: ExprIR) -> None:
-        """Count completed calls for the statement node that owns them."""
-        for nested in _walk_expr(expr):
-            if isinstance(nested, CallIR):
-                self._calls.setdefault(id(node), Counter())[nested.name] += 1
-
     def _lower_expr(self, source: str, node: Node, *, boolean: bool = False,
                     expected: str | Type | None = None,
                     byte_store: bool = False, statement_call: bool = False) -> ExprIR:
@@ -1615,11 +1869,12 @@ class _Lowerer:
               and Type(root_kind) is not expected_type):
             fail(node, f"expected {expected_type.value} expression but got "
                        f"{root_kind}; use explicit {expected_type.value}(...) conversion")
-        expr = self._build(tree.body, node, preferred=expected_type,
-                           allow_void=statement_call)
-        # Count only completed expressions. Type inference may inspect a
-        # subscript repeatedly. A store's index and value share one node.
-        self._record_calls(node, expr)
+        if boolean or expected_type is Type.BOOL:
+            expr = self._bool_expr_root(tree.body, node)
+        else:
+            with self._sequenced(tree.body):
+                expr = self._build(tree.body, node, preferred=expected_type,
+                                   allow_void=statement_call)
         if boolean and expr.type is not Type.BOOL:
             fail(node, "expected boolean expression, got number")
         return expr
@@ -1746,6 +2001,13 @@ class _Lowerer:
         that returns the struct. The reader that turns a shape into per-slot
         expressions is ``_struct_operand``; this one only classifies.
         """
+        self._probe_depth += 1
+        try:
+            return self._comparison_struct_name_inner(item, node)
+        finally:
+            self._probe_depth -= 1
+
+    def _comparison_struct_name_inner(self, item: ast.AST, node: Node) -> str | None:
         if isinstance(item, ast.Name):
             binding = self._lookup(item.id)
             if binding is not None and isinstance(binding.type, StructType):
@@ -1803,6 +2065,8 @@ class _Lowerer:
                 return lambda field, slot, type_: FieldIR(
                     type_, pos, binding, f"{path}.{field}", first + slot)
             bounds = self._bounds_rule(index, binding.type.length)
+            # One index evaluation feeds every slot comparison (Bug C).
+            index = self._materialize(node, index)
             return lambda field, slot, type_: ArrayFieldIR(
                 type_, pos, binding, index, f"{path}.{field}", first + slot,
                 bounds, FaultRule.ARRAY_BOUNDS)
@@ -1811,6 +2075,8 @@ class _Lowerer:
             if not isinstance(element, StructType) or element.name != required:
                 fail(node, f"that array element is not a whole {required} value")
             bounds = self._bounds_rule(index, binding.type.length)
+            # One index evaluation feeds every slot comparison (Bug C).
+            index = self._materialize(node, index)
             return lambda field, slot, type_: ArrayFieldIR(
                 type_, pos, binding, index, field, slot, bounds,
                 FaultRule.ARRAY_BOUNDS)
@@ -1857,7 +2123,18 @@ class _Lowerer:
                         BoolOpKind.AND if equal else BoolOpKind.OR, slots, True)
 
     def _kind(self, item: ast.AST, node: Node, *, allow_void: bool = False) -> str:
-        """Type-or-literal classification, mirroring the canonical checker."""
+        """Type-or-literal classification, mirroring the canonical checker.
+
+        May build an index to inspect it, so it runs as a probe: hidden temporaries
+        there are throwaway placeholders with no statement, binding or call count.
+        """
+        self._probe_depth += 1
+        try:
+            return self._kind_inner(item, node, allow_void=allow_void)
+        finally:
+            self._probe_depth -= 1
+
+    def _kind_inner(self, item: ast.AST, node: Node, *, allow_void: bool = False) -> str:
         if isinstance(item, ast.Attribute):
             type_ref = self._field_info(item, node, allow_member=True)[2]
             return (type_ref.value if isinstance(type_ref, Type)
@@ -2137,6 +2414,9 @@ class _Lowerer:
                 return UnaryIR(type_, pos, UnaryOp.INVERT, operand,
                                OverflowRule.BITWISE_NOT)
             if isinstance(item.op, ast.Not):
+                if self._may_create_temp(item.operand):
+                    return NotIR(Type.BOOL, pos,
+                                 self._bool_expr_root(item.operand, node))
                 operand = self._build(item.operand, node)
                 return NotIR(Type.BOOL, pos, operand)
 
@@ -2147,7 +2427,8 @@ class _Lowerer:
             type_ = (preferred if result in LITERAL_KINDS else Type(result))
             if type_ is None:
                 type_ = Type.I64 if result == "negative_literal" else Type.U64
-            left = self._build(item.left, node, preferred=type_)
+            right_temp = self._may_create_temp(item.right)
+            left = self._operand(item.left, node, preferred=type_, spill=right_temp)
             right = self._build(item.right, node, preferred=type_)
             op = {ast.Add: BinaryOp.ADD, ast.Sub: BinaryOp.SUB, ast.Mult: BinaryOp.MUL,
                   ast.Div: BinaryOp.DIV, ast.Mod: BinaryOp.MOD,
@@ -2183,14 +2464,18 @@ class _Lowerer:
                 if symbol not in ("==", "!="):
                     fail(node, BOOL_ORDER_ERROR)
                 op = CompareOp.EQ if symbol == "==" else CompareOp.NE
-                return CompareIR(Type.BOOL, pos, op, self._build(item.left, node),
+                right_temp = self._may_create_temp(item.comparators[0])
+                return CompareIR(Type.BOOL, pos, op,
+                                 self._operand(item.left, node, spill=right_temp),
                                  self._build(item.comparators[0], node), Type.U64)
             operand_kind = self._require_pair(left_kind, right_kind, node,
                                              "comparison")
             operand_type = (Type(operand_kind) if operand_kind not in LITERAL_KINDS
                             else Type.I64 if operand_kind == "negative_literal"
                             else Type.U64)
-            left = self._build(item.left, node, preferred=operand_type)
+            right_temp = self._may_create_temp(item.comparators[0])
+            left = self._operand(item.left, node, preferred=operand_type,
+                                 spill=right_temp)
             right = self._build(item.comparators[0], node, preferred=operand_type)
             op = {ast.Eq: CompareOp.EQ, ast.NotEq: CompareOp.NE,
                   ast.Lt: CompareOp.LT, ast.LtE: CompareOp.LE,
@@ -2198,6 +2483,8 @@ class _Lowerer:
             return CompareIR(Type.BOOL, pos, op, left, right, operand_type)
 
         if isinstance(item, ast.BoolOp):
+            if self._may_create_temp(item):
+                return self._bool_expr_root(item, node)
             operands = tuple(self._build(value, node) for value in item.values)
             kind = BoolOpKind.AND if isinstance(item.op, ast.And) else BoolOpKind.OR
             return BoolOpIR(Type.BOOL, pos, kind, operands, True)
@@ -2239,9 +2526,9 @@ class _Lowerer:
         index_type = self._kind(tree.body, node)
         if index_type not in INTEGER_TYPE_SET and index_type not in LITERAL_KINDS:
             fail(node, ARRAY_INDEX_TYPE_ERROR)
-        index = self._build(tree.body, node,
-                            preferred=Type.U64 if index_type == "literal" else None)
-        self._record_calls(node, index)
+        with self._sequenced(tree.body):
+            index = self._build(tree.body, node,
+                                preferred=Type.U64 if index_type == "literal" else None)
         return self._array_load(node, binding, index)
 
     def _constant(self, expr: ExprIR) -> int | None:
@@ -2286,12 +2573,6 @@ class _Lowerer:
             }
             return _wrap(expr.type, operations[expr.op]())
         return None
-
-
-def _walk_expr(expr: ExprIR) -> Iterator[ExprIR]:
-    yield expr
-    for child in expr.children():
-        yield from _walk_expr(child)
 
 
 def _walk_stmts(nodes: tuple[StmtIR, ...]) -> Iterator[StmtIR]:
