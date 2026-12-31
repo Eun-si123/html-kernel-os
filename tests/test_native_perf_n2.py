@@ -29,7 +29,8 @@ from compiler.ir import CompareIR, ConvertIR, IfIR, LetIR, lower  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
     BSS_CALL_DEPTH, RAX, RBX, RCX, RDX, RDI, RSI, R8, R9, R10, R12, R13, R14,
     R15, RBP,
-    U64_DIV10_MAGIC, U64_DIV10_SHIFT, _ALU, _ALU_RM, _Assembler, _CodeGen,
+    TWO_DIGIT_TABLE, U64_DIV10_MAGIC, U64_DIV10_SHIFT, U64_DIV100_MAGIC,
+    _ALU, _ALU_RM, _Assembler, _CodeGen,
     _loop_variable_homes, _make_frame, _register_locals,
     _unsigned_magic_divisor, compile_kernel_source, compile_source,
     compile_user_source,
@@ -150,9 +151,11 @@ class MagicDivisionEncodingTests(unittest.TestCase):
         image = compile_source(native_program('<let name="x" type="u64" value="5"/>'
                                               '<print value="x"/>'))
         # N2.55: the reciprocal is one .data word named by MUL's memory operand
-        # instead of a ten-byte MOVABS into RCX.
+        # instead of a ten-byte MOVABS into RCX.  A print outside any loop keeps
+        # the one-digit helper (N2.70's two-digit table is loop-only).
         self.assertIn(bytes.fromhex("48 f7 25"), image.text)            # MUL [RIP+disp]
         self.assertIn(U64_DIV10_MAGIC.to_bytes(8, "little"), image.data)
+        self.assertNotIn(TWO_DIGIT_TABLE, image.data)
         self.assertNotIn(bytes.fromhex("48 b9 cd cc cc cc cc cc cc cc"), image.text)
         self.assertNotIn(bytes.fromhex("48 f7 f1"), image.text)         # no DIV RCX
 
@@ -671,9 +674,17 @@ class ByteRmwAndDirectCompareTests(unittest.TestCase):
 
     def test_proven_bytes_rmw_emits_sub_byte(self):
         image = compile_source(self.PROVEN)
-        rmw = _Assembler()
-        rmw.alu8_mem_imm(5, RCX, 0x20)
+        entry = lower(self.PROVEN, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        j_id = next(node.binding.id for node in entry
+                    if isinstance(node, LetIR) and node.binding.name == "j")
+        text_id = next(node.binding.id for node in entry
+                       if getattr(getattr(node, "binding", None), "name", None) == "text")
+        rmw = _Assembler(compact_frame=True, compact_immediates=True)
+        rmw.alu8_mem_imm_indexed(5, frame.registers[j_id], 1,
+                                 frame.slot(text_id), 0x20)
         self.assertIn(bytes(rmw.code), image.text)
+        self.assertNotIn(b"\x80\x29\x20", image.text)   # no LEA RCX + SUBB [RCX]
 
     @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
     def test_proven_bytes_rmw_execution(self):
@@ -4461,3 +4472,217 @@ class RepeatIndexAliasAndHelperTrimN269Tests(unittest.TestCase):
             binding = next(node.binding for node in entry
                            if getattr(getattr(node, "binding", None), "name", None) == name)
             self.assertIn(binding.id, written)
+
+
+class HotPathTrimN270Tests(unittest.TestCase):
+    """N2.70: measured hot-path trims for the Linux workloads.
+
+    A magic-reciprocal remainder compared with zero is one CMP; a magic
+    remainder re-reads a leaf dividend from its home or slot; a bytes RMW
+    names the indexed frame byte directly; the stdin helpers compare and
+    store through memory operands; and the print helpers step two decimal
+    digits per multiply-high from a 100-entry .data table.
+    """
+
+    FUNCTIONS = (
+        '<function name="f" params="x:u64" returns="u64">'
+        '<if test="x % 15 == 0"><return value="1"/></if><return value="0"/></function>'
+        '<function name="ne" params="x:u64" returns="u64">'
+        '<if test="x % 15 != 0"><return value="1"/></if><return value="0"/></function>'
+        '<function name="r" params="x:u64" returns="u64">'
+        '<return value="x % 26"/></function>')
+
+    @staticmethod
+    def _function_bytes(gen, name: str) -> bytes:
+        code = bytes(gen.asm.code)
+        labels = gen.asm._labels
+        start = labels[gen._function_labels[name]]
+        after = [labels[value]
+                 for key, value in list(gen._function_labels.items())
+                 + list(gen._helper_labels.items())
+                 if key != name and labels[value] > start]
+        end = min(after) if after else len(code)
+        return code[start:end]
+
+    def test_magic_modulo_zero_test_is_one_cmp(self):
+        source = native_program(
+            '<print value="f(30)"/><print value="ne(30)"/><print value="r(30)"/>',
+            self.FUNCTIONS)
+        gen = generated(source)
+        fused = self._function_bytes(gen, "f")
+        self.assertIn(bytes.fromhex("48 39 d0"), fused)       # CMP RAX, RDX
+        self.assertNotIn(bytes.fromhex("48 29 d0"), fused)    # no SUB remainder
+        self.assertNotIn(bytes.fromhex("48 85 c0"), fused)    # no TEST RAX
+        flipped = self._function_bytes(gen, "ne")
+        self.assertIn(bytes.fromhex("48 39 d0"), flipped)
+        self.assertIn(bytes.fromhex("74 05"), flipped)        # JE skips when x == q*d
+        # the plain remainder keeps SUB RDX from RAX and re-reads the home
+        remainder = self._function_bytes(gen, "r")
+        self.assertEqual(remainder.count(bytes.fromhex("48 89 f8")), 2)  # MOV RAX, RDI
+        self.assertIn(bytes.fromhex("48 29 d0"), remainder)
+        self.assertNotIn(bytes.fromhex("49 89 c0"), remainder)  # no scratch save
+        self.assertNotIn(bytes.fromhex("4c 89 c0"), remainder)  # no scratch restore
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_magic_modulo_zero_results_match_python_at_boundaries(self):
+        values = (0, 1, 14, 15, 16, 29, 30, 31, 44, 45, 46, 74, 75, 76,
+                  2 ** 32 - 1, 2 ** 32, 2 ** 32 + 1, 2 ** 63, 2 ** 64 - 1,
+                  2 ** 64 - 16, 2 ** 64 - 15)
+        body = "".join(f'<print value="f({value})"/><print value="ne({value})"/>'
+                       f'<print value="r({value})"/>' for value in values)
+        source = native_program(body, self.FUNCTIONS)
+        expected = "".join(
+            f"{int(value % 15 == 0)}\n{int(value % 15 != 0)}\n{value % 26}\n"
+            for value in values).encode()
+        with tempfile.TemporaryDirectory(prefix="htmlk-n270-mod-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stderr), (0, b""))
+        self.assertEqual(observed.stdout, expected)
+
+    def test_magic_modulo_zero_falls_back_for_non_magic_divisors(self):
+        source = native_program('<print value="g(100)"/>',
+                                '<function name="g" params="x:u64" returns="u64">'
+                                '<if test="x % 7 == 0"><return value="1"/></if>'
+                                '<return value="0"/></function>')
+        gen = generated(source)
+        region = self._function_bytes(gen, "g")
+        self.assertIn(bytes.fromhex("48 f7 f1"), region)     # DIV RCX fallback
+        self.assertIn(bytes.fromhex("48 85 c0"), region)     # TEST RAX, RAX
+        self.assertNotIn(bytes.fromhex("48 39 d0"), region)  # no fused CMP
+
+    def test_bytes_rmw_names_the_indexed_frame_byte_directly(self):
+        source = native_program(
+            '<let name="text" type="bytes" length="8"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 8" max="8">'
+            '<store name="text" index="i" value="text[i] - 3"/>'
+            '<set name="i" value="i + 1"/></while>'
+            '<print value="text[2]"/>')
+        image = compile_source(source)
+        entry = lower(source, target="linux").entry
+        frame = _make_frame(entry, register_locals=True, compact_layout=True)
+        i_id = next(node.binding.id for node in entry
+                    if isinstance(node, LetIR) and node.binding.name == "i")
+        text_id = next(node.binding.id for node in entry
+                       if getattr(getattr(node, "binding", None), "name", None) == "text")
+        rmw = _Assembler(compact_frame=True, compact_immediates=True)
+        rmw.alu8_mem_imm_indexed(5, frame.registers[i_id], 1,
+                                 frame.slot(text_id), 3)
+        self.assertIn(bytes(rmw.code), image.text)
+        self.assertNotIn(b"\x80\x29", image.text)   # no LEA RCX + SUBB [RCX]
+
+    def test_stdin_helpers_compare_and_store_through_memory(self):
+        source = native_program(
+            '<let name="b" type="bytes" length="16"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="done" type="bool" value="false"/>'
+            '<while test="done == false">'
+            '<read into="b" count="n" mode="word" eof="done"/></while>'
+            '<print value="n"/>')
+        image = compile_source(source)
+        self.assertIn(bytes.fromhex("48 3b 35"), image.text)  # CMP RSI, [RIP+stdin_end]
+        self.assertNotIn(bytes.fromhex("48 8b 15"), image.text)  # no MOV RDX, [end]
+        self.assertIn(bytes.fromhex("46 88 0c 02"), image.text)  # MOV [rdx+r8], r9b
+        self.assertIn(bytes.fromhex("4c 3b 45 f0"), image.text)  # CMP r8, [rbp-16]
+        self.assertIn(bytes.fromhex("4d 8d 51 f7"), image.text)  # LEA r10, [r9-9]
+        self.assertIn(bytes.fromhex("83 f8 ff"), image.text)     # CMP eax, -1
+        self.assertNotIn(bytes.fromhex("48 8d 14 02"), image.text)  # no LEA rdx,[rdx+r8]
+
+    def test_input_parse_folds_the_space_and_digit_subtract_into_lea(self):
+        source = native_program(
+            '<input name="a" type="u64"/><input name="b" type="u64"/>'
+            '<print value="a + b"/>')
+        image = compile_source(source)
+        self.assertIn(bytes.fromhex("48 8d 48 f7"), image.text)  # LEA rcx, [rax-9]
+        self.assertIn(bytes.fromhex("48 8d 48 d0"), image.text)  # LEA rcx, [rax-0x30]
+        self.assertIn(bytes.fromhex("83 f8 ff"), image.text)     # CMP eax, -1
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_input_helpers_match_python_across_whitespace_and_refills(self):
+        source = native_program(
+            '<input name="c" type="u64"/>'
+            '<let name="b" type="bytes" length="8"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="done" type="bool" value="false"/>'
+            '<let name="words" type="u64" value="0"/>'
+            '<let name="total" type="u64" value="0"/>'
+            '<while test="done == false">'
+            '<read into="b" count="n" mode="word" eof="done"/>'
+            '<if test="done == false"><set name="words" value="words + 1"/>'
+            '<set name="total" value="total + n"/></if></while>'
+            '<print value="words"/><print value="total"/><print value="c"/>')
+        text = ("alpha beta\tgamma\n delta\r\tepsilon " * 3000).encode()
+        expected_words = len(text.split())
+        expected_bytes = sum(len(word) for word in text.split())
+        with tempfile.TemporaryDirectory(prefix="htmlk-n270-input-") as directory:
+            observed = run_native(source, Path(directory), stdin=b"77\n" + text)
+        self.assertEqual((observed.returncode, observed.stderr), (0, b""))
+        self.assertEqual(observed.stdout,
+                         f"{expected_words}\n{expected_bytes}\n77\n".encode())
+
+    @unittest.skipUnless(HOST, "executes x86-64 Linux machine code")
+    def test_two_digit_printer_matches_python_for_a_range(self):
+        source = native_program(
+            '<for name="i" from="0" to="220"><print value="i"/></for>'
+            '<print value="9999999999999999999"/>'
+            '<let name="m" type="i64" value="-1000000007"/>'
+            '<print value="m" stream="stderr"/>')
+        expected = "".join(f"{value}\n" for value in range(221))
+        expected += "9999999999999999999\n"
+        with tempfile.TemporaryDirectory(prefix="htmlk-n270-print-") as directory:
+            observed = run_native(source, Path(directory))
+        self.assertEqual((observed.returncode, observed.stderr),
+                         (0, b"-1000000007\n"))
+        self.assertEqual(observed.stdout.decode(), expected)
+
+    def test_linux_only_trims_never_run_for_ring3_or_kernel(self) -> None:
+        def refuse(*_arguments, **_keywords):
+            raise AssertionError("Linux-only N2.70 lowering ran on a non-Linux target")
+
+        target_source = (
+            '<kernel arch="x86_64">'
+            '<function name="mix" params="a:u64,b:u64" returns="u64">'
+            '<let name="x" value="a"/>'
+            '<if test="x % 15 == 0"><set name="x" value="x + b % 26"/></if>'
+            '<return value="x"/></function>'
+            '<onboot><print value="mix(30, 9)"/><halt/></onboot></kernel>')
+        expected_user = compile_user_source(target_source).image
+        expected_kernel = compile_kernel_source(target_source).obj
+        with mock.patch.object(_CodeGen, "_emit_magic_mod_zero_test", refuse), \
+                mock.patch.object(native_x86._Assembler, "alu8_mem_imm_indexed", refuse), \
+                mock.patch.object(native_x86._Assembler, "mov_byte_store_base_indexed", refuse), \
+                mock.patch.object(native_x86._Assembler, "cmp_r64_rip_bss", refuse), \
+                mock.patch.object(native_x86._Assembler, "lea_rip_data_linux", refuse), \
+                mock.patch.object(native_x86._Assembler, "movzx_load_base_indexed", refuse), \
+                mock.patch.object(native_x86._Assembler, "mov_store16_base", refuse):
+            self.assertEqual(compile_user_source(target_source).image, expected_user)
+            self.assertEqual(compile_kernel_source(target_source).obj, expected_kernel)
+
+    def test_ring3_and_kernel_keep_the_one_digit_print_helper(self) -> None:
+        user_source = (ROOT / "examples" / "user-programs" / "html-hello.html").read_text(
+            encoding="utf-8")
+        user = compile_user_source(user_source)
+        self.assertNotIn(TWO_DIGIT_TABLE, user.data)
+        self.assertNotIn(TWO_DIGIT_TABLE, user.code)
+        kernel_source = (ROOT / "examples" / "kernel.html").read_text(encoding="utf-8")
+        kernel = compile_kernel_source(kernel_source)
+        self.assertNotIn(TWO_DIGIT_TABLE, kernel.text)
+        self.assertNotIn(TWO_DIGIT_TABLE, kernel.rodata)
+        # A Ring3 program that prints a value inside a loop still stays on the
+        # div-based helper and emits no table.
+        loop_user = ('<program><main><let name="i" type="u64" value="0"/>'
+                     '<while test="i &lt; 3" max="4"><print value="i"/>'
+                     '<set name="i" value="i + 1"/></while><print value="1"/><halt/></main></program>')
+        ring = compile_user_source(loop_user)
+        self.assertNotIn(TWO_DIGIT_TABLE, ring.code)
+        self.assertNotIn(U64_DIV100_MAGIC.to_bytes(8, "little"), ring.code)
+
+    def test_two_digit_printer_is_loop_only(self) -> None:
+        plain = compile_source(native_program('<print value="42"/>'))
+        looped = compile_source(native_program(
+            '<for name="i" from="0" to="3"><print value="i"/></for>'))
+        self.assertNotIn(TWO_DIGIT_TABLE, plain.data)
+        self.assertNotIn(U64_DIV100_MAGIC.to_bytes(8, "little"), plain.data)
+        self.assertIn(TWO_DIGIT_TABLE, looped.data)
+        self.assertIn(U64_DIV100_MAGIC.to_bytes(8, "little"), looped.data)
+        self.assertIn(bytes.fromhex("41 0f b7 14 4b"), looped.text)
