@@ -15,6 +15,13 @@ if __package__:
         STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR, RETURN_VALUE_REQUIRED_ERROR,
         PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, HALT_CODE_TARGET_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
+        MAX_NESTING, MAX_LINUX_NODES, MAX_LINUX_NESTING, MAX_LINUX_STRUCTS,
+        MAX_LINUX_STRUCT_FIELDS, MAX_LINUX_STRUCT_DEPTH, MAX_LINUX_SWITCH_CASES,
+        MAX_LINUX_FUNCTIONS, MAX_LINUX_FUNCTION_DEPTH, MAX_LINUX_PRINT_TEXT_BYTES,
+        MAX_LINUX_SOURCE_BYTES, MAX_LINUX_STATIC_BYTES, MAX_LINUX_ARRAY_LENGTH,
+        MAX_LINUX_LOCAL_ARRAY_LENGTH, MAX_LINUX_CHAIN_STACK, COMPILER_RECURSION_LIMIT,
+        DEEP_NESTING_ERROR, deep_recursion, source_size_limit, linux_stack_array_error,
+        linux_static_error, linux_limit, function_costs,
     )
     from .value_types import (
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
@@ -39,6 +46,13 @@ else:
         STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR, RETURN_VALUE_REQUIRED_ERROR,
         PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, HALT_CODE_TARGET_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
+        MAX_NESTING, MAX_LINUX_NODES, MAX_LINUX_NESTING, MAX_LINUX_STRUCTS,
+        MAX_LINUX_STRUCT_FIELDS, MAX_LINUX_STRUCT_DEPTH, MAX_LINUX_SWITCH_CASES,
+        MAX_LINUX_FUNCTIONS, MAX_LINUX_FUNCTION_DEPTH, MAX_LINUX_PRINT_TEXT_BYTES,
+        MAX_LINUX_SOURCE_BYTES, MAX_LINUX_STATIC_BYTES, MAX_LINUX_ARRAY_LENGTH,
+        MAX_LINUX_LOCAL_ARRAY_LENGTH, MAX_LINUX_CHAIN_STACK, COMPILER_RECURSION_LIMIT,
+        DEEP_NESTING_ERROR, deep_recursion, source_size_limit, linux_stack_array_error,
+        linux_static_error, linux_limit, function_costs,
     )
     from value_types import (
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
@@ -127,13 +141,12 @@ BYTES_STORE_LITERAL_ERROR = ("bytes store literal value must be in 0..255 "
                              "write its low 8 bits (v mod 256)")
 MAX_ARRAY_LENGTH = 64
 MAX_ARRAY_DECLS = 16
-MAX_LINUX_ARRAY_LENGTH = 65536
-MAX_LINUX_ARRAY_DECLS = 64
+MAX_LINUX_ARRAY_DECLS = 65536
 ARRAY_REF_LINUX_ONLY = "array reference parameters are only supported on the Linux target"
 #: Fixed-length byte buffers (<let type="bytes" length="N"/>), Linux only:
 #: one byte per element in a stack block, bounded so a frame stays small.
 MAX_BYTES_LENGTH = 65536
-MAX_BYTES_DECLS = 16
+MAX_BYTES_DECLS = 65536
 BYTES_TYPE = "bytes"
 #: Symbolic type of a by-reference bytes parameter (Linux only): capacity is
 #: the caller's runtime value, carried in the C view struct / N2 frame pair.
@@ -371,9 +384,9 @@ def fail_at(line: int, column: int, message: str) -> None:
     raise CompileError(f"line {line}, column {column}: {message}")
 
 
-def source_size_error() -> CompileError:
+def source_size_error(limit: int = MAX_SOURCE_BYTES) -> CompileError:
     """The one source-size diagnostic, shared by every caller."""
-    return CompileError(f"line 1, column 1: source exceeds {MAX_SOURCE_BYTES} bytes")
+    return CompileError(f"line 1, column 1: source exceeds {limit} bytes")
 
 
 def validate_name(node: Node) -> str:
@@ -459,6 +472,7 @@ class KernelParser(HTMLParser):
         self.saw_print = False
         self.array_declarations = 0
         self.bytes_declarations = 0
+        self.static_bytes = 0
         self.source_lines: list[str] = []
         self.root_form = "kernel"
         self.implicit_main = False
@@ -466,6 +480,18 @@ class KernelParser(HTMLParser):
         self.chain_target: dict[int, Node] = {}
         # <switch> expression temporaries get a deterministic unique name.
         self.switch_counter = 0
+
+    def limit(self, bounded: int, linux: int) -> int:
+        return linux_limit(self.target, bounded, linux)
+
+    def linux_hint(self) -> str:
+        return "" if self.target == "linux" else "; the Linux target allows far more"
+
+    def check_nodes(self, node: Node, where: str = "or deeply nested elements") -> None:
+        limit = self.limit(MAX_NODES, MAX_LINUX_NODES)
+        if self.nodes > limit:
+            fail(node, f"source contains too many nodes {where} (at most {limit} "
+                       f"nodes on this target{self.linux_hint()})")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         line, col = self.getpos()
@@ -610,8 +636,10 @@ class KernelParser(HTMLParser):
                 fail(node, "type names are reserved: u32/u64/i32/i64/bool cannot "
                            "name a <function> or <struct>")
             self.struct_declarations += 1
-            if self.struct_declarations > MAX_STRUCTS:
-                fail(node, f"at most {MAX_STRUCTS} <struct> definitions are supported")
+            struct_limit = self.limit(MAX_STRUCTS, MAX_LINUX_STRUCTS)
+            if self.struct_declarations > struct_limit:
+                fail(node, f"at most {struct_limit} <struct> definitions are supported"
+                           f"{self.linux_hint()}")
         elif tag == "field":
             validate_name(node)
             if pairs["type"] == BYTES_TYPE:
@@ -689,10 +717,11 @@ class KernelParser(HTMLParser):
                 if "length" in pairs:
                     fail(node, "array values and length are mutually exclusive")
                 values = [v.strip() for v in pairs["values"].split(",")]
-                if not 1 <= len(values) <= MAX_ARRAY_LENGTH or any(
+                values_limit = self.limit(MAX_ARRAY_LENGTH, MAX_LINUX_LOCAL_ARRAY_LENGTH)
+                if not 1 <= len(values) <= values_limit or any(
                     not re.fullmatch(r"-?[0-9]{1,20}", v) for v in values
                 ):
-                    fail(node, "array values require 1..64 decimal integer "
+                    fail(node, f"array values require 1..{values_limit} decimal integer "
                                f"literals (this list has {len(values)})")
                 pairs["type"] = pairs.get("type", "i64" if any(v.startswith("-") for v in values) else "u64")
                 pairs["length"] = str(len(values))
@@ -727,19 +756,19 @@ class KernelParser(HTMLParser):
             numeric = pairs["type"] in INT_TYPES
             top = bool(self.stack) and self.stack[-1].tag in {"onboot", "kernel"}
             big = self.target == "linux" and numeric and top
-            limit = MAX_LINUX_ARRAY_LENGTH if big else MAX_ARRAY_LENGTH
+            limit = (MAX_LINUX_ARRAY_LENGTH if big else
+                     self.limit(MAX_ARRAY_LENGTH, MAX_LINUX_LOCAL_ARRAY_LENGTH))
             digits = size.lstrip("0") if size.isascii() and size.isdecimal() else ""
             if (not digits or len(digits) > len(str(limit))
                     or not 1 <= int(digits) <= limit):
-                if (self.target == "linux" and numeric and not top and digits
-                        and (len(digits) > len(str(MAX_ARRAY_LENGTH))
-                             or int(digits) > MAX_ARRAY_LENGTH)):
-                    fail(node, "array length inside a function or nested block must be "
-                               f"between 1 and {MAX_ARRAY_LENGTH} (got {size!r}); only a "
-                               f"top-level Linux <array> may hold up to {MAX_LINUX_ARRAY_LENGTH} "
-                               "elements (static .bss)")
+                if self.target == "linux" and not big and digits:
+                    fail(node, linux_stack_array_error(limit, size))
                 fail(node, "array length must be a decimal integer between 1 and "
                            f"{limit} (got {size!r})")
+            if big and int(digits) > MAX_ARRAY_LENGTH:  # .bss, as in N2
+                self.static_bytes += 8 * int(digits)
+                if self.static_bytes > MAX_LINUX_STATIC_BYTES:
+                    fail(node, linux_static_error(self.static_bytes))
             self.array_declarations += 1
             decl_limit = MAX_LINUX_ARRAY_DECLS if self.target == "linux" else MAX_ARRAY_DECLS
             if self.array_declarations > decl_limit:
@@ -817,8 +846,9 @@ class KernelParser(HTMLParser):
             else:
                 # <set> names one variable, one struct field (name.field) or one
                 # field of one struct array element (name[index].field).
-                if parse_set_target(node.attrs["name"]) is None:
-                    deep = set_target_depth_error(node.attrs["name"])
+                depth_limit = self.limit(MAX_STRUCT_DEPTH, MAX_LINUX_STRUCT_DEPTH)
+                if parse_set_target(node.attrs["name"], depth_limit) is None:
+                    deep = set_target_depth_error(node.attrs["name"], depth_limit)
                     if deep is not None:
                         fail(node, deep)
                     fail(node, SET_NAME_ERROR.format(name=node.attrs["name"]))
@@ -866,8 +896,12 @@ class KernelParser(HTMLParser):
                     fail(node, f"{tag} {limit_attr} must be between 0 and {loop_limit} "
                                f"(got {count})")
         self.nodes += 1
-        if self.nodes > MAX_NODES or len(self.stack) + int(self.implicit_main) >= 16:
-            fail(node, "source contains too many nodes or deeply nested elements")
+        self.check_nodes(node)
+        nesting = self.limit(MAX_NESTING, MAX_LINUX_NESTING)
+        if len(self.stack) + int(self.implicit_main) >= nesting:
+            fail(node, "source contains too many nodes or deeply nested elements "
+                       f"(element nesting is limited to {nesting} levels on this target"
+                       f"{self.linux_hint()}; move inner work into a <function>)")
         self.stack.append(node)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -923,8 +957,9 @@ class KernelParser(HTMLParser):
         if not cases:
             fail(node, "a <switch> needs at least one <case>; write "
                        '<case value="..."> or use <if>/<elseif>')
-        if len(cases) > MAX_SWITCH_CASES:
-            fail(node, f"a <switch> supports at most {MAX_SWITCH_CASES} <case> "
+        case_limit = self.limit(MAX_SWITCH_CASES, MAX_LINUX_SWITCH_CASES)
+        if len(cases) > case_limit:
+            fail(node, f"a <switch> supports at most {case_limit} <case> "
                        "elements, which also bounds the lowered branch depth")
         if SIMPLE_SWITCH_EXPR.match(expr.strip()):
             subject = expr.strip()
@@ -947,8 +982,7 @@ class KernelParser(HTMLParser):
                         lowered=True)
             branch = [head]
         assert head is not None
-        if self.nodes > MAX_NODES:
-            fail(node, "source contains too many nodes after lowering a <switch>")
+        self.check_nodes(node, "after lowering a <switch>")
         return head
 
     def _chain_tail(self, node: Node, inner: bool = False) -> Node:
@@ -1018,16 +1052,18 @@ class KernelParser(HTMLParser):
             if "value" in node.attrs:
                 if value:
                     fail(node, "<print value=\"...\"/> cannot contain text")
-            elif not value or len(value.encode("utf-8")) > 4096:
-                fail(node, "<print> must contain 1..4096 UTF-8 bytes")
+            elif not value or len(value.encode("utf-8")) > self.limit(
+                    4096, MAX_LINUX_PRINT_TEXT_BYTES):
+                fail(node, f"<print> must contain 1..{self.limit(4096, MAX_LINUX_PRINT_TEXT_BYTES)} UTF-8 bytes")
             self.saw_print = True
         elif node.text:
             fail(node, f"text is only permitted inside <print>, not <{tag}>")
         if tag == "struct":
             if not node.children:
                 fail(node, f"<struct> requires at least one <field>")
-            if len(node.children) > MAX_STRUCT_FIELDS:
-                fail(node, f"<struct> supports at most {MAX_STRUCT_FIELDS} fields")
+            field_limit = self.limit(MAX_STRUCT_FIELDS, MAX_LINUX_STRUCT_FIELDS)
+            if len(node.children) > field_limit:
+                fail(node, f"<struct> supports at most {field_limit} fields")
             seen_fields: set[str] = set()
             for field in node.children:
                 field_name = field.attrs["name"]
@@ -1052,8 +1088,10 @@ class KernelParser(HTMLParser):
                     not node.children or node.children[-1].tag != "return"):
                 fail(node, '<function> must end with a top-level <return value="..."/>')
             self.functions.append(node)
-            if len(self.functions) > MAX_FUNCTIONS:
-                fail(node, f"at most {MAX_FUNCTIONS} functions are supported")
+            function_limit = self.limit(MAX_FUNCTIONS, MAX_LINUX_FUNCTIONS)
+            if len(self.functions) > function_limit:
+                fail(node, f"at most {function_limit} functions are supported"
+                           f"{self.linux_hint()}")
         elif tag == "halt":
             self.halted = True
         if tag == "switch":
@@ -1078,8 +1116,7 @@ class KernelParser(HTMLParser):
             if tag == "array" and "values" in node.attrs:
                 values = node.attrs.pop("values").split(",")
                 self.nodes += len(values)
-                if self.nodes > MAX_NODES:
-                    fail(node, "source contains too many nodes after array initialization")
+                self.check_nodes(node, "after array initialization")
                 self.stack[-1].children.extend(
                     Node("store", {"name": node.attrs["name"], "index": str(i), "value": value},
                          node.line, node.col, source_tag="store")
@@ -1153,7 +1190,7 @@ class KernelParser(HTMLParser):
                 tuple((field.attrs["name"], field.attrs["type"])
                       for field in declaration.children),
                 declaration)
-        flatten_structs(structs)
+        flatten_structs(structs, target=self.target)
         funcs: dict[str, FunctionDef] = {}
         for fn in self.functions:
             name = validate_name(fn)
@@ -1235,7 +1272,7 @@ class KernelParser(HTMLParser):
             funcs[name] = FunctionDef(name, tuple(params), (fn.children[-1] if fn.children else fn),
                                       fn, fn.children, types, return_type)
         if self.target == "linux":
-            apply_linux_recursion(funcs, structs)
+            apply_linux_recursion(funcs, structs, self.program)
         check_struct_uses(self.program, structs)
         for function in funcs.values():
             check_struct_uses(function.body, structs)
@@ -1263,50 +1300,12 @@ def check_struct_uses(nodes: list[Node], structs: dict[str, StructDef]) -> None:
         check_struct_uses(node.children, structs)
 
 
-def function_costs(functions: dict[str, FunctionDef],
-                   calls_by_function: dict[str, dict[int, Counter[str]]],
-                   *, target: str = "kernel") -> dict[str, int]:
-    """Validate the call graph and expand calls at their source statements."""
-    costs: dict[str, tuple[int, int]] = {}
-
-    def visit(name: str, chain: tuple[str, ...] = ()) -> tuple[int, int]:
-        if name in chain and target != "linux":
-            fail(functions[name].source_node,
-                 "recursive function calls: " + " -> ".join((*chain, name)))
-        if name not in costs:
-            # Recursion and depth checks include zero-trip and unreachable calls.
-            callees = {callee for calls in calls_by_function[name].values()
-                       for callee in calls}
-            children = {}
-            for child in sorted(callees):
-                if target == "linux" and functions[child].recursive:
-                    children[child] = (0, 0)  # runtime max_depth bounds the cycle
-                else:
-                    children[child] = visit(child, (*chain, name))
-            depth = 1 + max((height for _, height in children.values()), default=0)
-
-            def call_cost(node):
-                return sum(count * children[callee][0] for callee, count in
-                           calls_by_function[name].get(id(node), {}).items())
-
-            _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
-            if target != "linux" and steps > MAX_RUNTIME_STEPS:
-                fail(functions[name].source_node, "function invocation work limit exceeded")
-            costs[name] = (steps, depth)
-        if (target != "linux" or not functions[name].recursive) and \
-                len(chain) + costs[name][1] > MAX_FUNCTION_DEPTH:
-            fail(functions[name].source_node,
-                 f"function call depth exceeds {MAX_FUNCTION_DEPTH}")
-        return costs[name]
-
-    for name in functions:
-        visit(name)
-    return {name: steps for name, (steps, _) in costs.items()}
-
-
-def flatten_structs(structs: dict[str, StructDef]) -> None:
+def flatten_structs(structs: dict[str, StructDef], *, target: str = "kernel") -> None:
     """Give every declared struct its flattened leaf slot table (M2-UX24)."""
     state: dict[str, int] = {}  # 1 = being built, 2 = finished
+    linux = target == "linux"
+    depth_limit = MAX_LINUX_STRUCT_DEPTH if linux else MAX_STRUCT_DEPTH
+    slot_limit = MAX_LINUX_STRUCT_FIELDS if linux else MAX_STRUCT_FIELDS
 
     def build(name: str, chain: tuple[str, ...]) -> None:
         if state.get(name) == 2:
@@ -1338,18 +1337,18 @@ def flatten_structs(structs: dict[str, StructDef]) -> None:
             paths[member] = text
             for path, leaf_type in structs[text].leaves:
                 nested = f"{member}.{path}"
-                if nested.count(".") + 1 > MAX_STRUCT_DEPTH:
+                if nested.count(".") + 1 > depth_limit:
                     fail(definition.source_node,
                          f"field {nested!r} of struct {name!r} nests "
                          f"{nested.count('.') + 1} structs deep; a value struct "
-                         f"may nest at most {MAX_STRUCT_DEPTH} levels")
+                         f"may nest at most {depth_limit} levels")
                 paths[nested] = leaf_type
                 leaves.append((nested, leaf_type))
-        if len(leaves) > MAX_STRUCT_FIELDS:
+        if len(leaves) > slot_limit:
             fail(definition.source_node,
                  f"struct {name!r} has {len(leaves)} field slots once nested "
                  f"structs are expanded; a value struct may hold at most "
-                 f"{MAX_STRUCT_FIELDS} integer fields in total")
+                 f"{slot_limit} integer fields in total")
         slots: dict[str, str] = {}
         for path, _leaf_type in leaves:
             slot = struct_member(path)
@@ -1386,11 +1385,12 @@ def check_nested_helper_names(structs: dict[str, StructDef]) -> None:
             used[name] = (definition.name, path)
 
 
+@deep_recursion
 def parse(source: str, *, target: str = "kernel") -> Program:
     if target not in ("kernel", "linux", "user"):
         raise CompileError(f"unknown compiler target {target!r}")
-    if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
-        raise source_size_error()
+    if len(source.encode("utf-8")) > source_size_limit(target):
+        raise source_size_error(source_size_limit(target))
     parser = KernelParser(target=target)
     parser.source_lines = source.split("\n")
     parser.feed(source)
@@ -1509,9 +1509,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         definition = struct_table.get(struct_name)
         if definition is None:  # pragma: no cover - the parser fills this table
             fail(node, f"unknown struct type {struct_name!r}")
-        if len(parts) > MAX_STRUCT_DEPTH:
+        if len(parts) > MAX_LINUX_STRUCT_DEPTH:
             fail(node, f"{base}.{'.'.join(parts)} nests deeper than "
-                       f"{MAX_STRUCT_DEPTH} struct levels")
+                       f"{MAX_LINUX_STRUCT_DEPTH} struct levels")
         shown = base if index is None else f"{base}[index]"
         path = ""
         member_type = ""

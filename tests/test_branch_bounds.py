@@ -150,9 +150,11 @@ class BranchBoundsTests(unittest.TestCase):
 
             for check in (compile_html, lower):
                 with self.subTest(check=check, store=store):
-                    check(chain(8, "0"), target="linux")
+                    check(kernel_form(chain(8, "0")), target="kernel")
                     with self.assertRaisesRegex(CompileError, "function call depth exceeds 8"):
-                        check(chain(9, "0"), target="linux")
+                        check(kernel_form(chain(9, "0")), target="kernel")
+                    # Linux lifted the depth-8 chain cap (owner decision 2026-12-31).
+                    check(chain(9, "0"), target="linux")
                     # Linux allows bounded recursion (bounded at runtime by max_depth).
                     check(chain(2, "f0()"), target="linux")
                     with self.assertRaisesRegex(CompileError, "recursive function calls"):

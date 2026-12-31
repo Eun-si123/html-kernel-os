@@ -412,13 +412,19 @@ class RefusalTests(unittest.TestCase):
                 with self.assertRaisesRegex(CompileError, re.escape(fragment.replace("...", ""))):
                     lower(source, target="linux")
 
-    def test_too_many_buffers_is_refused(self):
-        body = ('<let name="s" type="bytes" length="1"/>' * 17) + "<print>ok</print>"
-        report = diagnostics.check(program(body + "<halt/>"), target="linux",
-                                   file="bytes.html")
+    def test_buffer_count_is_bounded_by_the_stack_not_a_small_count(self):
+        # Owner decision 2026-12-31: no 16-buffer cap; buffers are charged to
+        # the 2 MiB static frame budget instead.
+        many = "".join(f'<let name="s{i}" type="bytes" length="1"/>' for i in range(40))
+        report = diagnostics.check(program(many + "<print>ok</print><halt/>"),
+                                   target="linux", file="bytes.html")
+        self.assertTrue(report["ok"], report)
+        huge = "".join(f'<let name="s{i}" type="bytes" length="65536"/>' for i in range(40))
+        report = diagnostics.check(program(huge + "<print>ok</print><halt/>"),
+                                   target="linux", file="bytes.html")
         self.assertFalse(report["ok"])
         self.assertEqual(report["diagnostics"][0]["code"], "HK301_BOUNDS")
-        self.assertIn("at most 16 bytes buffers are supported", report["diagnostics"][0]["message"])
+        self.assertIn("static frame budget", report["diagnostics"][0]["message"])
 
     def test_largest_buffer_is_accepted(self):
         source = program('<let name="s" type="bytes" length="65536"/>'

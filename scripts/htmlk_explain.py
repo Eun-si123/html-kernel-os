@@ -55,6 +55,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler.diagnostics import check, runtime_failures  # noqa: E402
+from compiler import modules  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_explain (tests, libraries)
     from scripts.htmlk_report import (UsageError, failure_report, render_human,
@@ -69,6 +70,18 @@ CATEGORIES = ("input", "language", "target", "tooling", "editor")
 CHECK_COMMAND = "python3 scripts/htmlk_check.py"
 HTMLK_COMMAND = "python3 scripts/htmlk.py"
 
+
+
+def _module_chain(count: int) -> tuple[tuple[str, str], ...]:
+    """Return ``count`` modules where each imports the next (the last none)."""
+    files = []
+    for index in range(count):
+        body = (f'<import path="./m{index + 1}.html"/>\n'
+                if index + 1 < count else "")
+        body += (f'<function name="f{index}" params="x:u64" returns="u64">\n'
+                 '  <return value="x"/>\n</function>\n')
+        files.append((f"lib/m{index}.html", body))
+    return tuple(files)
 
 @dataclass(frozen=True)
 class Observed:
@@ -1136,13 +1149,15 @@ CATALOG: tuple[Entry, ...] = (
         title="The module graph or the composed document is too large",
         category="language",
         meaning=(
-            "Modules are bounded like every other construct: at most 16 module "
-            "files, imports at most four levels deep, and the composed document "
+            "Modules are bounded like every other construct: at most "
+            f"{modules.MAX_MODULES} module files, imports at most "
+            f"{modules.MAX_MODULE_DEPTH} levels deep, and the composed document "
             "stays inside the source byte limit. An in-memory source with no file "
             "path is refused as well, because a relative import cannot be "
             "resolved without a directory."),
-        causes=("a chain of modules that nests deeper than four imports",
-                "more than sixteen distinct module files",
+        causes=(f"a chain of modules that nests deeper than "
+                f"{modules.MAX_MODULE_DEPTH} imports",
+                f"more than {modules.MAX_MODULES} distinct module files",
                 "a composed document larger than the source byte limit",
                 "checking an unsaved buffer that contains an import"),
         fix=("Import the shared module directly instead of through a chain, "
@@ -1150,26 +1165,13 @@ CATALOG: tuple[Entry, ...] = (
              "directory. `htmlk describe --json` lists the limits."),
         failing=Example(
             kind="module",
-            description="Six modules in one chain import a seventh level.",
+            description=("A chain of modules nests one import deeper than "
+                         f"the {modules.MAX_MODULE_DEPTH}-level limit."),
             source='<kernel arch="x86_64">\n'
-                   '  <import path="./lib/a.html"/>\n'
-                   '  <onboot><print value="fa(1)"/><halt/></onboot>\n'
+                   '  <import path="./lib/m0.html"/>\n'
+                   '  <onboot><print value="f0(1)"/><halt/></onboot>\n'
                    '</kernel>\n',
-            modules=(("lib/a.html", '<import path="./b.html"/>\n'
-                      '<function name="fa" params="x:u64" returns="u64">\n'
-                      '  <return value="x"/>\n</function>\n'),
-                     ("lib/b.html", '<import path="./c.html"/>\n'
-                      '<function name="fb" params="x:u64" returns="u64">\n'
-                      '  <return value="x"/>\n</function>\n'),
-                     ("lib/c.html", '<import path="./d.html"/>\n'
-                      '<function name="fc" params="x:u64" returns="u64">\n'
-                      '  <return value="x"/>\n</function>\n'),
-                     ("lib/d.html", '<import path="./e.html"/>\n'
-                      '<function name="fd" params="x:u64" returns="u64">\n'
-                      '  <return value="x"/>\n</function>\n'),
-                     ("lib/e.html", '<import path="./f.html"/>\n'
-                      '<function name="fe" params="x:u64" returns="u64">\n'
-                      '  <return value="x"/>\n</function>\n')),
+            modules=_module_chain(modules.MAX_MODULE_DEPTH + 1),
             produces=Observed("HK234_LIMIT", 1, 1,
                               "Flatten the module graph or import a shared "
                               "module directly.")),
@@ -1199,7 +1201,8 @@ CATALOG: tuple[Entry, ...] = (
             "loop cap are lifted; the kernel and Ring3 targets keep them."),
         causes=("nested <repeat> bodies whose prints multiply past the output budget "
                 "(kernel and Ring3 targets)",
-                ("a source larger than the byte limit, or more than 1024 nodes")),
+                ("a source larger than the byte limit, or more than 1024 nodes "
+                 "(1000000 on Linux)")),
         fix=("Reduce the multiplied work: a smaller times value, fewer prints "
              "inside the loop, or precompute a value instead of printing each "
              "step. `htmlk describe --json` lists every limit."),

@@ -40,9 +40,9 @@ from pathlib import Path
 import re
 
 if __package__:
-    from .language import CompileError, MAX_SOURCE_BYTES
+    from .language import CompileError, MAX_LINUX_SOURCE_BYTES as MAX_SOURCE_BYTES
 else:  # executed with compiler/ on sys.path
-    from language import CompileError, MAX_SOURCE_BYTES
+    from language import CompileError, MAX_LINUX_SOURCE_BYTES as MAX_SOURCE_BYTES
 
 IMPORT_ERROR = "HK230_IMPORT"
 CYCLE_ERROR = "HK231_CYCLE"
@@ -50,9 +50,12 @@ PATH_ERROR = "HK232_PATH"
 SYMBOL_ERROR = "HK233_SYMBOL"
 LIMIT_ERROR = "HK234_LIMIT"
 
-MAX_MODULES = 16
-MAX_MODULE_DEPTH = 4
-MAX_PATH_BYTES = 200
+#: Resolution ceilings (raised 2026-12-31 with the Linux general-purpose
+#: limits): one composed document is still parsed once, so the target's own
+#: node and size limits bound what the imported modules may add.
+MAX_MODULES = 256
+MAX_MODULE_DEPTH = 32
+MAX_PATH_BYTES = 1024
 MODULE_SUFFIX = ".html"
 ROOT_TAGS = ("kernel", "program")
 DECLARATIONS = ("function", "import")

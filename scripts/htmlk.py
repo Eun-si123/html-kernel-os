@@ -310,7 +310,7 @@ def main() -> int:
     if args.command == "check" and args.native:
         checked: str | None = None
         try:
-            checked = read_source(args.source)
+            checked = read_source(args.source, args.target)
             document = modules.prepare(checked, path=args.source, fragment_ok=True)
             _, _, facts = native_encode(document.text, target=args.target)
         except (OSError, UnicodeError, ValueError, RuntimeError) as error:
@@ -403,11 +403,11 @@ def main() -> int:
                         "refusing to overwrite existing bundle destination " +
                         str(args.out))),
                     target=args.target, json_mode=args.json, file=str(args.out))
-            source = read_source(args.source)
+            source = read_source(args.source, args.target)
             libraries = []
             for path in args.library:
                 try:
-                    libraries.append(read_source(path))
+                    libraries.append(read_source(path, args.target))
                 except (OSError, UnicodeError, ValueError) as error:
                     return result_error(library_source_error(error, path),
                                         target=args.target, json_mode=args.json,
@@ -448,7 +448,7 @@ def main() -> int:
             "only ever built as that ISO."),
             target=target, json_mode=args.json, file=args.source)
     try:
-        source = read_source(args.source)
+        source = read_source(args.source, target)
         if args.command == "build":
             if args.out.is_symlink() or (args.out.exists() and not args.force):
                 return result_error(

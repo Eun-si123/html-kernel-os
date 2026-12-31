@@ -625,18 +625,25 @@ def _split_set_target(text: str) -> tuple[str, str | None, str | None] | None:
     return head, index, field
 
 
-def parse_set_target(text: str) -> tuple[str, str | None, str | None] | None:
-    """Return (base, index source, field) or None when the target is malformed."""
+def parse_set_target(text: str, limit: int | None = None
+                     ) -> tuple[str, str | None, str | None] | None:
+    """Return (base, index source, field) or None when the target is malformed.
+
+    ``limit`` is the target's struct nesting depth; the default is the largest
+    any target accepts, since the parser has already applied the target's own.
+    """
     parsed = _split_set_target(text)
     if parsed is None:
         return None
     field = parsed[2]
-    if field is not None and len(field.split(".")) > _language_module().MAX_STRUCT_DEPTH:
+    if limit is None:
+        limit = _language_module().MAX_LINUX_STRUCT_DEPTH
+    if field is not None and len(field.split(".")) > limit:
         return None
     return parsed
 
 
-def set_target_depth_error(text: str) -> str | None:
+def set_target_depth_error(text: str, limit: int | None = None) -> str | None:
     """Depth-overflow message for a well-formed <set> target, else None.
 
     Lets the parser tell a path that nests deeper than MAX_STRUCT_DEPTH (for
@@ -649,7 +656,8 @@ def set_target_depth_error(text: str) -> str | None:
     field = parsed[2]
     if field is None:
         return None
-    limit = _language_module().MAX_STRUCT_DEPTH
+    if limit is None:
+        limit = _language_module().MAX_STRUCT_DEPTH
     if len(field.split(".")) <= limit:
         return None
     return f"{text} nests deeper than {limit} struct levels"

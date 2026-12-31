@@ -57,9 +57,10 @@ class NearLimitDiagnostics(unittest.TestCase):
         return report["diagnostics"][0]
 
     def test_array_values_over_the_limit_report_the_count_and_a_split(self):
-        diagnostic = self.diagnose(program(
+        # Kernel/Ring3 keep 64 elements; Linux accepts this list.
+        diagnostic = self.diagnose_kernel(program(
             f'    <array name="flags" values="{FLAGS_101}"/>\n'
-            '    <print value="flags[0]"/>\n    <halt/>\n'))
+            '    <print value="flags[0]"/>\n    <halt/>\n', root="kernel"))
         self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
         self.assertIn(f"(this list has {len(FLAGS_101.split(','))})", diagnostic["message"])
         self.assertIn(f"{len(FLAGS_101.split(','))} requested", diagnostic["hint"])
@@ -69,11 +70,11 @@ class NearLimitDiagnostics(unittest.TestCase):
 
     def test_array_length_over_the_limit_reports_the_request(self):
         diagnostic = self.diagnose(program(
-            '<array name="a" type="u64" length="65537"/>\n'
+            '<array name="a" type="u64" length="134217729"/>\n'
             '    <print value="a[0]"/>\n    <halt/>\n'))
         self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
-        self.assertIn("got '65537'", diagnostic["message"])
-        self.assertIn("1 over the 65536 limit", diagnostic["hint"])
+        self.assertIn("got '134217729'", diagnostic["message"])
+        self.assertIn("1 over the 134217728 limit", diagnostic["hint"])
         bounded = self.diagnose_kernel(program(
             '<array name="a" type="u64" length="101"/>\n'
             '    <print value="a[0]"/>\n    <halt/>\n', root="kernel"))

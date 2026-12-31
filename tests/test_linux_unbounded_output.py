@@ -195,10 +195,15 @@ class LinuxUnboundedOutputTests(unittest.TestCase):
                                         + "<print>B</print><halt/>"), target="kernel")
         self.assertIn("int main", compile_html(program(exact), target="linux"))
 
-    def test_linux_keeps_the_per_print_text_limit(self):
-        source = program("<print>" + "A" * 4097 + "</print><halt/>")
-        with self.assertRaisesRegex(CompileError, "1\\.\\.4096 UTF-8 bytes"):
+    def test_linux_per_print_text_limit_is_one_mib(self):
+        # Kernel/Ring3 keep 4096 bytes; Linux allows 1 MiB (owner decision 2026-12-31).
+        compile_html(program("<print>" + "A" * 4097 + "</print><halt/>"), target="linux")
+        source = program("<print>" + "A" * 1048577 + "</print><halt/>")
+        with self.assertRaisesRegex(CompileError, "1\\.\\.1048576 UTF-8 bytes"):
             compile_html(source, target="linux")
+        with self.assertRaisesRegex(CompileError, "1\\.\\.4096 UTF-8 bytes"):
+            compile_html(kernel_program("<print>" + "A" * 4097 + "</print><halt/>"),
+                         target="kernel")
 
 
 class CliRunOutputCapTests(unittest.TestCase):

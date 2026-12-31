@@ -112,7 +112,7 @@ class ArrayTests(unittest.TestCase):
         self.reject('<array name="a" type="u64" length="0"/>', "length must")
         self.reject('<array name="a" type="u64" length="65"/>', "length must",
                     targets=("kernel",))
-        self.reject('<array name="a" type="u64" length="65537"/>', "length must",
+        self.reject('<array name="a" type="u64" length="134217729"/>', "length must",
                     targets=("linux",))
         self.reject('<array name="a" type="float" length="2"/>', "array element type")
         self.reject('<array name="a" type="u64" length="2" extra="x"/>',
@@ -133,8 +133,10 @@ class ArrayTests(unittest.TestCase):
     def test_reject_array_count_limit(self):
         self.reject(''.join(f'<array name="a{i}" type="u64" length="1"/>'
                             for i in range(17)), "at most 16", targets=("kernel",))
-        self.reject(''.join(f'<array name="a{i}" type="u64" length="1"/>'
-                            for i in range(65)), "at most 64", targets=("linux",))
+        # Linux lifted the count (owner decision 2026-12-31): 65 arrays compile.
+        compile_html(wrap(''.join(f'<array name="a{i}" type="u64" length="1"/>'
+                                  for i in range(65)) + '<print value="a64[0]"/>'),
+                     target="linux")
 
     def test_builtin_synthetic_escape_rejected(self):
         self.reject('<array name="a" type="u64" length="2"/>'

@@ -8,7 +8,10 @@ This module also holds the full-program bounds and Linux recursion budget
 analyses re-exported by ``language.py``; keeping them here keeps that canonical
 module under the 128 KiB browser cap.
 """
+import functools
 import re
+import sys
+from types import SimpleNamespace
 INTEGER_TYPES = ("u32", "u64", "i32", "i64")
 INTEGER_TYPE_SET = frozenset(INTEGER_TYPES)
 #: The condition type. It is not an integer (no arithmetic, no width), but its
@@ -22,6 +25,85 @@ SIGNED_TYPES = frozenset(("i32", "i64"))
 VOID_TYPE = "void"
 #: Linux has six System V integer argument registers (rdi, rsi, rdx, rcx, r8, r9).
 MAX_LINUX_FUNCTION_ARGS = 6
+#: Element nesting depth (open tags) on Kernel and Ring3.
+MAX_NESTING = 16
+#: Linux-target ceilings (owner decision, 2026-12-31): a Linux program is an
+#: ordinary process, so the small Kernel/Ring3 counts in language.py do not
+#: apply to it. These are generous compiler-resource ceilings that keep the
+#: Python frontend and both backends bounded on hostile input, each with its
+#: own located diagnostic. Real memory limits stay real: top-level arrays share
+#: a static .bss budget, and frames are checked against stack budgets.
+MAX_LINUX_SOURCE_BYTES = 8 * 1024 * 1024
+MAX_LINUX_NODES = 1_000_000
+MAX_LINUX_NESTING = 64
+MAX_LINUX_STRUCTS = 65536
+MAX_LINUX_STRUCT_FIELDS = 4096
+MAX_LINUX_STRUCT_DEPTH = 32
+MAX_LINUX_SWITCH_CASES = 4096
+MAX_LINUX_FUNCTIONS = 65536
+MAX_LINUX_FUNCTION_DEPTH = 4096
+MAX_LINUX_PRINT_TEXT_BYTES = 1048576
+#: Static storage (.bss) for all top-level Linux arrays together (each element
+#: is one 8-byte slot): 1 GiB keeps every element reachable with the direct
+#: backend's RIP-relative disp32.
+MAX_LINUX_STATIC_BYTES = 1 << 30
+MAX_LINUX_ARRAY_LENGTH = MAX_LINUX_STATIC_BYTES // 8
+#: Arrays in a function, a nested block or of struct elements live on the stack.
+MAX_LINUX_LOCAL_ARRAY_LENGTH = 65536
+#: Every frame on the deepest non-recursive call path from <main> together
+#: (each recursive function counts one frame; its depth uses the 4 MiB
+#: MAX_STACK_BUDGET). 2 MiB + 4 MiB stays inside the usual 8 MiB stack rlimit.
+MAX_LINUX_CHAIN_STACK = 2 * 1024 * 1024
+#: A long <elseif>/<switch> chain lowers to nested <if>/<else>, and every pass
+#: walks it recursively. Compiler entry points raise Python's recursion limit
+#: to this value (Python 3.12 frames live on the heap; its separate C guard
+#: still raises RecursionError) and turn any RecursionError into one located
+#: CompileError instead of a crash. Not raised under Pyodide.
+COMPILER_RECURSION_LIMIT = 30000
+DEEP_NESTING_ERROR = ("line 1, column 1: program nests too deeply for the compiler "
+                      "(a very long <elseif>/<switch> chain, element nesting or "
+                      "call chain); split the work into smaller functions")
+
+
+def deep_recursion(func):
+    """Run a compiler entry point under COMPILER_RECURSION_LIMIT (see above)."""
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        old = sys.getrecursionlimit()
+        limit = COMPILER_RECURSION_LIMIT
+        raise_limit = sys.platform != "emscripten" and old < limit
+        if raise_limit:
+            sys.setrecursionlimit(limit)
+        try:
+            return func(*args, **kwargs)
+        except RecursionError:
+            raise _language_module().CompileError(DEEP_NESTING_ERROR) from None
+        finally:
+            if raise_limit:
+                sys.setrecursionlimit(old)
+    return wrapper
+
+
+def linux_limit(target, bounded, linux):
+    """The Kernel/Ring3 count, or the generous Linux ceiling."""
+    return linux if target == "linux" else bounded
+
+
+def source_size_limit(target):
+    return MAX_LINUX_SOURCE_BYTES if target == "linux" else _language_module().MAX_SOURCE_BYTES
+
+
+def linux_stack_array_error(limit, size):
+    return ("array length inside a function, a nested block or of struct elements "
+            f"must be between 1 and {limit} (got {size!r}) because it lives on the "
+            "stack; a top-level numeric Linux <array> in <main> is static storage "
+            f"and may hold up to {MAX_LINUX_ARRAY_LENGTH} elements")
+
+
+def linux_static_error(total):
+    return (f"top-level Linux arrays need {total} bytes of static storage in total, "
+            f"over the {MAX_LINUX_STATIC_BYTES}-byte (1 GiB) static budget; each "
+            "element takes 8 bytes")
 CALL_STATEMENT_ERROR = '<call> takes one function call expression: <call value="fn(a, b)"/>'
 VOID_VALUE_ERROR = ("function {name!r} returns void and has no value; call it with "
                     '<call value="{name}(...)"/>')
@@ -185,8 +267,12 @@ def estimate_bounds(nodes, *, call_cost=None, enforce=None):
     return output, steps
 
 
-def _frame_size(fn, structs, funcs):
-    """Conservative per-call stack estimate shared by the C and N2 backends."""
+def _frame_size(fn, structs, funcs, *, entry=False):
+    """Conservative per-call stack estimate shared by the C and N2 backends.
+
+    ``entry`` estimates the Linux <main> frame instead: its top-level numeric
+    arrays above the stack length live in static .bss, not on the stack.
+    """
     lang = _language_module()
     struct_details = lang.struct_details
     total = 64
@@ -228,10 +314,13 @@ def _frame_size(fn, structs, funcs):
             if name in struct_returns:
                 total += struct_returns[name] * (1 if name == bare else 2)
 
-    def walk(nodes):
+    def walk(nodes, top=False):
         nonlocal total
         for node in nodes:
             declared = node.attrs.get("type")
+            if (top and node.tag == "array" and declared in lang.INT_TYPES
+                    and int(node.attrs.get("length", "1")) > lang.MAX_ARRAY_LENGTH):
+                continue  # static storage, not part of the frame
             if node.tag in ("let", "input"):
                 if node.tag == "let" and declared == lang.BYTES_TYPE:
                     total += (int(node.attrs["length"]) + 7) // 8 * 8
@@ -249,27 +338,80 @@ def _frame_size(fn, structs, funcs):
                     note_expr(text)
             walk(node.children)
 
-    walk(fn.body)
+    walk(fn.body, top=entry)
     return (total + 15) // 16 * 16
 
 
-def apply_linux_recursion(funcs, structs):
+def _linux_callees(nodes, names):
+    """Every declared function a statement list calls, iteratively."""
+    callees = set()
+    pending = list(nodes)
+    while pending:
+        node = pending.pop()
+        for key in ("value", "test", "index", "expr", "length", "name"):
+            callees.update(n for n in re.findall(
+                r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", node.attrs.get(key, ""))
+                if n in names)
+        pending.extend(node.children)
+    return callees
+
+
+def check_linux_stack(funcs, structs, entry, graph):
+    """Static stack check for Linux frames outside the recursion budget.
+
+    Linux lifts the small array/function/call-depth counts, so a deep chain of
+    non-recursive calls or a large stack array could otherwise overflow the
+    process stack. Every frame on the deepest non-recursive path from <main>
+    (each recursive function counts one frame here; its depth has its own
+    MAX_STACK_BUDGET) must fit in MAX_LINUX_CHAIN_STACK together. Iterative,
+    so a long chain never meets Python's recursion limit.
+    """
+    lang = _language_module()
+    budget = MAX_LINUX_CHAIN_STACK
+    cost = {}
+    via = {}
+    for root in funcs:
+        if root in cost:
+            continue
+        work = [(root, False)]
+        while work:
+            name, expanded = work.pop()
+            if name in cost:
+                continue
+            callees = [c for c in graph[name] if not funcs[c].recursive or c == name]
+            callees = [c for c in callees if c != name]
+            if not expanded:
+                work.append((name, True))
+                work.extend((c, False) for c in callees if c not in cost)
+                continue
+            best = max(callees, key=lambda c: cost[c], default=None)
+            cost[name] = funcs[name].frame_size + (cost[best] if best else 0)
+            via[name] = best
+    main_frame = _frame_size(SimpleNamespace(param_types={}, return_type="u64",
+                                             body=entry), structs, funcs, entry=True)
+    top = _linux_callees(entry, set(funcs))
+    best = max(top, key=lambda c: cost[c], default=None)
+    total = main_frame + (cost[best] if best else 0)
+    if total > budget:
+        chain = ["main"]
+        while best is not None:
+            chain.append(best)
+            best = via[best]
+        node = funcs[chain[1]].source_node if len(chain) > 1 else (entry[0] if entry else None)
+        message = (f"the deepest call path {' -> '.join(chain)} needs about "
+                   f"{total} bytes of stack, over the {budget}-byte (2 MiB) "
+                   f"static frame budget; move large arrays into a top-level "
+                   f"<array> in <main> (static storage) or shorten the chain")
+        if node is None:  # pragma: no cover - a program always has a statement
+            raise lang.CompileError(message)
+        lang.fail(node, message)
+
+
+def apply_linux_recursion(funcs, structs, entry=None):
     """Linux-only bounded recursion: shared 4 MiB stack budget per group."""
     lang = _language_module()
     names = set(funcs)
-    graph = {}
-    for name, fn in funcs.items():
-        callees = set()
-
-        def scan(nodes):
-            for node in nodes:
-                for key in ("value", "test", "index", "expr", "length", "name"):
-                    callees.update(n for n in re.findall(
-                        r"\b([A-Za-z_][A-Za-z_0-9]*)\s*\(", node.attrs.get(key, ""))
-                        if n in names)
-                scan(node.children)
-        scan(fn.body)
-        graph[name] = callees
+    graph = {name: _linux_callees(fn.body, names) for name, fn in funcs.items()}
     for name, fn in funcs.items():
         seen = set()
         stack = list(graph[name])
@@ -316,6 +458,12 @@ def apply_linux_recursion(funcs, structs):
     for name, fn in funcs.items():
         weight = weights.get(name, fn.frame_size)
         max_allowed = lang.MAX_STACK_BUDGET // weight
+        if fn.recursive and max_allowed < 1:
+            lang.fail(fn.source_node,
+                      f"recursive function {name!r} needs a {weight}-byte frame, "
+                      f"larger than the whole 4 MiB recursion stack budget "
+                      f"({lang.MAX_STACK_BUDGET} bytes); move its large arrays to a "
+                      f"top-level <array> in <main>")
         raw = fn.source_node.attrs.get("max_depth")
         if raw is None:
             fn.max_depth = min(lang.MAX_DEFAULT_DEPTH, max_allowed)
@@ -329,3 +477,47 @@ def apply_linux_recursion(funcs, structs):
                       f"bytes): frame size is {weight} bytes, so the maximum max_depth "
                       f"is {max_allowed}")
         fn.max_depth = requested
+    if entry is not None:
+        check_linux_stack(funcs, structs, entry, graph)
+
+
+def function_costs(functions, calls_by_function, *, target="kernel"):
+    """Validate the call graph and expand calls at their source statements."""
+    lang = _language_module()
+    fail = lang.fail
+    costs = {}
+
+    def visit(name, chain=()):
+        if name in chain and target != "linux":
+            fail(functions[name].source_node,
+                 "recursive function calls: " + " -> ".join((*chain, name)))
+        if name not in costs:
+            # Recursion and depth checks include zero-trip and unreachable calls.
+            callees = {callee for calls in calls_by_function[name].values()
+                       for callee in calls}
+            children = {}
+            for child in sorted(callees):
+                if target == "linux" and functions[child].recursive:
+                    children[child] = (0, 0)  # runtime max_depth bounds the cycle
+                else:
+                    children[child] = visit(child, (*chain, name))
+            depth = 1 + max((height for _, height in children.values()), default=0)
+
+            def call_cost(node):
+                return sum(count * children[callee][0] for callee, count in
+                           calls_by_function[name].get(id(node), {}).items())
+
+            _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
+            if target != "linux" and steps > lang.MAX_RUNTIME_STEPS:
+                fail(functions[name].source_node, "function invocation work limit exceeded")
+            costs[name] = (steps, depth)
+        depth_limit = MAX_LINUX_FUNCTION_DEPTH if target == "linux" else lang.MAX_FUNCTION_DEPTH
+        if (target != "linux" or not functions[name].recursive) and \
+                len(chain) + costs[name][1] > depth_limit:
+            fail(functions[name].source_node,
+                 f"function call depth exceeds {depth_limit}")
+        return costs[name]
+
+    for name in functions:
+        visit(name)
+    return {name: steps for name, (steps, _) in costs.items()}
