@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31) · [§79 N2.73](#79-n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-2026-12-31) · [§80 N2.74](#80-n274--branchless-bit-tested-counteraccumulator-increments-2026-12-31) · [§81 Correctness fix #532](#81-correctness-fix--keep-a-select-conditions-reads-live-in-dead-store-elimination-pr-532-2027-01-01)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31) · [§79 N2.73](#79-n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-2026-12-31) · [§80 N2.74](#80-n274--branchless-bit-tested-counteraccumulator-increments-2026-12-31) · [§81 Correctness fix #532](#81-correctness-fix--keep-a-select-conditions-reads-live-in-dead-store-elimination-pr-532-2027-01-01) · [§82 N2.75](#82-n275--absolute-addressed-static-bss-word-indexing-and-shift-base-trim-2027-01-01)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -7602,3 +7602,150 @@ live cannot make a live store dead. Rollback: revert this single commit.
   only keep stores the pass previously dropped by mistake.
 - No QEMU Ring3/kernel boot run locally (the pass is Linux-only; covered by the CI
   full-validation lane).
+
+## 82. N2.75 — absolute-addressed static `.bss` word indexing and shift-base trim (2027-01-01)
+
+Linux-only measured speedup that also shrinks `sieve` and the Linux corpus
+(`compiler/native_x86.py`, `+129/−28`; PR #537, merged `78dfe62`, base
+`d8531ed`, N2.74 code base `b76c761`). The fixed-address Linux ELF image
+(`ELF_BASE = 0x00400000`) can name a static `.bss` word-array element as
+`[index*8 + abs32]` with no base register, and a bounded shift's small literal
+base is materialised with one `MOV r32, imm32`.
+
+- Where: `_Assembler._absbss_operand`, `mov_load_indexed_abs_bss`,
+  `mov_store_indexed_abs_bss` and `alu_r64_indexed_abs_bss_rm` (with the new
+  `_ALU_RMW` r/m,r opcode table), backed by a new `absbss32` fixup;
+  `_emit_flat_load` / `_emit_flat_store`; `_emit_flat_read_modify_write` (the
+  N2.72 path); and `_Assembler.mov_r32_imm` — all behind the Linux-only
+  `_optimize_operands` gate.
+- `absbss32` resolves only when the fixed-address Linux `.bss` segment is
+  present (`bss_offset` is not None) and only for a sign-extended 32-bit
+  displacement (`0 <= addr < 2**31`); Ring3/kernel builds raise
+  `NativeBackendError` rather than mis-encode, and a future image above that
+  bound is rejected.
+- `_emit_flat_load` / `_emit_flat_store`: a static `.bss` word array under
+  `_optimize_operands` loads/stores through the absolute SIB form, replacing
+  `LEA RCX, [RIP+bss]` + `MOV [RCX+index*8]` (two instructions) with one
+  8-byte instruction. By-reference arrays keep their pointer-base path;
+  Ring3/kernel keep the old path.
+- `_emit_flat_read_modify_write`: a leaf index expression is computed straight
+  into the reserved scratch register with `_emit_leaf_binary` (no `MOV R10,RAX`
+  copy) and the bounds guard checks that register (`CMP R10, len`); the SUB arm
+  uses the absolute load/store; commutative ops update the element in place
+  with one `OR/ADD/AND/XOR [index*8+abs32], RAX` read-modify-write instead of
+  `base LEA + OR RAX,[RCX+idx*8] + MOV [RCX+idx*8],RAX`.
+- Bounded variable shifts (`x % 64` / `x & 63` leaf counts): a small literal
+  shift base (`1..127`) is materialised with one `MOV r32, imm32` uop
+  (`mov_r32_imm`) instead of the compact `PUSH imm8; POP r64` pair (two stack
+  uops). The `_is_forwarded_leaf` check remains after the left side is
+  emitted, so forward-fact semantics are untouched; other shift shapes
+  (variable count, `>>`, 32-bit count, zero/wide bases) keep their existing
+  encoding.
+- Evaluated, not adopted: 16-byte loop-head alignment (`sieve` 31 pairs: ratio
+  1.0119, paired 1.0104 — slower here; reverted).
+
+### 82.1 Evidence (PR #537, merged `78dfe62`; base `d8531ed`, N2.74 code base `b76c761`)
+
+- Timing: same VM (4-vCPU EPYC sandbox), 5 warmups + **101 ABBA-interleaved
+  paired trials**, child CPU time (`ru_utime + ru_stime`), stdout sha256
+  checked against the oracle before timing (`sieve` → `c3fc390500d8…` =
+  `5761455\n279209790387276\n`, `fizzbuzz` → `95195a65da8d…`,
+  `bytes-upper-loop` → `72cba03e8ecd…`, `wordcount` → `ea05fa9a3f08…`,
+  `compute` → `3746beb60a15…`; identical for both builds, rc=0). Ratio =
+  candidate / base median; paired median = median of per-pair candidate/base
+  ratios; base = the N2.74 code base `b76c761` (the later #535 IR-only commit
+  changes no generated bytes).
+
+| workload | base median (IQR) ms | this PR median (IQR) ms | ratio | paired median |
+|---|---:|---:|---:|---:|
+| `sieve` (n = 100,000,000) | 268.142 (265.543–274.899) | **230.744 (226.667–236.319)** | **0.8605** | 0.8572 |
+| `fizzbuzz` (1,000,000 lines) | 5.733 (5.633–5.850) | 5.737 (5.612–5.840) | 1.0007 | 0.9991 |
+| `bytes-upper-loop` (64 KiB × 64) | 3.728 (3.634–3.814) | 3.715 (3.606–3.836) | 0.9965 | 0.9907 |
+| `wordcount` (22 MiB stdin) | 12.817 (12.620–13.027) | 12.882 (12.668–13.118) | 1.0051 | 1.0064 |
+| `compute` control (20M xorshift) | 19.848 (19.493–20.157) | 19.852 (19.585–20.150) | 1.0002 | 0.9974 |
+
+  **`sieve` is 1.16× faster (−13.9 %, 37.4 ms less CPU time; ratio 0.8605,
+  paired 0.8572).** A second session (51 pairs) reproduced it: 267.689 →
+  228.301 ms, ratio 0.8529, paired 0.8485. A base-vs-base self control (31
+  pairs) measured ratio 1.0026, paired 0.9993. `fizzbuzz`,
+  `bytes-upper-loop`, `wordcount` and `compute` ELF binaries are
+  **byte-identical** to the base build, so those rows are noise-floor controls
+  only. Scratch loop attribution (marking-only / counting-only probes, median
+  of 15): marking 211.98 → 178.12 ms, counting 66.47 → 60.82 ms. The `sieve`
+  marking loop drops from 15 to 11 instructions per iteration (index computed
+  straight into R10 with no RAX copy, guard on R10, `MOV EAX,1` instead of
+  `PUSH/POP`, one `OR [R10*8+abs32],RAX` instead of base LEA + load-form OR +
+  separate store; 53 → 47 bytes) and the counting loop drops from 16 to 15
+  (absolute-addressed load replaces LEA+MOV). Marking and counting loop
+  bodies are the only code that differs in `sieve`. Single-VM signal, not a
+  certified benchmark; no GCC ratio is claimed.
+- Size: `sieve` `.text` 1,257 → **1,243 B** (−14), `.data` 139 B unchanged;
+  `fizzbuzz` 436/251, `bytes-upper-loop` 404/16, `wordcount` 742/319 and
+  `compute` control 292/8 are identical binaries. 14 `examples/algorithms/`
+  programs `.text` 9,392 → **9,394 B** (+2), `.data` 4,294 B unchanged;
+  14 `benchmarks/compute/` programs `.text` 4,814 B / `.data` 131 B; whole
+  64-program Linux `examples/**` corpus `.text` 35,757 → **35,747 B** (−10),
+  `.data` 9,432 B. Only three corpus programs change:
+  `examples/algorithms/bitset-sieve.html` 491 → 493 B (+2, the literal shift
+  base on a stack-array bounded shift), `examples/quicksort-input.html`
+  1,833 → 1,827 B (−6), `examples/sort-input.html` 1,776 → 1,770 B (−6);
+  every other compiled program is byte-identical. Ring3 + kernel example
+  images over `examples/**`: **164/164 sha256 identical** to the N2.74 code
+  base `b76c761` (user: 35 compiled hashes + 47 identical errors; kernel: 23
+  compiled hashes + 59 identical errors; 0 diffs).
+- Correctness: new `tests/test_native_bss_abs_index_n275.py` — **15 tests**:
+  `mov_r32_imm` encodings and range rejection; absolute-SIB load/store/RMW
+  encodings with R10 index (RSP index rejected); `absbss32` fixup resolves
+  `0x400000 + bss_offset + offset`, rejects ≥ 2**31 and non-Linux images
+  (`bss_offset` absent); bounded-shift literal base emits `MOV EAX,1` /
+  `MOV EAX,3` and no `PUSH/POP` while variable count, `>>` and 32-bit count
+  keep `PUSH/POP`; flat load/store take the absolute-SIB helpers (spy counts)
+  for all three store value shapes; by-reference arrays keep the pointer-base
+  load/store and never call the absolute helpers; Ring3/kernel compile
+  identical images with all new helpers mocked to refuse; C ↔ `--native`
+  parity for static array loads/stores/bounds faults (exit 66
+  `HTMLK_ARRAY_BOUNDS`), i64 arrays with negatives and SUB RMW, bounded-shift
+  literal bases across edge counts (0, 1, 63, 64, 65, 127, 128, 2^32, 2^64−1),
+  `benchmarks/linux/sieve.html` n=1000/10000 (`168\n76127\n` for n=1000), and
+  `examples/quicksort-input.html` / `examples/sort-input.html`. Updated
+  `tests/test_native_rw_index_n272.py` — **12 tests**: pins the N2.75
+  encoding (guard on the index scratch `CMP R10,128`, `MOV R10,R12` +
+  `SHR R10,3`, `OR [R10*8+abs32],RAX` single RMW, no `MOV R10,RAX`, no
+  separate store, no base-register OR form), the SUB arm's absolute
+  load/store, the static-index no-guard case, and the Ring3/kernel mock
+  updated to refuse the new helpers; all original predicate/oracle/C-parity
+  cases are retained.
+- PR local: `PATH=/workspace/gcctool/bin:$PATH python3 -m unittest discover -s
+  tests -p 'test_native*.py'` — **1,012 tests OK (skipped=7)**;
+  `python3 scripts/test_native_linux.py` — ALL NATIVE PROOFS PASS (49 PASS
+  lines); `python3 scripts/test_native_fuzz.py --cases 1000` on fresh seeds
+  `20270107`, `20270108`, `20270109` — PASS (1000 compared each, 0 refused,
+  227/209/244 runtime-fault agreements); `tests.test_benchmark_linux
+  tests.test_benchmark_compute` 25 tests OK (skipped=4);
+  `tests.test_dx_features` 22 tests OK; `tests.test_large_arrays_ref` 23
+  tests OK; `.agents/check_standards.py .` PASS.
+- PR #537 CI: all required checks pass (`test`, Full compiler/kernel/site
+  validation, CodeQL, Agent standards integrity, Change scope, Dependency
+  review, Gitleaks; docs/site/Sourcery lanes skipped, cubic neutral).
+- This docs sync re-measured on `46e419b` (with gcc on PATH): `sieve` `.text`
+  1,243 B / `.data` 139 B; `fizzbuzz` 436/251, `bytes-upper-loop` 404/16,
+  `wordcount` 742/319, `compute` control 292/8; 64-program Linux `examples/**`
+  corpus 35,747 B / 9,432 B (64 compiled, 18 identical errors); 14 algorithm
+  programs 9,394 B / 4,294 B; 14 compute kernels 4,814 B / 131 B; Ring3/kernel
+  164/164 hashes identical to the N2.74 code base; and re-ran
+  `tests/test_native_bss_abs_index_n275.py` (15 tests OK) and the two IR test
+  files `tests.test_ir_struct_call_tracking` + `tests.test_ir_struct_temp_correctness`
+  (44 tests OK).
+
+### 82.2 Not claimed
+
+- No GCC ratio; no cross-host or kernel/Ring3 timing. The gain is a single-VM
+  measurement on the fixed Linux workloads.
+- The absolute-SIB form relies on the fixed low Linux image address
+  (`ELF_BASE = 0x400000`, resolved `.bss` address < 2**31); it is never emitted
+  for Ring3/kernel and `patch` raises rather than emitting an unrepresentable
+  displacement.
+- The shift-base trim applies only to `SHL` by a literal 1..127 with a bounded
+  `x % 64` / `x & 63` leaf count; a stack-array bounded shift
+  (`examples/algorithms/bitset-sieve.html`) pays +2 B of `.text` for the
+  one-uop encoding.
