@@ -508,7 +508,7 @@ def function_costs(functions, calls_by_function, *, target="kernel"):
                            calls_by_function[name].get(id(node), {}).items())
 
             _, steps = estimate_bounds(functions[name].body, call_cost=call_cost)
-            if target != "linux" and steps > lang.MAX_RUNTIME_STEPS:
+            if target == "kernel" and steps > lang.MAX_RUNTIME_STEPS:
                 fail(functions[name].source_node, "function invocation work limit exceeded")
             costs[name] = (steps, depth)
         depth_limit = MAX_LINUX_FUNCTION_DEPTH if target == "linux" else lang.MAX_FUNCTION_DEPTH
