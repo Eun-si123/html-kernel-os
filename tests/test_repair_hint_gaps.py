@@ -17,6 +17,13 @@ against the canonical compiler:
 `compiler/diagnostics.py` is also published in the browser compiler bundle
 under the 128 KiB per-file bound, so the hints are deliberately compact and
 `describe()` itself is untouched.
+
+Regression (`StructFieldMessageNotATypo`): the PR-M4 field-typo regex is only
+used when its `has no field '...'; it declares ...` shape matches, so the two
+other messages that contain the substring `has no field` — `... has no fields`
+(a path through an integer field) and `has no field order` (a struct `<`
+comparison) — return their own `HK202_TYPE` diagnostic and hint instead of
+crashing `check()` with `AttributeError` on a `None` regex match.
 """
 from pathlib import Path
 import sys
@@ -328,6 +335,80 @@ class TypeMismatchHints(unittest.TestCase):
         self.assertTrue(check(program("", '<let name="x" type="u32" value="1"/>'
                                           '<print value="x + 2"/>'),
                               target="linux", file="literal.html")["ok"])
+
+
+class StructFieldMessageNotATypo(unittest.TestCase):
+    """Regression: 'has no field' also matches two non-typo struct messages.
+
+    `p.x.y` (a path through an integer field) ends in `has no fields` and a
+    struct `<` refusal says `has no field order`. Neither names a field in the
+    `has no field 'xx'; it declares ...` shape, so the typo-suggestion regex
+    must not crash `check()` with AttributeError on a None match.
+    """
+
+    WALK = program(POINT, '<let name="p" type="Point"/>'
+                          '<print value="p.x.y"/>')
+    ORDER = program(POINT, '<let name="a" type="Point"/>'
+                           '<let name="b" type="Point"/>'
+                           '<print value="a &lt; b"/>')
+
+    def diagnose(self, source: str, target: str = "linux") -> dict:
+        report = check(source, target=target, file="struct.html")
+        self.assertFalse(report["ok"])
+        return report["diagnostics"][0]
+
+    def test_member_path_through_integer_field_returns_type_diagnostic(self):
+        for target in ("linux", "user"):
+            with self.subTest(target=target):
+                diagnostic = self.diagnose(self.WALK, target)
+                self.assertEqual(diagnostic["code"], "HK202_TYPE")
+                self.assertEqual(
+                    diagnostic["message"],
+                    "field 'x' of struct Point is u64, not a struct; "
+                    "p.x has no fields")
+                self.assertEqual(
+                    diagnostic["hint"],
+                    "Stop the path at the integer field: only a member whose "
+                    "type is another declared <struct> has fields of its own.")
+                self.assertNotIn("Did you mean", diagnostic["hint"])
+
+    def test_set_member_path_through_integer_field_also_returns_cleanly(self):
+        source = program(POINT, '<let name="p" type="Point"/>'
+                                '<set name="p.x.y" value="1"/>'
+                                '<print value="p.x"/>')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("not a struct;", diagnostic["message"])
+        self.assertIn("has no fields", diagnostic["message"])
+        self.assertIn("Stop the path at the integer field", diagnostic["hint"])
+
+    def test_struct_order_comparison_returns_type_diagnostic_with_hint(self):
+        for target in ("linux", "user"):
+            with self.subTest(target=target):
+                diagnostic = self.diagnose(self.ORDER, target)
+                self.assertEqual(diagnostic["code"], "HK202_TYPE")
+                self.assertIn("has no field order", diagnostic["message"])
+                self.assertEqual(
+                    diagnostic["hint"],
+                    "Compare one field (a.x < b.x); a whole struct allows only "
+                    "== and !=.")
+                self.assertNotIn("Did you mean", diagnostic["hint"])
+
+    def test_field_typo_suggestion_still_works_after_the_guard(self):
+        # Positive control: the one message shape the regex does own keeps
+        # its exact hint and still compiles once the field name is fixed.
+        source = program(POINT, '<let name="p" type="Point"/>'
+                                '<print value="p.xx"/>')
+        diagnostic = self.diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertEqual(diagnostic["message"],
+                         "struct Point has no field 'xx'; it declares x, y")
+        self.assertEqual(
+            diagnostic["hint"],
+            "Did you mean 'x'? Read or write one member path that ends at an "
+            "integer field (p.x, p.inner.x, p[index].inner.x).")
+        self.assertTrue(check(source.replace("p.xx", "p.x"), target="linux",
+                              file="fixed.html")["ok"])
 
 
 if __name__ == "__main__":
