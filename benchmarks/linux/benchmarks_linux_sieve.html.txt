@@ -1,0 +1,31 @@
+<!-- Linux-only: Eratosthenes sieve over 2..n for the decimal n read from stdin; prints the prime count and prime sum. -->
+<program>
+  <array name="composite" type="u64" length="1562501"/>
+  <input name="n" type="u64"/>
+  <let name="limit" type="u64" value="n"/>
+  <store name="composite" index="0" value="3"/>
+  <let name="p" type="u64" value="2"/>
+  <while test="p * p &lt;= limit">
+    <if test="((composite[p / 64] &gt;&gt; (p % 64)) &amp; 1) == 0">
+      <let name="m" type="u64" value="p * p"/>
+      <while test="m &lt;= limit">
+        <store name="composite" index="m / 64" value="composite[m / 64] | (1 &lt;&lt; (m % 64))"/>
+        <set name="m" value="m + p"/>
+      </while>
+    </if>
+    <set name="p" value="p + 1"/>
+  </while>
+  <let name="count" type="u64" value="0"/>
+  <let name="sum" type="u64" value="0"/>
+  <let name="k" type="u64" value="2"/>
+  <while test="k &lt;= limit">
+    <if test="((composite[k / 64] &gt;&gt; (k % 64)) &amp; 1) == 0">
+      <set name="count" value="count + 1"/>
+      <set name="sum" value="sum + k"/>
+    </if>
+    <set name="k" value="k + 1"/>
+  </while>
+  <print value="count"/>
+  <print value="sum"/>
+  <halt/>
+</program>
