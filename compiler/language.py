@@ -478,6 +478,8 @@ class KernelParser(HTMLParser):
         self.implicit_main = False
         # Node id -> innermost <if> a chain element belongs to.
         self.chain_target: dict[int, Node] = {}
+        # _chain_tail memo per inner mode: chains only grow at the tail.
+        self.chain_tails = ({}, {})
         # <switch> expression temporaries get a deterministic unique name.
         self.switch_counter = 0
 
@@ -990,7 +992,14 @@ class KernelParser(HTMLParser):
 
         Only synthetic branches are followed. ``inner`` also crosses wrappers
         of <elseif> clauses written inside their <if>.
+
+        A lookup resumes from the memoised tail (path compression) instead of
+        re-walking the chain from its head, so n clauses cost O(n), not O(n²).
         """
+        cache = self.chain_tails[bool(inner)]
+        trail = [node]
+        node = cache.get(id(node), node)
+        trail.append(node)
         while (node.tag == "if" and node.children and
                node.children[-1].tag == "else" and
                node.children[-1].desugared and
@@ -998,6 +1007,9 @@ class KernelParser(HTMLParser):
                len(node.children[-1].children) == 1 and
                node.children[-1].children[0].tag == "if"):
             node = node.children[-1].children[0]
+            trail.append(node)
+        for seen in trail:
+            cache[id(seen)] = node
         return node
 
     def _continues_chain(self, parent: str | None) -> bool:
