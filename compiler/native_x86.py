@@ -941,6 +941,19 @@ class _Assembler:
         self.code += (self._rex(1, dst, 0, RBP) + b"\x0F\xAF"
                       + self._frame_operand(dst, disp))
 
+    def alu_r64_indexed_base(self, opcode: int, dst: int, base: int, index: int) -> None:
+        """ALU r64, [base + index*8] for a static .bss or by-reference word array (N2.72).
+
+        ``opcode`` is the r, r/m form (03/0B/23/2B/33) and ``dst`` receives the
+        result, so a read-modify-write of one word array element is one
+        memory-operand instruction. ``base`` must not be RBP/RSP and ``index``
+        not RSP.
+        """
+        if (base & 7) in (RBP & 7, RSP & 7) or (index & 7) == (RSP & 7):
+            raise NativeBackendError("native backend: invalid indexed base operand")
+        self.code += (self._rex(1, dst, index, base) + bytes([opcode])
+                      + self._modrm(0, dst, 4) + self._sib(3, index, base))
+
     def alu_r64_rip(self, opcode: int, dst: int, data: int, addend: int = 0) -> None:
         """ALU r64, [RIP + disp32] on a Linux .data word (N2.63).
 
@@ -1813,6 +1826,45 @@ def _constant_value(expr: ExprIR) -> int | None:
 def _call_free_expr(expr: ExprIR) -> bool:
     """True when the expression tree contains no function call."""
     return not isinstance(expr, CallIR) and all(_call_free_expr(c) for c in expr.children())
+
+
+_PURE_SCALAR_BINARY = frozenset({
+    BinaryOp.ADD, BinaryOp.SUB, BinaryOp.MUL, BinaryOp.DIV, BinaryOp.MOD,
+    BinaryOp.AND, BinaryOp.OR, BinaryOp.XOR, BinaryOp.SHL, BinaryOp.SHR,
+})
+
+
+def _pure_scalar_key(expr: ExprIR):
+    """Position-free structural key for a call-free scalar expression, else None.
+
+    Literals, local scalars and the side-effect-free scalar operators only: no
+    calls, memory reads, comparisons or booleans. Two occurrences with the same
+    key read the same bindings through the same operators, so evaluating one
+    of them twice is unobservable and yields the same value (N2.72).
+    """
+    if not isinstance(expr.type, Type):
+        return None
+    if isinstance(expr, LiteralIR):
+        return ("literal", expr.type, expr.value)
+    if isinstance(expr, VarIR):
+        return ("var", expr.type, expr.binding.id)
+    if isinstance(expr, BinaryIR) and expr.op in _PURE_SCALAR_BINARY:
+        left = _pure_scalar_key(expr.left)
+        right = _pure_scalar_key(expr.right)
+        if left is not None and right is not None:
+            return ("binary", expr.type, expr.op, expr.overflow, expr.fault,
+                    expr.shift, left, right)
+        return None
+    if isinstance(expr, UnaryIR) and expr.op in (UnaryOp.NEG, UnaryOp.POS, UnaryOp.INVERT):
+        operand = _pure_scalar_key(expr.operand)
+        if operand is not None:
+            return ("unary", expr.type, expr.op, expr.overflow, operand)
+        return None
+    if isinstance(expr, ConvertIR):
+        argument = _pure_scalar_key(expr.argument)
+        if argument is not None:
+            return ("convert", expr.type, expr.source_type, expr.rule, argument)
+    return None
 
 
 def _keeps_u32_canonical(expr: BinaryIR) -> bool:
@@ -8364,8 +8416,99 @@ class _CodeGen:
             asm.lea_rip_bss(RCX, self._static_arrays[expr.array.id])
             asm.mov_load_indexed_base(RAX, RCX, RAX)
 
+    @staticmethod
+    def _flat_read_modify_load(node: StoreIR, load: ExprIR) -> bool:
+        """True when ``load`` reads the very element ``node`` stores (N2.72)."""
+        if not isinstance(load, ArrayLoadIR) or load.bounds not in (
+                BoundsRule.RUNTIME_CHECKED, BoundsRule.STATIC_IN_RANGE):
+            return False
+        if load.array.id != node.array.id or load.type != node.array.type.element:
+            return False
+        first = _pure_scalar_key(load.index)
+        return first is not None and first == _pure_scalar_key(node.index)
+
+    def _emit_flat_read_modify_write(self, node: StoreIR, frame: _Frame) -> bool:
+        """Emit ``a[i] = a[i] op x`` for a static .bss word array and computed i (N2.72).
+
+        N2.38 did this for a plain variable index and a literal operand. The
+        same read-modify-write shape appears with a computed index expression,
+        such as a bitset word ``m / 64``: the store index and the matching load
+        inside the value were evaluated (and, when runtime-checked, guarded)
+        twice. Here the index is evaluated once, guarded once when the store
+        needs its runtime guard, copied to a reserved scratch register, and the
+        matching load reads the element through that register with one
+        memory-operand ALU instruction. The single guard covers both accesses
+        because they name the same array, the same length and a structurally
+        identical pure index expression; the index is call-free, so evaluating
+        it once instead of twice is unobservable, and the whole value is
+        call-free, so nothing can clobber the reserved register. The store
+        index is still evaluated before the value, so fault order and
+        evaluation order are unchanged. Any other shape keeps the general path.
+        """
+        if not self._optimize_operands or not isinstance(node, StoreIR):
+            return False
+        array_type = node.array.type
+        if (node.array.id not in self._static_arrays
+                or not isinstance(array_type, ArrayType)
+                or array_type.length is None):
+            return False
+        if node.bounds not in (BoundsRule.RUNTIME_CHECKED, BoundsRule.STATIC_IN_RANGE):
+            return False
+        guarded = (node.bounds is BoundsRule.RUNTIME_CHECKED
+                   and id(node) not in self._unguarded)
+        expr = node.value
+        if (not isinstance(expr, BinaryIR)
+                or expr.type not in (Type.U64, Type.I64)
+                or expr.op not in _BINARY_ALU):
+            return False
+        load_left = (isinstance(expr.left, ArrayLoadIR)
+                     and self._flat_read_modify_load(node, expr.left))
+        load_right = (isinstance(expr.right, ArrayLoadIR)
+                      and self._flat_read_modify_load(node, expr.right))
+        if not load_left and not load_right:
+            return False
+        if load_right and not load_left and expr.op not in _COMMUTATIVE_OPERATORS:
+            return False
+        if not _call_free_expr(expr):
+            return False
+        other = expr.right if load_left else expr.left
+        used = frame.homes() | self._reserved | self._scratch_busy
+        index_reg = next((reg for reg in (R10, R9, R11, R8, RSI, RDI)
+                          if reg not in used), None)
+        if index_reg is None:
+            return False
+        asm = self.asm
+        base = self._static_arrays[node.array.id]
+        self._emit_expr(node.index, frame)
+        if guarded:
+            self._guard_index(array_type.length)
+        asm.mov_rr(index_reg, RAX)
+        with self._reserve_scratch(index_reg):
+            if expr.op is BinaryOp.SUB:
+                # load_left is the only accepted SUB shape: evaluate the load,
+                # then the right operand, then subtract.
+                asm.lea_rip_bss(RCX, base)
+                asm.mov_load_indexed_base(RAX, RCX, index_reg)
+                source = self._emit_right_operand(other, frame, allow_scratch=False)
+                asm.alu_rr(_ALU[_BINARY_ALU[expr.op]], RAX, source)
+                asm.lea_rip_bss(RCX, base)
+                asm.mov_store_indexed_base(RCX, index_reg, RAX)
+            else:
+                # A commutative op: the value side is call-free, so it cannot
+                # write the array, and the guarded load cannot fault. Lower the
+                # other operand into RAX first, then read-or-write the element
+                # through one memory-operand ALU instruction.
+                self._emit_expr(other, frame)
+                asm.lea_rip_bss(RCX, base)
+                asm.alu_r64_indexed_base(_ALU_RM[_BINARY_ALU[expr.op]], RAX, RCX, index_reg)
+                asm.mov_store_indexed_base(RCX, index_reg, RAX)
+        self._forward = None
+        return True
+
     def _emit_flat_store(self, node: StoreIR, frame: _Frame) -> None:
         """Store one element of a static .bss or by-reference numeric array."""
+        if self._emit_flat_read_modify_write(node, frame):
+            return
         asm = self.asm
         array_type = node.array.type
         ref = isinstance(array_type, ArrayType) and array_type.length is None
