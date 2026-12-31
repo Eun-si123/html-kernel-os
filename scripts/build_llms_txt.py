@@ -74,11 +74,47 @@ def _attributes(names: list[str]) -> str:
     return ", ".join(names) if names else "(none)"
 
 
+def _target_support_lines(support: dict) -> list[str]:
+    """2-3 concise lines of target support parity from compiler.target_matrix.
+
+    Every target count, refused cell and bounded cell below is counted from
+    ``target_support()`` (published by describe() as capabilities.target_support)
+    rather than written out, so the crawler summary cannot drift from the
+    canonical matrix docs/TARGET_PARITY.md renders.
+    """
+    targets = support["targets"]
+    states = list(support["states"])
+    features = support["features"]
+    counts = {target: {state: 0 for state in states} for target in targets}
+    for cells in features.values():
+        for target in targets:
+            counts[target][cells[target]] += 1
+    per_target = "; ".join(
+        f"{target} " + " ".join(f"{state}={counts[target][state]}" for state in states)
+        for target in targets)
+    by_code: dict[str, list[str]] = {}
+    for cell, code in support["refusals"].items():
+        by_code.setdefault(code, []).append(cell)
+    bounded: dict[str, list[str]] = {}
+    for cell, codes in support["bounded_codes"].items():
+        bounded.setdefault("/".join(codes) if codes else "no HK code", []).append(cell)
+    return [
+        f"- Target support parity (compiler/target_matrix.py; states "
+        f"{'/'.join(states)} as in docs/TARGET_PARITY.md; {len(features)} features x "
+        f"{', '.join(targets)}): {per_target}",
+        "  - refused (none) by code: " + "; ".join(
+            f"{code}=[{', '.join(cells)}]" for code, cells in by_code.items()),
+        "  - bounded by code: " + "; ".join(
+            f"{code}=[{', '.join(cells)}]" for code, cells in bounded.items()),
+    ]
+
+
 def render() -> str:
     schema = describe()
     caps = schema["capabilities"]
     limits = schema["limits"]
     privileges = caps["privileges"]
+    target_support_lines = _target_support_lines(caps["target_support"])
     privilege_lines = []
     for target in schema["supported_targets"]:
         entry = privileges[target]
@@ -117,6 +153,7 @@ def render() -> str:
         f"- Targets: {', '.join(schema['supported_targets'])}",
         "- Target privileges (from compiler.ir.PRIVILEGES):",
         *privilege_lines,
+        *target_support_lines,
         f"- Scalar value types: {', '.join(caps['scalar_types'])}",
         f"- Storage types: {', '.join(caps['storage_types'])} "
         f"(fixed-length byte buffer, {'/'.join(bytes_caps['targets'])} only)",

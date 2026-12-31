@@ -470,6 +470,46 @@ class CapabilityTargetParityTests(unittest.TestCase):
         self.assertEqual(self.capabilities['print']['stderr_targets'],
                          self.capabilities['input']['targets'])
 
+    def test_capabilities_publishes_the_canonical_target_support_table(self):
+        published = self.capabilities['target_support']
+        self.assertEqual(published, target_matrix.target_support())
+        self.assertEqual(diagnostics.describe()['capabilities']['target_support'],
+                         published)
+        self.assertEqual(published['features'], FEATURE_SUPPORT)
+        self.assertEqual(published['refusals'], REFUSALS)
+        self.assertEqual(published['bounded_codes'],
+                         {cell: list(codes) for cell, codes in BOUNDED_CODES.items()})
+        # It is a copy: mutating the published block leaves the canonical table
+        # and the next describe() untouched.
+        published['features']['bytes']['linux'] = 'none'
+        self.assertEqual(FEATURE_SUPPORT['bytes']['linux'], 'full')
+        self.assertEqual(
+            diagnostics.capabilities()['target_support']['features']['bytes']['linux'],
+            'full')
+
+    def test_compact_describe_json_stays_under_the_public_grammar_cap(self):
+        # capabilities.target_support adds the whole 24 x 4 matrix to describe();
+        # the published htmlk-language.json (describe() + two hashes, compact
+        # sorted JSON) must still fit the 32 KiB bound.
+        from scripts.build_public_language_grammar import MAX_PUBLIC_GRAMMAR_BYTES
+        payload = json.dumps(diagnostics.describe(), ensure_ascii=False,
+                             sort_keys=True, separators=(',', ':'))
+        self.assertLess(len(payload.encode('utf-8')), MAX_PUBLIC_GRAMMAR_BYTES)
+
+    def test_llms_txt_summary_is_derived_from_the_matrix(self):
+        from scripts import build_llms_txt
+        summary = build_llms_txt.render()
+        self.assertIn('- Target support parity (compiler/target_matrix.py;', summary)
+        for cell, code in REFUSALS.items():
+            self.assertIn(f'{code}=[', summary)
+            self.assertIn(cell, summary)
+        for cell, codes in BOUNDED_CODES.items():
+            self.assertIn(cell, summary)
+            for code in codes:
+                self.assertIn(code, summary)
+        committed = (ROOT / 'site/llms.txt').read_text(encoding='utf-8')
+        self.assertIn('- Target support parity (compiler/target_matrix.py;', committed)
+
 
 class LanguageParityTests(unittest.TestCase):
     """Every cell is driven through the real front end for that target."""
@@ -736,6 +776,48 @@ class BrowserBundleTests(unittest.TestCase):
         supplemental = (ROOT / 'scripts/build_public_browser_compiler.py').read_text(
             encoding='utf-8')
         self.assertIn("'compiler/ir.py': ('ir.py', 'compiler/ir.py')", supplemental)
+
+    def test_target_matrix_is_published_because_diagnostics_imports_it(self):
+        # PR-M2b: capabilities()["target_support"] makes diagnostics.py import
+        # compiler.target_matrix, so the /live/ bundle must carry it too.
+        self.assertIn('target_matrix.py', COMPILER_FILES)
+        self.assertIn('target_matrix.py', self.worker_files())
+        source = (ROOT / 'compiler/diagnostics.py').read_text(encoding='utf-8')
+        self.assertIn('from . import ir, modules, target_matrix', source)
+        self.assertIn('"target_support": target_matrix.target_support()', source)
+
+    def test_published_bundle_alone_imports_diagnostics_and_answers_target_support(self):
+        # Lay the published files out the way Pyodide's virtual FS receives
+        # them and import the canonical diagnostics in an isolated interpreter
+        # (-I: no repository path on sys.path, no site packages). A missing
+        # target_matrix.py would fail this import, as it would in /live/.
+        with tempfile.TemporaryDirectory() as directory:
+            staged = Path(directory) / 'staged'
+            manifest = build(staged)
+            layout = Path(directory) / 'htmlk'
+            (layout / 'compiler').mkdir(parents=True)
+            for name in manifest['files']:
+                (layout / 'compiler' / name).write_bytes((staged / name).read_bytes())
+            for repository_path in manifest['supplemental']:
+                destination = layout / repository_path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes((staged / Path(repository_path).name).read_bytes())
+            script = (
+                'import json, sys\n'
+                'sys.path.insert(0, {layout!r})\n'
+                'from compiler import diagnostics, target_matrix\n'
+                'schema = diagnostics.describe()\n'
+                'assert schema["capabilities"]["target_support"] == '
+                'target_matrix.target_support()\n'
+                'print(json.dumps(schema["capabilities"]["target_support"], '
+                'sort_keys=True))\n'
+            ).format(layout=str(layout))
+            done = subprocess.run([sys.executable, '-I', '-c', script],
+                                  cwd=str(layout), capture_output=True, text=True,
+                                  timeout=120)
+            self.assertEqual(done.returncode, 0, done.stderr[-800:])
+            self.assertEqual(json.loads(done.stdout), target_matrix.target_support())
+
 
     def test_published_manifest_matches_the_worker_contract(self):
         with tempfile.TemporaryDirectory() as directory:

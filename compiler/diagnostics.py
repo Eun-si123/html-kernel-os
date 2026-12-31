@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 from .htmlk import compile_html
-from . import ir, modules
+from . import ir, modules, target_matrix
 from .numeric_types import check_untimed_user
 from .language import (
     ALLOWED, CHILDREN, REQUIRED, TAG_ALIASES, INT_TYPES, SCALAR_TYPES,
@@ -1536,10 +1536,15 @@ def capabilities() -> dict[str, Any]:
     *_LINUX_ONLY diagnostics refuse these features on kernel/Ring3), and
     `runtime_failures` is the RUNTIME_FAILURES table with markers and Linux
     exits read from compiler.native_x86 when that module is importable.
+    `target_support` is the one target x feature matrix in
+    compiler.target_matrix (FEATURE_SUPPORT and its refusal/bounded catalogs),
+    published as-is so describe, brief, htmlk-language.json and site/llms.txt
+    render the same table docs/TARGET_PARITY.md documents.
     """
     return {
         "privileges": target_privileges(),
         "runtime_failures": runtime_failures(),
+        "target_support": target_matrix.target_support(),
         "scalar_types": sorted(SCALAR_TYPES),
         "storage_types": [BYTES_TYPE],
         "bytes": {
