@@ -1134,7 +1134,9 @@ class _Lowerer:
             fail(node, f"invalid expression {source!r}: {exc.msg}")
         if sum(1 for _ in ast.walk(tree)) > 64:
             fail(node, "expression too complex (over 64 AST nodes)")
-        return self._struct_value(tree.body, node, required)
+        expr = self._struct_value(tree.body, node, required)
+        self._record_calls(node, expr)
+        return expr
 
     def _struct_temp(self, node: Node, call: CallIR) -> ExprIR:
         """Bind one struct-returning call to a hidden local, in source order.
@@ -1147,6 +1149,7 @@ class _Lowerer:
         """
         struct_type = call.struct_type
         assert struct_type is not None
+        self._record_calls(node, call)
         name = f"htmlk_value_{self._next_hidden}"
         self._next_hidden += 1
         binding = self._declare(node, name, struct_type, "local")
@@ -1580,6 +1583,12 @@ class _Lowerer:
             self._pop_scope()
 
     # -- expressions ----------------------------------------------------
+    def _record_calls(self, node: Node, expr: ExprIR) -> None:
+        """Count completed calls for the statement node that owns them."""
+        for nested in _walk_expr(expr):
+            if isinstance(nested, CallIR):
+                self._calls.setdefault(id(node), Counter())[nested.name] += 1
+
     def _lower_expr(self, source: str, node: Node, *, boolean: bool = False,
                     expected: str | Type | None = None,
                     byte_store: bool = False, statement_call: bool = False) -> ExprIR:
@@ -1610,9 +1619,7 @@ class _Lowerer:
                            allow_void=statement_call)
         # Count only completed expressions. Type inference may inspect a
         # subscript repeatedly. A store's index and value share one node.
-        for nested in _walk_expr(expr):
-            if isinstance(nested, CallIR):
-                self._calls.setdefault(id(node), Counter())[nested.name] += 1
+        self._record_calls(node, expr)
         if boolean and expr.type is not Type.BOOL:
             fail(node, "expected boolean expression, got number")
         return expr
@@ -2226,13 +2233,16 @@ class _Lowerer:
                            FaultRule.ARRAY_BOUNDS)
 
     def _lower_index(self, node: Node, binding: Binding, source: str) -> ArrayLoadIR:
+        """Parse a <store> index on its own, under the same rule the C path uses."""
         assert isinstance(binding.type, ArrayType)
-        expected = binding.type.element
-        expr = self._lower_expr(f"{binding.name}[{source}]", node,
-                                expected=expected.value)
-        if not isinstance(expr, ArrayLoadIR):
-            fail(node, "only a declared array can be indexed")
-        return expr
+        tree = parse_expression_ast(node, source)
+        index_type = self._kind(tree.body, node)
+        if index_type not in INTEGER_TYPE_SET and index_type not in LITERAL_KINDS:
+            fail(node, ARRAY_INDEX_TYPE_ERROR)
+        index = self._build(tree.body, node,
+                            preferred=Type.U64 if index_type == "literal" else None)
+        self._record_calls(node, index)
+        return self._array_load(node, binding, index)
 
     def _constant(self, expr: ExprIR) -> int | None:
         """Literal-only constant evaluation with the IR's own wrap semantics."""
