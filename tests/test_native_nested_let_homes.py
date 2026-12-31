@@ -209,7 +209,7 @@ class CodegenTests(unittest.TestCase):
         exact = bench.function_bytes(
             source, helpers=bench.WORKLOAD_HELPERS.get("dyn-array", ()),
             external_helpers=bench.WORKLOAD_EXTERNAL.get("dyn-array", ()))
-        self.assertEqual(len(exact), 173)  # 177 before N2.64's compact immediates
+        self.assertEqual(len(exact), 166)  # 173 before N2.68's ENTER prologue
 
 
 @unittest.skipUnless(HOST, "executes native Linux")

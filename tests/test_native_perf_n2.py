@@ -3105,7 +3105,8 @@ class HelperRegisterTrimTests(unittest.TestCase):
                       + encoded(lambda a: a.xchg_rr(RSI, RDX)), image.text)
         self.assertNotIn(encoded(lambda a: a.mov_rr(R10, RDX)), image.text)
         self.assertNotIn(encoded(lambda a: a.cmp_ri32(R10, 1)), image.text)
-        self.assertIn(encoded(lambda a: a.cmp_ri32(RDI, 1)), image.text)
+        # N2.68: the fd is compared 32-bit (83 /7 ib) — same question, 1 B less.
+        self.assertIn(encoded(lambda a: a.cmp_r32_imm(RDI, 1)), image.text)
 
     def test_flush_stdout_no_longer_saves_r10(self):
         image = compile_source(self.program())
@@ -3678,7 +3679,8 @@ class CodegenTrimN256Tests(unittest.TestCase):
         self.assertNotIn(xchg + encoded(lambda a: a.alu_rr(_ALU["test"], RDX, RDX)),
                          image.text)
         # The failed-write marker is PUSH 1; POP qword [RIP+disp32] (N2.65).
-        self.assertIn(b"\x6a\x01\x8f\x05", image.text)
+        # N2.68: the error word is set with a one-byte store (C6 /0 ib).
+        self.assertIn(b"\xc6\x05", image.text)
         self.assertNotIn(b"\x48\xc7\x05", image.text)
 
     def test_an_indexed_for_loop_tests_its_counter_at_the_bottom(self):
@@ -4199,3 +4201,76 @@ class LoopHeadTestBoundsAndTrimN267Tests(unittest.TestCase):
             observed = run_native(loop.format(delta=1), Path(directory))
         self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
                          (0, b"20261213\n", b""))
+
+
+class PrologueAndHelperTrimN268Tests(unittest.TestCase):
+    """N2.68: ENTER frame prologues, 32-bit helper encodings, an out_bytes tail
+    JMP and merged consecutive literal stdout prints."""
+
+    def test_helper_prologues_use_enter(self) -> None:
+        gen = generated(native_program('<print value="7"/><halt/>'))
+        code = bytes(gen.asm.code)
+        start = gen.asm._labels[gen._helper_labels["print_u64"]]
+        self.assertEqual(code[start:start + 4], b"\xc8\x20\x00\x00")  # ENTER 32, 0
+        self.assertEqual(code[start:start + 4], b"\xc8" + struct.pack("<H", 32) + b"\x00")
+
+    def test_enter_frame_encoding_and_imm16_limit(self) -> None:
+        assembler = _Assembler()
+        assembler.enter_frame(0xFFFF)
+        self.assertEqual(bytes(assembler.code), b"\xc8\xff\xff\x00")
+        with self.assertRaises(native_x86.NativeBackendError):
+            assembler.enter_frame(0x10000)
+
+    def test_out_bytes_tail_jumps_to_write_fd(self) -> None:
+        source = (ROOT / "examples" / "algorithms" / "fibonacci.html").read_text(
+            encoding="utf-8")
+        gen = generated(source)
+        code = bytes(gen.asm.code)
+        labels = gen.asm._labels
+        start = labels[gen._helper_labels["out_bytes"]]
+        after = [labels[item] for item in gen._helper_labels.values()
+                 if labels[item] > start]
+        end = min(after) if after else len(code)
+        region = code[start:end]
+        target = labels[gen._helper_labels["write_fd"]]
+        if region[-5] == 0xE9:
+            destination = end + struct.unpack_from("<i", region, len(region) - 4)[0]
+        else:
+            self.assertEqual(region[-2], 0xEB)
+            destination = end + struct.unpack_from("<b", region, len(region) - 1)[0]
+        self.assertEqual(destination, target)
+        self.assertNotEqual(region[-1], 0xC3)  # no RET after the tail jump
+
+    def test_adjacent_literal_prints_merge_into_one_call(self) -> None:
+        merged = native_program('<print>ab</print><print>cd</print><halt/>')
+        calls: list[int] = []
+        original = _Assembler.call
+
+        def spy(self, label, _original=original, _seen=calls):
+            _seen.append(label)
+            return _original(self, label)
+
+        with mock.patch.object(_Assembler, "call", spy):
+            gen = generated(merged)
+        self.assertEqual(calls.count(gen._helper_labels["out_bytes"]), 1)
+        self.assertIn(b"ab\ncd\n", compile_source(merged).data)
+        # A value print between the literals keeps the three calls apart.
+        separated = native_program('<print>ab</print><print value="1"/><print>cd</print><halt/>')
+        calls.clear()
+        with mock.patch.object(_Assembler, "call", spy):
+            other = generated(separated)
+        self.assertEqual(calls.count(other._helper_labels["out_bytes"]), 3)
+        if not HOST:
+            return
+        with tempfile.TemporaryDirectory(prefix="htmlk-n268-") as directory:
+            observed = run_native(merged, Path(directory))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr),
+                         (0, b"ab\ncd\n", b""))
+
+    def test_helper_32bit_encodings(self) -> None:
+        self.assertEqual(encoded(lambda a: a.cmp_r32_imm(RDI, 1)),
+                         bytes.fromhex("83 ff 01"))
+        self.assertEqual(encoded(lambda a: a.mov_store_rip_bss_imm8(1, 0))[:2],
+                         b"\xc6\x05")
+        self.assertEqual(encoded(lambda a: a.mov_store_rip_bss32(RAX, 0))[:2],
+                         b"\x89\x05")

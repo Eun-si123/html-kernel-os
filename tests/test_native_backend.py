@@ -480,7 +480,8 @@ class NativeRegisterLocalEncodingTests(unittest.TestCase):
         self.assertEqual(frame.stored_registers(), ())
         code = bytes(generator.asm.code)
         start = generator.asm._labels[generator._function_labels["g"]]
-        self.assertEqual(code[start:start + 4], b"\x55\x48\x89\xe5")
+        # N2.68: ENTER imm16, 0 replaces PUSH RBP; MOV RBP, RSP; ADD RSP, -16.
+        self.assertEqual(code[start:start + 4], b"\xc8\x10\x00\x00")
         end = min((generator.asm._labels[label] for label in generator._helper_labels.values()),
                   default=len(code))
         self.assertEqual(code[end - 2:end], b"\xc9\xc3")

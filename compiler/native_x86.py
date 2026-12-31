@@ -702,6 +702,43 @@ class _Assembler:
         self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
         self.code += b"\x00\x00\x00\x00"
 
+    def mov_store_rip_bss32(self, src: int, offset: int) -> None:
+        """MOV [RIP + disp32], r32 writing the low dword of a .bss qword (N2.68).
+
+        The upper word of the qword is already zero (the word only ever holds
+        values below 2^32), so the 32-bit store leaves the same 64-bit value
+        in one byte less than the 64-bit store.
+        """
+        self.code += (self._rex(0, src, 0, 0) + b"\x89"
+                      + self._modrm(0, src, 5))
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset))
+        self.code += b"\x00\x00\x00\x00"
+
+    def mov_store_rip_bss_imm8(self, value: int, offset: int) -> None:
+        """MOV byte [RIP + disp32], imm8 (7 B, N2.68).
+
+        Writes only the low byte of a .bss qword. Only for a word that starts
+        zero and is read as a qword: the other seven bytes stay zero, so the
+        64-bit read sees exactly the byte written.
+        """
+        self.code += b"\xC6" + self._modrm(0, 0, 5)
+        self._fixups.append(_Fixup(len(self.code), "ripbss", None, offset,
+                                   addend=1))
+        self.code += b"\x00\x00\x00\x00" + bytes([value & 0xFF])
+
+    def cmp_r32_imm(self, reg: int, value: int) -> None:
+        """CMP r/m32, imm32 (81 /7; imm8 when it fits) — the 32-bit compare (N2.68).
+
+        Only for a value known to fit in 32 bits: the compare reads the low
+        word of the register only.
+        """
+        if self._compact_immediates and -128 <= value <= 127:
+            self.code += (self._rex(0, 0, 0, reg) + b"\x83"
+                          + self._modrm(3, 7, reg) + struct.pack("<b", value))
+            return
+        self.code += (self._rex(0, 0, 0, reg) + b"\x81"
+                      + self._modrm(3, 7, reg) + self._i32(value))
+
     def mov_store_rip_bss_imm32(self, value: int, offset: int) -> None:
         """MOV qword [RIP + disp32], sign-extended imm32 (11 B, N2.56).
 
@@ -1140,6 +1177,19 @@ class _Assembler:
 
     def leave(self) -> None:
         self.code += b"\xC9"
+
+    def enter_frame(self, frame_size: int) -> None:
+        """ENTER imm16, 0 — PUSH RBP; MOV RBP, RSP; SUB RSP, imm16 (4 B).
+
+        The three-instruction frame prologue the backend otherwise emits is
+        4 B for PUSH+MOV plus 4 B (imm8) or 7 B (imm32) for the stack
+        reservation; ENTER imm16, 0 performs exactly that sequence (nesting
+        level 0) in four bytes for any frame up to 65535 bytes.
+        """
+        if not 0 <= frame_size <= 0xFFFF:
+            raise NativeBackendError(
+                f"native backend: frame size {frame_size} exceeds ENTER imm16")
+        self.code += b"\xC8" + struct.pack("<H", frame_size) + b"\x00"
 
     def ret(self) -> None:
         self.code += b"\xC3"
@@ -6886,10 +6936,13 @@ class _CodeGen:
         # The process entry never returns to a caller, so its own use of the
         # callee-saved local homes needs no save/restore; the functions it
         # calls save and restore the ones they use.
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        if frame.size:
-            asm.add_ri32(RSP, -frame.size)
+        if self._optimize_operands and 0 < frame.size <= 0xFFFF:
+            asm.enter_frame(frame.size)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            if frame.size:
+                asm.add_ri32(RSP, -frame.size)
         if self._depth_register is not None:
             asm.alu_rr(_ALU["xor"], self._depth_register, self._depth_register)
         self._emit_constant_homes(frame)
@@ -6903,8 +6956,14 @@ class _CodeGen:
             self._emit_serial_init()
         self._literal_forward_lets = self._literal_forward_skips(self.program.entry)
         self._literal_arrays_copied = set()
-        for statement in self.program.entry:
-            self._emit_stmt(statement, frame)
+        index = 0
+        while index < len(self.program.entry):
+            following = self._emit_print_text_run(self.program.entry, index, frame)
+            if following is not None:
+                index = following
+                continue
+            self._emit_stmt(self.program.entry[index], frame)
+            index += 1
         # Falling off the checked program is a normal exit; a leading <halt/>
         # jumps here too. stage 1 sets the exit status the C path reports (0).
         asm.bind(self._exit_label)
@@ -7064,10 +7123,13 @@ class _CodeGen:
         for reg in saved:
             asm.push(reg)
         if framed:
-            asm.push(RBP)
-            asm.mov_rr(RBP, RSP)
-            if frame.size:
-                asm.add_ri32(RSP, -frame.size)
+            if self._optimize_operands and 0 < frame.size <= 0xFFFF:
+                asm.enter_frame(frame.size)
+            else:
+                asm.push(RBP)
+                asm.mov_rr(RBP, RSP)
+                if frame.size:
+                    asm.add_ri32(RSP, -frame.size)
         if function.recursive and function.max_depth > 0:
             if self._depth_register is not None:
                 # Shared depth lives in the reserved callee-saved register,
@@ -7198,10 +7260,45 @@ class _CodeGen:
         previous = self._literal_forward_lets
         self._literal_forward_lets = self._literal_forward_skips(statements)
         try:
-            for statement in statements:
-                self._emit_stmt(statement, frame)
+            index = 0
+            while index < len(statements):
+                following = self._emit_print_text_run(statements, index, frame)
+                if following is not None:
+                    index = following
+                    continue
+                self._emit_stmt(statements[index], frame)
+                index += 1
         finally:
             self._literal_forward_lets = previous
+
+    def _emit_print_text_run(self, statements, start, frame):
+        """Emit consecutive literal stdout <print> statements as one call (N2.68).
+
+        Two or more adjacent PrintTextIR statements (stdout, no intervening
+        effect, no fault possible) append their payloads to the same buffer in
+        the same order, so one merged blob and one out_bytes call produce the
+        exact same byte stream and save a whole MOV/PUSH/POP/CALL setup per
+        merged statement. Returns the index after the run, or None.
+        """
+        if not (self._optimize_operands and not self.ring3 and not self.kernel):
+            return None
+        first = statements[start]
+        if not (isinstance(first, PrintTextIR) and not first.stderr):
+            return None
+        end = start + 1
+        while (end < len(statements)
+               and isinstance(statements[end], PrintTextIR)
+               and not statements[end].stderr):
+            end += 1
+        if end - start < 2:
+            return None
+        payload = b"".join(statements[k].payload for k in range(start, end))
+        index = self._data_blob(payload)
+        asm = self.asm
+        asm.mov_r32_data(RDI, index)
+        asm.mov_ri(RSI, len(payload), bits=32)
+        asm.call(self._helper("out_bytes"))
+        return end
 
     def _literal_forward_skips(self, statements) -> set[int]:
         """Slot-literal lets whose value the very next statement reads (N2.24)."""
@@ -11030,9 +11127,19 @@ class _CodeGen:
         asm.bind(failed)
         # A failed stdout write is remembered, exactly like C's ferror(stdout);
         # stderr write errors do not change the process exit status.
-        asm.cmp_ri32(RDI, 1)         # rdi still holds the fd
+        if self._optimize_operands:
+            # Every caller passes the fd zero-extended (32-bit MOV), so the
+            # 32-bit compare is the same question in one byte less (N2.68).
+            asm.cmp_r32_imm(RDI, 1)
+        else:
+            asm.cmp_ri32(RDI, 1)         # rdi still holds the fd
         asm.jcc(CONDITIONS["ne"], done)
-        asm.mov_store_rip_bss_imm32(1, BSS_STDOUT_ERROR)
+        if self._optimize_operands:
+            # The error word starts zero and is read as a qword: one byte
+            # store leaves the same 64-bit value (N2.68).
+            asm.mov_store_rip_bss_imm8(1, BSS_STDOUT_ERROR)
+        else:
+            asm.mov_store_rip_bss_imm32(1, BSS_STDOUT_ERROR)
         asm.ret()
 
     # -- Linux buffered I/O helpers (PR1) --------------------------------
@@ -11062,7 +11169,10 @@ class _CodeGen:
         asm.mov_ri(RDX, 1, bits=32)          # stdout
         asm.call(self._helper("write_fd"))
         self._zero_reg_gated(RAX)
-        asm.mov_store_rip_bss(RAX, BSS_STDOUT_COUNT)
+        if self._optimize_operands:
+            asm.mov_store_rip_bss32(RAX, BSS_STDOUT_COUNT)
+        else:
+            asm.mov_store_rip_bss(RAX, BSS_STDOUT_COUNT)
         asm.bind(done)
         asm.ret()
 
@@ -11113,7 +11223,7 @@ class _CodeGen:
             asm.alu_rr(_ALU["add"], RDI, R8)
         if self._optimize_operands:
             # The count is updated in place: REP MOVSB leaves RCX at zero,
-            # so add the length to the .bss word before the copy (N2.67).
+            # so add the length to the .bss word before the copy (N2.68).
             asm.alu_store_rip_bss(_ALU["add"], RCX, BSS_STDOUT_COUNT)
         else:
             asm.alu_rr(_ALU["add"], R8, RCX)
@@ -11124,8 +11234,14 @@ class _CodeGen:
         asm.ret()
         asm.bind(direct)
         asm.mov_ri(RDX, 1, bits=32)
-        asm.call(self._helper("write_fd"))
-        asm.ret()
+        if self._optimize_operands:
+            # out_bytes has no frame and returns nothing: write_fd returns
+            # straight to out_bytes' caller, so a tail JMP replaces
+            # CALL (5 B) + RET (1 B) with a 2-5 B jump (N2.68).
+            asm.jmp(self._helper("write_fd"))
+        else:
+            asm.call(self._helper("write_fd"))
+            asm.ret()
 
     def _emit_stdin_getc(self) -> None:
         """stdin_getc() -> RAX: one stdin byte (0..255) or -1 at EOF.
@@ -11173,9 +11289,12 @@ class _CodeGen:
         """print_u64_raw(rdi=value): decimal digits only, on stdout (no newline)."""
         asm = self.asm
         digits = asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -32)
+        if self._optimize_operands:
+            asm.enter_frame(32)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -32)
         asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
@@ -11212,9 +11331,12 @@ class _CodeGen:
         """print_u64(rdi=value): decimal digits, then a newline, on stdout."""
         asm = self.asm
         digits = asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -32)
+        if self._optimize_operands:
+            asm.enter_frame(32)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
         if self._optimize_operands:
             asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
@@ -11258,9 +11380,12 @@ class _CodeGen:
         asm.jcc(CONDITIONS["s"], negative)
         asm.jmp(self._helper("print_u64_raw"))
         asm.bind(negative)
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -16)
+        if self._optimize_operands:
+            asm.enter_frame(16)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -16)
         asm.mov_store(-16, RDI)
         asm.mov_byte_imm(-1, 0x2D)   # '-'
         asm.lea(RDI, -1)
@@ -11280,9 +11405,12 @@ class _CodeGen:
         asm.jcc(CONDITIONS["s"], negative)
         asm.jmp(self._helper("print_u64"))
         asm.bind(negative)
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -16)
+        if self._optimize_operands:
+            asm.enter_frame(16)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -16)
         asm.mov_store(-16, RDI)      # saved value, clear of the '-' byte below
         asm.mov_byte_imm(-1, 0x2D)   # '-'
         asm.lea(RDI, -1)
@@ -11298,9 +11426,12 @@ class _CodeGen:
         """eprint_u64_raw(rdi=value): decimal digits only, on stderr (no newline)."""
         asm = self.asm
         digits = asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -32)
+        if self._optimize_operands:
+            asm.enter_frame(32)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -32)
         asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
@@ -11338,9 +11469,12 @@ class _CodeGen:
         """eprint_u64(rdi=value): decimal digits, then a newline, on stderr."""
         asm = self.asm
         digits = asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -32)
+        if self._optimize_operands:
+            asm.enter_frame(32)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)
         if self._optimize_operands:
             asm.mov_byte_imm_base(RSI, 10)   # newline at [rbp-1] (N2.56)
@@ -11385,9 +11519,12 @@ class _CodeGen:
         asm.jcc(CONDITIONS["s"], negative)
         asm.jmp(self._helper("eprint_u64_raw"))
         asm.bind(negative)
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -16)
+        if self._optimize_operands:
+            asm.enter_frame(16)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -16)
         asm.mov_store(-16, RDI)
         asm.mov_byte_imm(-1, 0x2D)   # '-'
         asm.lea(RDI, -1)
@@ -11408,9 +11545,12 @@ class _CodeGen:
         asm.jcc(CONDITIONS["s"], negative)
         asm.jmp(self._helper("eprint_u64"))
         asm.bind(negative)
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -16)
+        if self._optimize_operands:
+            asm.enter_frame(16)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -16)
         asm.mov_store(-16, RDI)      # saved value, clear of the '-' byte below
         asm.mov_byte_imm(-1, 0x2D)   # '-'
         asm.lea(RDI, -1)
@@ -11494,9 +11634,12 @@ class _CodeGen:
         8 overflow), R10 = kind.
         """
         asm = self.asm
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -64)
+        if self._optimize_operands:
+            asm.enter_frame(64)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -64)
 
         fail_stubs: dict[str, int] = {}
 
@@ -11775,9 +11918,12 @@ class _CodeGen:
         at_cr, at_eof, finish, store = (asm.label(), asm.label(),
                                         asm.label(), asm.label())
         fault_eof, out_of_range = asm.label(), asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -48)
+        if self._optimize_operands:
+            asm.enter_frame(48)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -48)
         asm.mov_store(-8, RDI)
         asm.mov_store(-16, RSI)
         asm.mov_store(-24, RDX)
@@ -11861,9 +12007,12 @@ class _CodeGen:
         skip, eof_skip = asm.label(), asm.label()
         word_loop, finish = asm.label(), asm.label()
         fault_eof, out_of_range = asm.label(), asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -48)
+        if self._optimize_operands:
+            asm.enter_frame(48)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -48)
         asm.mov_store(-8, RDI)
         asm.mov_store(-16, RSI)
         asm.mov_store(-24, RDX)
@@ -11934,9 +12083,12 @@ class _CodeGen:
         asm = self.asm
         present, scan, scanned, out_of_range = (asm.label(), asm.label(),
                                                 asm.label(), asm.label())
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -48)
+        if self._optimize_operands:
+            asm.enter_frame(48)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -48)
         asm.mov_store(-8, RDI)
         asm.mov_store(-16, RSI)
         asm.mov_store(-24, RDX)
@@ -12009,9 +12161,12 @@ class _CodeGen:
         asm = self.asm
         digits = asm.label()
         emit = asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -32)
+        if self._optimize_operands:
+            asm.enter_frame(32)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -32)
         asm.lea(RSI, 0)              # one past the highest digit slot [rbp-1]
         asm.mov_rr(R8, RSI)          # end position
         asm.mov_rr(RAX, RDI)
@@ -12045,9 +12200,12 @@ class _CodeGen:
         asm = self.asm
         digits = asm.label()
         emit = asm.label()
-        asm.push(RBP)
-        asm.mov_rr(RBP, RSP)
-        asm.add_ri32(RSP, -32)
+        if self._optimize_operands:
+            asm.enter_frame(32)
+        else:
+            asm.push(RBP)
+            asm.mov_rr(RBP, RSP)
+            asm.add_ri32(RSP, -32)
         asm.lea(RSI, -1)             # last buffer byte
         asm.mov_byte_imm(-1, 10)     # newline at [rbp-1]
         asm.mov_rr(R8, RSI)          # newline position
