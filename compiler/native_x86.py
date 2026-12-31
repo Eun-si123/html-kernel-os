@@ -7822,6 +7822,8 @@ class _CodeGen:
         elif isinstance(node, IfIR):
             if self._emit_cond_increment(node, frame):
                 return
+            if self._emit_cond_increment_pair(node, frame):
+                return
             if self._emit_select(node, frame):
                 return
             if self._emit_guard_jump(node, frame):
@@ -8669,6 +8671,113 @@ class _CodeGen:
                 asm.lea_scaled_disp(RAX, RAX, spare, delta, 0)
             asm.mov_store(frame.slot(binding.id), RAX)
         self._forward = None
+        return True
+
+    def _single_bit_test_source(self, expr: ExprIR) -> tuple[ExprIR, bool] | None:
+        """The tested value of a single-bit ``== 0`` / ``!= 0`` comparison (N2.74).
+
+        Matches the mask-1 forms ``_emit_masked_test`` turns into one TEST:
+        ``(x & 1)`` and the unsigned remainder ``x % 2``, compared ``== 0``,
+        ``!= 0``, ``== 1`` or ``!= 1``. Returns the value expression whose low
+        bit decides the comparison and whether the comparison holds when that
+        bit is clear, or None for any other test.
+        """
+        if not (isinstance(expr, CompareIR) and expr.op in (CompareOp.EQ, CompareOp.NE)
+                and isinstance(expr.right, LiteralIR) and isinstance(expr.left, BinaryIR)):
+            return None
+        left = expr.left
+        if left.op is BinaryOp.AND:
+            if self._signed_imm32(left.right) != 1:
+                return None
+            source = left.left
+        elif (left.op is BinaryOp.MOD
+              and isinstance(left.type, Type) and left.type.integer
+              and not left.type.signed
+              and isinstance(left.right, LiteralIR) and left.right.value == 2):
+            source = left.left
+        else:
+            return None
+        if expr.right.value not in (0, 1):
+            return None
+        if expr.op is CompareOp.EQ:
+            return source, expr.right.value == 0
+        return source, expr.right.value != 0
+
+    def _emit_cond_increment_pair(self, node: IfIR, frame: _Frame) -> bool:
+        """Lower a bit-tested counter/accumulator <if> branchless (N2.74).
+
+        The sieve counting loop tests one bitset bit and conditionally
+        increments a counter by 1 and an accumulator by another value. A
+        branch on a near-random bit mispredicts on every prime and costs far
+        more than the arithmetic it guards. The low bit of the tested value is
+        turned into a 0/-1 mask in RAX with AND/DEC (or NEG when the condition
+        holds for bit one), then both updates are unconditional ALU work:
+        ``SUB A, mask`` adds one when the mask is -1, and ``AND mask, V`` plus
+        ``ADD B, mask`` adds V when it is -1.
+
+        Only an ``else``-less body of exactly two assignments qualifies: first
+        ``A = A + 1`` and second ``B = B + V`` for distinct 64-bit bindings A
+        and B that both live in register homes, V a fault-free leaf, and a
+        condition that is the single-bit test above. The tested expression is
+        evaluated exactly once, first, so faults and evaluation order are
+        unchanged, and both updates are pure register arithmetic. Anything
+        else keeps the ordinary branch.
+        """
+        if not self._optimize_operands or node.alternative or len(node.body) != 2:
+            return False
+        first, second = node.body
+        if not (isinstance(first, SetIR) and isinstance(second, SetIR)):
+            return False
+        if id(first) in self._dead_stores or id(second) in self._dead_stores:
+            return False
+        count_binding, sum_binding = first.binding, second.binding
+        if (count_binding.id == sum_binding.id
+                or count_binding.type not in (Type.U64, Type.I64)
+                or sum_binding.type not in (Type.U64, Type.I64)):
+            return False
+        count_value = first.value
+        if not (isinstance(count_value, BinaryIR) and count_value.op is BinaryOp.ADD
+                and isinstance(count_value.left, VarIR)
+                and count_value.left.binding.id == count_binding.id
+                and isinstance(count_value.right, LiteralIR)
+                and count_value.right.value == 1):
+            return False
+        sum_value = second.value
+        if not (isinstance(sum_value, BinaryIR) and sum_value.op is BinaryOp.ADD
+                and isinstance(sum_value.left, VarIR)
+                and sum_value.left.binding.id == sum_binding.id):
+            return False
+        delta = sum_value.right
+        test = self._single_bit_test_source(node.test)
+        if test is None:
+            return False
+        registers = frame.registers or {}
+        count_home = registers.get(count_binding.id)
+        sum_home = registers.get(sum_binding.id)
+        if (count_home is None or sum_home is None
+                or count_home not in frame.homes() or sum_home not in frame.homes()):
+            return False
+        delta_home = self._homed_operand(delta, frame)
+        if delta_home is None and not self._is_leaf(delta, frame):
+            return False
+        source, true_when_zero = test
+        asm = self.asm
+        self._emit_expr(source, frame)
+        asm.alu_imm(4, RAX, 1)                     # AND RAX, 1: the tested bit
+        if true_when_zero:
+            asm.dec_rr(RAX)                        # bit 0 -> -1, bit 1 -> 0
+        else:
+            asm.unary_group3(3, RAX)               # NEG RAX: bit 1 -> -1, bit 0 -> 0
+        asm.alu_rr(_ALU["sub"], count_home, RAX)   # +1 exactly when the mask is -1
+        if delta_home is not None:
+            asm.alu_rr(_ALU["and"], RAX, delta_home)
+        else:
+            if not self._emit_leaf(delta, frame, RCX):  # pragma: no cover - plan-checked
+                raise AssertionError("a delta checked as a leaf was not one")
+            asm.alu_rr(_ALU["and"], RAX, RCX)
+        asm.alu_rr(_ALU["add"], sum_home, RAX)
+        self._forward = None
+        self._compare_left_slot = None
         return True
 
     def _select_plan(self, node: IfIR, frame: _Frame) -> tuple[SetIR, SetIR] | None:
