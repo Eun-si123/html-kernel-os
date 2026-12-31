@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -6990,3 +6990,186 @@ N2.70 compiler tree `24aa512`. A self-vs-self control on this VM is
 - The scanner adds +102 B `.text` / +256 B `.data` to any program that emits
   `read_word` (only `wordcount` among the measured workloads); this is a
   deliberate size-for-speed trade.
+
+## 76. N2.72 — one-index memory-operand read-modify-write for static `.bss` word arrays (2026-12-31)
+
+Linux-only change behind the existing `_optimize_operands` gate, so Ring3 and
+kernel emission is byte-identical (164/164 `user`/`kernel` example hashes to
+`086636c`). The next measured wall-clock bottleneck was the `sieve` workload
+(`#503`): its marking inner loop stores
+`<store name="composite" index="m / 64" value="composite[m / 64] | (1 << (m % 64))"/>`
+into a static `.bss` word array, so the store index and the matching load
+inside the value were evaluated — and bounds-guarded — **twice** per marking
+step (242.6 M iterations at n = 100,000,000). N2.72 evaluates the index once,
+guards it once, and combines the element with one memory-operand ALU
+instruction.
+
+### 76.1 What changed (`compiler/native_x86.py`)
+
+- **`_CodeGen._emit_flat_read_modify_write` (Linux gate): one-index
+  read-modify-write for a static `.bss` word array.**
+  - Fires only for a `<store>` to a static (`.bss`) `u64`/`i64` word array
+    whose index is computed and whose value is `a[i] op x` with `op` in
+    ADD/OR/AND/XOR/SUB and a matching `ArrayLoadIR` of the **same array**, same
+    element type and a structurally identical pure index expression
+    (`_pure_scalar_key`, position-free; call-free literal/var/scalar-operator
+    trees only).
+  - The store index is still evaluated first and guarded once
+    (`CMP RAX, length` / `JAE fault_array_bounds`) when the access is
+    runtime-checked; a statically proven index emits no guard at all. The
+    checked index is copied to a reserved scratch register (R10, then
+    R9/R11/R8/RSI/RDI, respecting `frame.homes() | _reserved | _scratch_busy`)
+    for the duration of the value lowering.
+  - For commutative ops (ADD/OR/AND/XOR, load on either side) the other
+    operand is lowered into RAX and the element is combined by one
+    memory-operand ALU instruction
+    (`alu_r64_indexed_base`: `op rax, [rcx + index*8]`, `03/0B/23/2B/33`,
+    ModRM mod=00 + scale-3 SIB) followed by the store
+    (`MOV [RCX + index*8], RAX`). For SUB (load on the left only) the load
+    goes to RAX, the right side is lowered, then `SUB RAX, src` and store.
+  - Per marking step (before → after): 24 instructions → 16 instructions.
+    Before: `MOV/SHR/CMP/JAE` (store index) · `PUSH RAX` · `MOV/SHR/CMP/JAE`
+    (load index again) · `LEA` · `MOV [rcx+rax*8]` · `MOV R8,RAX` ·
+    `PUSH 1/POP RAX` · `MOV RCX,RBX/AND/SHL` · `OR` · `POP RCX` · `LEA RDX` ·
+    `MOV [rdx+rcx*8]`. After: `MOV RAX,RBX / SHR RAX,6 / CMP RAX,const /
+    JAE fault` (index once, one guard) · `MOV R10,RAX` · value side
+    (`PUSH 1/POP RAX`, `MOV/AND/SHL`) · `LEA RCX,[base]` ·
+    **`OR RAX,[RCX+R10*8]`** · `MOV [RCX+R10*8],RAX`.
+  - Why the single guard is sound: same array binding, same length and a
+    structurally identical pure index expression that is call-free, so
+    evaluating it once instead of twice is unobservable and yields the same
+    value; the store index is still evaluated before the value (evaluation
+    order and fault order unchanged); the guarded load cannot fault, and a
+    call-free value cannot write the array or clobber the reserved register.
+    A statically proven index means the same pure index is in range for both
+    accesses.
+  - Everything else keeps the previous general path: load on the right of
+    SUB, mismatching index expressions, multiply, a call anywhere in the
+    index or value, small stack arrays (`length <= 64`), `.data` read-only
+    arrays and by-reference arrays. N2.38 still covers the variable-index +
+    literal-operand stack-array case.
+- **`_pure_scalar_key(expr)`** — position-free structural key for call-free
+  scalar expression trees (literal / var / arithmetic, shift, unary,
+  convert). Memory reads, calls, comparisons and booleans return `None`.
+- **`_Assembler.alu_r64_indexed_base(opcode, dst, base, index)`** —
+  `op r64, [base + index*8]` (`03/0B/23/2B/33`, ModRM mod=00 + scale-3 SIB);
+  refuses RBP/RSP base and RSP index.
+
+No change to the general paths, helpers, parser, or any other file.
+
+### 76.2 Timing (same VM, one host; single-VM signal, not a certified benchmark)
+
+Method: 5 warmups + **101 ABBA-interleaved paired trials**, child CPU time
+(`ru_utime + ru_stime`), stdout sha256 checked against the oracle before
+timing (`sieve` → `c3fc390500d8…`, `fizzbuzz` → `95195a65da8d…`,
+`bytes-upper-loop` → `72cba03e8ecd…`, `wordcount` → `ea05fa9a3f08…`, identical
+for both builds). Ratios are candidate / base pooled median (`n=101`); paired
+median is the median of per-pair candidate/base ratios. Base is the N2.71
+compiler tree `086636c` (the #515 merge `9b316e8` does not touch
+`native_x86.py`). A self-vs-self control (base vs base, 51 pairs) on this VM
+was **1.0003** for `sieve` (paired 0.9941) and 1.0010 for `fizzbuzz`.
+
+| workload | base median (IQR) ms | N2.72 median (IQR) ms | ratio | paired median |
+| --- | ---: | ---: | ---: | ---: |
+| `sieve` (n = 100,000,000) | 373.387 (367.134–379.134) | **302.179** (298.058–307.576) | **0.8093** | 0.8129 |
+| `fizzbuzz` (1,000,000 lines) | 5.231 (5.187–5.306) | 5.243 (5.170–5.282) | 1.0023 | 0.9983 |
+| `bytes-upper-loop` (64 KiB × 64) | 3.340 (3.280–3.448) | 3.359 (3.274–3.465) | 1.0057 | 1.0062 |
+| `wordcount` (22 MiB stdin) | 12.498 (12.309–12.795) | 12.494 (12.309–12.712) | 0.9997 | 0.9999 |
+| `compute` control (20M xorshift) | 18.519 (18.340–18.737) | 18.589 (18.361–18.848) | 1.0038 | 1.0015 |
+
+- `sieve` is **1.24× faster** (19 % less CPU time). An independent second
+  session (51 pairs) reproduced it: 357.591 → 289.304 ms, ratio 0.8090,
+  paired 0.8088.
+- The `fizzbuzz`, `bytes-upper-loop`, `wordcount` and `compute` ELF binaries
+  are **byte-identical** to the base build (`compile_source` of the same
+  sources), so their rows are noise-floor controls only.
+- Loop attribution on scratch variants of `sieve` (median of 9): marking phase
+  267.7 → 198.8 ms (**−25.7 %**, the new path); counting phase 50.9 → 51.3 ms
+  (unchanged, noise).
+- The absolute base numbers come from a different session than §75.2's
+  (`sieve` was not timed there; `wordcount` 12.498 ms here vs 12.706 ms
+  there), so compare ratios within one session only.
+- Single-VM signal, not a certified benchmark; no GCC ratio is claimed.
+
+### 76.3 Size (exact bytes; re-measured on `a45e4ec` during the docs sync)
+
+| workload | `.text` base → N2.72 | `.data` base → N2.72 |
+| --- | ---: | ---: |
+| `sieve` | 1,303 → **1,271 (−32)** | 139 → 139 (0) |
+| `fizzbuzz` | 436 → 436 (identical binary) | 251 → 251 |
+| `bytes-upper-loop` | 404 → 404 (identical binary) | 16 → 16 |
+| `wordcount` | 742 → 742 (identical binary) | 319 → 319 |
+| `compute` control | 292 → 292 (identical binary) | 8 → 8 |
+
+- The whole `examples/**` Linux corpus (64 compiled programs; 18
+  library/module roots do not compile standalone and are identical error
+  entries): `.text` **35,765 → 35,765 (0)**, `.data` **9,432 → 9,432 (0)** —
+  no example currently uses the shape, so no other program pays for the code.
+  14 `examples/algorithms/` programs: `.text` 9,400 → 9,400 (0), `.data`
+  4,294 → 4,294 (0).
+- 14 fixed compute kernels (`benchmark_compute.function_bytes`): **unchanged
+  1,183 B**.
+- Ring3 + kernel example images over `examples/**`: **164/164 sha256
+  identical** to `9b316e8` (user and kernel, `compile_user_source` /
+  `compile_kernel_source`; 58 compiled images plus 106 identical error
+  entries).
+- This slice is size-negative for the program that uses it: `sieve` `.text`
+  shrinks by 32 B because the removed duplicate index computation, guard,
+  PUSH/POP and LEA outweigh the extra `MOV R10,RAX`.
+
+### 76.4 Correctness evidence (PR #516; local sandbox, PR HEAD `dc47e47`)
+
+- `python3 -m unittest discover -s tests -p 'test_native*.py'` — **926 tests
+  OK** (7 skipped: QEMU Ring3 opt-ins and optional-tool skips), with host gcc
+  via the PR's local static musl wrapper.
+  - New `tests/test_native_rw_index_n272.py` (12 tests):
+    - `alu_r64_indexed_base` encodings (`4a 0b/03/2b/23/33 04 d1` for RAX op
+      `[RCX+R10*8]`, `4a 0b 04 c7` for RDI base / R8 index) and refusal of
+      RBP/RSP base and RSP index;
+    - `_pure_scalar_key`: equal across differing source positions, different
+      for a different literal/op, and `None` for array loads, calls and
+      arithmetic over them;
+    - generated code for `<store name="a" index="i / 8" value="a[i / 8] | (1 << (i % 8))"/>`
+      on a length-128 static array: exactly **one** `CMP RAX, 128` guard,
+      `OR RAX, [RCX + R10*8]`, `MOV [RCX + R10*8], RAX`, `MOV R10, RAX`, and
+      the old `POP RCX; LEA RDX, [RIP+base]` tail gone; a statically proven
+      index emits no guard at all;
+    - fallbacks keep the general path (no memory-operand ALU): load on the
+      right of SUB, mismatching index, multiply, call in the index;
+    - Ring3/kernel: mocked `alu_r64_indexed_base` refusal, images equal to the
+      un-mocked build;
+    - differential execution against the independent C backend
+      (`gcc -std=c11 -O2 -Wall -Wextra -Werror`): ADD/OR/AND/XOR with the load
+      on either side, the bitset shift shape (runtime-checked and statically
+      proven limits), SUB load-left, i64 elements, `a[i/4] + a[i/4]` and
+      `a[i/4] ^ ((i+5) << 3)`, mismatching index, multiply, call in index or
+      value, small stack arrays, out-of-range store index
+      (`HTMLK_ARRAY_BOUNDS`, exit 66, empty stdout) and a faulting other
+      operand (`a[i/4] | a[i*100]`).
+- `python3 scripts/test_native_linux.py` — **ALL NATIVE PROOFS PASS** (49 PASS
+  lines).
+- `python3 scripts/test_native_fuzz.py` — **PASS** on fresh seeds
+  `--cases 500 --seed 20261261`, `--cases 300 --seed 20261262`,
+  `--cases 400 --seed 20261263` (compared against the C backend; runtime-fault
+  agreements included).
+- Repo checks: `.agents/check_standards.py .` PASS, `scripts/check_docs.py` OK
+  (23 docs), `scripts/roadmap.py --check` valid, `scripts/agent_feature_map.py
+  validate` 48 features, `htmlk.py fmt --check benchmarks/linux/sieve.html`
+  already formatted.
+- **GitHub CI (PR #516, HEAD `dc47e47`): all required checks pass** — Full
+  compiler, kernel, and site validation (10m19s), test, CodeQL + Analyze,
+  Agent standards integrity, Change scope, Dependency review, Gitleaks.
+- This docs sync re-ran `tests.test_native_rw_index_n272` (12 tests OK) and
+  re-measured the sizes above on `a45e4ec` without gcc/node on PATH; QEMU
+  Ring3/kernel boot tests are skipped locally (CI covers them).
+
+### 76.5 Not claimed
+
+- No GCC ratio; no cross-host or kernel/Ring3 timing. The gain is a single-VM
+  measurement on the fixed Linux workloads.
+- The counting phase of `sieve` (`composite[k/64] >> (k%64) & 1`), the
+  two-digit print helper, `fizzbuzz`, `bytes-upper-loop` and integer-compute
+  code are untouched by this slice.
+- The optimization covers static `.bss` word arrays only; the same source
+  shape on a small stack array (`length <= 64`) or on a `.data` read-only
+  array keeps the existing general path.
