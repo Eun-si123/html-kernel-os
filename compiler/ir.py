@@ -54,8 +54,8 @@ if __package__:
         STRUCT_CALL_STATEMENT_ERROR, RETURN_VALUE_REQUIRED_ERROR, HALT_CODE_TARGET_ERROR,
         BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
-        function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
-        NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
+        function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES, Node,
+        NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, MAX_LINUX_STRUCT_DEPTH,
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
@@ -70,6 +70,7 @@ if __package__:
         struct_value_as_number, validate_name,
     )
     from .numeric_types import INTEGER_TYPE_SET
+    from .language import deep_recursion
 else:
     from language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
@@ -77,8 +78,8 @@ else:
         STRUCT_CALL_STATEMENT_ERROR, RETURN_VALUE_REQUIRED_ERROR, HALT_CODE_TARGET_ERROR,
         BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
-        function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, Node,
-        NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH,
+        function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES, Node,
+        NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, MAX_LINUX_STRUCT_DEPTH,
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
@@ -93,6 +94,7 @@ else:
         struct_value_as_number, validate_name,
     )
     from numeric_types import INTEGER_TYPE_SET
+    from language import deep_recursion
 
 TARGETS = ("kernel", "linux", "user")
 LITERAL_KINDS = ("literal", "negative_literal")
@@ -1672,9 +1674,11 @@ class _Lowerer:
         if struct_type is None:
             fail(node, f"variable {base!r} is not a struct; field access needs "
                        f'<let name="{base}" type="StructName"/>')
-        if len(parts) > MAX_STRUCT_DEPTH:
+        depth_limit = (MAX_LINUX_STRUCT_DEPTH if self.target is Target.LINUX
+                       else MAX_STRUCT_DEPTH)
+        if len(parts) > depth_limit:
             fail(node, f"{base}.{'.'.join(parts)} nests deeper than "
-                       f"{MAX_STRUCT_DEPTH} struct levels")
+                       f"{depth_limit} struct levels")
         shown = base if index is None else f"{base}[index]"
         fields = struct_type.field_types
         path = ""
@@ -2351,8 +2355,10 @@ def lower_program(program: Program, *, target: str = "kernel",
     return program_ir
 
 
+@deep_recursion
 def lower(source: str, *, target: str = "kernel") -> ProgramIR:
     """Parse with the one canonical parser, then lower to the typed IR."""
-    if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
-        raise CompileError(f"source exceeds {MAX_SOURCE_BYTES} bytes")
+    limit = MAX_LINUX_SOURCE_BYTES if target == "linux" else MAX_SOURCE_BYTES
+    if len(source.encode("utf-8")) > limit:
+        raise CompileError(f"source exceeds {limit} bytes")
     return lower_program(parse(source, target=target), target=target, source=source)

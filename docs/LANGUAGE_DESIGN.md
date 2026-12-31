@@ -107,6 +107,13 @@ A practical implementation of the existing *better diagnostics* goal is underway
 
 ## 2026-11-29 ergonomics decision
 
+**Superseded for the Linux target on 2026-12-31** by the owner decision recorded
+in [DECISIONS.md](DECISIONS.md): Linux programs now use general-purpose
+ceilings with real memory checks instead of the small bounded-core counts
+(see [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#limits)). The text below
+still describes the kernel ring0 and Ring3/browser targets, which keep their
+bounded limits until the owner decides otherwise.
+
 Keep the verified bounded core and explicit tag scopes; prioritize measured convenience rather than removing limits or immediately pursuing general-purpose coverage. Inclusive literal for, checked array values and optional simple app main now have a development implementation and fixed executable comparison corpus. See [M2-UX11](M2_LANGUAGE_ERGONOMICS.md) for exact semantics, evidence and real human/agent evaluation gates.
 
 ## 2026-12-12 research-backed direction — native, approachable, verifiable

@@ -57,9 +57,9 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 | Restricted HTML-like grammar and freestanding C generation | IMPLEMENTED (prototype) | `compiler/htmlk.py`, `tests/test_compiler.py`; UTF-8 output to debugcon port 0xE9 and COM1 0x3f8 |
 | Parser, static-site and contract tests | LOCAL PASS / CI PASS | `tests/` and `scripts/test_*.py`; exact counts per PR are in the [archive](archive/STATUS_HISTORY.md) |
 | M2 typed integers, `bool`, arithmetic, division/remainder, bitwise, loops, branches, `elseif`, `switch` | LOCAL + CI QEMU PASS; browser M2 PASS | Generated C Linux/QEMU differential and browser `/live/`; direct backend shares the typed IR |
-| Functions, scopes, recursion, void returns | PASS on Linux + kernel/Ring3 | Typed functions with up to 6 parameters on Linux and 4 on kernel/Ring3, bounded recursion (4,194,304-byte stack budget, `HTMLK_STACK_OVERFLOW`) |
-| Checked arrays and `bytes` | PASS | Arrays: length 1..64 on kernel/Ring3 and 1..65536 on Linux; bytes length 1..65536; static and runtime bounds checks with `HTMLK_ARRAY_BOUNDS` |
-| Value structs, nesting, equality, whole struct values | PASS on generated C, typed IR, direct N2/N3/N4 and browser | Up to 8 flattened slots, 4 nesting levels, 16 structs; struct pointers/references remain NOT IMPLEMENTED |
+| Functions, scopes, recursion, void returns | PASS on Linux + kernel/Ring3 | Typed functions with up to 6 parameters on Linux and 4 on kernel/Ring3, bounded recursion (4,194,304-byte stack budget, `HTMLK_STACK_OVERFLOW`); 32 functions / call depth 8 on kernel/Ring3, 65,536 functions / non-recursive depth 4,096 inside a 2 MiB static frame-path check on Linux |
+| Checked arrays and `bytes` | PASS | Arrays: length 1..64 (16 declarations) on kernel/Ring3; on Linux top-level arrays up to 134,217,728 elements within one 1 GiB static budget, function/nested arrays up to 65,536, 65,536 declarations; bytes length 1..65536; static and runtime bounds checks with `HTMLK_ARRAY_BOUNDS` |
+| Value structs, nesting, equality, whole struct values | PASS on generated C, typed IR, direct N2/N3/N4 and browser | Up to 8 flattened slots, 4 nesting levels, 16 structs on kernel/Ring3; 4,096 slots, 32 levels, 65,536 structs on Linux; struct pointers/references remain NOT IMPLEMENTED |
 | Static modules and `examples/stdlib/` | LOCAL PASS; PR/merged-main CI | `<import>` composes function fragments; `bits64`, `array`, `text` and other stdlib modules listed in [LANGUAGE_HUMAN_AGENT.md](LANGUAGE_HUMAN_AGENT.md) |
 | CLI, formatter, error catalog, starters, LSP, public grammar | PASS | `scripts/htmlk.py` (`check/build/run/fmt/explain/starters/new/bundle`), `--describe --json`, `htmlk --native`, LSP over stdio |
 | Browser compiler (WebAssembly Python and browser HKEX) | PASS (CI + public Chromium) | `site/live/` compiles canonical compiler bytes in Pyodide and lowers typed IR to HKEX in `site/live/x86.mjs`; exact listing and guest boot evidence in [M2_BROWSER_HKEX.md](M2_BROWSER_HKEX.md) |
@@ -80,6 +80,11 @@ A cancelled or skipped CI job is neither a pass nor a failure.
 - **Open language work:** real human usability evaluation and fair
   C++/Rust benchmarks remain open M2 extension goals; struct pointers and
   references, heap allocation and namespaces are NOT IMPLEMENTED.
+- **Target limits differ:** since the 2026-12-31 owner decision the Linux
+  target uses general-purpose ceilings with real memory checks (see
+  [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#limits)); kernel ring0, Ring3
+  and the browser keep the small fixed counts. Expression size (256 bytes, 64
+  AST nodes) and 6 Linux parameters are unchanged on every target.
 - **Browser coverage:** Boot Lab and M5 Live passed in one Chromium/Playwright
   environment; mobile, Safari, Firefox and sustained-load guests are NOT
   TESTED. Multicode `cpu_cores` still needs cross-origin isolation that GitHub

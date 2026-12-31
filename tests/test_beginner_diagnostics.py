@@ -358,7 +358,8 @@ class UX4ConfusionDiagnosticsTest(unittest.TestCase):
         source = (f'<program>{decls}<main><let name="p" type="E"/>'
                   '<set name="p.p.p.p.p.v" value="7"/>'
                   '<print value="1"/></main></program>')
-        diagnostic = self.diagnose(source)
+        # Kernel/Ring3 keep 4 levels; Linux allows 32 (owner decision 2026-12-31).
+        diagnostic = self.diagnose(source, target="user")
         self.assertEqual(diagnostic["code"], "HK202_TYPE")
         self.assertEqual(diagnostic["message"],
                          "p.p.p.p.p.v nests deeper than 4 struct levels")
@@ -374,6 +375,7 @@ class UX4ConfusionDiagnosticsTest(unittest.TestCase):
                  '<set name="p.p.p.p.v" value="7"/>'
                  '<print value="p.p.p.p.v"/></main></program>')
         self.assertTrue(check(legal, target="linux", file="legal.html")["ok"])
+        self.assertTrue(check(source, target="linux", file="deep.html")["ok"])
 
     def test_implicit_statements_mixed_with_function_say_wrap_in_main(self):
         source = ('<program>\n'

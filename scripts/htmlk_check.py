@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from compiler.diagnostics import brief, check, describe, render_brief  # noqa: E402
 from compiler import modules  # noqa: E402
-from compiler.language import MAX_SOURCE_BYTES  # noqa: E402
+from compiler.language import source_size_limit  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_check (tests, formatting)
     from scripts.htmlk_report import failure_report, render_human
@@ -26,20 +26,21 @@ else:  # executed as scripts/htmlk_check.py
     from htmlk_report import failure_report, render_human
 
 
-def read_source(path: str) -> str:
-    too_big = f"line 1, column 1: source exceeds {MAX_SOURCE_BYTES} bytes"
+def read_source(path: str, target: str = "kernel") -> str:
+    limit = source_size_limit(target)  # 8 MiB on Linux, 128 KiB elsewhere
+    too_big = f"line 1, column 1: source exceeds {limit} bytes"
     if path == "-":
-        data = sys.stdin.buffer.read(MAX_SOURCE_BYTES + 1)
+        data = sys.stdin.buffer.read(limit + 1)
     else:
         file = Path(path)
         if file.is_symlink():
             raise ValueError("source cannot be a symlink")
         if not file.is_file():
             raise OSError("source is not an existing regular file")
-        if file.stat().st_size > MAX_SOURCE_BYTES:
+        if file.stat().st_size > limit:
             raise ValueError(too_big)
         data = file.read_bytes()
-    if len(data) > MAX_SOURCE_BYTES:
+    if len(data) > limit:
         raise ValueError(too_big)
     if data.startswith(modules.UTF8_BOM_BYTES):
         # Valid UTF-8, but the invisible BOM is not HTMLK source; say so
@@ -102,7 +103,7 @@ def main() -> int:
         parser.error("input is required unless --describe is supplied")
     readable: str | None = None
     try:
-        readable = read_source(args.input)
+        readable = read_source(args.input, args.target)
     except (OSError, UnicodeError, ValueError) as error:
         report = failure_report(None, target=args.target, file=args.input, error=error)
     else:

@@ -72,10 +72,13 @@ aspirations.
   for remainder); division/remainder by zero faults.
 * Bitwise and shift operators are unsigned-only; a shift count `>= width`
   yields `0` instead of x86's masked shift count.
-* Bounded arrays: 1..64 elements and ≤16 declarations on kernel/user and for
-  arrays inside functions or nested blocks. On Linux only, top-level numeric
-  arrays (direct children of `<main>`) accept up to 65,536 elements and 64
-  declarations; an array above 64 elements lives in the zero-file-size RW `.bss`
+* Bounded arrays: 1..64 elements and ≤16 declarations on kernel/user. On Linux
+  (since 2026-12-31) arrays inside functions or nested blocks accept up to
+  65,536 elements on the stack (inside the 2 MiB static frame-path check), and
+  top-level numeric arrays (direct children of `<main>`) accept up to
+  134,217,728 elements and 65,536 declarations, all top-level arrays together
+  within 1 GiB (every element stays reachable with a RIP-relative disp32); an
+  array above 64 elements lives in the zero-file-size RW `.bss`
   `PT_LOAD` after the 64 KiB I/O buffers (static in generated C), so the stack
   and ELF file size do not grow. Literal out-of-range index rejected at compile
   time, dynamic index guarded at runtime. Array, struct-array and `bytes`

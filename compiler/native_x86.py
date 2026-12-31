@@ -86,7 +86,7 @@ if __package__:
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
-    from .language import CompileError, MAX_ARRAY_LENGTH, MAX_LINUX_LOOP_TIMES
+    from .language import CompileError, MAX_ARRAY_LENGTH, MAX_LINUX_LOOP_TIMES, deep_recursion
 else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
     from ir import (
         ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType,
@@ -101,7 +101,7 @@ else:  # pragma: no cover - direct `python3 compiler/native_x86.py` import path
         UnaryIR, UnaryOp, VarIR, WhileIR, _truncating_divmod,
         _walk_stmts, _wrap as _ir_wrap, lower,
     )
-    from language import CompileError, MAX_ARRAY_LENGTH, MAX_LINUX_LOOP_TIMES
+    from language import CompileError, MAX_ARRAY_LENGTH, MAX_LINUX_LOOP_TIMES, deep_recursion
 
 BACKEND_ID = "htmlk-native-x86-64-n2.4"
 RING3_BACKEND_ID = "htmlk-native-x86-64-n3.0"
@@ -476,36 +476,37 @@ class _Assembler:
                       + self._frame_operand(dst, disp))
 
     def mov_load_base(self, dst: int, base: int, disp: int) -> None:
-        """MOV r64, [base + disp8] for one slot of a struct block.
+        """MOV r64, [base + disp] for one slot of a struct block.
 
         A whole struct value is one run of 8-byte slots reached through an
-        address in a register, so one load per slot is enough; the
-        displacement stays inside ``0..56`` for the eight-slot maximum.
+        address in a register, so one load per slot is enough. The first 16
+        slots use the short disp8 form; a larger Linux struct uses disp32.
         """
         self.code += (self._rex(1, dst, 0, base) + b"\x8B"
                       + self._base_operand(dst, base, disp))
 
     def mov_store_base(self, base: int, disp: int, src: int) -> None:
-        """MOV [base + disp8], r64 for one slot of a struct block."""
+        """MOV [base + disp], r64 for one slot of a struct block."""
         self.code += (self._rex(1, src, 0, base) + b"\x89"
                       + self._base_operand(src, base, disp))
 
     def _base_operand(self, reg: int, base: int, disp: int) -> bytes:
-        """Encode [base + disp8], with the SIB byte RSP/R12 bases require."""
-        if not 0 <= disp <= 127:
+        """Encode [base + disp8/disp32], with the SIB byte RSP/R12 bases require."""
+        if not 0 <= disp <= 0x7FFFFFFF:
             raise NativeBackendError(
                 f"native backend: struct slot displacement {disp} out of range")
+        mod, packed = ((1, struct.pack("<b", disp)) if disp <= 127
+                       else (2, struct.pack("<i", disp)))
         if (base & 7) == RSP:
-            return (self._modrm(1, reg, 4) + self._sib(0, RSP, base)
-                    + struct.pack("<b", disp))
-        return self._modrm(1, reg, base) + struct.pack("<b", disp)
+            return self._modrm(mod, reg, 4) + self._sib(0, RSP, base) + packed
+        return self._modrm(mod, reg, base) + packed
 
     def load_argument_field(self, base: int, index: int) -> None:
-        """MOV RAX, [argument register + field*8]. No SIB or large offset."""
-        if base not in ARGUMENT_REGISTERS or not 0 <= index < 8:
+        """MOV RAX, [argument register + field*8]."""
+        if base not in ARGUMENT_REGISTERS or index < 0:
             raise NativeBackendError("native backend: invalid struct argument field")
         self.code += (self._rex(1, RAX, 0, base) + b"\x8B"
-                      + self._modrm(1, RAX, base) + bytes([8 * index]))
+                      + self._base_operand(RAX, base, 8 * index))
 
     def mov_store(self, disp: int, src: int) -> None:
         """MOV [rbp + disp32], r64."""
@@ -12062,6 +12063,7 @@ def _align(value: int, alignment: int) -> int:
     return (value + alignment - 1) // alignment * alignment
 
 
+@deep_recursion
 def build(program: ProgramIR) -> NativeImage:
     """Lower one typed program into a native Linux x86-64 executable image."""
     if program.target is not Target.LINUX:
@@ -12118,11 +12120,13 @@ def build(program: ProgramIR) -> NativeImage:
                        source_sha256=program.source_sha256)
 
 
+@deep_recursion
 def compile_program(program: ProgramIR) -> NativeImage:
     """Build a native image for an already typed program (idempotent, pure)."""
     return build(program)
 
 
+@deep_recursion
 def compile_source(source: str) -> NativeImage:
     """Type-check the source with the one canonical front end, then encode it."""
     return build(lower(source, target=Target.LINUX.value))
@@ -12187,6 +12191,7 @@ def hkex_header(code: bytes) -> bytes:
             _fnv1a32(code).to_bytes(4, "little") + bytes(12))
 
 
+@deep_recursion
 def build_hkex(program: ProgramIR) -> HkexImage:
     """Lower one typed Ring3 program into a position-independent HKEX image.
 
@@ -12229,11 +12234,13 @@ def build_hkex(program: ProgramIR) -> HkexImage:
                      source_sha256=program.source_sha256)
 
 
+@deep_recursion
 def compile_user_program(program: ProgramIR) -> HkexImage:
     """Package an already typed Ring3 program (idempotent, pure)."""
     return build_hkex(program)
 
 
+@deep_recursion
 def compile_user_source(source: str) -> HkexImage:
     """Type-check a Ring3 ``user`` source with the canonical front end, then encode it."""
     return build_hkex(lower(source, target=Target.RING3.value))
@@ -12425,6 +12432,7 @@ def _encode_kernel_object(*, text: bytes, rodata: bytes, entry_size: int,
     return bytes(image)
 
 
+@deep_recursion
 def build_kernel_object(program: ProgramIR, *, test_exit: bool = True) -> KernelObjectImage:
     """Lower one typed kernel program into a relocatable ELF64 object.
 
@@ -12488,6 +12496,7 @@ def compile_kernel_program(program: ProgramIR, *,
     return build_kernel_object(program, test_exit=test_exit)
 
 
+@deep_recursion
 def compile_kernel_source(source: str, *, test_exit: bool = True) -> KernelObjectImage:
     """Type-check a ``kernel`` source with the canonical front end, then encode it."""
     return build_kernel_object(lower(source, target=Target.KERNEL.value),

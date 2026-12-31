@@ -30,6 +30,18 @@ The same [example](../examples/human-agent-hello.html) is accepted by
 **three** existing compiler targets: Linux process, x86-64 kernel, and a
 read-only Ring3 HKEX program. Its numeric output is 3, 3, 3, 4294967296.
 
+The targets share one syntax but not one set of limits. The kernel and Ring3
+targets keep small fixed counts (64-element arrays, 64-iteration loops, 32
+functions, 8 struct slots, 16 KiB static output). Since the owner decision of
+2026-12-31 the **Linux** target behaves like an ordinary general-purpose
+language: loops up to 2,147,483,647 iterations or an unbounded `<while>`,
+unlimited static output, up to 1,000,000 elements per program, 65,536
+functions, arrays and structs, 4,096 struct slots, and real memory checks (1 GiB
+of static array storage, a 2 MiB static frame path, a 4 MiB recursion budget)
+instead of small counts. `python3 scripts/htmlk.py describe --brief` prints
+both columns, and [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#limits) has the
+full table.
+
 ```html
 <kernel arch="x86_64">
   <onboot>
@@ -274,7 +286,7 @@ OK check as proof the guest booted or that arbitrary code is safe.
 
 - One authoritative typed compiler: `compiler/language.py` and
   `compiler/htmlk.py`; the checker only calls `compile_html`.
-- User source is bounded to 128 KiB, input must be UTF-8; checker rejects
+- User source is bounded to 128 KiB on kernel/Ring3 and 8 MiB on Linux, input must be UTF-8; checker rejects
   symlink inputs and never writes executable files.
 - Current syntax is not browser DOM/JavaScript/CSS, Python compatibility,
   or a mature general-purpose language. Error suggestions do not silently
@@ -787,13 +799,14 @@ Rules an agent can rely on without reading the resolver:
   answers `HK230_IMPORT`): a bundle is already the one file an import would
   compose. Kernel and Ring3 functions take scalars or structs only, never an
   array; on Linux a numeric array can be passed by reference (`params="a:u64[]"`,
-  runtime capacity checks, 65,536-element top-level `.bss` arrays in
+  runtime capacity checks, large top-level `.bss` arrays in
   `examples/sort-input.html`), so array work (search, sort, a bitset's words)
   still stays in the program that declares the array or calls its own Linux
   functions, and a module wraps the per-element arithmetic.
 - **Bounded, deterministic resolution.** Imports expand in document order, each
-  module at most once (a diamond import is fine), nesting at most 4 levels, at
-  most 16 module files, composed source within the 128 KiB limit. A cycle is
+  module at most once (a diamond import is fine), nesting at most 32 levels, at
+  most 256 module files, composed source within the target's source limit
+  (128 KiB on kernel/Ring3, 8 MiB on Linux). A cycle is
   `HK231_CYCLE` and its message shows the actual chain.
 - **Confined paths.** Relative to the importing file, `.html`, inside the
   program file's directory. Absolute and home paths, `..` escapes, symlinks,
@@ -923,8 +936,8 @@ Every placement mistake is one positioned code, `HK108_CHAIN`, with a fix hint:
 `python3 scripts/htmlk.py explain HK108_CHAIN`. Each branch is one
 `ast_nodes` element and one `open_elements` level (the nested spelling costs
 two), the static work/output estimate still takes the largest branch, and the
-64-iteration, 16 KiB output, array, function and Ring3 report bounds are
-unchanged. `htmlk fmt` keeps both spellings and re-proves the tree, the typed
+kernel/Ring3 64-iteration, 16 KiB output, array, function and report bounds
+and the Linux ceilings are unchanged. `htmlk fmt` keeps both spellings and re-proves the tree, the typed
 IR and per-target C before writing.
 
 Local evidence: `tests/test_elseif.py` (22 tests) runs the generated C on a
@@ -1056,8 +1069,9 @@ A declared `<struct>` can be a `<field>` type, so a value type composes by value
 - The nesting is flattened once to one 8-byte slot per integer field, named by
   its dotted path, and every backend reads that one table: generated C
   (`htmlk_f_tl__x`), the typed IR, the direct N2/N3/N4 machine code and the
-  browser `/live/` backend. No limit moved: 8 slots after expansion, 4 levels
-  deep, 16 structs.
+  browser `/live/` backend. Limits: 8 slots after expansion, 4 levels
+  deep, 16 structs on kernel/Ring3; 4,096 slots, 32 levels, 65,536 structs on
+  Linux (since 2026-12-31).
 - A member of an undeclared struct, a struct that contains itself, a path that
   walks through an integer field and two paths that flatten to one slot name are
   positioned compile errors. A whole **nested** member value (`r.tl`) is one
@@ -1153,8 +1167,8 @@ python3 scripts/htmlk.py describe --brief --json # the same sheet as version-1 J
 ```
 
 - The sheet states the compiler's own constants (64-element arrays, 16 arrays,
-  64-iteration loops, 20 000 estimated steps, 16 384 output bytes, the four integer
-  types plus `bool`), the condition/not-a-number boundary, the three entrypoints and
+  64-iteration loops, 20 000 estimated steps, 16 384 output bytes on kernel/Ring3,
+  the Linux ceilings beside them, the four integer types plus `bool`), the condition/not-a-number boundary, the three entrypoints and
   four patterns that `tests/test_agent_diagnostics.py` compiles **and runs**:
   an array with a bounded `<for>`, a flag from a comparison, a two-word bitset for
   128 flags, and a `<function>` helper called with an argument.

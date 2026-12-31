@@ -79,7 +79,7 @@ class ErgonomicLanguageTests(unittest.TestCase):
             '<array name="a" type="u32" values="4294967296"/>',
             '<array name="a" type="u64" values="-1"/>',
             '<array name="a" values="18446744073709551616"/>',
-            '<array name="a" values="'+','.join(['1']*65)+'"/>',
+            '<array name="a" values="'+','.join(['1']*65537)+'"/>',
             '<array name="a" type="u64"/>',
         ]
         for body in cases:

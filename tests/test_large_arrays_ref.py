@@ -1,9 +1,12 @@
 """Linux target: large numeric arrays in static .bss and array reference params.
 
-On Linux only, a top-level numeric ``<array>`` may hold 1..65,536 elements with
-up to 64 declarations per program, and arrays above 64 elements live in static
-memory (``static`` in generated C, a zero-file-size RW ``.bss`` PT_LOAD in the
-direct x86-64 image) instead of the stack. Numeric arrays can be passed to
+On Linux only, a top-level numeric ``<array>`` may hold 1..134,217,728 elements
+with up to 65,536 declarations per program, all top-level arrays together
+within one 1 GiB static budget (owner decision 2026-12-31; 65,536 elements and
+64 declarations before), and arrays above 64 elements live in static memory
+(``static`` in generated C, a zero-file-size RW ``.bss`` PT_LOAD in the direct
+x86-64 image) instead of the stack. Function and nested-block arrays stay on the
+stack at 1..65,536 elements. Numeric arrays can be passed to
 functions by reference with ``params="a:u64[]"``; the caller's capacity travels
 with the array so every access inside the function is checked exactly as in the
 caller (exit 66 ``HTMLK_ARRAY_BOUNDS``). Kernel and Ring3 keep 64 elements, 16
@@ -463,17 +466,18 @@ class CompileTimeTests(unittest.TestCase):
         self.assertIn("static uint64_t htmlk_v_a[65]",
                       compile_html(ok65, target="linux"))
         self.assertTrue(diagnostics.check(ok65, target="linux", file="a.html")["ok"])
-        too_big = program("", '<array name="a" type="u64" length="65537"/>'
+        too_big = program("", '<array name="a" type="u64" length="134217729"/>'
                               '<print value="a[0]"/><halt/>')
         with self.assertRaisesRegex(
-                CompileError, r"array length must be a decimal integer between 1 and 65536"):
+                CompileError, r"array length must be a decimal integer between 1 and 134217728"):
             compile_html(too_big, target="linux")
         diagnostic = diagnostics.check(too_big, target="linux", file="a.html")["diagnostics"][0]
         self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
-        self.assertIn("1 over the 65536 limit", diagnostic["hint"])
+        self.assertIn("1 over the 134217728 limit", diagnostic["hint"])
 
-    def test_linux_array_declaration_limit_is_64(self):
-        for count, ok in ((64, True), (65, False)):
+    def test_linux_array_declaration_count_is_no_longer_64(self):
+        # Owner decision 2026-12-31: the count is a 65536 resource ceiling.
+        for count, ok in ((64, True), (65, True), (1000, True)):
             source = program("", "".join(f'<array name="a{i}" type="u64" length="1"/>'
                                          for i in range(count))
                              + '<print value="a0[0]"/><halt/>')
@@ -484,26 +488,29 @@ class CompileTimeTests(unittest.TestCase):
                 self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
                 self.assertIn("at most 64", diagnostic["message"])
 
-    def test_function_and_nested_block_arrays_keep_the_64_element_stack_cap(self):
-        cases = {
-            "function": program(
-                '<function name="f" params="n:u64" returns="u64">'
-                '<array name="a" type="u64" length="65"/>'
-                '<return value="a[0]"/></function>',
-                '<print value="f(1)"/><halt/>'),
-            "nested-block": program(
-                "", '<if test="1 == 1">'
-                    '<array name="a" type="u64" length="65"/>'
-                    '<print value="a[0]"/></if><halt/>'),
-        }
-        for name, source in cases.items():
+    def test_function_and_nested_block_arrays_keep_a_stack_cap(self):
+        def cases(length):
+            return {
+                "function": program(
+                    '<function name="f" params="n:u64" returns="u64">'
+                    f'<array name="a" type="u64" length="{length}"/>'
+                    '<return value="a[0]"/></function>',
+                    '<print value="f(1)"/><halt/>'),
+                "nested-block": program(
+                    "", '<if test="1 == 1">'
+                        f'<array name="a" type="u64" length="{length}"/>'
+                        '<print value="a[0]"/></if><halt/>'),
+            }
+        for source in cases(65536).values():  # was capped at 64 before 2026-12-31
+            compile_html(source, target="linux")
+        for name, source in cases(65537).items():
             with self.subTest(case=name):
                 with self.assertRaisesRegex(
                         CompileError,
-                        r"array length inside a function or nested block must be "
-                        r"between 1 and 64 .*top-level Linux <array>"):
+                        r"array length inside a function, a nested block or of struct "
+                        r"elements must be between 1 and 65536 .*top-level numeric Linux <array>"):
                     compile_html(source, target="linux")
-                with self.assertRaisesRegex(CompileError, "top-level Linux <array>"):
+                with self.assertRaisesRegex(CompileError, "top-level numeric Linux <array>"):
                     lower(source, target="linux")
                 report = diagnostics.check(source, target="linux", file="a.html")
                 self.assertEqual(report["diagnostics"][0]["code"], "HK301_BOUNDS")

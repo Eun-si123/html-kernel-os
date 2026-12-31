@@ -84,10 +84,16 @@ class HtmlkCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             source = Path(root)/"oversize.html"
             source.write_bytes(b"a"*131073)
-            result = invoke(source, "--json")
+            result = invoke(source, "--json", "--target", "kernel")
             self.assertEqual(result.returncode, 1)
             self.assertEqual(json.loads(result.stdout)["diagnostics"][0]["code"],
                              "HK301_BOUNDS")
+            # Linux accepts 8 MiB of source (owner decision 2026-12-31).
+            source.write_bytes(b"a"*(8 * 1024 * 1024 + 1))
+            result = invoke(source, "--json", "--target", "linux")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("source exceeds 8388608 bytes",
+                          json.loads(result.stdout)["diagnostics"][0]["message"])
             link = Path(root)/"link.html"
             link.symlink_to(EXAMPLE)
             result = invoke(link, "--json")

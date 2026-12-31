@@ -21,6 +21,7 @@ if __package__:
                            struct_equality_helpers, struct_member, struct_store,
                            struct_target_type, validate_name)
     from .function_codegen import compile_functions
+    from .language import deep_recursion
     from .numeric_types import c_type, c_helpers
 else:
     from language import (BYTES_REF, BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
@@ -38,9 +39,11 @@ else:
                           struct_equality_helpers, struct_member, struct_store,
                           struct_target_type, validate_name)
     from function_codegen import compile_functions
+    from language import deep_recursion
     from numeric_types import c_type, c_helpers
 
 
+@deep_recursion
 def compile_html(source: str, *, target: str = "kernel") -> str:
     if target not in ("kernel", "linux", "user"):
         raise CompileError(f"unknown compiler target {target!r}")

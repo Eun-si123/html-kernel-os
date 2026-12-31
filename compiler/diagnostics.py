@@ -16,7 +16,7 @@ from . import ir, modules
 from .language import (
     ALLOWED, CHILDREN, REQUIRED, TAG_ALIASES, INT_TYPES, SCALAR_TYPES,
     CompileError,
-    MAX_SOURCE_BYTES,
+    MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES,
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
     MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES, MAX_BYTES_LENGTH, MAX_BYTES_DECLS,
     MAX_ARRAY_DECLS, MAX_LINUX_ARRAY_LENGTH, MAX_LINUX_ARRAY_DECLS,
@@ -26,6 +26,11 @@ from .language import (
     MAX_STACK_BUDGET, MAX_DEFAULT_DEPTH,
     MAX_OUTPUT_BYTES, MAX_STRUCTS, MAX_STRUCT_FIELDS, MAX_STRUCT_DEPTH,
     BYTES_TYPE, BYTES_TEXT_ESCAPES, INPUT_KIND, READ_MODES,
+    MAX_NESTING, MAX_LINUX_NODES, MAX_LINUX_NESTING, MAX_LINUX_STRUCTS,
+    MAX_LINUX_STRUCT_FIELDS, MAX_LINUX_STRUCT_DEPTH, MAX_LINUX_SWITCH_CASES,
+    MAX_LINUX_FUNCTIONS, MAX_LINUX_FUNCTION_DEPTH, MAX_LINUX_PRINT_TEXT_BYTES,
+    MAX_LINUX_STATIC_BYTES, MAX_LINUX_LOCAL_ARRAY_LENGTH,
+    MAX_LINUX_CHAIN_STACK,
     source_size_error,
 )
 
@@ -47,16 +52,17 @@ SWITCH_ERRORS = (
     "cannot follow the final <default>",
     "duplicate <case> value",
     "must be an integer literal",
-    "supports at most",
+    "a <switch> supports at most",
 )
 # A near-limit refusal names the request it refused, so an agent can plan the
 # split instead of guessing at the rule. See docs/AGENT_LANGUAGE_COMPARISON.md.
 ARRAY_LIMIT = re.compile(
-    r"array values require 1\.\.64 decimal integer literals \(this list has (?P<count>[0-9]+)\)")
+    r"array values require 1\.\.(?P<limit>[0-9]+) decimal integer literals \(this list has (?P<count>[0-9]+)\)")
 ARRAY_LENGTH_LIMIT = re.compile(
     r"array length must be a decimal integer between 1 and (?P<limit>[0-9]+) \(got '(?P<size>[0-9]+)'\)")
 ARRAY_LOCAL_LIMIT = re.compile(
-    r"array length inside a function or nested block must be between 1 and 64 \(got '(?P<size>[0-9]+)'\)")
+    r"array length inside a function, a nested block or of struct elements must be "
+    r"between 1 and (?P<limit>[0-9]+) \(got '(?P<size>[0-9]+)'\)")
 FOR_LIMIT = re.compile(
     r"at most 64 iterations \(from=(?P<first>[0-9]+) to=(?P<last>[0-9]+) "
     r"spans (?P<span>[0-9]+), (?P<over>[0-9]+) over the limit\)")
@@ -737,12 +743,18 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK202_TYPE", (
             f'Flatten one level: declare the deepest value with integer fields, or '
             f'read the leaf you actually need. Nesting is limited to {MAX_STRUCT_DEPTH} '
-            'levels because every level costs its own 8-byte slots.')
+            f'levels on Kernel/Ring3 and {MAX_LINUX_STRUCT_DEPTH} on Linux.')
+    if "<struct> supports at most" in message or "<struct> definitions are supported" in message:
+        return "HK301_BOUNDS", (
+            f'Kernel and Ring3 allow {MAX_STRUCT_FIELDS} fields per struct and '
+            f'{MAX_STRUCTS} structs; the Linux target allows {MAX_LINUX_STRUCT_FIELDS} '
+            f'field slots and {MAX_LINUX_STRUCTS} structs. Split the value into nested '
+            'structs or build with --target linux.')
     if "field slots once nested structs are expanded" in message:
         return "HK202_TYPE", (
             'Count the leaves, not the members: every integer field of every nested '
-            'struct is one slot, so keep the expanded struct at eight fields or fewer '
-            '(for example two Point fields instead of five).')
+            f'struct is one slot, so keep the expanded struct at {MAX_STRUCT_FIELDS} '
+            f'fields or fewer on Kernel/Ring3 ({MAX_LINUX_STRUCT_FIELDS} on Linux).')
     if "would share the generated slot name" in message:
         return "HK202_TYPE", (
             'Rename one of the fields: the flattened layout joins a nested path with '
@@ -767,23 +779,47 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         limit = int(near.groupdict().get("limit") or MAX_ARRAY_LENGTH)
         over = (f" ({count} requested, {int(count) - limit} over the "
                 f"{limit} limit)") if count and int(count) > limit else ""
-        if limit > MAX_ARRAY_LENGTH:
+        if limit > MAX_LINUX_LOCAL_ARRAY_LENGTH:
             return "HK301_BOUNDS", (
                 f"Linux top-level numeric arrays hold at most {limit} elements in "
-                f"static .bss{over}. Declare the <array> directly inside <main>; "
-                "function and nested-block arrays stay on the stack and are 1..64.")
+                f"static .bss{over} (1 GiB for all of them together). Declare the "
+                "<array> directly inside <main>; function and nested-block arrays "
+                f"stay on the stack and are 1..{MAX_LINUX_LOCAL_ARRAY_LENGTH}.")
+        if limit > MAX_ARRAY_LENGTH:
+            return "HK301_BOUNDS", (
+                f"A Linux array value list or stack array holds at most {limit} "
+                f"elements{over}. For more data declare a top-level numeric <array> "
+                "in <main> with length= (static storage) and fill it in a loop.")
         return "HK301_BOUNDS", _array_limit_hint(over)
     near = ARRAY_LOCAL_LIMIT.search(message)
     if near:
         return "HK301_BOUNDS", (
-            "Only a top-level Linux <array> inside <main> can use the 65536-element "
-            "static .bss limit; arrays inside a function or nested block live on the "
-            "stack and are capped at 64 elements. Move the declaration to <main> and "
-            "pass it to the function by reference (params=\"a:u64[]\").")
+            f"Only a top-level numeric Linux <array> inside <main> uses static .bss "
+            f"(up to {MAX_LINUX_ARRAY_LENGTH} elements); arrays inside a function, a "
+            f"nested block or of structs live on the stack and are capped at "
+            f"{near.group('limit')} elements. Move the declaration to <main> and pass "
+            "it to the function by reference (params=\"a:u64[]\").")
+    if "static frame budget" in message or "recursion stack budget" in message:
+        return "HK301_BOUNDS", (
+            "Linux checks stack use at compile time: every frame on the deepest "
+            f"non-recursive call path from <main> must fit in {MAX_LINUX_CHAIN_STACK} "
+            f"bytes together, and recursion has its own {MAX_STACK_BUDGET}-byte budget. "
+            "Large arrays belong in a top-level numeric <array> in <main> (static "
+            "storage, passed by reference with params=\"a:u64[]\").")
+    if "(1 GiB) static budget" in message:
+        return "HK301_BOUNDS", (
+            f"All top-level Linux arrays share {MAX_LINUX_STATIC_BYTES} bytes of static "
+            "storage (8 bytes per element). Shrink an array, reuse one buffer, or "
+            "process the data in chunks.")
+    if "nests too deeply for the compiler" in message:
+        return "HK301_BOUNDS", (
+            "A very long <elseif>/<switch> chain or call chain lowers to nesting the "
+            "compiler walks recursively. Split it: dispatch through a few functions, "
+            "or look values up in an <array> instead of one branch per value.")
     if "bounded arrays are supported" in message:
         return "HK301_BOUNDS", (
-            "Kernel and Ring3 allow at most 16 arrays; Linux allows up to 64 bounded "
-            "arrays. Consolidate the declarations or reduce the array count.")
+            f"Kernel and Ring3 allow at most {MAX_ARRAY_DECLS} arrays; Linux allows up to "
+            f"{MAX_LINUX_ARRAY_DECLS}. Consolidate the declarations or reduce the array count.")
     if "array reference parameters are only supported on the Linux target" in message:
         return "HK211_TARGET", (
             "Numeric arrays are passed by reference only on the Linux target "
@@ -981,6 +1017,11 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK230_IMPORT", (
             'Declare an import as a self-closing direct child of the root: '
             '<import path="./lib/math.html"/>.')
+    if "functions are supported" in message:
+        return "HK301_BOUNDS", (
+            f"Kernel and Ring3 programs declare at most {MAX_FUNCTIONS} functions; the "
+            f"Linux target allows {MAX_LINUX_FUNCTIONS}. Merge small helpers or build "
+            "with --target linux.")
     if "source exceeds" in message or "too many" in message or "exceeds" in message:
         return "HK301_BOUNDS", "Reduce input size, nesting, loop count, or static output budget."
     if "outside" in message and "range" in message:
@@ -1060,7 +1101,7 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK100_COMPILE", (
             'HTMLK supports + - * / % and the bitwise operators & | ^ << >> only; '
             '** (power), // (floor division) and @ are not operators.')
-    if "must contain 1..4096 UTF-8 bytes" in message:
+    if "<print> must contain 1.." in message and "UTF-8 bytes" in message:
         return "HK100_COMPILE", (
             '<print/> is empty. Give it a number with value= — <print value="x"/> — '
             'or put text between the tags: <print>Hello</print>. There is no text= '
@@ -1194,8 +1235,9 @@ def check_with_c(source: str, *, target: str, file: str,
     }
     document = None
     try:
-        if len(data) > MAX_SOURCE_BYTES:
-            raise source_size_error()
+        size_limit = MAX_LINUX_SOURCE_BYTES if target == "linux" else MAX_SOURCE_BYTES
+        if len(data) > size_limit:
+            raise source_size_error(size_limit)
         document = modules.prepare(source, path=file, fragment_ok=True)
         c = compile_html(document.text, target=target)
     except (CompileError, UnicodeError, ValueError) as error:
@@ -1548,7 +1590,11 @@ def capabilities() -> dict[str, Any]:
             "targets": ["linux"],
             "max_length": MAX_LINUX_ARRAY_LENGTH,
             "max_declarations": MAX_LINUX_ARRAY_DECLS,
+            "static_bytes": MAX_LINUX_STATIC_BYTES,
+            "static_rule": "top-level numeric <array> in <main> above stack_length",
             "stack_length": MAX_ARRAY_LENGTH,
+            "local_length": MAX_LINUX_LOCAL_ARRAY_LENGTH,
+            "chain_stack_budget": MAX_LINUX_CHAIN_STACK,
             "ref_parameter": "name:u64[]",
             "element_types": ["u32", "u64", "i32", "i64"],
         },
@@ -1657,16 +1703,33 @@ def describe() -> dict[str, Any]:
             "module_files": modules.MAX_MODULES,
             "module_depth": modules.MAX_MODULE_DEPTH,
             "module_path_bytes": modules.MAX_PATH_BYTES,
+            "nesting": MAX_NESTING,
+            "print_text_bytes": 4096,
+            # Linux is an ordinary process: these replace the counts above
+            # there (owner decision 2026-12-31); real memory limits remain.
+            "linux_source_bytes": MAX_LINUX_SOURCE_BYTES,
+            "linux_ast_nodes": MAX_LINUX_NODES,
+            "linux_nesting": MAX_LINUX_NESTING,
+            "linux_switch_cases": MAX_LINUX_SWITCH_CASES,
+            "linux_local_array_length": MAX_LINUX_LOCAL_ARRAY_LENGTH,
+            "linux_static_array_bytes": MAX_LINUX_STATIC_BYTES,
+            "linux_functions": MAX_LINUX_FUNCTIONS,
+            "linux_function_depth": MAX_LINUX_FUNCTION_DEPTH,
+            "linux_chain_stack_budget": MAX_LINUX_CHAIN_STACK,
+            "linux_structs": MAX_LINUX_STRUCTS,
+            "linux_struct_slots": MAX_LINUX_STRUCT_FIELDS,
+            "linux_struct_nesting": MAX_LINUX_STRUCT_DEPTH,
+            "linux_print_text_bytes": MAX_LINUX_PRINT_TEXT_BYTES,
         },
         "notes": [
             "Use quoted attribute expressions; raw < and > or &lt; and &gt; are equivalent. Escape literal ampersands when needed.",
             "A let type is optional: infer from the initializer; literal-only expressions default to u64 or i64 when a negative literal is present. Assignments do not change the inferred type.",
             "In main/onboot and functions, if/else/repeat/while bodies have separate local scopes; initializers see earlier bindings and local names do not escape.",
-            "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations; its local index is reset each iteration.",
+            "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations on Kernel/Ring3 (up to 2147483647 on Linux); its local index is reset each iteration.",
             "array values is a comma-separated list of 1..64 decimal integer literals, with optional type; otherwise explicit type and length are required.",
-            "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields, at most 16 structs). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: a struct is passed by value (params=\"p:Point\", the argument is a struct variable, a whole nested member or a call that returns the struct), returned by value (returns=\"Point\") and copied whole (<let name=\"q\" type=\"Point\" value=\"p\"/>, <set name=\"q\" value=\"p\"/>, <set name=\"pts[i]\" value=\"p\"/>); there is no struct literal, pointer or struct field order yet, and == and != compare two values of one declared struct type.",
+            "A value struct is declared once at the document root: <struct name=\"Point\"><field name=\"x\" type=\"i64\"/></struct> (1..8 fields and at most 16 structs on Kernel/Ring3; up to 4096 field slots and 65536 structs on Linux). <let name=\"p\" type=\"Point\"/> zero-initialises it; read p.x and write <set name=\"p.x\" value=\"...\"/>. Structs are values: a struct is passed by value (params=\"p:Point\", the argument is a struct variable, a whole nested member or a call that returns the struct), returned by value (returns=\"Point\") and copied whole (<let name=\"q\" type=\"Point\" value=\"p\"/>, <set name=\"q\" value=\"p\"/>, <set name=\"pts[i]\" value=\"p\"/>); there is no struct literal, pointer or struct field order yet, and == and != compare two values of one declared struct type.",
             "Struct equality compares two values of one declared struct type with == and != (test=\"a == b\", and the and/or/not forms): every field keeps one canonical 64-bit slot (unsigned zero-extended, signed sign-extended), so two values are equal exactly when every slot is bit-identical, and a value struct has no field order, so < is refused. Generated C compares any two comparable struct values with one static helper per struct. The typed IR lowers it to one per-slot comparison per field.",
-            "A value struct nests by value: a <field type=\"Point\"> may name another declared <struct>, and the compiler flattens the nesting to one 8-byte slot per integer field, in declaration order. Read and write the whole member path - r.tl.x, pts[i].tl.x, <set name=\"r.tl.x\" value=\"...\"/> - so a nested field costs exactly what a flat field costs, and a whole nested member is one value: read it with <let name=\"q\" type=\"Point\" value=\"r.tl\"/>, write it with <set name=\"r.tl\" value=\"p\"/>, or pass, return and copy it wherever a Point value belongs. A struct holds at most 8 slots after expansion and nests at most 4 levels deep, and a struct that contains itself (a cycle) is refused because it has no finite slot table.",
+            "A value struct nests by value: a <field type=\"Point\"> may name another declared <struct>, and the compiler flattens the nesting to one 8-byte slot per integer field, in declaration order. Read and write the whole member path - r.tl.x, pts[i].tl.x, <set name=\"r.tl.x\" value=\"...\"/> - so a nested field costs exactly what a flat field costs, and a whole nested member is one value: read it with <let name=\"q\" type=\"Point\" value=\"r.tl\"/>, write it with <set name=\"r.tl\" value=\"p\"/>, or pass, return and copy it wherever a Point value belongs. A struct holds at most 8 slots after expansion and nests at most 4 levels deep on Kernel/Ring3 (4096 slots and 32 levels on Linux), and a struct that contains itself (a cycle) is refused because it has no finite slot table.",
             "A program may omit main for direct statements only; do not mix this short form with main or function definitions.",
             "Inside <function>, only bytes <print value=\"buf\" length=\"n\"/> is allowed; text and numeric <print> belong in <main>/<onboot> (or a <program> body with no explicit <main>).",
             # Read from the compiler's own scalar table, so a new scalar type
@@ -1679,7 +1742,7 @@ def describe() -> dict[str, Any]:
             " an array is never a function parameter there; xs[index] reads one,"
             " so array work stays in the program that declares the array.",
             "A branch chain writes <elseif test=\"...\"> (alias <elif>) in two forms: inside its <if> as the final clauses matching <else> (<if>...<elseif>...</elseif><else>...</else></if>, preferred), or as siblings directly after </if> or </elseif> at the same level (<if>...</if><elseif>...</elseif><else>...</else>); at most one final <else>. Both lower to the same nested <if>/<else> tree as <else><if>, so chains cost no nesting depth. Mixing the inner and sibling forms is refused with HK108_CHAIN.",
-            "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted. It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
+            "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted (4096 on Linux). It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
             "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
             (f"On the Linux target only, <function> may call itself directly or mutually: each "
              f"recursive function accepts optional max_depth=\"N\" (a positive decimal literal; "
@@ -1692,7 +1755,8 @@ def describe() -> dict[str, Any]:
             "Static work and output bounds take the worst if/else branch; both branches are checked, sequential work adds, and loops stay bounded.",
             "On the Linux target only, <input name=\"n\" type=\"u32|u64|i32|i64|bool\"/> reads one whitespace-separated integer token from stdin, and <input name=\"n\" type=\"...\" arg=\"k\"/> reads argv[k] (a literal positive index >= 1). bool reads 0 or 1. An optional ok=\"flag\" names a pre-declared bool variable: a valid token stores the value and sets it true, while EOF, MISSING_ARG, INVALID_TOKEN or OUT_OF_RANGE stores 0 (false for bool), sets it false and continues without stderr or exit 67. Without ok=, input failures write HTMLK_INPUT_ERROR: EOF/MISSING_ARG/INVALID_TOKEN/OUT_OF_RANGE to stderr and exit 67 identically in generated C and the direct x86-64 backend. The kernel and Ring3 targets refuse <input> by name.",
             "On the Linux target only, <while test=\"...\"> needs no max= (with max= it remains a compile-time iteration cap), and the flat 64-iteration loop cap, 20000-step static work budget and 16384-byte static output cap are lifted: <repeat>, <for> and <while max> accept up to 2147483647 iterations, and <print> inside loops or an unbounded <while> compiles. The kernel and Ring3 targets keep 64 iterations, 20000 steps and the 16384-byte static output cap unchanged.",
-            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 16 buffers; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer. Kernel and Ring3 refuse bytes with HK211_TARGET.",
+            "The Linux target is an ordinary process, so the small Kernel/Ring3 counts do not apply there: up to 1000000 nodes, 64 element nesting levels, 65536 functions with non-recursive call chains up to 4096 deep, 65536 structs of up to 4096 slots nested 32 deep, 4096 switch cases, 65536 arrays and bytes buffers, and 1 MiB of <print> text. Real memory limits remain: top-level numeric arrays in <main> share 1 GiB of static storage (up to 134217728 elements each), stack arrays (in a function, a nested block or of structs) hold up to 65536 elements, every frame on the deepest non-recursive call path from <main> must fit 2 MiB together, and recursion keeps its own 4 MiB budget. Each overflow is a located HK301_BOUNDS compile error.",
+            "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 65536 buffers within the stack budget; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer. Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "On the Linux target only, <print> accepts optional stream=\"stdout|stderr\" (default \"stdout\"): stream=\"stderr\" flushes buffered stdout first, then writes that print's text, number or bytes to stderr, so interleaved stdout/stderr bytes match between generated C and the direct x86-64 backend. Kernel and Ring3 refuse stream=\"stderr\" with HK211_TARGET. Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
             "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode= is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. Instead of mode=, <read into=\"buf\" count=\"n\" arg=\"k\"/> copies the raw bytes of argv[k] (a 1-based decimal literal 1..2147483647, matching <input arg=\"k\"/>) into the buffer and stores its byte count in count=; a missing argv[k] writes HTMLK_INPUT_ERROR: MISSING_ARG to stderr and exits 67, and argv[k] longer than the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. arg= cannot be combined with mode= or eof=. Every outcome is identical in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
             "Calls are written <call value=\"fn(a, b)\"/>; a function with returns=\"void\" produces no value and is only called this way, while a scalar-returning function's result may also be discarded by <call>. Struct-returning calls stay bound with <let>. A returns=\"void\" function may write a bare <return/> (no value=) to return early; <return value=\"...\"/> is refused there and a bare <return/> is refused in a value-returning function.",
@@ -1832,6 +1896,13 @@ def brief() -> dict[str, Any]:
             "structs": limits["structs"],
             "struct_fields": limits["struct_slots"],
             "switch_cases": limits["switch_cases"],
+            "linux_ast_nodes": limits["linux_ast_nodes"],
+            "linux_source_bytes": limits["linux_source_bytes"],
+            "linux_functions": limits["linux_functions"],
+            "linux_function_depth": limits["linux_function_depth"],
+            "linux_structs": limits["linux_structs"],
+            "linux_struct_fields": limits["linux_struct_slots"],
+            "linux_switch_cases": limits["linux_switch_cases"],
         },
         "numbers": [
             (f"Scalar value types are {scalars}: no float or pointer value. An <array> "
@@ -1928,11 +1999,16 @@ def render_brief(document: dict[str, Any]) -> str:
         (f"  program {limits['estimated_steps']} estimated steps, "
          f"{limits['output_bytes']} output bytes (steps and output capped on "
          f"Kernel/Ring3 only, lifted on Linux), {limits['ast_nodes']} nodes, "
-         f"{limits['source_bytes']} source bytes"),
+         f"{limits['source_bytes']} source bytes (Linux {limits['linux_ast_nodes']} "
+         f"nodes, {limits['linux_source_bytes']} source bytes)"),
         (f"  functions {limits['functions']} ({limits['function_parameters']} parameters, "
          f"{limits['linux_function_parameters']} on Linux; depth {limits['function_depth']}), "
          f"structs {limits['structs']} "
-         f"({limits['struct_fields']} fields), switch {limits['switch_cases']} cases"),
+         f"({limits['struct_fields']} fields), switch {limits['switch_cases']} cases "
+         f"(Linux: functions {limits['linux_functions']}, depth "
+         f"{limits['linux_function_depth']}, structs {limits['linux_structs']} "
+         f"({limits['linux_struct_fields']} fields), switch "
+         f"{limits['linux_switch_cases']} cases)"),
         "",
         "numbers, conditions and Linux text/input",
     ]
