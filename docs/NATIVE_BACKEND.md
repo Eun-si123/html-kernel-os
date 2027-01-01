@@ -110,9 +110,10 @@ aspirations.
   `Type.VOID` (PR #314).
 * Bounded control flow: `repeat times`, `while max`, `for from/to`, each ≤64
   iterations; `break`/`continue`; `if`/single final `else`; and — M2-UX21 — a
-  `<switch expr>` with up to 64 `<case value>` branches and one final
-  `<default>`, lowered while parsing into the same `if`/`else` tree (no new IR
-  node, so no new instruction).
+  `<switch expr>` with up to 64 `<case value>` branches on kernel/Ring3
+  (4,096 on Linux; `MAX_SWITCH_CASES` / `MAX_LINUX_SWITCH_CASES`) and one
+  final `<default>`, lowered while parsing into the same `if`/`else` tree (no
+  new IR node, so no new instruction).
 
 ### 2.1.1 Aggregate layout and calls
 
