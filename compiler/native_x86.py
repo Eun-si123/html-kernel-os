@@ -13403,6 +13403,13 @@ class _CodeGen:
         instead of calling stdin_getc per byte. stdin_getc still refills the
         buffer (and reports EOF) once per 64 KiB; the .bss cursor is written
         only on the way into that call and on return.
+
+        N2.80 (Linux gate): once a word starts and the remaining buffered
+        bytes strictly exceed cap (RDX - RSI > RCX), no byte the cap check
+        accepts can reach the buffer end, so the fast content loop drops the
+        per-byte refill check (8 instructions per content byte instead of 10).
+        The slow loop below stays exact for the boundary cases (remaining
+        bytes <= cap, i.e. near a refill or with a tiny buffer).
         """
         asm = self.asm
         getc = self._helper("stdin_getc")
@@ -13411,6 +13418,7 @@ class _CodeGen:
         fault_eof, out_of_range = asm.label(), asm.label()
         if self._optimize_operands:
             skip_classify, word_classify = asm.label(), asm.label()
+            fast_word_loop = asm.label()
             refill_skip, refill_word = asm.label(), asm.label()
             table = self._data_blob(INPUT_WORD_TABLE)
             asm.enter_frame(48)
@@ -13423,7 +13431,7 @@ class _CodeGen:
             asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
             asm.lea_rip_data_linux(R11, table)
             # Skip whitespace: table[byte] == 0 loops, first content byte
-            # falls into the store loop with RAX = byte.
+            # falls through the N2.80 gate into the content loop with RAX = byte.
             asm.bind(skip)
             asm.alu_rr(_ALU["cmp"], RSI, RDX)
             asm.jcc(CONDITIONS["ae"], refill_skip)
@@ -13432,6 +13440,29 @@ class _CodeGen:
             asm.bind(skip_classify)
             asm.cmp_byte_base_index_imm8(R11, RAX, 0)
             asm.jcc(CONDITIONS["e"], skip)
+            # N2.80 gate: A = RDX - RSI is the remaining buffered byte count
+            # (non-negative: RSI <= RDX on every path that reaches here,
+            # including after a stdin_getc refill). Unsigned A > cap means
+            # A - cap leaves CF=0 and ZF=0; a borrow (A < cap) or equality
+            # (A == cap) keeps the slow loop. This never forms cap + 1, so
+            # cap = 2^64 - 1 also lands in the slow loop.
+            asm.mov_rr(R9, RDX)
+            asm.alu_rr(_ALU["sub"], R9, RSI)
+            asm.alu_rr(_ALU["sub"], R9, RCX)
+            asm.jcc(CONDITIONS["be"], word_loop)
+            # Fast content loop: A > cap guarantees RSI < RDX for every byte
+            # the cap check lets through, so only the cap check remains.
+            asm.bind(fast_word_loop)
+            asm.alu_rr(_ALU["cmp"], R8, RCX)
+            asm.jcc(CONDITIONS["ae"], out_of_range)
+            asm.mov_byte_store_base_indexed(RDI, R8, RAX)
+            asm.inc_rr(R8)
+            asm.movzx_load_base(RAX, RSI)
+            asm.inc_rr(RSI)
+            asm.cmp_byte_base_index_imm8(R11, RAX, 0)
+            asm.jcc(CONDITIONS["ne"], fast_word_loop)
+            asm.jmp(finish)
+            # Slow path: the exact N2.71 loop, kept for buffer boundaries.
             # Store a content byte (AL), then fetch and classify the next one.
             asm.bind(word_loop)
             asm.alu_rr(_ALU["cmp"], R8, RCX)
