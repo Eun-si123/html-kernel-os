@@ -6666,6 +6666,248 @@ def _filter_implications(implications: list, written: set[int]) -> list:
     return kept
 
 
+def _clone_ir_tree(node):
+    """Deep-copy one IR statement or expression with fresh object identities.
+
+    Bindings are shared on purpose: a versioned loop copy declares no binding
+    of its own, so every name resolves to the same declaration while each node
+    gets its own identity for the provenance sets keyed by ``id(node)``.
+    """
+    if not isinstance(node, (ExprIR, StmtIR)):
+        return node
+    changes = {}
+    for name in node.__dataclass_fields__:
+        value = getattr(node, name)
+        if isinstance(value, (ExprIR, StmtIR)):
+            changes[name] = _clone_ir_tree(value)
+        elif (isinstance(value, tuple) and value
+              and all(isinstance(item, (ExprIR, StmtIR)) for item in value)):
+            changes[name] = tuple(_clone_ir_tree(item) for item in value)
+    return _replace_ir(node, **changes)
+
+
+def _loop_bound_index_scale(index: ExprIR, binding_id: int) -> int | None:
+    """The scale ``D`` when ``index`` is ``v``, ``v / D`` or ``v >> s`` (D=2**s)."""
+    if isinstance(index, VarIR):
+        return 1 if index.binding.id == binding_id else None
+    if not (isinstance(index, BinaryIR)
+            and index.op in (BinaryOp.DIV, BinaryOp.SHR)
+            and isinstance(index.left, VarIR)
+            and index.left.binding.id == binding_id
+            and isinstance(index.right, LiteralIR)):
+        return None
+    type_ = index.type
+    if not (isinstance(type_, Type) and type_.integer and not type_.signed):
+        return None
+    if index.op is BinaryOp.DIV:
+        divisor = index.right.value
+        return divisor if 0 < divisor < _PROVEN_LIMIT else None
+    shift = index.right.value
+    if not 0 <= shift < type_.width:
+        return None
+    scale = 1 << shift
+    return scale if scale < _PROVEN_LIMIT else None
+
+
+def _loop_test_upper_bound(test: ExprIR, wrote: set[int]):
+    """``(v, bound, inclusive)`` when an unsigned test caps ``v`` at a stable variable.
+
+    ``v <= bound`` is inclusive (max ``bound``) and ``v < bound`` exclusive
+    (max ``bound - 1``), with both sides the test's unsigned operand type and
+    ``bound`` free of loop writes. Only a variable on the left is answered,
+    matching the interval rules' own ``test`` fact shape.
+    """
+    if not isinstance(test, CompareIR):
+        return None
+    operand = _unsigned_operand_type(test)
+    if operand is None:
+        return None
+    v, bound = test.left, test.right
+    if not (isinstance(v, VarIR) and isinstance(bound, VarIR)
+            and v.type == operand and bound.type == operand
+            and bound.binding.id not in wrote
+            and bound.binding.id != v.binding.id):
+        return None
+    if test.op is CompareOp.LE:
+        return (v, bound, True)
+    if test.op is CompareOp.LT:
+        return (v, bound, False)
+    return None
+
+
+def _leaf_loop_body(nodes) -> bool:
+    """True for a loop body with no nested loop, declaration or call."""
+    for node in nodes:
+        if isinstance(node, (SetIR, StoreIR, BreakIR, ContinueIR)):
+            continue
+        if isinstance(node, IfIR):
+            if not _leaf_loop_body(node.body) or not _leaf_loop_body(node.alternative):
+                return False
+            continue
+        return False
+    return True
+
+
+def _guarded_accesses_before_write(nodes, variable_id: int) -> list[ExprIR | StmtIR]:
+    """Runtime-checked accesses reached before the loop body rewrites ``v``.
+
+    The loop-head cap on ``v`` only holds until the body assigns it, so only
+    accesses textually ahead of the first ``<set>`` to ``v`` can use it. The
+    walk is conservative: an unknown statement or a write ends the scan.
+    """
+    found: list = []
+    stopped = False
+
+    def scan_expr(expr: ExprIR) -> None:
+        nonlocal stopped
+        if stopped or expr is None:
+            return
+        if (isinstance(expr, (ArrayLoadIR, ArrayFieldIR))
+                and expr.bounds is BoundsRule.RUNTIME_CHECKED):
+            found.append(expr)
+        for child in expr.children():
+            scan_expr(child)
+
+    def scan(nodes) -> None:
+        nonlocal stopped
+        for node in nodes:
+            if stopped:
+                return
+            if isinstance(node, SetIR):
+                if node.binding.id == variable_id:
+                    stopped = True
+                    return
+                scan_expr(node.value)
+            elif isinstance(node, StoreIR):
+                if node.bounds is BoundsRule.RUNTIME_CHECKED:
+                    found.append(node)
+                scan_expr(node.index)
+                scan_expr(node.value)
+            elif isinstance(node, IfIR):
+                scan_expr(node.test)
+                scan(node.body)
+                scan(node.alternative)
+            elif isinstance(node, (BreakIR, ContinueIR)):
+                continue
+            else:
+                stopped = True
+                return
+
+    scan(nodes)
+    return found
+
+
+def _versioned_loop_candidate(node: WhileIR):
+    """A guard-wrapped fast/slow loop pair for one bounded leaf loop, or None.
+
+    When an unsigned loop test caps a written variable ``v`` at a stable
+    variable ``B`` and a runtime-checked array access inside the loop indexes
+    with ``v``, ``v / D`` or ``v >> s``, the access is provably in range for
+    every iteration whose ``v`` stays below ``D * length``. Checking
+    ``B < D * length`` once before the loop (``D * length + 1`` for an
+    exclusive test) lets a second copy of the loop drop that bounds guard; the
+    original copy stays as the fallback, so an input large enough to go out of
+    range still faults at the same iteration with the same exit status.
+
+    Returns ``(if_node, fast_loop)`` where the fast copy is a fresh clone, or
+    None when no access is predicted to become unguarded. Only loops that
+    declare no binding of their own qualify, so the clone shares bindings.
+    """
+    if not _leaf_loop_body(node.body):
+        return None
+    wrote = _written_bindings(node.body)
+    stored = _stored_array_bindings(node.body)
+    capped = _loop_test_upper_bound(node.test, wrote | stored)
+    if capped is None:
+        return None
+    variable, bound, inclusive = capped
+    if variable.binding.id not in wrote:
+        return None
+    accesses = _guarded_accesses_before_write(node.body, variable.binding.id)
+    if not accesses:
+        return None
+    width_max = (1 << variable.type.width) - 1
+    for access in accesses:
+        array_type = access.array.type
+        if not (isinstance(array_type, ArrayType)
+                and array_type.length is not None and array_type.length > 0):
+            continue
+        scale = _loop_bound_index_scale(access.index, variable.binding.id)
+        if scale is None:
+            continue
+        length = array_type.length
+        product = scale * length
+        threshold = product if inclusive else product + 1
+        if not (1 <= threshold < _PROVEN_LIMIT) or threshold > width_max:
+            continue
+        # Predict what the guard and loop test will prove in the fast copy: the
+        # guard narrows B to 0..threshold-1, the loop test caps v at B (or B-1),
+        # and the scaled index must then lie below the array length.
+        capped_fact = _test_range_facts(node.test, {bound.binding.id: (0, threshold - 1)})
+        variable_span = capped_fact.get(variable.binding.id)
+        if variable_span is None:
+            continue
+        index_span = _index_range(access.index, {variable.binding.id: variable_span})
+        if index_span is None or index_span[0] < 0 or index_span[1] >= length:
+            continue
+        guard = CompareIR(type=Type.BOOL, pos=node.pos, op=CompareOp.LT,
+                          left=bound,
+                          right=LiteralIR(bound.type, node.pos, threshold),
+                          operand_type=bound.type)
+        fast = _clone_ir_tree(node)
+        if_node = IfIR(pos=node.pos, scope=node.scope, weight=node.weight,
+                       test=guard, body=(fast,), alternative=(node,))
+        return if_node, fast
+    return None
+
+
+def _version_bounded_loops(statements: tuple) -> tuple[tuple, frozenset[int]]:
+    """Rewrite qualifying loops into ``if (bound < threshold) fast else slow``.
+
+    Returns the rewritten statements and the identities of the fast loop copies
+    (the only loops whose head facts absorb the loop test's cap on a written
+    variable). Everything else keeps its original nodes and identity.
+    """
+    fast_loops: set[int] = set()
+
+    def walk(nodes):
+        out: list = []
+        changed = False
+        for node in nodes:
+            if isinstance(node, IfIR):
+                body = walk(node.body)
+                alternative = walk(node.alternative)
+                if body is not node.body or alternative is not node.alternative:
+                    node = _replace_ir(node, body=body, alternative=alternative)
+                    changed = True
+                out.append(node)
+            elif isinstance(node, RepeatIR):
+                body = walk(node.body)
+                if body is not node.body:
+                    node = _replace_ir(node, body=body)
+                    changed = True
+                out.append(node)
+            elif isinstance(node, WhileIR):
+                body = walk(node.body)
+                if body is not node.body:
+                    node = _replace_ir(node, body=body)
+                    changed = True
+                candidate = _versioned_loop_candidate(node)
+                if candidate is None:
+                    out.append(node)
+                else:
+                    if_node, fast = candidate
+                    fast_loops.add(id(fast))
+                    out.append(if_node)
+                    changed = True
+            else:
+                out.append(node)
+        return tuple(out) if changed else nodes
+
+    rewritten = walk(statements)
+    return rewritten, frozenset(fast_loops)
+
+
 def _proven_array_bounds(statements: tuple,
                          shifts: set[int] | None = None,
                          exact_u32: set[int] | None = None,
@@ -6688,7 +6930,13 @@ def _proven_array_bounds(statements: tuple,
     branch unchanged. In ``tiny-cpu`` the literal ``code`` array's value hull
     tops out at 25,092, which decides ``word > 65535`` false; the narrowed
     ``op`` range then removes ``op > 7`` and the unreachable last switch case.
+
+    N2.79 adds loop versioning: ``_version_bounded_loops`` first wraps a
+    bounded leaf loop whose access becomes provable under a narrower stable
+    bound in an entry guard, with a cloned fast loop (whose access proof drops
+    the per-iteration guard) and the original slow loop (which keeps it).
     """
+    statements, versioned_fast_loops = _version_bounded_loops(statements)
     unguarded: set[int] = set()
     trackable = _trackable_arrays(statements)
     poisoned: set[int] = set()
@@ -6982,6 +7230,11 @@ def _proven_array_bounds(statements: tuple,
                 _drop_relation_facts(inner, loop_wrote)
                 inner.update(head_ranges)
                 inner.update(_test_relation_facts(test, inner))
+                if id(node) in versioned_fast_loops:
+                    # N2.79: the entry guard narrowed the loop's stable bound;
+                    # the loop test itself now caps the written variable at the
+                    # loop head even when it had no entry interval to settle from.
+                    inner = _merge_facts(inner, _head_test_facts(test, inner, wrote))
                 inner = _apply_implications(inner, impls)
                 body = rewrite(node.body, inner, None, tuple(impls))
                 for binding_id in loop_wrote:
