@@ -99,10 +99,33 @@ unchanged binaries.
 
 ## Method
 
-- One build per backend per workload. `build_ns`, `artifact_bytes` and `.text` size are
-  recorded. For reference ELFs `.text` is parsed from the ELF64 section table in pure
-  Python (no binutils dependency); the direct image has no section table, so it records
-  its exact emitted code length (`text_bytes` = `emitted_text_bytes`).
+- One build per backend per workload. `build_ns` is the whole build and `compile_ns` is the
+  HTMLK compile stage alone: for `direct` it is `compiler.native_x86.compile_source(text)`
+  (the ELF write is inside `build_ns` only), for `gcc` it is the generated-C step
+  `compiler.htmlk.compile_html(text, target="linux")` (part of that backend's build), and
+  `g++`/`rustc` rows record `null` because their committed independent sources have no
+  HTMLK compile stage. `artifact_bytes` and `.text` size are recorded. For reference ELFs
+  `.text` is parsed from the ELF64 section table in pure Python (no binutils dependency);
+  the direct image has no section table, so it records its exact emitted code length
+  (`text_bytes` = `emitted_text_bytes`).
+- Peak memory: `peak_rss` is the child's peak resident set in KiB, recorded as the highest
+  `VmHWM` read from `/proc/<pid>/status` while the process runs. It is measured in
+  **untimed probe runs** — `RSS_PROBES` (3) fresh processes per backend per workload, after
+  every timed trial so sampling cannot perturb wall or child CPU — and reported as median,
+  min, max and all samples. `VmHWM` is the child's own high-water mark; the fixtures do not
+  fork, so it is that one process. `wait4`'s `ru_maxrss` is deliberately not used, for two
+  measured reasons: Linux carries a forked child's high-water RSS from its parent, so a
+  2,392-byte static ELF spawned from this harness reports the harness's own resident set
+  (~60 MB), and the kernel's batched per-CPU RSS counters make `ru_maxrss` read 0 for a
+  process with only a few dozen page faults (measured: 0 KiB for four of the five fixtures,
+  12,160 KiB for `sieve`). A sample counts only once `/proc/<pid>/status` shows the target
+  program's own name: before the child has `exec`'d it still shows the harness's shared
+  mm, whose `VmHWM` is the harness's resident set (measured: 247 such samples, up to the
+  harness's ~20 MB, when the harness and child share one CPU). A program that ends before
+  the first sample is re-run (up to `RSS_PROBE_ATTEMPTS` = 3); if no sample lands at all —
+  a sub-millisecond program pinned to the harness's CPU, which the polling parent starves
+  until it is a zombie — `peak_rss` is `null` and `peak_rss_unavailable` says why. A value
+  sampled only up to the last read before exit is a lower bound on the true peak.
 - `warmups` full rounds (default 3), then `trials` independent timed samples per backend
   (default 21, allowed 3–51).
 - Ordering: default `abba` runs even trials in forward backend order and odd trials in
@@ -134,7 +157,7 @@ in mind. Reference compilers may also evaluate fixed-input workloads at compile 
 such a row measures the optimized fixed program, not the algorithm's runtime.
 `--htmlk-only` omits reference backends entirely.
 
-## JSON report (schema 1)
+## JSON report (schema 2)
 
 Recorded fields:
 
@@ -146,8 +169,14 @@ Recorded fields:
   reason
 - `source_sha256`: chosen fixtures, C++/Rust reference sources and every `compiler/*.py`
 - `cases`: source hash, args, input bytes/sha256, expected stdout bytes/sha256,
-  `order_schedule`, per-backend build/run/child-CPU statistics, artifact and `.text`
-  bytes, `ratios`, and the optional `aa` block
+  `order_schedule`, per-backend `build_ns`, `compile_ns` (HTMLK compile stage only, `null`
+  where the backend has none), artifact and `.text` bytes, `run` and `child_cpu` statistics
+  (nanoseconds), `peak_rss` statistics (KiB, from the untimed `VmHWM` probes, or `null`
+  with `peak_rss_unavailable` when no sample landed), `ratios`, and the optional `aa`
+  block
+
+Schema 2 (2027-01-01) added `compile_ns` and `peak_rss`; every schema-1 field keeps its
+name and meaning.
 
 ## Confounders (exact list)
 
@@ -171,6 +200,9 @@ Recorded fields:
   the whole output may fold it away.
 - **Clock and syscall noise**: differences below the recorded A/A noise floor or sample
   spread are not effects.
+- **Peak RSS is a resident-set high-water mark sampled from `/proc`**, not allocated bytes:
+  it depends on page-cache state, ASLR/layout and kernel accounting, and a program that
+  ends before the last sample can only be reported as a lower bound.
 
 ## Why CI does not enforce timing thresholds
 
@@ -178,9 +210,9 @@ GitHub-hosted runners are shared, heterogeneous and noisy, so a timing threshold
 flake or reward a lucky host rather than compiler quality. CI runs only the unit tests in
 [tests/test_benchmark_linux.py](../../tests/test_benchmark_linux.py): oracle
 values/hashes, input-generator bounds, argument bounds, ABBA/shuffle schedules,
-output-path guard, timeout enforcement, and — when a compiler exists on `PATH` —
-correctness of reference builds or an honest `unavailable` status. No test asserts a
-time. Performance tables belong in dated sections of docs/PERFORMANCE.md, measured
+output-path guard, timeout enforcement, presence/unit/positivity of the `peak_rss` and
+`compile_ns` fields, and — when a compiler exists on `PATH` — correctness of reference
+builds or an honest `unavailable` status. No test asserts a time. Performance tables belong in dated sections of docs/PERFORMANCE.md, measured
 manually on a pinned host with recorded metadata and an A/A noise floor. They are
 same-host, same-session descriptive observations — not a language ranking, steady-state
 CPU throughput, kernel/QEMU/browser timing, or transferable to another host.
@@ -191,6 +223,10 @@ CPU throughput, kernel/QEMU/browser timing, or transferable to another host.
   public callable ABI.
 - One machine and affinity mask, whole-process wall and child CPU only: no hardware
   counters, memory-traffic or branch-miss measurements.
+- Peak RSS is sampled in untimed probe runs (3 per backend) rather than recorded per timed
+  trial; it is a resident-set high-water mark, not allocated bytes, and a value that stops
+  being sampled before exit is a lower bound. A program shorter than one `/proc` read is
+  re-run, not interpolated.
 - Linkage differs between `direct`/`gcc` and `g++`/`rustc` (see above); the C++/Rust
   references are independent same-computation programs, not translations.
 - The wordcount oracle uses Python `bytes.split()` on the generated ASCII text (letters,

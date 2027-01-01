@@ -55,6 +55,10 @@ MIN_TRIALS, MAX_TRIALS = 3, 51
 MAX_WARMUPS = 10
 MIN_TIMEOUT_S, MAX_TIMEOUT_S = 1, 120
 COMPILE_TIMEOUT_S = 120
+# Untimed peak-memory probe runs per backend per workload (see _peak_rss_probe).
+RSS_PROBES = 3
+# Re-runs allowed when a probe's program ends before the first /proc sample.
+RSS_PROBE_ATTEMPTS = 3
 MASK64 = (1 << 64) - 1
 WORDS = (
     b"alpha", b"beta", b"gamma", b"delta", b"epsilon", b"zeta", b"eta", b"theta",
@@ -268,9 +272,10 @@ def elf_text_bytes(path: Path) -> int | None:
         return None
 
 
-def stats(values: list[int]) -> dict:
-    return {"median_ns": statistics.median(values), "min_ns": min(values),
-            "max_ns": max(values), "samples_ns": values}
+def stats(values: list[int], unit: str = "ns") -> dict:
+    """Median, min, max and raw samples, keyed with the unit suffix of the measured quantity."""
+    return {f"median_{unit}": statistics.median(values), f"min_{unit}": min(values),
+            f"max_{unit}": max(values), f"samples_{unit}": values}
 
 
 def order_schedule(kinds: list[str], trials: int, order: str,
@@ -292,7 +297,14 @@ def order_schedule(kinds: list[str], trials: int, order: str,
 
 def _run_quiet(binary: Path, args: tuple[str, ...], input_path: Path | None,
                timeout_s: int) -> tuple[int, int]:
-    """One timed process run: wall from posix_spawn return to wait4, plus child CPU."""
+    """One timed process run: wall from posix_spawn return to wait4, plus child CPU.
+
+    ``wait4``'s ``ru_maxrss`` is deliberately not read here: Linux carries a forked child's
+    high-water RSS from its parent, so a 2 KB static ELF spawned from this harness reports
+    the harness's own resident set, and the kernel's batched per-CPU RSS counters make it
+    read 0 for processes with only a few dozen page faults. Peak memory is measured
+    separately by ``_peak_rss_probe``.
+    """
     devnull = os.open(os.devnull, os.O_WRONLY)
     fin = os.open(input_path, os.O_RDONLY) if input_path is not None else os.open(os.devnull, os.O_RDONLY)
     actions = [
@@ -333,6 +345,80 @@ def _run_quiet(binary: Path, args: tuple[str, ...], input_path: Path | None,
     wall_ns = end - start
     cpu_ns = round((usage.ru_utime + usage.ru_stime) * 1_000_000_000)
     return wall_ns, cpu_ns
+
+
+def _peak_rss_probe(binary: Path, args: tuple[str, ...], input_path: Path | None,
+                    timeout_s: int) -> int | None:
+    """Peak resident memory of one untimed run in KiB: the highest VmHWM seen in /proc.
+
+    ``VmHWM`` is the child's own resident high-water mark, so it is not polluted by the
+    harness process the way ``wait4``'s ``ru_maxrss`` is (see ``_run_quiet``). The value is
+    sampled while the child is alive, so a run that ends before the first sample yields
+    nothing; the probe then repeats the run (up to ``RSS_PROBE_ATTEMPTS`` times) and returns
+    None when no sample landed (a sub-millisecond child pinned to the harness's CPU cannot
+    be sampled: the polling parent starves it until it is already a zombie).
+    """
+    for _attempt in range(RSS_PROBE_ATTEMPTS):
+        peak_kib = _peak_rss_probe_once(binary, args, input_path, timeout_s)
+        if peak_kib > 0:
+            return peak_kib
+    return None
+
+
+def _peak_rss_probe_once(binary: Path, args: tuple[str, ...], input_path: Path | None,
+                         timeout_s: int) -> int:
+    """One untimed run, returning the highest VmHWM sampled from /proc/<pid>/status (0 if none).
+
+    The loop is deliberately tight (no sleep, no timer thread: either would outlast a
+    sub-millisecond child) and enforces the timeout itself by deadline.
+    """
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    fin = os.open(input_path, os.O_RDONLY) if input_path is not None else os.open(os.devnull, os.O_RDONLY)
+    actions = [
+        (os.POSIX_SPAWN_DUP2, fin, 0),
+        (os.POSIX_SPAWN_DUP2, devnull, 1),
+        (os.POSIX_SPAWN_DUP2, devnull, 2),
+    ]
+    argv = [str(binary), *(str(arg) for arg in args)]
+    # The kernel truncates a process name to 15 characters; until the child has exec'd the
+    # target it still shows the harness's shared mm (a python3 process under single-CPU
+    # scheduling), whose VmHWM is the harness's own resident set.
+    comm = b"Name:\t" + binary.name[:15].encode() + b"\n"
+    peak_kib = 0
+    try:
+        pid = os.posix_spawn(str(binary), argv, os.environ, file_actions=actions)
+        deadline = time.monotonic() + timeout_s
+        status_path = f"/proc/{pid}/status"
+        while True:
+            try:
+                handle = os.open(status_path, os.O_RDONLY)
+                try:
+                    # VmHWM sits near the top of /proc/<pid>/status; one short read keeps
+                    # the loop fast enough to sample a sub-millisecond child.
+                    status_text = os.read(handle, 1024)
+                    if status_text.startswith(comm):
+                        line = status_text.partition(b"VmHWM:")[2].split()
+                        if line:
+                            peak_kib = max(peak_kib, int(line[0]))
+                finally:
+                    os.close(handle)
+            except (OSError, ValueError):
+                pass
+            done, status, _usage = os.wait4(pid, os.WNOHANG)
+            if done == pid:
+                break
+            if time.monotonic() > deadline:
+                os.kill(pid, signal.SIGKILL)
+                os.wait4(pid, 0)
+                raise RuntimeError(f"timed out after {timeout_s}s: {argv[0]}")
+    finally:
+        os.close(fin)
+        os.close(devnull)
+    if os.WIFSIGNALED(status):
+        raise RuntimeError(f"terminated by signal {os.WTERMSIG(status)}: {argv[0]}")
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+        raise RuntimeError(f"exit status {os.WEXITSTATUS(status) if os.WIFEXITED(status) else status}: {argv[0]}")
+    return peak_kib
 
 
 def _read_optional(path: str) -> str | None:
@@ -398,17 +484,36 @@ def _linkage(kind: str) -> str:
     return "rustc default target linkage (dynamic glibc on x86_64-unknown-linux-gnu)"
 
 
-def build_direct(text: str, binary: Path) -> tuple[int, int]:
+def build_direct(text: str, binary: Path) -> tuple[int, int, int]:
+    """Build the direct ELF and return (build_ns, emitted_text_bytes, compile_ns).
+
+    ``build_ns`` is the whole build: ``compiler.native_x86.compile_source(text)`` plus
+    writing the returned image to ``binary``. ``compile_ns`` is the compile stage alone.
+    """
     start = time.perf_counter_ns()
     image = compile_source(text)
+    compile_ns = time.perf_counter_ns() - start
     image.write(binary)
-    return time.perf_counter_ns() - start, len(image.text)
+    return time.perf_counter_ns() - start, len(image.text), compile_ns
 
 
-def build_reference(kind: str, name: str, text: str, work: Path, binary: Path, tool: str) -> int:
+def build_reference(kind: str, name: str, text: str, work: Path, binary: Path,
+                    tool: str) -> tuple[int, int | None]:
+    """Build a reference ELF and return (build_ns, compile_ns).
+
+    ``build_ns`` covers the whole build of that backend. ``compile_ns`` is the HTMLK
+    translation step only: for ``gcc`` the generated-C step ``compile_html(text,
+    target="linux")``, which is part of its build; for ``g++`` and ``rustc`` the source is
+    a committed independent program, so there is no HTMLK compile stage and it is None.
+    """
+    start = time.perf_counter_ns()
+    compile_ns = None
     if kind == "gcc":
         source = work / f"{name}.generated.c"
-        source.write_text(compile_html(text, target="linux"), encoding="utf-8")
+        translate_start = time.perf_counter_ns()
+        generated = compile_html(text, target="linux")
+        compile_ns = time.perf_counter_ns() - translate_start
+        source.write_text(generated, encoding="utf-8")
         argv = [tool, *GCC_FLAGS, str(source), "-o", str(binary)]
     elif kind == "g++":
         argv = [tool, *GXX_FLAGS, str(FIX / f"{name}.cpp"), "-o", str(binary)]
@@ -416,9 +521,8 @@ def build_reference(kind: str, name: str, text: str, work: Path, binary: Path, t
         argv = [tool, *RUSTC_FLAGS, str(FIX / f"{name}.rs"), "-o", str(binary)]
     else:
         raise ValueError(f"unknown reference backend: {kind}")
-    start = time.perf_counter_ns()
     _command(argv, COMPILE_TIMEOUT_S)
-    return time.perf_counter_ns() - start
+    return time.perf_counter_ns() - start, compile_ns
 
 
 def validate_parameters(*, trials: int, warmups: int, seed: int, timeout_s: int,
@@ -479,10 +583,11 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
                                  sieve_n=sieve_n, tiny_cpu_limit=tiny_cpu_limit)
     rng = random.Random(seed)
     report = {
-        "schema": 1,
-        "scope": "whole-process wall and child CPU time per program run; includes child startup, "
-                 "stdin reads and output to /dev/null; excludes build time, oracle generation and "
-                 "harness overhead; x86-64 Linux only",
+        "schema": 2,
+        "scope": "whole-process wall and child CPU time per program run, plus child peak RSS from "
+                 "untimed probes; includes child startup, stdin reads and output to /dev/null; "
+                 "excludes build time, oracle generation and harness overhead; peak RSS is KiB from "
+                 "/proc/<pid>/status VmHWM; x86-64 Linux only",
         "head": _git_head(),
         "harness_sha256": digest(Path(__file__).read_bytes()),
         "htmlk_only": bool(htmlk_only),
@@ -569,21 +674,21 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
 
             binaries: dict[str, Path] = {}
             direct_binary = work / f"{name}-direct"
-            build_ns, emitted_text_bytes = build_direct(text, direct_binary)
+            build_ns, emitted_text_bytes, compile_ns = build_direct(text, direct_binary)
             binaries["direct"] = direct_binary
             text_from_elf = elf_text_bytes(direct_binary)
             case_backends["direct"] = {
-                "status": "ok", "build_ns": build_ns,
+                "status": "ok", "build_ns": build_ns, "compile_ns": compile_ns,
                 "artifact_bytes": direct_binary.stat().st_size,
                 "text_bytes": text_from_elf if text_from_elf is not None else emitted_text_bytes,
                 "emitted_text_bytes": emitted_text_bytes, "linkage": _linkage("direct"),
             }
             for kind in active_refs:
                 binary = work / f"{name}-{kind}"
-                build_ns = build_reference(kind, name, text, work, binary, backend_status[kind]["path"])
+                build_ns, compile_ns = build_reference(kind, name, text, work, binary, backend_status[kind]["path"])
                 binaries[kind] = binary
                 row = {
-                    "status": "ok", "build_ns": build_ns,
+                    "status": "ok", "build_ns": build_ns, "compile_ns": compile_ns,
                     "artifact_bytes": binary.stat().st_size,
                     "text_bytes": elf_text_bytes(binary),
                     "linkage": _linkage(kind),
@@ -611,6 +716,22 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
             for kind in kinds:
                 case_backends[kind]["run"] = stats(samples[kind]["wall_ns"])
                 case_backends[kind]["child_cpu"] = stats(samples[kind]["cpu_ns"])
+
+            # Untimed peak-memory probes, after every timed trial so sampling cannot
+            # perturb wall or child CPU.
+            for kind in kinds:
+                rss_samples = [value for value in
+                               (_peak_rss_probe(binaries[kind], args, input_path, timeout_s)
+                                for _ in range(RSS_PROBES))
+                               if value is not None]
+                if rss_samples:
+                    case_backends[kind]["peak_rss"] = stats(rss_samples, "kib")
+                else:
+                    case_backends[kind]["peak_rss"] = None
+                    case_backends[kind]["peak_rss_unavailable"] = (
+                        f"no /proc/<pid>/status VmHWM sample landed in {RSS_PROBES} probe runs: "
+                        "the program ended before one sample (e.g. a sub-millisecond run pinned "
+                        "to the harness's CPU)")
 
             ratios = {}
             direct_wall = case_backends["direct"]["run"]["median_ns"]
@@ -707,8 +828,13 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             ratio = case["ratios"].get(kind, {}).get("wall_median_direct_over_ref")
             ratio_text = f" direct/ref wall={ratio:.3f}" if ratio is not None else ""
+            compile_ns = row["compile_ns"]
+            compile_text = f" compile={compile_ns / 1e6:7.3f} ms" if compile_ns is not None else ""
+            rss = row["peak_rss"]
+            rss_text = f"rss={rss['median_kib']:8.1f} KiB" if rss is not None else "rss=     n/a    "
             print(f"{name:16} {kind:7} wall={row['run']['median_ns'] / 1e6:8.3f} ms "
                   f"cpu={row['child_cpu']['median_ns'] / 1e6:8.3f} ms "
+                  f"{rss_text}{compile_text} "
                   f"text={row['text_bytes']} B bin={row['artifact_bytes']} B{ratio_text}")
         if case["aa"]:
             aa_block = case["aa"]

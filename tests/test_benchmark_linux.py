@@ -128,6 +128,12 @@ class BenchmarkLinuxTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bench.validate_parameters(**args)
 
+    def test_stats_keys_carry_the_measured_unit(self):
+        self.assertEqual(set(bench.stats([10, 20, 30])),
+                         {"median_ns", "min_ns", "max_ns", "samples_ns"})
+        self.assertEqual(bench.stats([10, 20, 30], "kib"),
+                         {"median_kib": 20, "min_kib": 10, "max_kib": 30, "samples_kib": [10, 20, 30]})
+
     def test_abba_and_seeded_shuffle_schedules(self):
         kinds = ["direct", "gcc", "g++"]
         abba = bench.order_schedule(kinds, 4, "abba")
@@ -175,8 +181,9 @@ class BenchmarkLinuxTests(unittest.TestCase):
         text = (bench.FIX / "bytes-upper-loop.html").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "direct"
-            _ns, emitted = bench.build_direct(text, binary)
+            _ns, emitted, compile_ns = bench.build_direct(text, binary)
             self.assertGreater(emitted, 0)
+            self.assertGreater(compile_ns, 0)
             # The direct image has no section table; its exact emitted length is the .text figure.
             self.assertIsNone(bench.elf_text_bytes(binary))
             strtab = b"\0.text\0.shstrtab\0"
@@ -226,7 +233,7 @@ class BenchmarkLinuxTests(unittest.TestCase):
         report = bench.run(workloads=["bytes-upper-loop", "wordcount"], trials=3, warmups=1, seed=11,
                            order="abba", aa=True, htmlk_only=True,
                            wordcount_bytes=65536, timeout_s=10)
-        self.assertEqual(report["schema"], 1)
+        self.assertEqual(report["schema"], 2)
         self.assertTrue(report["aa_enabled"])
         self.assertTrue(report["htmlk_only"])
         self.assertEqual(set(report["cases"]), {"bytes-upper-loop", "wordcount"})
@@ -246,6 +253,18 @@ class BenchmarkLinuxTests(unittest.TestCase):
                 self.assertEqual(len(row["child_cpu"]["samples_ns"]), 3)
                 self.assertGreater(row["text_bytes"], 0)
                 self.assertEqual(row["text_bytes"], row["emitted_text_bytes"])
+                self.assertGreater(row["compile_ns"], 0)
+                self.assertLessEqual(row["compile_ns"], row["build_ns"])
+                peak = row["peak_rss"]
+                if peak is None:
+                    self.assertIn("VmHWM sample", row["peak_rss_unavailable"])
+                else:
+                    self.assertEqual(set(peak), {"median_kib", "min_kib", "max_kib", "samples_kib"})
+                    self.assertLessEqual(len(peak["samples_kib"]), bench.RSS_PROBES)
+                    self.assertTrue(peak["samples_kib"])
+                    self.assertGreater(peak["median_kib"], 0)
+                    self.assertLessEqual(peak["min_kib"], peak["median_kib"])
+                    self.assertLessEqual(peak["median_kib"], peak["max_kib"])
                 self.assertEqual(case["ratios"], {})
                 self.assertEqual(case["order_schedule"], [["direct"]] * 3)
                 aa = case["aa"]
@@ -291,6 +310,50 @@ class BenchmarkLinuxTests(unittest.TestCase):
         self.assertEqual(len(row["run"]["samples_ns"]), 3)
 
     @unittest.skipUnless(HOST, "requires x86-64 Linux")
+    def test_peak_rss_is_the_childs_own_resident_set_in_kib(self):
+        # A sub-1 KB static ELF: its own resident high-water mark is a few dozen KiB, far
+        # below the harness's own ~20 MB resident set, so a value polluted by the parent
+        # (wait4 ru_maxrss) fails this check.
+        report = bench.run(workloads=["bytes-upper-loop"], trials=3, warmups=0, seed=3,
+                           order="abba", aa=False, htmlk_only=True, timeout_s=10)
+        row = report["cases"]["bytes-upper-loop"]["backends"]["direct"]
+        peak = row["peak_rss"]
+        if peak is not None:
+            self.assertLessEqual(len(peak["samples_kib"]), bench.RSS_PROBES)
+            self.assertTrue(all(isinstance(value, int) and value > 0 for value in peak["samples_kib"]))
+            self.assertLess(peak["max_kib"], 4096)
+            self.assertLessEqual(peak["min_kib"], peak["max_kib"])
+        else:
+            self.assertIn("VmHWM sample", row["peak_rss_unavailable"])
+        self.assertGreater(row["compile_ns"], 0)
+        self.assertLessEqual(row["compile_ns"], row["build_ns"])
+
+        # Repeat the probe: a sample taken before the child exec'd shows the harness's
+        # shared mm (its own ~20 MB resident set), which this bound catches.
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "tiny-cpu-direct"
+            bench.build_direct((bench.FIX / "tiny-cpu.html").read_text(encoding="utf-8"), binary)
+            stdin_path = Path(directory) / "stdin.bin"
+            stdin_path.write_bytes(bench.tiny_cpu_input(1_000_000))
+            for _ in range(10):
+                value = bench._peak_rss_probe(binary, (), stdin_path, 10)
+                self.assertTrue(value is None or value < 4096, value)
+
+    @unittest.skipUnless(HOST, "requires x86-64 Linux")
+    def test_peak_rss_probe_fails_closed_on_failure_and_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            failing = Path(directory) / "failing"
+            failing.write_text("#!/bin/sh\nexit 3\n", encoding="utf-8")
+            failing.chmod(0o755)
+            with self.assertRaisesRegex(RuntimeError, "exit status 3"):
+                bench._peak_rss_probe(failing, (), None, 5)
+            sleeper = Path(directory) / "sleeper"
+            sleeper.write_text("#!/bin/sh\nexec sleep 5\n", encoding="utf-8")
+            sleeper.chmod(0o755)
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                bench._peak_rss_probe(sleeper, (), None, 1)
+
+    @unittest.skipUnless(HOST, "requires x86-64 Linux")
     def test_reference_backends_degrade_honestly_or_match_oracle(self):
         report = bench.run(workloads=["bytes-upper-loop"], trials=3, warmups=1, seed=118,
                            order="abba", aa=False, htmlk_only=False,
@@ -310,6 +373,13 @@ class BenchmarkLinuxTests(unittest.TestCase):
                     self.assertEqual(row["status"], "ok", row)
                     self.assertEqual(len(row["run"]["samples_ns"]), 3)
                     self.assertGreater(row["text_bytes"], 0)
+                    if row["peak_rss"] is not None:
+                        self.assertGreater(row["peak_rss"]["median_kib"], 0)
+                    if kind == "gcc":
+                        self.assertGreater(row["compile_ns"], 0)
+                        self.assertLessEqual(row["compile_ns"], row["build_ns"])
+                    else:
+                        self.assertIsNone(row["compile_ns"])
                     self.assertIn(kind, case["ratios"])
                     self.assertGreater(case["ratios"][kind]["wall_median_direct_over_ref"], 0)
                     self.assertEqual(report["backends"][kind]["status"], "available")
@@ -331,7 +401,7 @@ class BenchmarkLinuxTests(unittest.TestCase):
             completed = subprocess.run(command, capture_output=True, text=True, timeout=60)
             self.assertEqual(completed.returncode, 0, completed.stderr)
             payload = json.loads(out.read_text(encoding="utf-8"))
-            self.assertEqual(payload["schema"], 1)
+            self.assertEqual(payload["schema"], 2)
             self.assertEqual(payload["cases"]["bytes-upper-loop"]["backends"]["direct"]["status"], "ok")
             again = subprocess.run(command, capture_output=True, text=True, timeout=60)
             self.assertEqual(again.returncode, 2)
