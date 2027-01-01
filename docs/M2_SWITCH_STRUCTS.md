@@ -37,8 +37,10 @@ no second parser, no interpreter and no conditional form below the front end.
   subject (`<switch expr="flag">` is refused as `HK202_TYPE`) and `true`/`false`
   are not case values (`HK110_SWITCH`). A flag has exactly two outcomes, and the
   exhaustive form for them is `<if test="flag">…<else>…</else></if>`: its
-  `<else>` branch is the false case. Both refusals carry a hint that names this
-  repair (`tests/test_bool_type.py`). There is no bool switch to make
+  `<else>` branch is the false case. A bare flag subject and a bool case value
+  each carry a hint that names this repair (`tests/test_bool_type.py`); a
+  computed bool subject is positioned at the `<switch>` tag (see the refusal
+  table). There is no bool switch to make
   exhaustive; whether `true`/`false` case labels should exist is an open design
   question, not implemented here.
 - `<default>` holds the branch that runs when no case matches. It has no
@@ -125,7 +127,8 @@ diagnostic (`HK202_TYPE`), and a negative case needs a signed subject.
 | a second `<default>` | `HK110_SWITCH` | `a <switch> may contain at most one <default>` |
 | a case value that is not a literal | `HK110_SWITCH` | `<case> value 'x' must be an integer literal (decimal or 0x hexadecimal)` |
 | a `true`/`false` case value | `HK110_SWITCH` | the same message for `true`/`false`; the hint names `true`/`false` as bool literals and the exhaustive `<if test="flag">…<else>…</else></if>` form |
-| a `bool` switch subject | `HK202_TYPE` | positioned at the first `<case>` of the lowered comparison: `comparison operands must be integers, not boolean`; the hint says `<switch>` matches integer `<case value="N">` literals and names the same `<if>/<else>` form |
+| a bare `bool` switch subject (`<switch expr="flag">`) | `HK202_TYPE` | positioned at the first `<case>` of the lowered comparison: `comparison operands must be integers, not boolean`; the hint says `<switch>` matches integer `<case value="N">` literals and names the same `<if>/<else>` form |
+| a computed `bool` switch subject (`<switch expr="flag == true">`) | `HK202_TYPE` | the subject is stored in a synthetic `<let>` positioned at the `<switch>` tag, so `expected number expression, got boolean` reports there with the general comparison-as-condition hint, not at the first `<case>` |
 | more than 64 cases | `HK110_SWITCH` | `a <switch> supports at most 64 <case> elements, which also bounds the lowered branch depth` |
 | `<case>`/`<default>` outside a switch | `HK101_TAG` | `<case> is not allowed under <onboot>` |
 | `<else>`/`<elseif>` after a switch | `HK108_CHAIN` | `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |

@@ -399,6 +399,35 @@ class BoolRefusalTests(unittest.TestCase):
                       diagnostic["hint"])
         self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
 
+    def test_a_padded_bool_case_value_keeps_the_exhaustive_if_else_repair(self) -> None:
+        for padded in (" true ", " false "):
+            with self.subTest(value=padded):
+                diagnostic = diagnose(program(
+                    '<let name="f" type="bool" value="true"/>'
+                    f'<switch expr="f"><case value="{padded}">'
+                    '<print>x</print></case></switch>'))
+                self.assertEqual(diagnostic["code"], "HK110_SWITCH")
+                self.assertIn(f"<case> value '{padded}' must be an integer literal",
+                              diagnostic["message"])
+                self.assertIn("true and false are bool literals, not case values",
+                              diagnostic["hint"])
+                self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
+
+    def test_an_uppercase_case_tag_keeps_the_switch_bool_hint(self) -> None:
+        for tag in ("CASE", "Case"):
+            with self.subTest(tag=tag):
+                diagnostic = diagnose(program(
+                    '<let name="f" type="bool" value="true"/>'
+                    f'<switch expr="f">\n<{tag} value="1"><print>x</print></{tag}>'
+                    f'\n<{tag} value="0"><print>y</print></{tag}>\n</switch>'))
+                self.assertEqual(diagnostic["code"], "HK202_TYPE")
+                self.assertIn("comparison operands must be integers, not boolean",
+                              diagnostic["message"])
+                self.assertIn("<switch> matches its subject against integer",
+                              diagnostic["hint"])
+                self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
+                self.assertIn("both values are covered", diagnostic["hint"])
+
     def test_a_number_is_not_a_bool(self) -> None:
         for body in ('<let name="f" type="bool" value="3"/><print value="1"/><halt/>',
                      '<let name="n" value="3"/>'
