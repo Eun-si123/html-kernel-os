@@ -134,6 +134,21 @@ class HtmlkCheckTests(unittest.TestCase):
         self.assertIn("user", data["supported_targets"])
         self.assertIn("strict HTML-shaped", data["syntax"])
 
+    def test_describe_and_brief_json_are_compact_under_the_grammar_budget(self):
+        """CLI schema JSON stays compact so it keeps headroom under 32 KiB."""
+        from scripts.build_public_language_grammar import MAX_PUBLIC_GRAMMAR_BYTES
+        for flag in ("--describe", "--brief"):
+            with self.subTest(flag=flag):
+                result = subprocess.run([sys.executable, str(CLI), flag, "--json"],
+                                        capture_output=True, timeout=8)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                text = result.stdout.decode("utf-8")
+                # One compact line: the same logical JSON a default-separator
+                # dumps would give (``", "``/``": "``), nothing else.
+                self.assertEqual(text, json.dumps(json.loads(text), ensure_ascii=False,
+                                                  sort_keys=True, separators=(",", ":")) + "\n")
+                self.assertLess(len(result.stdout), MAX_PUBLIC_GRAMMAR_BYTES)
+
     def test_json_diagnostic_is_deterministic_across_runs(self):
         a = invoke("-", "--target", "user", "--json", stdin=BAD_TAG.encode())
         b = invoke("-", "--target", "user", "--json", stdin=BAD_TAG.encode())

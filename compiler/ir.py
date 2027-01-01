@@ -132,6 +132,12 @@ else:
     )
 
 
+#: Root expression kinds the generated-C checker accepts for a bytes print
+#: length (``checked_count``) and a bytes store index (``checked_index``).
+BYTES_LENGTH_KINDS = frozenset({"u32", "u64", "literal"})
+BYTES_INDEX_KINDS = frozenset({"u32", "u64", "i32", "i64", "literal", "negative_literal"})
+
+
 class _Lowerer(_ExpressionLowering):
     """Lower one parsed ``Program`` into ``ProgramIR``."""
 
@@ -414,6 +420,23 @@ class _Lowerer(_ExpressionLowering):
                 if isinstance(element, StructType):
                     return struct_code(element.name)
         return self._kind(item, node)
+
+    def _lower_bytes_operand(self, source: str, node: Node,
+                             allowed: frozenset[str], error: str) -> ExprIR:
+        """Lower one bytes length/index operand under the C path's kind rule.
+
+        ``compiler.language.checked_count``/``checked_index`` classify the raw
+        expression kind first and quote the bytes-specific message for every
+        other kind (a bool variable, literal or call, a comparison, a whole
+        struct value). Gate that same root kind before ``_lower_expr`` so
+        ``ir.lower`` reports the identical message instead of the generic
+        "expected number expression" or whole-struct wording.
+        """
+        root_kind = self._symbolic_kind(parse_expression_ast(node, source).body,
+                                        node)
+        if root_kind not in allowed:
+            fail(node, error)
+        return self._lower_expr(source, node)
 
     def _not_a_struct_value(self, item: ast.AST, node: Node,
                             required: str) -> str:
@@ -812,7 +835,9 @@ class _Lowerer(_ExpressionLowering):
                 buffer = self._lookup(text) if text else None
                 if buffer is None or not isinstance(buffer.type, BytesType):
                     fail(node, bytes_print_value_error(node.attrs.get("value", "")))
-                length = self._lower_expr(node.attrs["length"], node)
+                length = self._lower_bytes_operand(node.attrs["length"], node,
+                                                   BYTES_LENGTH_KINDS,
+                                                   BYTES_LENGTH_TYPE_ERROR)
                 if length.type not in (Type.U32, Type.U64):
                     fail(node, BYTES_LENGTH_TYPE_ERROR)
                 constant = self._constant(length)
@@ -935,7 +960,9 @@ class _Lowerer(_ExpressionLowering):
             if not isinstance(array.type, (ArrayType, BytesType)):
                 fail(node, NOT_AN_ARRAY_STORE.format(name=name))
             if isinstance(array.type, BytesType):
-                index = self._lower_expr(node.attrs["index"], node)
+                index = self._lower_bytes_operand(node.attrs["index"], node,
+                                                  BYTES_INDEX_KINDS,
+                                                  BYTES_INDEX_TYPE_ERROR)
                 index = self._checked_index_ir(index, node, array.type.length,
                                                label="bytes")
                 bounds = self._bounds_rule(index, array.type.length)
