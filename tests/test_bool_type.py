@@ -425,6 +425,34 @@ class BoolRefusalTests(unittest.TestCase):
                               diagnostic["hint"])
                 self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
 
+    def test_a_unicode_whitespace_padded_bool_case_value_keeps_the_exhaustive_if_else_repair(self) -> None:
+        for padded in ("\xa0true ", "\u2003false", "\x1cfalse "):
+            with self.subTest(value=repr(padded)):
+                diagnostic = diagnose(program(
+                    '<let name="f" type="bool" value="true"/>'
+                    f'<switch expr="f"><case value="{padded}">'
+                    '<print>x</print></case></switch>'))
+                self.assertEqual(diagnostic["code"], "HK110_SWITCH")
+                self.assertIn(f"<case> value {padded!r} must be an integer literal",
+                              diagnostic["message"])
+                self.assertIn("true and false are bool literals, not case values",
+                              diagnostic["hint"])
+                self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
+
+    def test_literal_backslash_text_does_not_take_the_bool_case_hint(self) -> None:
+        for text in ("\\ttrue", "\\nfalse", "\\\\ttrue"):
+            with self.subTest(value=repr(text)):
+                diagnostic = diagnose(program(
+                    '<let name="f" type="bool" value="true"/>'
+                    f'<switch expr="f"><case value="{text}">'
+                    '<print>x</print></case></switch>'))
+                self.assertEqual(diagnostic["code"], "HK110_SWITCH")
+                self.assertIn(f"<case> value {text!r} must be an integer literal",
+                              diagnostic["message"])
+                self.assertNotIn("true and false are bool literals", diagnostic["hint"])
+                self.assertIn("every case value is a unique integer literal",
+                              diagnostic["hint"])
+
     def test_a_same_line_comment_does_not_shadow_the_case_tag(self) -> None:
         for comment in ("<!-- <set> -->", "<!-- <SET> -->"):
             with self.subTest(comment=comment):
