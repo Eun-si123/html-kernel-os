@@ -139,8 +139,13 @@ class _SourceContext:
         # HTMLParser lowercases tag names, so match the raw source the same way.
         # Drop same-line HTML comments first so `<!-- <set> --> <case ...>`
         # names <case>, not the tag spelled inside the comment.
-        line = re.sub(r"<!--.*?-->", "", self.line_text())
-        line = re.sub(r"<!--.*", "", line)
+        line = self.line_text()
+        while (start := line.find("<!--")) != -1:
+            end = line.find("-->", start + 4)
+            if end == -1:
+                line = line[:start]
+                break
+            line = line[:start] + line[end + 3:]
         match = re.search(r"<([a-z][a-z0-9_-]*)", line, re.IGNORECASE)
         return match.group(1).lower() if match else None
 
