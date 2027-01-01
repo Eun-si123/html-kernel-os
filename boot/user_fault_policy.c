@@ -323,16 +323,18 @@ bool htmlk_m5_refused_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2) {
  * the next page. The CPU then saves RIP at the instruction start and CR2 at
  * the first byte of the refused page, so RIP != CR2. Admit only a fetch fault
  * whose RIP is an owned executable user byte and whose CR2 is the first byte
- * of the immediately following page within the 15-byte architectural maximum
- * instruction length. Non-fetch errors and far-away or backwards CR2 stay
- * rejected; the unrelated RIP == CR2 form keeps using the predicate above. */
+ * of the immediately following page. The instruction byte at CR2 is the
+ * (CR2 - RIP + 1)-th byte of that instruction, so CR2 - RIP must be at most 14
+ * for the whole instruction to stay within the 15-byte x86-64 maximum length.
+ * Non-fetch errors and far-away or backwards CR2 stay rejected; the unrelated
+ * RIP == CR2 form keeps using the predicate above. */
 bool htmlk_m5_spanning_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2,
                                   uint64_t code_bytes, bool stack_executable) {
     if (error != UINT64_C(0x14) && error != UINT64_C(0x15)) return false;
     if (!htmlk_m5_code_tail_rip(rip, code_bytes) &&
         !htmlk_m5_exec_stack_rip(rip, stack_executable))
         return false;
-    if (cr2 <= rip || cr2 - rip > UINT64_C(15)) return false;
+    if (cr2 <= rip || cr2 - rip > UINT64_C(14)) return false;
     return cr2 == (rip | UINT64_C(0xFFF)) + UINT64_C(1);
 }
 

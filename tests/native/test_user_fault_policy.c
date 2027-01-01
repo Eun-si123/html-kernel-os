@@ -672,12 +672,12 @@ int main(void) {
                                         64U,false));
     assert(htmlk_m5_spanning_user_fetch(0x14U,user_base+0xFFFU,user_base+0x1000U,
                                         64U,false));
-    assert(htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF1U,user_base+0x1000U,
-                                        64U,false)); /* exactly 15 bytes */
     assert(htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF2U,user_base+0x1000U,
-                                        64U,false)); /* 14 bytes */
+                                        64U,false)); /* 14 ahead: 15-byte instr */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF1U,user_base+0x1000U,
+                                         64U,false)); /* 15 ahead needs 16 bytes */
     assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF0U,user_base+0x1000U,
-                                         64U,false)); /* 16 bytes: too far */
+                                         64U,false)); /* 16 ahead: too far */
     assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFFFU,user_base+0xFFEU,
                                          64U,false)); /* CR2 behind RIP */
     assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFFFU,user_base+0xFFFU,
@@ -958,10 +958,12 @@ int main(void) {
     off.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
     assert(htmlk_m5_offimage_pf_owned(&off,false)); /* valid RSP owned too */
     off.frame.user_rsp=0U;
-    off.frame.rip=user_base+0xFF1U;      /* exactly 15 bytes ahead */
+    off.frame.rip=user_base+0xFF2U;      /* 14 ahead: 15-byte instruction */
     off.error_code=0x15U;
     assert(htmlk_m5_offimage_pf_owned(&off,false));
-    off.frame.rip=user_base+0xFF0U;      /* 16 bytes ahead: too far */
+    off.frame.rip=user_base+0xFF1U;      /* 15 ahead needs a 16-byte instr */
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.rip=user_base+0xFF0U;      /* 16 ahead: too far */
     assert(!htmlk_m5_offimage_pf_owned(&off,false));
     off.frame.rip=user_base+0xFFFU; off.cr2=user_base+0xFFEU;
     assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* CR2 behind RIP */

@@ -167,7 +167,8 @@ bool htmlk_m5_exec_stack_rip(uint64_t rip, bool stack_executable);
 bool htmlk_m5_refused_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2);
 /* M5 H-1: page-spanning instruction fetch (error 0x14/0x15) whose RIP is an
  * owned executable user byte and whose CR2 is the first byte of the next page
- * within the 15-byte maximum instruction length. */
+ * at most 14 bytes ahead (the full instruction, including the refused byte,
+ * stays within the 15-byte maximum length). */
 bool htmlk_m5_spanning_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2,
                                   uint64_t code_bytes, bool stack_executable);
 /* Exact five-qword TSS.RSP0 frame for a no-error-code vector with an owned
@@ -186,7 +187,7 @@ bool htmlk_m5_offimage_ss_owned(const struct htmlk_m5_bad_gp_owner *ctx,
 /* #PF on IST2, error word at IST2-48: an out-of-image executable RIP with a
  * data fault (error 4..7), a refused CPL3 instruction fetch (0x14/0x15 with
  * RIP == CR2) or a page-spanning instruction fetch (0x14/0x15 with CR2 at the
- * next page within 15 bytes of RIP). */
+ * next page at most 14 bytes ahead of RIP). */
 bool htmlk_m5_offimage_pf_owned(const struct htmlk_m5_bad_pf_owner *ctx,
                                 bool stack_executable);
 #endif

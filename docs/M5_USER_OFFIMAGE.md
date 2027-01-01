@@ -70,9 +70,9 @@ with the exact architectural address relation the CPU produces.
     (the fetch address itself); no reserved-bit form and no data-fault error.
   - `htmlk_m5_spanning_user_fetch()` — a page-spanning instruction fetch: error
     `0x14`/`0x15`, `RIP` an owned executable user byte (code tail or no-NX stack),
-    and `CR2` the first byte of the immediately following page within the 15-byte
-    maximum x86-64 instruction length. Far-away, backwards, same-page and
-    non-fetch forms stay rejected.
+    and `CR2` the first byte of the immediately following page at most 14 bytes
+    ahead of `RIP` (the refused byte is the last byte of a ≤15-byte instruction).
+    Far-away, backwards, same-page and non-fetch forms stay rejected.
   - `htmlk_m5_offimage_noerr_owned()` now takes the vector: out-of-image executable
     RIP as before, plus for **trap-class vectors 1/3 only** the exact one-past-page
     address (`BASE+4096` when `RIP-1` is in the code tail, `STACK` when `RIP-1` is
@@ -122,8 +122,9 @@ with the exact architectural address relation the CPU produces.
   only the private stack page **and only with the CPU unable to set NX**; the fetch
   predicate only `0x14`/`0x15` with `RIP == CR2` (all 256 error values enumerated);
   the spanning-fetch predicate accepts only owned executable RIPs with `CR2` at the
-  next page start within 15 bytes (and rejects 16 bytes, backwards, same-page,
-  non-adjacent, non-fetch and unowned RIPs); the vector-aware no-error-code proof
+  next page start at most 14 bytes ahead (and rejects 15+ bytes, backwards,
+  same-page, non-adjacent, non-fetch and unowned RIPs); the vector-aware
+  no-error-code proof
   accepts a **valid** and a poisoned user RSP, and rejects in-image RIPs, the stack
   page under NX, the supervisor half, one-past-page RIPs for fault-class vectors
   0/6/16, any other vector, and a one-past-page RIP more than one byte past. All
@@ -149,7 +150,8 @@ the saved user RIP/RSP/CR2. The trap one-past-page allowance is limited to vecto
 3 (`#DB`/`#BP`) and to the exact page boundary; fault-class `#DE`/`#UD`/`#MF` and every
 error-code vector keep rejecting out-of-image and one-past-page RIPs. Page-spanning
 instruction fetch is limited to error `0x14`/`0x15` with `CR2` at the first byte of the
-immediately adjacent page within 15 bytes of an owned executable RIP. `#NM`, `#XM`
+immediately adjacent page and at most 14 bytes ahead of an owned executable RIP
+(a 15-byte instruction including the refused byte). `#NM`, `#XM`
 and `#AC` remain fail-stop: `#XM` was
 investigated for this gate and **QEMU TCG never delivers it** (with `CR4.OSXMMEXCPT` set
 and an unmasked `MXCSR`, an unmasked SIMD invalid operation still ran to the trailing
