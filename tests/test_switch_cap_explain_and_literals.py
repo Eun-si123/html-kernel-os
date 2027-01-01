@@ -14,7 +14,14 @@ What this proves
   <case> tag, and leading zeros count by value, not by digit count.
 * A bare decimal <switch expr="02"> is normalised to 2 (decimals are never
   octal): it compiles, evaluates as 2 in the typed IR, and never leaks the
-  synthetic `(02) == (2)` Python SyntaxError.
+  synthetic `(02) == (2)` Python SyntaxError. An optionally signed decimal
+  subject normalises the same way by value (`-02` is -2, `+08` is 8, `- 02`
+  is -2, trimmed), a signed literal past u64 reports the same range error
+  instead of an expression-size or Python leading-zero error, and a negative
+  subject past INT64_MIN reports the ordinary i64 range error at the switch.
+* The explain cause and the over-limit hint bind each ceiling to its target
+  (64 to kernel/Ring3, 4096 to Linux), and the subject tests exercise the
+  second case and the final <default>, not only the first case.
 
 What this does NOT prove
 ------------------------
@@ -84,14 +91,22 @@ def message_of(run) -> str:
 
 
 class SwitchCeilingExplainTests(unittest.TestCase):
+    def assert_ceilings_bound_to_targets(self, causes: list[str]) -> None:
+        """Each ceiling must sit next to its own target, so swapped values fail."""
+        ceiling = next(cause for cause in causes
+                       if "more than" in cause and "<case> elements" in cause)
+        self.assertRegex(ceiling,
+                         rf"more than {MAX_SWITCH_CASES} <case> elements"
+                         rf"[^,]*\bon kernel/Ring3\b")
+        self.assertRegex(ceiling,
+                         rf"more than {MAX_LINUX_SWITCH_CASES} <case> elements"
+                         rf"[^,]*\bon Linux\b")
+
     def test_hk110_causes_publish_both_case_ceilings(self) -> None:
         self.assertEqual((MAX_SWITCH_CASES, MAX_LINUX_SWITCH_CASES), (64, 4096))
         entry = htmlk_explain.resolve("HK110_SWITCH")
+        self.assert_ceilings_bound_to_targets(list(entry.causes))
         causes = " ".join(entry.causes)
-        self.assertIn(f"more than {MAX_SWITCH_CASES} <case>", causes)
-        self.assertIn(f"more than {MAX_LINUX_SWITCH_CASES} <case>", causes)
-        self.assertIn("kernel/Ring3", causes)
-        self.assertIn("Linux", causes)
         self.assertIn("nested <if>", causes)
         self.assertIn("<function>", entry.fix)
         self.assertIn("HK301_BOUNDS", entry.related)
@@ -99,9 +114,8 @@ class SwitchCeilingExplainTests(unittest.TestCase):
     def test_explain_json_carries_the_ceilings_and_related_code(self) -> None:
         document = htmlk_explain.explain_document(
             htmlk_explain.resolve("HK110_SWITCH"))
-        causes = " ".join(document["explain"]["causes"])
-        self.assertIn(str(MAX_SWITCH_CASES), causes)
-        self.assertIn(str(MAX_LINUX_SWITCH_CASES), causes)
+        causes = document["explain"]["causes"]
+        self.assert_ceilings_bound_to_targets(causes)
         self.assertIn("HK301_BOUNDS", document["explain"]["related"])
 
     def test_hk301_elseif_cause_points_at_hk110_for_switches(self) -> None:
@@ -126,7 +140,8 @@ class SwitchCeilingHintTests(unittest.TestCase):
         diagnostic = check(source, target=target, file="cap.html")["diagnostics"][0]
         self.assertEqual(diagnostic["code"], "HK110_SWITCH")
         hint = diagnostic["hint"]
-        self.assertIn(f"at most {MAX_SWITCH_CASES} <case>", hint)
+        self.assertIn(f"at most {MAX_SWITCH_CASES} <case> elements on kernel/Ring3",
+                      hint)
         self.assertIn(f"and {MAX_LINUX_SWITCH_CASES} on Linux", hint)
         self.assertIn("nested <if>", hint)
         self.assertIn("<function>", hint)
@@ -208,7 +223,7 @@ class SwitchSubjectLiteralTests(unittest.TestCase):
                                         ("00", 0, 1),
                                         ("0000000000000000000002", 2, 3),
                                         (" 02 ", 2, 3)):
-            with self.subTest(literal=literal):
+            with self.subTest(literal=literal, branch="first"):
                 source = subject_source(literal, matched, other)
                 compiled = compile_html(source, target="linux")
                 self.assertNotIn("leading zeros", compiled)
@@ -216,12 +231,61 @@ class SwitchSubjectLiteralTests(unittest.TestCase):
                 self.assertEqual(_Interpreter(typed).run(), "hit\n")
                 report = check(source, target="linux", file="subject.html")
                 self.assertTrue(report["ok"], report["diagnostics"])
+        # "hit" alone would also pass with a lowering that always took the
+        # first case: the second case and the final <default> each need a
+        # subject that must NOT match the first one.
+        for literal, expected in (("003", "miss\n"), ("004", "none\n"),
+                                  ("+03", "miss\n"), ("-03", "none\n")):
+            with self.subTest(literal=literal, branch=expected.strip()):
+                source = subject_source(literal, 2, 3)
+                typed = lower(source, target="linux")
+                self.assertEqual(_Interpreter(typed).run(), expected)
+                report = check(source, target="linux", file="subject.html")
+                self.assertTrue(report["ok"], report["diagnostics"])
+
+    def test_signed_decimal_subject_is_normalised_by_value(self) -> None:
+        from tests.test_typed_ir import _Interpreter
+        for literal, matched, other, expected in (
+                ("-02", -2, 0, "hit\n"), ("+08", 8, 0, "hit\n"),
+                ("-0008", -8, 0, "hit\n"), ("  -02  ", -2, 0, "hit\n"),
+                ("- 02", -2, 0, "hit\n"), ("+ 08", 8, 0, "hit\n"),
+                ("-0", 0, 1, "hit\n"), ("+000", 0, 1, "hit\n"),
+                ("-9223372036854775808", -(1 << 63), 0, "hit\n"),
+                ("-003", 2, -3, "miss\n"), ("-04", -2, -3, "none\n")):
+            with self.subTest(literal=literal, branch=expected.strip()):
+                source = subject_source(literal, matched, other)
+                compiled = compile_html(source, target="linux")
+                self.assertNotIn("leading zeros", compiled)
+                typed = lower(source, target="linux")
+                self.assertEqual(_Interpreter(typed).run(), expected)
+                report = check(source, target="linux", file="signed.html")
+                self.assertTrue(report["ok"], report["diagnostics"])
+
+    def test_negative_subject_past_i64_min_reports_i64_range_at_the_switch(self) -> None:
+        for literal, digits in (("-9223372036854775809", "9223372036854775809"),
+                                ("-18446744073709551615", "18446744073709551615"),
+                                ("- 09223372036854775809", "9223372036854775809")):
+            with self.subTest(literal=literal):
+                source = program(
+                    f'<switch expr="{literal}"><case value="1">'
+                    '<print value="1"/></case></switch><halt/>')
+                expected = (f'line 1, column {source.index("<switch") + 1}: '
+                            f"negative integer literal -{digits} outside i64 range")
+                compiled = message_of(
+                    lambda: compile_html(source, target="linux"))
+                lowered = message_of(lambda: lower(source, target="linux"))
+                self.assertEqual(compiled, lowered)
+                self.assertEqual(compiled, expected)
+                diagnostic = check(source, target="linux",
+                                   file="neg-range.html")["diagnostics"][0]
+                self.assertEqual(diagnostic["code"], "HK202_TYPE")
 
     def test_out_of_range_numeric_subject_reports_range_at_the_switch(self) -> None:
         for literal in ("18446744073709551616",
                         "00000000000000000000018446744073709551616",
-                        "9" * 5000):
-            with self.subTest(digits=len(literal)):
+                        "9" * 5000, "-" + "9" * 300, "+" + "9" * 300,
+                        "-18446744073709551616"):
+            with self.subTest(sign=literal[:1], digits=len(literal)):
                 source = program(
                     f'<switch expr="{literal}"><case value="1">'
                     '<print value="1"/></case></switch><halt/>')

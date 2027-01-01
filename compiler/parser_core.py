@@ -267,10 +267,12 @@ CHAIN_NEEDS_HEAD = ("an <{tag}> must directly follow an </if>, </elseif> or "
 # Zig's comptime-known prong.
 CASE_VALUE_ERROR = ("<case> value {text!r} must be an integer literal "
                     "(decimal or 0x hexadecimal)")
-# A subject that is one bare name or one decimal literal is compared in place;
-# anything else is bound to one temporary <let> first. The literal's value (not
-# its digit count) is bounded by u64 when the switch is lowered.
-SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]+)\Z")
+# A subject that is one bare name or one optionally signed decimal literal is
+# compared in place; anything else is bound to one temporary <let> first. A
+# literal's value (not its digit count) is bounded by u64 when the switch is
+# lowered, reading an optional sign (with any spaces after it, as case_literal
+# does) and leading zeros by value like a <case>.
+SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[+-]?\s*[0-9]+)\Z")
 
 #: The one comparison spelling table both front halves share.
 COMPARISON_SYMBOLS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
@@ -1006,14 +1008,23 @@ class KernelParser(HTMLParser):
                        "elements, which also bounds the lowered branch depth")
         subject = expr.strip()
         if SIMPLE_SWITCH_EXPR.match(subject):
-            if subject[0].isdigit():
+            if subject[0].isdigit() or subject[0] in "+-":
                 # A numeric subject is compared by value, like a <case> value:
-                # leading zeros stay decimal ("02" is 2, "00" is 0) and the
-                # lowered comparison is built from the canonical digits.
-                digits = subject.lstrip("0") or "0"
+                # leading zeros stay decimal ("02" is 2, "00" is 0) and an
+                # optional sign is kept by value ("-02" is -2, "+08" is 8),
+                # so the lowered comparison is built from canonical digits.
+                sign = "-" if subject[0] == "-" else ""
+                digits = subject.lstrip("+-").strip().lstrip("0") or "0"
                 if len(digits) > 20 or int(digits) > UINT64_MAX:
                     fail(node, "integer literal outside u64 range")
-                subject = digits
+                # A negative subject is compared through an i64 negative
+                # literal, so past INT64_MIN it is refused here, at the
+                # <switch>, with the same message the literal itself gets.
+                if sign and digits != "0" and (len(digits) > 19
+                                                or int(digits) > (1 << 63)):
+                    fail(node, f"negative integer literal -{digits} outside "
+                               "i64 range")
+                subject = "0" if digits == "0" else sign + digits
         else:
             subject = self._free_switch_name()
             self.stack[-1].children.append(
