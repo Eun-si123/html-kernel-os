@@ -11,12 +11,34 @@
  * fault is genuine self-inflicted user state. Exception and interrupt
  * delivery clear NT in the kernel's own RFLAGS, and no retirement path IRETs
  * through the retired task's saved frame, so admitting NT here never reaches
- * the IA-32e IRET NT #GP. Resumption validators (dual `resumable`, timeout and
- * preempt frame checks) keep rejecting NT: an NT=1 task is retired, not
- * resumed. IF is checked separately by each caller where it applies. */
+ * the IA-32e IRET NT #GP. Retirement is not resumption: every path that
+ * would IRET back to CPL3 uses the strict counterpart
+ * htmlk_m5_user_resume_rflags_inline() below (single-shell syscall resume,
+ * dual-HKEX `resumable`, timeout and M4-D preempt frame checks), so an NT=1
+ * task is retired, never resumed. IF is checked separately by each
+ * retirement caller where it applies. */
 static inline bool htmlk_m5_user_retire_rflags_inline(uint64_t flags) {
     return (flags & UINT64_C(0x2)) != 0 &&
            (flags & (UINT64_C(3) << 12 | UINT64_C(1) << 17)) == 0;
+}
+/* Saved CPL3 RFLAGS that a *resumption* gate may IRET back to.
+ * The strict counterpart of the retirement proof above, shared inline by
+ * every path that resumes CPL3 state: the single-shell INT 0x80 return, the
+ * dual-HKEX `resumable` frame check, the x2APIC timeout frame validator and
+ * the M4-D preempt frame guard. Reserved bit 1 must be set and IOPL
+ * (bits 12-13), NT (bit 14) and VM (bit 17) must be clear. CPL3 POPFQ can set
+ * NT, but IA-32e IRET of NT=1 is not a resumed state this kernel supports:
+ * an NT=1 frame is retired by its owning gate, not resumed. IF (bit 9) must
+ * equal `expected_if`: the single-shell entry leaves IF=0 unless
+ * HTMLK_M5_USER_TIMEOUT enters with IF=1 (boot/user_entry.S), while the dual,
+ * timeout and preempt validators always expect IF=1. Other flag bits
+ * (CF..OF, TF, DF, RF, AC, ID) are left unrestricted. */
+static inline bool htmlk_m5_user_resume_rflags_inline(uint64_t flags,
+                                                       bool expected_if) {
+    return (flags & UINT64_C(0x2)) != 0 &&
+           (((flags >> 9U) & UINT64_C(1)) == (uint64_t)expected_if) &&
+           (flags & (UINT64_C(3) << 12 | UINT64_C(1) << 14 |
+                     UINT64_C(1) << 17)) == 0;
 }
 /* Pure validation; caller must additionally prove an active, owned process. */
 bool htmlk_m5_user_fault_frame_valid(unsigned vector, uint64_t rip,
