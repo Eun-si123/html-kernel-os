@@ -23,6 +23,9 @@ kernel in real BIOS QEMU (exit **45**, no prompt, no reclamation):
 | same with `xorq %rsp,%rsp` first | **#PF** vector `0E` | `M3_RIP=0xFFFF800000000000`, `M3_ERROR=0x14` | exit 45 |
 | `supfetch`: `jmp 0xffffffff80000000` (present supervisor page) | **#PF** vector `0E` | `M3_RIP=0xFFFFFFFF80000000`, `M3_ERROR=0x15` | exit 45 |
 | `stackud` on `-cpu qemu64,-nx`: `UD2` written to the own writable stack and executed | **#UD** vector `06` | `M3_RIP=0x400000001FD0` (private stack page) | exit 45 |
+| `tail4095`: `jmp` to the last byte of the code page (`0x0FFF`, `0x00`), ModRM fetched from the next (NX stack) page | **#PF** vector `0E` | `M3_RIP=0x400000000FFF`, `M3_ERROR=0x15`, `M3_CR2=0x400000001000` (`RIP != CR2`) | exit 45 |
+| `irettf`: TF=1 armed through `IRETQ`, `00 00` at offset `0x0FFE` completes, trap saves post-instruction RIP | **#DB** vector `01` | `M3_RIP=0x400000001000` (one past the code page) | exit 45 |
+| `stackend-bp` on `-cpu qemu64,-nx`: `INT3` (`0xCC`) in the last byte of the executable stack page | **#BP** vector `03` | `M3_RIP=0x400000002000` = `STACK` (one past the stack page) | exit 45 |
 
 Two architectural facts make this a real defect rather than a synthetic one:
 
@@ -36,7 +39,13 @@ Two architectural facts make this a real defect rather than a synthetic one:
    private address or to the supervisor half faults on the fetch itself (error word
    `0x14` not present, `0x15` present but supervisor/non-executable, RIP == CR2). No
    data address is touched. On a CPU without NX the private stack page is executable
-   too, so the same holds for code written onto the stack.
+   too, so the same holds for code written onto the stack. Two page-boundary
+   artefacts of the same ownership rule also killed the shell: an instruction that
+   starts on the last bytes of an executable page and fetches its ModRM/immediate
+   from the next page reports `RIP` at the instruction start and `CR2` at the first
+   byte of the next page (`RIP != CR2`, error `0x14`/`0x15`), and trap-class
+   `#DB`/`#BP` save the *post-instruction* `RIP`, which can be exactly one past the
+   executable code page (`BASE+4096`) or the no-NX executable stack page (`STACK`).
 
 The strict and bad-user-RSP gates both reject any out-of-image RIP (deliberately — that
 is how they prove the fault came from the verified image), and the dedicated NX-stack
@@ -46,7 +55,9 @@ failure mode M5-E exists to prevent.
 
 ## Change
 
-All of it is additive: **no existing gate was widened or relaxed.**
+These gates are additive: the strict in-image RIP bound and the bad-user-RSP proofs
+are unchanged, and the page-boundary forms below only extend the out-of-image gates
+with the exact architectural address relation the CPU produces.
 
 - `boot/user_fault_policy.{h,c}`: new pure predicates and owner proofs.
   - `htmlk_m5_code_tail_rip()` — exactly the tail of the owned code page,
@@ -57,11 +68,22 @@ All of it is additive: **no existing gate was widened or relaxed.**
     (no NX). With NX the fetch faults first and the existing NX-stack gate owns it.
   - `htmlk_m5_refused_user_fetch()` — exactly error `0x14`/`0x15` with saved `RIP == CR2`
     (the fetch address itself); no reserved-bit form and no data-fault error.
-  - `htmlk_m5_offimage_noerr_owned()`, `htmlk_m5_offimage_gp_owned()`,
+  - `htmlk_m5_spanning_user_fetch()` — a page-spanning instruction fetch: error
+    `0x14`/`0x15`, `RIP` an owned executable user byte (code tail or no-NX stack),
+    and `CR2` the first byte of the immediately following page at most 14 bytes
+    ahead of `RIP` (the refused byte is the last byte of a ≤15-byte instruction).
+    Far-away, backwards, same-page and non-fetch forms stay rejected.
+  - `htmlk_m5_offimage_noerr_owned()` now takes the vector: out-of-image executable
+    RIP as before, plus for **trap-class vectors 1/3 only** the exact one-past-page
+    address (`BASE+4096` when `RIP-1` is in the code tail, `STACK` when `RIP-1` is
+    in the no-NX executable stack page). Fault-class vectors 0/6/16 and every other
+    vector still reject one-past-page RIPs.
+  - `htmlk_m5_offimage_gp_owned()`,
     `htmlk_m5_offimage_pf_owned()` — the same exact `TSS.RSP0`/`IST2` frame positions,
     error-word positions, CPL3 selectors, RFLAGS restrictions, live-owner state, six
     owned frames, active private CR3 and trusted supervisor return as the bad-user-RSP
-    gates, plus one out-of-image executable RIP. **The saved user RSP is not inspected
+    gates, plus one out-of-image executable RIP (or the spanning fetch admitted by
+    `htmlk_m5_spanning_user_fetch()`). **The saved user RSP is not inspected
     and never dereferenced**, because these transfers fault just as easily with a valid
     stack as with a poisoned one.
 - `boot/user_probe.c`: `htmlk_m5_accept_offimage_noerr()` (no-error-code vectors
@@ -70,7 +92,7 @@ All of it is additive: **no existing gate was widened or relaxed.**
   proofs of its vector have rejected, so the existing vector markers keep their exact
   meaning. New markers: `M5_E3_USER_OFFIMAGE_EXEC_RETIRED`,
   `M5_E3_USER_OFFIMAGE_GP_RETIRED`, `M5_E3_USER_OFFIMAGE_PF_RETIRED`,
-  `M5_E3_USER_OFFIMAGE_FETCH_RETIRED`.
+  `M5_E3_USER_OFFIMAGE_FETCH_RETIRED` (also used for the page-spanning fetch).
 - `boot/exception_idt.c`: the new proof is tried last in vectors 0, 1, 3, 6, 13, 14 and
   16, inside `HTMLK_M5_USER_FAULT_RECOVER` only. Every other vector, every kernel-origin
   (`CS & 3 == 0`) frame and every non-opt-in build keeps the original fail-stop `panic()`.
@@ -83,18 +105,30 @@ All of it is additive: **no existing gate was widened or relaxed.**
   (`M5_E3_USER_OFFIMAGE_GP_RETIRED`), and a **refused fetch into the supervisor half**
   (`M5_E3_USER_OFFIMAGE_FETCH_RETIRED`), each followed by a healthy `/apps/hello.hke`.
   Asserted per boot: 5 fault retirements, 5 six-frame reclamations, 5 healthy re-runs,
-  no `M3_EXCEPTION`, and the shell still ending with `M5_CONSOLE_EXIT`. The same script
-  boots one no-timer image on `-cpu qemu64,-nx`, where the private stack really is
-  executable: the RET routine on the stack still runs (a real `2026` report) and the
-  stack-resident `UD2` retires through `M5_E3_USER_OFFIMAGE_EXEC_RETIRED` instead of
-  killing the shell. Three x2APIC boots repeat the timed variant.
+  no `M3_EXCEPTION`, and the shell still ending with `M5_CONSOLE_EXIT`. A second
+  ROMFS/ISO pair runs the page-boundary family: **`tail4095`** (valid and poisoned RSP)
+  and **`irettf`** (valid and poisoned RSP) each retire through the off-image gate
+  (`M5_E3_USER_OFFIMAGE_FETCH_RETIRED` ×2, `M5_E3_USER_OFFIMAGE_EXEC_RETIRED` ×2) with
+  a healthy rerun after each, in both untimed and timed builds. The same script boots one
+  no-timer image on `-cpu qemu64,-nx`, where the private stack really is executable: the
+  RET routine on the stack still runs (a real `2026` report) and the stack-resident
+  `UD2` retires through `M5_E3_USER_OFFIMAGE_EXEC_RETIRED` instead of killing the shell;
+  its `-nx` syscall root also runs **`stackend-bp`** (`INT3` in the last stack byte,
+  `RIP = STACK`), which retires through the same off-image exec marker. Three x2APIC
+  boots repeat each timed variant.
 - `tests/native/test_user_fault_policy.c` (host, `-O0`/`-O3`, `-fsanitize=undefined
   -fno-sanitize-recover=all -Werror`, run by `tests/test_user_fault_policy.py`):
   the tail predicate accepts only `[base+code_bytes, base+4096)`; the stack predicate
   only the private stack page **and only with the CPU unable to set NX**; the fetch
-  predicate only `0x14`/`0x15` with `RIP == CR2` (all 256 error values enumerated); the
-  three owner proofs accept a **valid** and a poisoned user RSP, and reject in-image
-  RIPs, the stack page under NX, the supervisor half, wrong frame/error-word offsets,
+  predicate only `0x14`/`0x15` with `RIP == CR2` (all 256 error values enumerated);
+  the spanning-fetch predicate accepts only owned executable RIPs with `CR2` at the
+  next page start at most 14 bytes ahead (and rejects 15+ bytes, backwards,
+  same-page, non-adjacent, non-fetch and unowned RIPs); the vector-aware
+  no-error-code proof
+  accepts a **valid** and a poisoned user RSP, and rejects in-image RIPs, the stack
+  page under NX, the supervisor half, one-past-page RIPs for fault-class vectors
+  0/6/16, any other vector, and a one-past-page RIP more than one byte past. All
+  also reject wrong frame/error-word offsets,
   wrong IST2 top, kernel CS/SS, mismatched or zero CR3, unaligned/oversized image, five
   live frames, an inactive or already terminated task, missing IF, IOPL/NT/VM and a null
   context. The existing strict/NX proofs are asserted to keep rejecting the same frames
@@ -112,7 +146,13 @@ All of it is additive: **no existing gate was widened or relaxed.**
 
 Only trusted compile-time ROMFS HKEX images in the opt-in shell, one active task, no
 concurrency. The retirements do not map, unmap or retry anything and never dereference
-the saved user RIP/RSP/CR2. `#NM`, `#XM` and `#AC` remain fail-stop: `#XM` was
+the saved user RIP/RSP/CR2. The trap one-past-page allowance is limited to vectors 1 and
+3 (`#DB`/`#BP`) and to the exact page boundary; fault-class `#DE`/`#UD`/`#MF` and every
+error-code vector keep rejecting out-of-image and one-past-page RIPs. Page-spanning
+instruction fetch is limited to error `0x14`/`0x15` with `CR2` at the first byte of the
+immediately adjacent page and at most 14 bytes ahead of an owned executable RIP
+(a 15-byte instruction including the refused byte). `#NM`, `#XM`
+and `#AC` remain fail-stop: `#XM` was
 investigated for this gate and **QEMU TCG never delivers it** (with `CR4.OSXMMEXCPT` set
 and an unmasked `MXCSR`, an unmasked SIMD invalid operation still ran to the trailing
 `UD2`), so no owned `#XM` retirement was added; today the loader keeps `OSXMMEXCPT` clear

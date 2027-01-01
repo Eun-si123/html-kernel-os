@@ -663,6 +663,44 @@ int main(void) {
         if (e!=0x14U && e!=0x15U)
             assert(!htmlk_m5_refused_user_fetch(e,0x2000U,0x2000U));
     }
+    /* M5 H-1: an instruction starting on the last bytes of an owned
+     * executable page may fetch the rest of its encoding from the next page.
+     * Only fetch errors 0x14/0x15, only from an owned executable RIP, only to
+     * the first byte of the immediately following page, and only within the
+     * 15-byte architectural maximum instruction length. */
+    assert(htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFFFU,user_base+0x1000U,
+                                        64U,false));
+    assert(htmlk_m5_spanning_user_fetch(0x14U,user_base+0xFFFU,user_base+0x1000U,
+                                        64U,false));
+    assert(htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF2U,user_base+0x1000U,
+                                        64U,false)); /* 14 ahead: 15-byte instr */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF1U,user_base+0x1000U,
+                                         64U,false)); /* 15 ahead needs 16 bytes */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF0U,user_base+0x1000U,
+                                         64U,false)); /* 16 ahead: too far */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFFFU,user_base+0xFFEU,
+                                         64U,false)); /* CR2 behind RIP */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFFFU,user_base+0xFFFU,
+                                         64U,false)); /* RIP==CR2 is the other predicate */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFF8U,user_base+0xFF9U,
+                                         64U,false)); /* same page, not a boundary */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFFFU,user_base+0x1001U,
+                                         64U,false)); /* not the adjacent page start */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+0xFFFU,
+                                         user_base+0x1000U,0U,false)); /* no image */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+3U,user_base+0x1000U,
+                                         64U,false)); /* in-image RIP not in tail */
+    assert(!htmlk_m5_spanning_user_fetch(4U,user_base+0xFFFU,user_base+0x1000U,
+                                         64U,false)); /* data fault, not fetch */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,user_base+4096U,
+                                         user_base+4097U,64U,false)); /* not exec */
+    assert(htmlk_m5_spanning_user_fetch(0x14U,HTMLK_M4_USER_STACK-1U,
+                                        HTMLK_M4_USER_STACK,64U,true));
+    assert(!htmlk_m5_spanning_user_fetch(0x14U,HTMLK_M4_USER_STACK-1U,
+                                         HTMLK_M4_USER_STACK,64U,false)); /* NX */
+    assert(!htmlk_m5_spanning_user_fetch(0x15U,UINT64_C(0xffffffff80000000),
+                                         UINT64_C(0xffffffff80000001),64U,
+                                         false)); /* supervisor half */
     struct htmlk_m5_bad_noerr_owner tail = ud;
     tail.rip=user_base+64U;      /* first byte past the verified image */
     tail.code_bytes=64U;
@@ -672,46 +710,121 @@ int main(void) {
     tail.active_cr3=tail.owned_cr3; tail.saved_cr3=0x3000U;
     tail.saved_main_rsp=UINT64_C(0xffff800000300000);
     tail.has_active_app=true; tail.already_terminated=false;
-    assert(htmlk_m5_offimage_noerr_owned(&tail,false));
+    assert(htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.user_rsp=HTMLK_M4_USER_STACK-16U;  /* a valid stack is owned here too */
-    assert(htmlk_m5_offimage_noerr_owned(&tail,false));
+    assert(htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     assert(!htmlk_m5_bad_noerr_stack_owned(&tail)); /* strict gate unchanged */
     tail.user_rsp=0U;
     tail.rip=user_base;
-    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* in image: not here */
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false)); /* in image: not here */
     tail.rip=user_base+4096U;
-    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* stack page, NX on */
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false)); /* one past code page: fault-class */
     tail.rip=UINT64_C(0xffffffff80000000);
-    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* supervisor half */
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false)); /* supervisor half */
     tail.rip=HTMLK_M4_USER_STACK-8U;
-    assert(!htmlk_m5_offimage_noerr_owned(&tail,false)); /* NX: fetch refused */
-    assert(htmlk_m5_offimage_noerr_owned(&tail,true));   /* no NX: exec stack */
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false)); /* NX: fetch refused */
+    assert(htmlk_m5_offimage_noerr_owned(0U,&tail,true));   /* no NX: exec stack */
     tail.rip=user_base+64U;
-    tail.cs=8U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));tail.cs=0x2bU;
-    tail.ss=0x10U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));tail.ss=0x33U;
-    tail.frame_address-=8U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.cs=8U;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));tail.cs=0x2bU;
+    tail.ss=0x10U;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));tail.ss=0x33U;
+    tail.frame_address-=8U;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.frame_address+=8U;
     tail.active_cr3=tail.saved_cr3;
-    assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.active_cr3=tail.owned_cr3;
-    tail.live_frames=5U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.live_frames=5U;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.live_frames=6U;
-    tail.has_active_app=false;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.has_active_app=false;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.has_active_app=true;
     tail.already_terminated=true;
-    assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.already_terminated=false;
-    tail.expected_if=false;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.expected_if=false;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.expected_if=true;
     tail.rflags|=UINT64_C(1)<<17;
-    assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.rflags=0x202U;
-    tail.saved_main_rsp=0U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.saved_main_rsp=0U;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.saved_main_rsp=UINT64_C(0xffff800000300000);
-    tail.code_bytes=0U;assert(!htmlk_m5_offimage_noerr_owned(&tail,false));
+    tail.code_bytes=0U;assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
     tail.code_bytes=64U;
-    assert(!htmlk_m5_offimage_noerr_owned(NULL,false));
-    assert(!htmlk_m5_offimage_noerr_owned(NULL,true));
+    assert(!htmlk_m5_offimage_noerr_owned(0U,NULL,false));
+    assert(!htmlk_m5_offimage_noerr_owned(0U,NULL,true));
+    /* M5 H-2: trap-class #DB/#BP save the post-instruction RIP, which can be
+     * exactly one past the owned executable page (BASE+4096 after the code
+     * page tail, STACK after the no-NX stack page). Only vectors 1 and 3 may
+     * use that boundary and only when RIP-1 is an owned executable byte;
+     * fault-class vectors 0/6/16 and every other vector keep rejecting it. */
+    /* Under NX (stack_executable=false) BASE+4096 is one past the executable
+     * code page: only trap-class vectors 1/3 own it. On a no-NX CPU that same
+     * address is simply the first executable byte of the stack page, which
+     * every no-error-code vector already owns through exec_stack_rip(). */
+    tail.rip=user_base+4096U; tail.code_bytes=64U;
+    assert(htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    assert(htmlk_m5_offimage_noerr_owned(3U,&tail,false));
+    assert(htmlk_m5_offimage_noerr_owned(1U,&tail,true));
+    assert(htmlk_m5_offimage_noerr_owned(3U,&tail,true));
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,false));
+    assert(!htmlk_m5_offimage_noerr_owned(6U,&tail,false));
+    assert(!htmlk_m5_offimage_noerr_owned(16U,&tail,false));
+    assert(htmlk_m5_offimage_noerr_owned(0U,&tail,true)); /* exec stack page */
+    assert(htmlk_m5_offimage_noerr_owned(6U,&tail,true));
+    assert(htmlk_m5_offimage_noerr_owned(16U,&tail,true));
+    for (unsigned vec=0;vec<=31U;++vec) {
+        if (vec!=1U && vec!=3U)
+            assert(!htmlk_m5_offimage_noerr_owned(vec,&tail,false));
+    }
+    tail.rip=user_base+4096U;             /* boundary: RIP-1 is code tail */
+    tail.code_bytes=4096U;                /* impossible image length: reject */
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    tail.code_bytes=0U;
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    tail.code_bytes=64U;
+    tail.rip=user_base+4095U;             /* tail, not one past page: still owned */
+    assert(htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    assert(htmlk_m5_offimage_noerr_owned(0U,&tail,false));
+    tail.rip=user_base+4097U;             /* two past the page: never one-past */
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,false));
+    assert(htmlk_m5_offimage_noerr_owned(1U,&tail,true));   /* no NX: stack page */
+    tail.rip=user_base+4096U;
+    tail.cs=8U;assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));tail.cs=0x2bU;
+    tail.ss=0x10U;assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,false));tail.ss=0x33U;
+    tail.frame_address-=8U;
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    tail.frame_address+=8U;
+    tail.active_cr3=tail.saved_cr3;
+    assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,false));
+    tail.active_cr3=tail.owned_cr3;
+    tail.live_frames=5U;assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    tail.live_frames=6U;
+    tail.has_active_app=false;
+    assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,false));
+    tail.has_active_app=true;
+    tail.already_terminated=true;
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    tail.already_terminated=false;
+    tail.expected_if=false;
+    assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,false));
+    tail.expected_if=true;
+    tail.rflags|=UINT64_C(1)<<17;
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false));
+    tail.rflags=0x202U;
+    tail.saved_main_rsp=0U;
+    assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,false));
+    tail.saved_main_rsp=UINT64_C(0xffff800000300000);
+    /* No-NX executable stack page: one-past-page RIP = HTMLK_M4_USER_STACK. */
+    tail.rip=HTMLK_M4_USER_STACK; tail.code_bytes=64U;
+    assert(htmlk_m5_offimage_noerr_owned(1U,&tail,true));
+    assert(htmlk_m5_offimage_noerr_owned(3U,&tail,true));
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,false)); /* NX: not executable */
+    assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,false));
+    assert(!htmlk_m5_offimage_noerr_owned(0U,&tail,true));
+    assert(!htmlk_m5_offimage_noerr_owned(6U,&tail,true));
+    assert(!htmlk_m5_offimage_noerr_owned(16U,&tail,true));
+    tail.rip=HTMLK_M4_USER_STACK+1U;      /* two past stack page: reject */
+    assert(!htmlk_m5_offimage_noerr_owned(1U,&tail,true));
+    assert(!htmlk_m5_offimage_noerr_owned(3U,&tail,true));
     struct htmlk_m5_bad_gp_owner gpt = gp;
     gpt.frame.rip=user_base+64U; gpt.frame.code_bytes=64U;
     gpt.frame.user_rsp=0U; gpt.frame.cs=0x2bU; gpt.frame.ss=0x33U;
@@ -833,7 +946,51 @@ int main(void) {
     off.cr2=off.frame.rip; off.error_code=0x14U;
     assert(htmlk_m5_offimage_pf_owned(&off,false)); /* not present at all */
     off.cr2+=1U;
-    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* RIP != CR2 */
+    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* RIP != CR2 and no boundary span */
+    /* M5 H-1: page-spanning instruction fetch from the code-page tail into the
+     * next (NX stack) page: RIP is the instruction start in the tail, CR2 is
+     * the first byte of the next page. */
+    off.frame.rip=user_base+0xFFFU; off.cr2=user_base+0x1000U;
+    off.error_code=0x15U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false));
+    off.error_code=0x14U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* valid RSP owned too */
+    off.frame.user_rsp=0U;
+    off.frame.rip=user_base+0xFF2U;      /* 14 ahead: 15-byte instruction */
+    off.error_code=0x15U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.rip=user_base+0xFF1U;      /* 15 ahead needs a 16-byte instr */
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.rip=user_base+0xFF0U;      /* 16 ahead: too far */
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.rip=user_base+0xFFFU; off.cr2=user_base+0xFFEU;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* CR2 behind RIP */
+    off.cr2=user_base+0x1010U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* not the adjacent page start */
+    off.cr2=user_base+0x1000U; off.error_code=4U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* code-tail data fault, CR2 free */
+    off.error_code=0x15U;
+    off.frame.rip=user_base+3U;          /* in-image RIP is not a spanning source */
+    off.cr2=user_base+0x1000U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.rip=user_base+0xFFFU; off.cr2=user_base+0x1000U;
+    off.frame.code_bytes=0U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.code_bytes=64U;
+    off.frame.rip=HTMLK_M4_USER_STACK-2U; off.cr2=HTMLK_M4_USER_STACK;
+    off.error_code=0x14U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* NX stack: fetch refused */
+    assert(htmlk_m5_offimage_pf_owned(&off,true));   /* no NX: spanning exec stack */
+    off.frame.rip=UINT64_C(0xffffffff80000000);
+    off.cr2=off.frame.rip+1U; off.error_code=0x15U;
+    assert(!htmlk_m5_offimage_pf_owned(&off,false)); /* supervisor half not owned */
+    off.frame.rip=user_base+64U; off.error_code=4U; off.cr2=0U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false));
+    off.frame.rip=UINT64_C(0xffff800000000000);
+    off.cr2=off.frame.rip; off.error_code=0x14U;
+    assert(htmlk_m5_offimage_pf_owned(&off,false)); /* not present at all */
     off.cr2=off.frame.rip;
     off.frame.user_rsp=HTMLK_M4_USER_STACK-16U;
     assert(htmlk_m5_offimage_pf_owned(&off,false));

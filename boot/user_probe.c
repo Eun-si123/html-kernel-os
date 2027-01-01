@@ -1021,7 +1021,7 @@ bool htmlk_m5_accept_offimage_noerr(unsigned vector, uintptr_t frame_address,
     const struct htmlk_m5_bad_noerr_owner proof =
         offimage_owner(frame_address,htmlk_tss_rsp0(),rip,cs,flags,user_rsp,ss,
                        active_cr3);
-    if (!htmlk_m5_offimage_noerr_owned(&proof,!user_stack_nx)) return false;
+    if (!htmlk_m5_offimage_noerr_owned(vector,&proof,!user_stack_nx)) return false;
     user_faulted=true;
     log_text("M5_E3_USER_OFFIMAGE_EXEC_RETIRED\n");
     return true;
@@ -1080,7 +1080,9 @@ bool htmlk_m5_accept_offimage_pf(uintptr_t cpu_frame, uintptr_t cpu_error_word,
     };
     if (!htmlk_m5_offimage_pf_owned(&proof,!user_stack_nx)) return false;
     user_faulted=true;
-    log_text(htmlk_m5_refused_user_fetch(error,rip,cr2)
+    log_text((htmlk_m5_refused_user_fetch(error,rip,cr2) ||
+              htmlk_m5_spanning_user_fetch(error,rip,cr2,user_code_length,
+                                           !user_stack_nx))
              ? "M5_E3_USER_OFFIMAGE_FETCH_RETIRED\n"
              : "M5_E3_USER_OFFIMAGE_PF_RETIRED\n");
     return true;
