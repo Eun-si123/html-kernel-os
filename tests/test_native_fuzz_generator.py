@@ -13,6 +13,7 @@ import platform
 import random
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,16 +21,21 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+TESTS_DIR = Path(__file__).resolve().parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
 from compiler.ir import ConvertIR, Type, lower  # noqa: E402
 from compiler.language import CompileError  # noqa: E402
 from scripts import test_native_fuzz as fuzz  # noqa: E402
+from test_typed_ir import _Interpreter  # noqa: E402  (reference IR evaluator)
 
 HOST = sys.platform.startswith("linux") and platform.machine() == "x86_64"
 AUDIT_SEEDS = (202612301, 202612302, 202612303)
 GENERATED_LET = re.compile(r'<let name="((?:t|c)\d+)"')
 FAULT_DIVISOR = re.compile(r"[/%] \((?:v|w|t\d+) - (?:v|w|t\d+)\)")
-SCENE_KINDS = ("struct", "array", "bytes", "switch", "six", "signed", "bool", "narrowing")
+SCENE_KINDS = ("struct", "array", "bytes", "switch", "six", "signed", "bool",
+               "narrowing", "control")
 REQUIRED_COVERAGE = (
     "struct_defs", "struct_locals", "struct_copies", "struct_reads", "struct_writes",
     "struct_arrays", "struct_compares", "struct_param_functions", "struct_return_functions",
@@ -44,7 +50,9 @@ REQUIRED_COVERAGE = (
     "bool_param_functions", "bool_return_functions", "bool_param_calls", "bool_return_calls",
     "narrowing_conversions", "widening_conversions", "narrowing_in_branches",
     "narrowing_after_branches",
+    "elseif_chains", "elseif_links", "break_statements", "continue_statements",
 )
+CHAIN = re.compile(r"</if>(?:<elseif [^>]*>.*?</elseif>)+")
 
 
 def scene_program(generator: fuzz.Generator, kind: str) -> str:
@@ -254,6 +262,92 @@ class Round4NarrowingSceneTests(unittest.TestCase):
             work = Path(directory)
             for index in range(4):
                 source = scene_program(generator, "narrowing")
+                with self.subTest(index=index):
+                    native, reference = fuzz.build_and_run(source, work)
+                    self.assertEqual(native, reference, f"mismatch\n{source}")
+
+
+class Round5ControlFlowSceneTests(unittest.TestCase):
+    """scene_control must reach <elseif> chains and nested break/continue."""
+
+    def control_programs(self, seed, count):
+        generator = fuzz.Generator(random.Random(seed))
+        return [scene_program(generator, "control") for _ in range(count)]
+
+    def test_control_scene_emits_two_to_four_branch_chains(self):
+        text = "".join(self.control_programs(202612334, 30))
+        chains = CHAIN.findall(text)
+        self.assertGreater(len(chains), 0, "no <elseif> chain was generated")
+        links = [chain.count("<elseif ") for chain in chains]
+        self.assertGreaterEqual(min(links), 1)
+        self.assertLessEqual(max(links), 3)
+        self.assertTrue(any(count >= 2 for count in links),
+                        "no chain had two or more <elseif> links")
+        self.assertIn("<else>", text)
+
+    def test_control_scene_keeps_loop_control_inside_loops_and_last_in_branch(self):
+        for source in self.control_programs(202612334, 20):
+            roots = fuzz.parse_elements(source)
+            self.assertEqual([root.tag for root in roots], ["program"])
+            seen = {"break": 0, "continue": 0}
+
+            def walk(element, ancestors):
+                for index, child in enumerate(element.children):
+                    if child.tag in seen:
+                        seen[child.tag] += 1
+                        self.assertTrue(
+                            {"repeat", "while"} & set(ancestors + [element.tag]),
+                            f"<{child.tag}> is not inside <repeat>/<while>")
+                        self.assertEqual(
+                            index, len(element.children) - 1,
+                            f"<{child.tag}> is not the last statement of "
+                            f"<{element.tag}>")
+                    walk(child, ancestors + [element.tag])
+
+            for root in roots:
+                walk(root, [])
+            self.assertGreater(seen["break"], 0, "<break/> was never generated")
+            self.assertGreater(seen["continue"], 0, "<continue/> was never generated")
+
+    def test_control_scene_uses_boundary_loop_counts(self):
+        text = "".join(self.control_programs(202612334, 60))
+        for needle in ('times="0"', 'times="1"', 'times="2"', 'max="1"', 'max="2"'):
+            self.assertTrue(needle in text, f"loop boundary {needle} never generated")
+
+    def test_control_scene_counts_chains_and_loop_control(self):
+        totals = {"elseif_chains": 0, "elseif_links": 0,
+                  "break_statements": 0, "continue_statements": 0}
+        for source in self.control_programs(202612334, 20):
+            counts = fuzz.coverage(lower(source, target="linux"), source)
+            for key in totals:
+                totals[key] += counts[key]
+        for key, value in totals.items():
+            self.assertGreater(value, 0, f"{key} was never generated")
+
+    @unittest.skipUnless(HOST, "requires x86-64 Linux to execute the native image")
+    def test_control_programs_match_the_ir_interpreter(self):
+        generator = fuzz.Generator(random.Random(202612334))
+        with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-test-") as directory:
+            work = Path(directory)
+            for index in range(8):
+                source = scene_program(generator, "control")
+                with self.subTest(index=index):
+                    expected = _Interpreter(lower(source, target="linux")).run()
+                    image = work / f"case{index}"
+                    fuzz.compile_source(source).write(image)
+                    done = subprocess.run([str(image)], stdin=subprocess.DEVNULL,
+                                          capture_output=True, timeout=20, check=False)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(done.stdout.decode(), expected,
+                                     f"native output differs from the IR\n{source}")
+
+    @unittest.skipUnless(HOST and shutil.which("gcc"), "requires x86-64 Linux and GCC")
+    def test_control_programs_match_the_c_backend(self):
+        generator = fuzz.Generator(random.Random(202612334))
+        with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-test-") as directory:
+            work = Path(directory)
+            for index in range(4):
+                source = scene_program(generator, "control")
                 with self.subTest(index=index):
                     native, reference = fuzz.build_and_run(source, work)
                     self.assertEqual(native, reference, f"mismatch\n{source}")

@@ -39,6 +39,12 @@ The CI `full-validation` lane runs the same fuzzer as its own step,
 (`timeout-minutes: 15`), right after the direct-vs-GCC comparison; the
 default 1,200-case run stays a local check before an N2 slice merges.
 
+The generator's scenes include control flow (`scene_control`): flat
+`<elseif>` chains and `<break>`/`<continue>` inside nested bounded
+`<repeat>`/`<while>` loops, so the differential run also compares loop control
+and branch chains; `coverage()` counts the generated chains, links, breaks and
+continues beside the typed-feature counters.
+
 For M5 interactive shell, ROMFS, dual-HKEX, HTML user programs, and Ring 3 fault/timeout proofs, run the per-slice `scripts/test_m5_*.py` harnesses indexed in [docs/README.md](README.md) and [CODEMAP.md](../CODEMAP.md).
 
 **M5 N-1 (#530, commit `a851782`) — CPL3 `#SS(0)` (vector 12) containment:** on real x86-64 hardware and KVM a CPL3 non-canonical `RSP`/`RBP` implied stack reference raises `#SS(0)` (vector 12; Intel SDM Vol. 1 §3.3.7.1), not the `#GP(0)` that QEMU TCG raises (QEMU issues #928/#4205). Both the single recovery shell and the dual-HKEX runtime now admit only a CPL3 `#SS` frame with **error word 0** and the exact `TSS.RSP0-48` error word / `TSS.RSP0-40` five-word frame layout and owner proofs; any nonzero `#SS` error word (including the `#GP` selector/IDT words) and any CPL0 origin still fail-stop `panic(12, ...)`. The vector-12 error-code matrix is verified by host policy tests under GCC UBSan — `python3 -m unittest tests.test_user_fault_policy tests.test_m5_dual_fault_policy -v` (`tests/native/test_user_fault_policy.c` and `tests/native/test_m5_dual_policy.c`: error 0 admitted; every other low word, all 256 `#GP` IDT words and high-bit words rejected; CPL0/forged frames rejected; exhaustive 16-bit matrices for both `#SS` owner gates). QEMU TCG cannot raise `#SS(0)` here, so the QEMU probes are regression-only and still exercise the `#GP(0)` path; KVM/physical-hardware `#SS(0)` reproduction is **NOT RUN** (no `/dev/kvm`). See [M5_DUAL_HKEX.md](M5_DUAL_HKEX.md) and [M5_USER_POISONED_SP.md](M5_USER_POISONED_SP.md).

@@ -35,6 +35,15 @@ narrowing conversion skip its truncation in #478; ``coverage()`` counts the
 narrowing and widening conversions, the narrowing ones nested in branch or
 loop bodies, and those that follow a merged block.
 
+Round 5 adds ``scene_control``: flat sibling ``<elseif>`` chains (two to four
+branches, usually closed by an ``<else>``) and ``<break>``/``<continue>``
+inside nested bounded ``<repeat>``/``<while>`` loops, in ``<main>`` and in a
+function. Every ``<break>``/``<continue>`` sits inside an enclosing loop and is
+the last statement of its branch body, loop counts include the boundary values
+0, 1 and 2, and an outer ``<continue>`` sometimes runs before the counter
+update so only ``max=`` ends the loop; ``coverage()`` counts the chains, links,
+breaks and continues so a run cannot pass by never reaching them.
+
 This is a build-and-execute check of fixed, repository-owned fixtures generated
 in-process; it never runs user input. A mismatch is printed with the seed
 needed to reproduce it, and is first shrunk: elements are removed one at a time
@@ -95,6 +104,7 @@ COVERAGE_KEYS = (
     "bool_param_functions", "bool_return_functions", "bool_param_calls", "bool_return_calls",
     "narrowing_conversions", "widening_conversions", "narrowing_in_branches",
     "narrowing_after_branches",
+    "elseif_chains", "elseif_links", "break_statements", "continue_statements",
 )
 INT_BOUNDARY_LITERALS = frozenset((-(2 ** 63), 2 ** 63 - 1, -(2 ** 31), 2 ** 31 - 1))
 
@@ -1134,6 +1144,167 @@ class Generator:
         main.append(f'<print value="{signed_fn}(i64(5), {neg_i32}, {high_u32})"/>')
         return [], functions, main
 
+    # -- Round 5: control-flow scenes (elseif chains, break, continue) ------
+    def control_test(self, acc: str, sel: str, index: int) -> str:
+        """A fault-free boolean test over two u64 scalars of ``scene_control``."""
+        rng = self.rng
+        modulus = rng.choice((2, 3, 4, 5, 7))
+        pick = rng.random()
+        if pick < 0.3:
+            return f"{sel} % {modulus} == {index % modulus}"
+        if pick < 0.55:
+            operator = rng.choice(("==", "!=", "&gt;", "&lt;", "&gt;=", "&lt;="))
+            return f"({sel} % {modulus}) {operator} {rng.choice(COMPARISON_CONSTANTS)}"
+        if pick < 0.8:
+            operator = rng.choice(("&gt;", "&lt;", "==", "!="))
+            return f"({acc} % {modulus}) {operator} {rng.choice(COMPARISON_CONSTANTS)}"
+        joiner = rng.choice(("and", "or"))
+        return (f"({sel} % {modulus} == {index % modulus}) {joiner} "
+                f"({acc} &lt; {rng.randint(2, 12)})")
+
+    def control_chain(self, acc: str, sel: str, bodies: list[str],
+                      final: str | None) -> str:
+        """A flat sibling chain ``<if>…</if><elseif>…</elseif>[<else>…</else>]``.
+
+        ``bodies`` holds the head branch plus one body per ``<elseif>`` link,
+        so three bodies give a two-link chain; ``final`` is the closing
+        ``<else>`` body or ``None``. Each arm is a complete statement list
+        (a ``<break>``/``<continue>`` ends it).
+        """
+        tests = [self.control_test(acc, sel, 0)]
+        tests += [self.control_test(acc, sel, link) for link in range(1, len(bodies))]
+        parts = [f'<if test="{tests[0]}">{bodies[0]}</if>']
+        for test, body in zip(tests[1:], bodies[1:]):
+            parts.append(f'<elseif test="{test}">{body}</elseif>')
+        if final is not None:
+            parts.append(f"<else>{final}</else>")
+        return "".join(parts)
+
+    def scene_control(self) -> tuple[list[str], list[str], list[str]]:
+        """Flat <elseif> chains and nested <break>/<continue> in bounded loops.
+
+        The scalar core writes only <if>/<else>, <repeat>, <for> and <while>;
+        this scene reaches the two control-flow forms it never generates. Every
+        <break>/<continue> sits inside an enclosing <repeat>/<while> and is the
+        last statement of its branch body -- the placement the checker enforces
+        inside functions -- so the same shapes are legal in <main> and in a
+        function. Loop counts include the boundary values 0, 1 and 2, the loops
+        nest so an inner break/continue must target the nearest loop, and every
+        value stays a plain u64 scalar.
+        """
+        rng = self.rng
+        functions: list[str] = []
+        main: list[str] = []
+        acc = self.fresh("cfa")
+        sel = self.fresh("cfs")
+        main.append(f'<let name="{acc}" value="{rng.choice(("0", "1", "2", "3", "5"))}"/>')
+        main.append(f'<let name="{sel}" value="(v + {rng.randint(0, 11)}) * {rng.randint(1, 5)}"/>')
+
+        def value_of(name: str, other: str) -> str:
+            return rng.choice([
+                f"{name} + {rng.randint(1, 9)}",
+                f"{name} ^ {rng.randint(1, 15)}",
+                f"{name} * {rng.choice((2, 3, 5))}",
+                f"({name} &gt;&gt; 1) + {rng.randint(1, 7)}",
+                f"({name} + {other}) ^ {rng.randint(1, 7)}",
+                f"{name} - {rng.randint(1, 4)}",
+            ])
+
+        def arm(name: str, other: str, *, terminal: str | None = None,
+                prints: bool = True) -> str:
+            parts: list[str] = []
+            for _ in range(rng.randint(1, 2)):
+                if prints and rng.random() < 0.45:
+                    parts.append(f'<print value="{name}"/>')
+                else:
+                    parts.append(f'<set name="{name}" value="{value_of(name, other)}"/>')
+            if terminal is not None:
+                parts.append(f"<{terminal}/>")
+            return "".join(parts)
+
+        # 1. A flat <elseif> chain in <main>: 2-4 branches, usually closed by
+        #    a final <else>.
+        links = rng.choice((1, 2, 2, 3))
+        main.append(self.control_chain(
+            acc, sel, [arm(acc, sel) for _ in range(links + 1)],
+            arm(acc, sel) if rng.random() < 0.7 else None))
+        main.append(f'<print value="{acc}"/>')
+
+        # 2. <repeat> with <break> and <continue> in plain branches.
+        count = rng.choice((1, 1, 2, 3, 4, 8))
+        main.append(
+            f'<repeat times="{count}">'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            f'<if test="{self.control_test(acc, sel, 1)}">'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/></if>'
+            f'<if test="{self.control_test(acc, sel, 2)}"><break/></if>'
+            f'<if test="{self.control_test(acc, sel, 3)}"><continue/></if>'
+            f'<print value="{acc}"/></repeat>')
+
+        # 3. A chain inside <repeat> whose arms end in <continue> and <break>;
+        #    the count may be 0 (zero-trip boundary).
+        count = rng.choice((0, 1, 2, 3, 4, 4))
+        bodies = [arm(acc, sel), arm(acc, sel, terminal="continue"),
+                  arm(acc, sel, terminal="break")]
+        main.append(
+            f'<repeat times="{count}">'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            + self.control_chain(acc, sel, bodies,
+                                 arm(acc, sel) if rng.random() < 0.6 else None)
+            + f'<print value="{acc}"/></repeat>')
+
+        # 4. Nested loops: the inner <break>/<continue> targets the inner loop
+        #    and the outer one the outer loop. One variant puts the outer
+        #    <continue> before the counter update, so only max= ends the loop.
+        outer = rng.choice((1, 1, 2, 3))
+        inner = rng.choice((1, 2, 2, 3, 4))
+        counter = self.fresh("cfw")
+        inner_body = (
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            f'<if test="{self.control_test(acc, sel, 1)}"><break/></if>'
+            f'<if test="{self.control_test(acc, sel, 2)}"><continue/></if>'
+            f'<print value="{acc}"/>')
+        if rng.random() < 0.5:
+            main.append(
+                f'<let name="{counter}" value="0"/>'
+                f'<while test="{counter} &lt; {outer}" max="{outer}">'
+                f'<set name="{counter}" value="{counter} + 1"/>'
+                f'<repeat times="{inner}">{inner_body}</repeat>'
+                f'<if test="{self.control_test(acc, sel, 3)}"><break/></if>'
+                f'<if test="{self.control_test(acc, sel, 4)}"><continue/></if>'
+                f'<set name="{acc}" value="{value_of(acc, sel)}"/></while>')
+        else:
+            main.append(
+                f'<let name="{counter}" value="0"/>'
+                f'<while test="{counter} &lt; {outer}" max="{outer}">'
+                f'<repeat times="{inner}">{inner_body}</repeat>'
+                f'<if test="{self.control_test(acc, sel, 3)}"><continue/></if>'
+                f'<set name="{counter}" value="{counter} + 1"/>'
+                f'<if test="{self.control_test(acc, sel, 4)}"><break/></if>'
+                f'<set name="{acc}" value="{value_of(acc, sel)}"/></while>')
+
+        # 5. The same loop control inside a function: the chain arms end in
+        #    <continue>/<break> and <return> stays the function's last child.
+        fn = self.fresh("cfn")
+        param = self.fresh("cfx")
+        local = self.fresh("cfl")
+        fn_count = rng.choice((1, 1, 2, 3, 4))
+        functions.append(
+            f'<function name="{fn}" params="{param}:u64" returns="u64">'
+            f'<let name="{local}" value="{param}"/>'
+            f'<repeat times="{fn_count}">'
+            f'<set name="{local}" value="{local} + {rng.randint(1, 9)}"/>'
+            + self.control_chain(
+                local, param,
+                [arm(local, param, prints=False),
+                 arm(local, param, prints=False, terminal="continue"),
+                 arm(local, param, prints=False, terminal="break")],
+                arm(local, param, prints=False))
+            + f'</repeat><return value="{local}"/></function>')
+        main.append(f'<print value="{fn}({rng.randint(0, 9)})"/>')
+        main.append(f'<print value="{fn}(v)"/>')
+        return [], functions, main
+
     def program(self) -> str:
 
         rng = self.rng
@@ -1156,7 +1327,8 @@ class Generator:
         for index in range(scalar_functions):
             main.append(f'<print value="fn{index}({rng.choice(CONSTANTS[:8])})"/>')
         structs: list[str] = []
-        scenes = ("struct", "array", "bytes", "switch", "six", "signed", "bool", "narrowing")
+        scenes = ("struct", "array", "bytes", "switch", "six", "signed", "bool",
+                  "narrowing", "control")
         for kind in rng.sample(scenes, rng.randint(2, 4)):
             decls, extra_functions, statements = getattr(self, f"scene_{kind}")()
             structs.extend(decls)
@@ -1260,6 +1432,14 @@ def coverage(ir, source: str) -> dict[str, int]:
     counts["switch_defaults"] = source.count("<default>")
     counts["switch_negative_cases"] = len(re.findall(r'<case value="-', source))
     counts["switch_call_subjects"] = len(re.findall(r'<switch expr="[A-Za-z_]\w*\(', source))
+
+    # Round 5: flat <elseif> chains and loop control, counted from the source
+    # text the way the switch counters are. A chain starts at the <elseif> that
+    # directly follows its head </if>; every later link is a plain <elseif>.
+    counts["elseif_links"] = source.count("<elseif ")
+    counts["elseif_chains"] = len(re.findall(r'</if><elseif ', source))
+    counts["break_statements"] = source.count("<break/>")
+    counts["continue_statements"] = source.count("<continue/>")
 
     # Round 4: narrowing (64 -> 32) and widening (32 -> 64) conversions, split
     # by whether they sit inside a branch/loop body and whether they follow a
