@@ -937,7 +937,11 @@ Every placement mistake is one positioned code, `HK108_CHAIN`, with a fix hint:
 `ast_nodes` element and one `open_elements` level (the nested spelling costs
 two), the static work/output estimate still takes the largest branch, and the
 kernel/Ring3 64-iteration, 16 KiB output, array, function and report bounds
-and the Linux ceilings are unchanged. `htmlk fmt` keeps both spellings and re-proves the tree, the typed
+and the Linux ceilings are unchanged. A chain is capped at 4,096 clauses (the
+Linux `<switch>` case ceiling, `MAX_ELSEIF_CLAUSES`): the 4,097th clause is
+refused while parsing with `HK301_BOUNDS`, before the lowered tree is built
+(see [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#nesting-and-scope-rules)).
+`htmlk fmt` keeps both spellings and re-proves the tree, the typed
 IR and per-target C before writing.
 
 Local evidence: `tests/test_elseif.py` (22 tests) runs the generated C on a
