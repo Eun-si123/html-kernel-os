@@ -993,7 +993,8 @@ class LeafDestinationTests(unittest.TestCase):
             '<if test="s == 2"><set name="s" value="0"/></if>'
             '<if test="s == 0"><set name="s" value="7"/></if>'
             '<print value="s"/><print value="s"/>')
-        image = compile_source(source)
+        with mock.patch("compiler.native_x86._test_truth", return_value=None):
+            image = compile_source(source)
         self.assertIn(encoded(lambda a: a.alu_rr(_ALU["xor"], R12, R12)), image.text)
         self.assertIn(encoded(lambda a: a.mov_ri(R12, 7)), image.text)
         self.assertNotIn(encoded(lambda a: a.mov_rr(R12, RAX)), image.text)
@@ -1388,7 +1389,8 @@ class SlotCompareTests(unittest.TestCase):
         frame = _make_frame(entry, register_locals=True, compact_layout=True)
         a_id = next(node.binding.id for node in entry
                     if getattr(getattr(node, "binding", None), "name", None) == "a")
-        image = compile_source(element_source)
+        with mock.patch("compiler.native_x86._test_truth", return_value=None):
+            image = compile_source(element_source)
         self.assertIn(encoded(lambda a: a.mem_cmp_imm(frame.slot(a_id) + 8, 9)), image.text)
         self.check(image, b"1\n", stdin=b"5\n")
 
@@ -3008,7 +3010,8 @@ class ScratchSpillTests(unittest.TestCase):
             '<if test="(x + y) &lt; (x &gt;&gt; 3)"><print value="1"/></if>'
             '<print value="2"/>')
         with mock.patch("compiler.native_x86._prune_constant_branches",
-                        side_effect=lambda nodes: nodes):
+                        side_effect=lambda nodes: nodes), \
+                mock.patch("compiler.native_x86._test_truth", return_value=None):
             image = compile_source(source)
         # CMP scratch,RAX keeps left-minus-right: 12 < 0 is false.
         self.assertIn(encoded(lambda a: a.alu_rr(_ALU["cmp"], R8, RAX)), image.text)
@@ -3887,7 +3890,8 @@ class LoopTestFoldAndRotateN258Tests(unittest.TestCase):
             '<for name="p" from="0" to="3">'
             '<if test="p &lt;= limit"><set name="n" value="n + p"/></if></for>'
             '<print value="n"/>')
-        image = compile_source(source)
+        with mock.patch("compiler.native_x86._test_truth", return_value=None):
+            image = compile_source(source)
         self.assertIn(encoded(lambda a: a.cmp_ri32(RBX, 5)), image.text)
         self.assertNotIn((5).to_bytes(4, "little"), image.text)
         if not HOST:
