@@ -2194,7 +2194,12 @@ branch counts are exactly as N2.14 left them.
 * Differential fuzzing vs the unchanged C backend:
   `scripts/test_native_fuzz.py --cases 1200 --seed 20261214` compared 857
   generated programs (343 refused by the checker, 37 runtime faults agreed by
-  both backends) with no mismatch.
+  both backends) with no mismatch. (That is the tally of the generator as of
+  this slice; the later generator revisions no longer produce refused cases —
+  the 2026-12-30 re-verification compared 5,000 of 5,000 cases with 0 refused
+  ([STATUS.md](STATUS.md)), and on `77a39e1` all 1,200 generated programs for
+  this seed pass the checker and compile on both backends, 0 refused;
+  execution was not re-run there because the host has no C compiler.)
 * `scripts/test_native_linux.py`: every Linux example matches the C backend on
   stdout, exit status and stderr, with the mutation arm and both fault arms
   (exit 65 / exit 66) unchanged.
@@ -5854,7 +5859,8 @@ shared host measured, and no general throughput claim is made. Only nested
 scalar bindings with at least two weighted reads in a body that has an unused
 register are homed; slots stay for everything else, non-scalar bindings and
 Ring3/kernel codegen. The fuzz re-verification is one local 5,000-program run
-on the merged `7d9067a` commit, not a CI step.
+on the merged `7d9067a` commit, not a CI step then (since PR #547 the
+`full-validation` lane runs a 200-case fuzz step, [VALIDATION.md](VALIDATION.md)).
 
 ## 67. N2.63 — name MOVABS-only literals through .data words in entry and helpers (2026-12-31)
 
