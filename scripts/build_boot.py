@@ -336,8 +336,12 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             run(sys.executable, ROOT / "compiler/htmlk.py", source.resolve(), "--out", generated)
         # Deterministic guest ISA: hosted GCC may target BMI2 (SHLX),
         # but baseline QEMU qemu64 deliberately lacks that extension.
+        # `-mcld` emits CLD before GCC-generated string instructions
+        # (`rep stosq`/`rep movs`) as defense in depth: exception entry
+        # does not clear RFLAGS.DF, and explicit entry CLDs live in the
+        # exception handlers and kernel return paths.
         flags = ["-std=c11", "-O2", "-march=x86-64", "-mtune=generic",
-                 "-mno-bmi2", "-ffreestanding", "-fno-builtin",
+                 "-mno-bmi2", "-mcld", "-ffreestanding", "-fno-builtin",
                  "-fno-stack-protector", "-fno-pie", "-fno-pic", "-fno-common",
                  "-mno-red-zone", "-mcmodel=kernel", "-mgeneral-regs-only",
                  "-fcf-protection=none", "-Wall", "-Wextra", "-Werror"]

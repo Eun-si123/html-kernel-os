@@ -45,6 +45,15 @@ struct interrupt_frame {
 _Static_assert(sizeof(struct interrupt_frame) == 40U,
                "x86-64 privilege-changing CPU exception frame is five qwords");
 
+/* CPU exception entry does not clear RFLAGS.DF and GCC's `interrupt`
+ * attribute emits no CLD in the prologue. CPL3 can execute `std` and then
+ * fault, so every vector handler clears DF before any C helper runs
+ * (notably GCC -O2 `rep stosq`/`rep movs`, which would otherwise walk
+ * backwards through kernel memory). */
+static __attribute__((always_inline)) inline void df_clear(void) {
+    __asm__ volatile ("cld" ::: "memory");
+}
+
 static struct htmlk_idt_gate idt[256];
 
 bool htmlk_idt_gate_make(struct htmlk_idt_gate *gate,
@@ -118,6 +127,7 @@ static void panic(unsigned vector, uint64_t rip, uint64_t error_code) {
  * intentionally fail-stop and never attempt iretq/recovery.
  */
 __attribute__((interrupt)) static void vector_0(struct interrupt_frame *f) {
+    df_clear();
 #ifdef HTMLK_M5_DUAL_HKEX
     /* A CPL3 divide error (#DE) is owned user state in the dual runtime; the
      * caller's frame must be the exact five-word frame on its kernel stack. */
@@ -148,6 +158,7 @@ __attribute__((interrupt)) static void vector_0(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_1(struct interrupt_frame *f) {
+    df_clear();
 #ifdef HTMLK_M5_DUAL_HKEX
     /* Owned CPL3 debug trap (#DB, e.g. ICEBP or TF): trap-class RIP points
      * after the instruction; the dual runtime retires without resuming. */
@@ -177,10 +188,12 @@ __attribute__((interrupt)) static void vector_1(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_2(struct interrupt_frame *f) {
+    df_clear();
     panic(2, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_3(struct interrupt_frame *f) {
+    df_clear();
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
     /* Only guard an owned CPL3 program; supervisor-origin traps still panic. */
     if ((f->cs & 3U) == 3U &&
@@ -205,14 +218,17 @@ __attribute__((interrupt)) static void vector_3(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_4(struct interrupt_frame *f) {
+    df_clear();
     panic(4, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_5(struct interrupt_frame *f) {
+    df_clear();
     panic(5, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_6(struct interrupt_frame *f) {
+    df_clear();
 #ifdef HTMLK_M5_DUAL_HKEX
     (void)htmlk_m5_dual_fault(6U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
 #endif
@@ -239,6 +255,7 @@ __attribute__((interrupt)) static void vector_6(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_7(struct interrupt_frame *f) {
+    df_clear();
 #ifdef HTMLK_M5_DUAL_HKEX
     (void)htmlk_m5_dual_fault(7U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
 #endif
@@ -246,6 +263,7 @@ __attribute__((interrupt)) static void vector_7(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_8(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
 #ifdef HTMLK_M3_IST_STACK
     uint64_t current_rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(current_rsp));
@@ -256,18 +274,22 @@ __attribute__((interrupt)) static void vector_8(struct interrupt_frame *f, unsig
 }
 
 __attribute__((interrupt)) static void vector_9(struct interrupt_frame *f) {
+    df_clear();
     panic(9, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_10(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
     panic(10, f->rip, (uint64_t)code);
 }
 
 __attribute__((interrupt)) static void vector_11(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
     panic(11, f->rip, (uint64_t)code);
 }
 
 __attribute__((interrupt)) static void vector_12(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
     /* Defined in boot/user_probe.c and kept local to this handler so the #SS
      * path reuses the exact #GP error-word frame proof without widening the
@@ -316,6 +338,7 @@ __attribute__((interrupt)) static void vector_12(struct interrupt_frame *f, unsi
 }
 
 __attribute__((interrupt)) static void vector_13(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
 #ifdef HTMLK_M5_DUAL_HKEX
     (void)htmlk_m5_dual_fault(13U,(uintptr_t)f,f->cs,f->ss,f->rflags,(uint64_t)code);
 #endif
@@ -357,6 +380,7 @@ __attribute__((interrupt)) static void vector_13(struct interrupt_frame *f, unsi
 }
 
 __attribute__((interrupt)) static void vector_14(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
 #ifdef HTMLK_M5_DUAL_HKEX
     (void)htmlk_m5_dual_fault(14U,(uintptr_t)f,f->cs,f->ss,f->rflags,(uint64_t)code);
 #endif
@@ -423,10 +447,12 @@ __attribute__((interrupt)) static void vector_14(struct interrupt_frame *f, unsi
 }
 
 __attribute__((interrupt)) static void vector_15(struct interrupt_frame *f) {
+    df_clear();
     panic(15, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_16(struct interrupt_frame *f) {
+    df_clear();
 #ifdef HTMLK_M5_DUAL_FXSTATE
     (void)htmlk_m5_dual_fault(16U,(uintptr_t)f,f->cs,f->ss,f->rflags,0U);
 #endif
@@ -454,62 +480,77 @@ __attribute__((interrupt)) static void vector_16(struct interrupt_frame *f) {
 }
 
 __attribute__((interrupt)) static void vector_17(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
     panic(17, f->rip, (uint64_t)code);
 }
 
 __attribute__((interrupt)) static void vector_18(struct interrupt_frame *f) {
+    df_clear();
     panic(18, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_19(struct interrupt_frame *f) {
+    df_clear();
     panic(19, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_20(struct interrupt_frame *f) {
+    df_clear();
     panic(20, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_21(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
     panic(21, f->rip, (uint64_t)code);
 }
 
 __attribute__((interrupt)) static void vector_22(struct interrupt_frame *f) {
+    df_clear();
     panic(22, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_23(struct interrupt_frame *f) {
+    df_clear();
     panic(23, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_24(struct interrupt_frame *f) {
+    df_clear();
     panic(24, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_25(struct interrupt_frame *f) {
+    df_clear();
     panic(25, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_26(struct interrupt_frame *f) {
+    df_clear();
     panic(26, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_27(struct interrupt_frame *f) {
+    df_clear();
     panic(27, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_28(struct interrupt_frame *f) {
+    df_clear();
     panic(28, f->rip, 0);
 }
 
 __attribute__((interrupt)) static void vector_29(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
     panic(29, f->rip, (uint64_t)code);
 }
 
 __attribute__((interrupt)) static void vector_30(struct interrupt_frame *f, unsigned long code) {
+    df_clear();
     panic(30, f->rip, (uint64_t)code);
 }
 
 __attribute__((interrupt)) static void vector_31(struct interrupt_frame *f) {
+    df_clear();
     panic(31, f->rip, 0);
 }
 

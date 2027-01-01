@@ -62,6 +62,18 @@ reaches a syscall or timer tick is retired (`syscall=` / `bad-frame=0`) rather
 than resumed; `scripts/test_m5_dual_hkex.py`
 pins the `nt-*` offenders in both slots.
 
+Exception entry now clears `RFLAGS.DF`. x86 does not clear DF on exception
+delivery and GCC's `interrupt` handlers emit no `cld` in their prologue, so a
+CPL3 `std` followed by a fault (`std; ud2`, `#DE`, `#PF`, or `int3` #GP) reached
+kernel C with DF=1 and GCC `-O2` `rep stosq` could zero backwards through
+`tasks[]`, `old_cr3` or `old_rsp0` in `finish_inactive()`. Every `vector_*`
+handler in `boot/exception_idt.c` now runs `cld` first (`df_clear()`), the
+kernel-return paths `htmlk_m4_user_return` (`boot/user_entry.S`) and
+`.Ld1_done` (`boot/user_preempt_switch.S`) clear DF after `cli`, and
+`scripts/build_boot.py` adds `-mcld` before compiler-emitted string
+instructions. `scripts/test_m5_dual_hkex.py` pins `df-ud`, `df-de`, `df-pf`
+and `df-int3` in both slots plus a live-peer `std; ud2` retirement.
+
 #SS (vector 12) is an error-code exception with the same `RSP0-48` error word /
 `RSP0-40` five-word IRET frame layout as #GP. `htmlk_m5_dual_fault_error()`
 admits only `vector == 12 && error == 0` (via

@@ -92,6 +92,14 @@ def main():
             ("gp-int81","int $0x81\nud2\n","fault=13"),
             ("pf","movabs $0x0000400000000000,%rax\nmovq $1,(%rax)\n","fault=14"),
             ("nm","fninit\n","fault=7"),
+            # CPL3 `std` sets RFLAGS.DF=1; the CPU does not clear DF on
+            # exception entry. Each fault path must clear DF before kernel C
+            # runs, or GCC -O2 `rep stosq` in finish_inactive() walks
+            # backwards over the dual runtime's static state.
+            ("df-ud","std\nud2\n","fault=6"),
+            ("df-de","std\nmovq $42,%rax\nxorq %rdx,%rdx\nxorq %rcx,%rcx\ndivq %rcx\nud2\n","fault=0"),
+            ("df-pf","std\nmovabs $0x0000400000000000,%rax\nmovq $1,(%rax)\n","fault=14"),
+            ("df-int3","std\nint3\nud2\n","fault=13"),
             ("syscall-insn","syscall\nud2\n","fault=6"),
             ("sysret-insn","sysretq\nud2\n","fault=13"),
             ("syscall","mov $999,%eax\nint $0x80\n","syscall=999"),
@@ -118,10 +126,12 @@ def main():
             print(f"M5 DUAL {name} retirement for either slot, healthy peer survives PASS",flush=True)
         # Keep the healthy peer live across the other's actual fault.
         # In the reversed slot case A must be preempted before B can fault.
+        # The offender faults with DF=1 (`std; ud2`) so the pre-retirement
+        # switch to the live peer must survive the kernel CLD fix.
         spin=ENTER+"mov $777,%edi\nmov $2,%eax\nint $0x80\n1: pause\njmp 1b\n"
         for offender in (0,1):
-            make_asm(work,root,"a",ENTER+"ud2\n" if offender==0 else spin)
-            make_asm(work,root,"b",ENTER+"ud2\n" if offender==1 else spin)
+            make_asm(work,root,"a",ENTER+"std\nud2\n" if offender==0 else spin)
+            make_asm(work,root,"b",ENTER+"std\nud2\n" if offender==1 else spin)
             trace=run(make_iso(work,root,f"live-peer-{offender}"))
             fault=rf"^M5_DUAL {offender} fault=6 ticks=[0-3] reports=0 reclaimed=6$"
             survivor=rf"^M5_DUAL {1-offender} timeout=0 ticks=4 reports=1 reclaimed=6$"
