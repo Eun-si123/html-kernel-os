@@ -51,6 +51,10 @@ REQUIRED_COVERAGE = (
     "narrowing_conversions", "widening_conversions", "narrowing_in_branches",
     "narrowing_after_branches",
     "elseif_chains", "elseif_links", "break_statements", "continue_statements",
+    "loop_returns", "elseif_return_arms", "switch_in_loops",
+    "case_break_arms", "case_continue_arms",
+    "guard_call_tests", "guard_short_circuit_tests", "guard_struct_temps",
+    "narrowing_control_merges",
 )
 CHAIN = re.compile(r"</if>(?:<elseif [^>]*>.*?</elseif>)+")
 
@@ -323,6 +327,77 @@ class Round5ControlFlowSceneTests(unittest.TestCase):
                 totals[key] += counts[key]
         for key, value in totals.items():
             self.assertGreater(value, 0, f"{key} was never generated")
+
+    def test_control_scene_counts_round5_expansion_counters(self):
+        totals = {"loop_returns": 0, "elseif_return_arms": 0,
+                  "switch_in_loops": 0, "case_break_arms": 0,
+                  "case_continue_arms": 0, "guard_call_tests": 0,
+                  "guard_short_circuit_tests": 0, "guard_struct_temps": 0,
+                  "narrowing_control_merges": 0}
+        for source in self.control_programs(202612334, 20):
+            counts = fuzz.coverage(lower(source, target="linux"), source)
+            for key in totals:
+                totals[key] += counts[key]
+        for key, value in totals.items():
+            self.assertGreater(value, 0, f"{key} was never generated")
+
+    def test_control_scene_reaches_round5_blind_spot_shapes(self):
+        programs = self.control_programs(202612334, 20)
+        seen = {"loop_return": 0, "elseif_return": 0, "switch_in_loop": 0,
+                "case_break": 0, "case_continue": 0}
+        for source in programs:
+            roots = fuzz.parse_elements(source)
+            self.assertEqual([root.tag for root in roots], ["program"])
+
+            def walk(element, ancestors):
+                for index, child in enumerate(element.children):
+                    if (child.tag in ("break", "continue")
+                            and element.tag in ("case", "default")):
+                        self.assertEqual(
+                            index, len(element.children) - 1,
+                            "case-arm break/continue is not the arm's last statement")
+                        seen["case_" + child.tag] += 1
+                    walk(child, ancestors + [element.tag])
+                if element.tag == "return":
+                    if {"while", "repeat", "for"} & set(ancestors):
+                        self.assertIn("function", ancestors,
+                                      "a <return> inside a loop escaped its function")
+                        seen["loop_return"] += 1
+                    if ancestors and ancestors[-1] == "elseif":
+                        self.assertIn("function", ancestors,
+                                      "an <elseif> return was counted outside a function")
+                        seen["elseif_return"] += 1
+                if (element.tag == "switch"
+                        and {"while", "repeat", "for"} & set(ancestors)):
+                    seen["switch_in_loop"] += 1
+
+            for root in roots:
+                walk(root, [])
+        for key, value in seen.items():
+            self.assertGreater(value, 0, f"{key} shape was never generated")
+
+    def test_control_scene_expansion_passes_checker_across_seeds(self):
+        for seed in (202612334, 202612311, 7, 20270102):
+            generator = fuzz.Generator(random.Random(seed))
+            for index in range(25):
+                source = scene_program(generator, "control")
+                with self.subTest(seed=seed, index=index):
+                    try:
+                        ir = lower(source, target="linux")
+                    except CompileError as error:
+                        self.fail(f"seed {seed} case {index} was rejected: {error}\n{source}")
+                    counts = fuzz.coverage(ir, source)
+                    for key in ("loop_returns", "elseif_return_arms",
+                                "switch_in_loops", "case_break_arms",
+                                "case_continue_arms", "guard_call_tests",
+                                "guard_short_circuit_tests", "guard_struct_temps",
+                                "narrowing_control_merges"):
+                        self.assertGreater(counts[key], 0, f"{key} missing in case {index}")
+                    tests = re.findall(r'test="([^"]*)"', source)
+                    self.assertTrue(
+                        any(re.search(r"\b(?:cfb|cfq)\d+\(", test)
+                            and (" and " in test or " or " in test) for test in tests),
+                        f"no array-mutating helper under a short-circuit guard in case {index}")
 
     @unittest.skipUnless(HOST, "requires x86-64 Linux to execute the native image")
     def test_control_programs_match_the_ir_interpreter(self):

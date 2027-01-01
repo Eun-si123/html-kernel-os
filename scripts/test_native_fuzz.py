@@ -38,11 +38,20 @@ loop bodies, and those that follow a merged block.
 Round 5 adds ``scene_control``: flat sibling ``<elseif>`` chains (two to four
 branches, usually closed by an ``<else>``) and ``<break>``/``<continue>``
 inside nested bounded ``<repeat>``/``<while>`` loops, in ``<main>`` and in a
-function. Every ``<break>``/``<continue>`` sits inside an enclosing loop and is
-the last statement of its branch body, loop counts include the boundary values
-0, 1 and 2, and an outer ``<continue>`` sometimes runs before the counter
-update so only ``max=`` ends the loop; ``coverage()`` counts the chains, links,
-breaks and continues so a run cannot pass by never reaching them.
+function. It also closes the control-flow coverage blind spots found by a
+Round 5 audit by combining control flow with the rest of the language: early
+``<return>`` inside loops and ``<elseif>`` arms of helper functions,
+``<switch>`` inside loops whose ``<case>`` arms end in ``<break>``/``<continue>``,
+side-effecting helper calls (an array ``bump``/``flag`` pair) under
+short-circuit ``and``/``or`` in ``<elseif>`` and loop guards, struct
+temporaries compared in guards, and ``u32``/``i32`` narrowing carried across
+loop ``<continue>``/``<break>`` merges. Every ``<break>``/``<continue>`` sits
+inside an enclosing loop and is the last statement of its branch or case body,
+loop counts include the boundary values 0, 1 and 2, and an outer ``<continue>``
+sometimes runs before the counter update so only ``max=`` ends the loop;
+``coverage()`` counts the chains, links, breaks, continues, loop/elseif
+returns, switch-in-loop and case-arm control, guard calls, guard struct temps
+and narrowing control merges so a run cannot pass by never reaching them.
 
 This is a build-and-execute check of fixed, repository-owned fixtures generated
 in-process; it never runs user input. A mismatch is printed with the seed
@@ -71,10 +80,10 @@ if str(ROOT) not in sys.path:
 from compiler.htmlk import compile_html  # noqa: E402
 from compiler.ir import (  # noqa: E402
     ArrayDeclIR, ArrayFieldIR, ArrayLoadIR, ArraySetFieldIR, ArrayType, BinaryIR,
-    BinaryOp, BoolOpIR, BytesType, CallIR, CallStmtIR, CompareIR, ConvertIR, FieldIR,
-    IfIR, LetIR, LiteralIR, NotIR, PrintBytesIR, PrintValueIR, RepeatIR, ReturnIR,
-    SetFieldIR, SetIR, StoreIR, StructDeclIR, StructType, Type, UnaryIR, UnaryOp,
-    WhileIR, lower,
+    BinaryOp, BoolOpIR, BreakIR, BytesType, CallIR, CallStmtIR, CompareIR, ContinueIR,
+    ConvertIR, FieldIR, IfIR, LetIR, LiteralIR, NotIR, PrintBytesIR, PrintValueIR,
+    RepeatIR, ReturnIR, SetFieldIR, SetIR, StoreIR, StructDeclIR, StructType, Type,
+    UnaryIR, UnaryOp, WhileIR, lower,
 )
 from compiler.language import CompileError  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
@@ -105,6 +114,10 @@ COVERAGE_KEYS = (
     "narrowing_conversions", "widening_conversions", "narrowing_in_branches",
     "narrowing_after_branches",
     "elseif_chains", "elseif_links", "break_statements", "continue_statements",
+    "loop_returns", "elseif_return_arms", "switch_in_loops",
+    "case_break_arms", "case_continue_arms",
+    "guard_call_tests", "guard_short_circuit_tests", "guard_struct_temps",
+    "narrowing_control_merges",
 )
 INT_BOUNDARY_LITERALS = frozenset((-(2 ** 63), 2 ** 63 - 1, -(2 ** 31), 2 ** 31 - 1))
 
@@ -1163,16 +1176,19 @@ class Generator:
                 f"({acc} &lt; {rng.randint(2, 12)})")
 
     def control_chain(self, acc: str, sel: str, bodies: list[str],
-                      final: str | None) -> str:
+                      final: str | None, test=None) -> str:
         """A flat sibling chain ``<if>…</if><elseif>…</elseif>[<else>…</else>]``.
 
         ``bodies`` holds the head branch plus one body per ``<elseif>`` link,
         so three bodies give a two-link chain; ``final`` is the closing
         ``<else>`` body or ``None``. Each arm is a complete statement list
-        (a ``<break>``/``<continue>`` ends it).
+        (a ``<return>``/``<break>``/``<continue>`` ends it). ``test`` builds the
+        ``index``-th guard expression; it defaults to :meth:`control_test` over
+        the two ``u64`` scalars ``acc`` and ``sel``.
         """
-        tests = [self.control_test(acc, sel, 0)]
-        tests += [self.control_test(acc, sel, link) for link in range(1, len(bodies))]
+        make_test = test or (lambda index: self.control_test(acc, sel, index))
+        tests = [make_test(0)]
+        tests += [make_test(link) for link in range(1, len(bodies))]
         parts = [f'<if test="{tests[0]}">{bodies[0]}</if>']
         for test, body in zip(tests[1:], bodies[1:]):
             parts.append(f'<elseif test="{test}">{body}</elseif>')
@@ -1186,13 +1202,20 @@ class Generator:
         The scalar core writes only <if>/<else>, <repeat>, <for> and <while>;
         this scene reaches the two control-flow forms it never generates. Every
         <break>/<continue> sits inside an enclosing <repeat>/<while> and is the
-        last statement of its branch body -- the placement the checker enforces
-        inside functions -- so the same shapes are legal in <main> and in a
-        function. Loop counts include the boundary values 0, 1 and 2, the loops
-        nest so an inner break/continue must target the nearest loop, and every
-        value stays a plain u64 scalar.
+        last statement of its branch or case body -- the placement the checker
+        enforces inside functions -- so the same shapes are legal in <main> and
+        in a function. Loop counts include the boundary values 0, 1 and 2, the
+        loops nest so an inner break/continue must target the nearest loop, and
+        the scalar chains keep plain u64 values. Blocks 6-9 then close the
+        Round 5 coverage blind spots: side-effecting helper calls under
+        short-circuit and/or in guards, <switch> inside loops with case-arm
+        break/continue, early <return> inside loops and <elseif> arms of helper
+        functions, a struct-returning constructor compared in guards, and u32/i32
+        narrowing carried across loop continue/break merges at the 2**31/2**32
+        edges.
         """
         rng = self.rng
+        decls: list[str] = []
         functions: list[str] = []
         main: list[str] = []
         acc = self.fresh("cfa")
@@ -1218,7 +1241,9 @@ class Generator:
                     parts.append(f'<print value="{name}"/>')
                 else:
                     parts.append(f'<set name="{name}" value="{value_of(name, other)}"/>')
-            if terminal is not None:
+            if terminal == "return":
+                parts.append(f'<return value="{value_of(name, other)}"/>')
+            elif terminal is not None:
                 parts.append(f"<{terminal}/>")
             return "".join(parts)
 
@@ -1303,7 +1328,297 @@ class Generator:
             + f'</repeat><return value="{local}"/></function>')
         main.append(f'<print value="{fn}({rng.randint(0, 9)})"/>')
         main.append(f'<print value="{fn}(v)"/>')
-        return [], functions, main
+
+        # 6. Side-effecting helper calls under short-circuit and/or in <elseif>
+        #    chains and loop guards: each call mutates a bounded array, so a
+        #    skipped right operand on the short-circuit path changes the array
+        #    values the prints below observe.
+        arr = self.fresh("cfr")
+        bump = self.fresh("cfb")
+        flag = self.fresh("cfq")
+        main.append(f'<array name="{arr}" type="u64" length="4"/>')
+        for slot in range(4):
+            main.append(f'<store name="{arr}" index="{slot}" '
+                        f'value="{rng.randint(0, 3)}"/>')
+        functions.append(
+            f'<function name="{bump}" params="a:u64[],i:u64,d:u64" returns="u64">'
+            f'<store name="a" index="i" value="a[i] + d"/>'
+            f'<return value="a[i]"/></function>')
+        functions.append(
+            f'<function name="{flag}" params="a:u64[],i:u64" returns="bool">'
+            f'<store name="a" index="i" value="a[i] + 1"/>'
+            f'<return value="a[i] % 2 == 0"/></function>')
+
+        def effect_test(index: int) -> str:
+            """A guard with side-effecting calls joined by short-circuit and/or."""
+            def term() -> str:
+                slot = rng.randrange(4)
+                pick = rng.random()
+                if pick < 0.45:
+                    delta = rng.randint(1, 5)
+                    operator = rng.choice(("==", "!=", "&gt;", "&lt;", "&gt;=", "&lt;="))
+                    return (f"({bump}({arr}, {slot}, {delta}) % "
+                            f"{rng.choice((3, 4, 5, 7))}) {operator} {rng.randint(0, 6)}")
+                if pick < 0.8:
+                    return f"{flag}({arr}, {slot})"
+                return f"not {flag}({arr}, {slot})"
+            expression = f"({term()} {rng.choice(('and', 'or'))} {term()})"
+            if rng.random() < 0.4:
+                expression = (f"({expression} {rng.choice(('and', 'or'))} "
+                              f"({self.control_test(acc, sel, index)}))")
+            return expression
+
+        effect_links = rng.choice((1, 2, 2))
+        main.append(self.control_chain(
+            acc, sel, [arm(acc, sel) for _ in range(effect_links + 1)],
+            arm(acc, sel) if rng.random() < 0.7 else None,
+            test=effect_test))
+        main.append(f'<print value="{acc}"/>')
+        guard_count = rng.choice((3, 4, 6))
+        guard_counter = self.fresh("cfg")
+        main.append(
+            f'<let name="{guard_counter}" value="0"/>'
+            f'<while test="{guard_counter} &lt; {guard_count} and ({effect_test(0)})" '
+            f'max="{guard_count}">'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            f'<if test="{effect_test(1)}"><continue/></if>'
+            f'<set name="{guard_counter}" value="{guard_counter} + 1"/>'
+            f'<if test="{effect_test(2)}"><break/></if>'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/></while>')
+        effect_rounds = rng.choice((2, 3, 5))
+        main.append(
+            f'<repeat times="{effect_rounds}">'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            + self.control_chain(
+                acc, sel,
+                [arm(acc, sel, terminal="continue"), arm(acc, sel, terminal="break")],
+                arm(acc, sel) if rng.random() < 0.5 else None,
+                test=effect_test)
+            + '</repeat>')
+        main.append(f'<print value="{acc}"/>')
+        for slot in range(4):
+            main.append(f'<print value="{arr}[{slot}]"/>')
+
+        # 7. <switch> inside loops whose <case> arms end in <continue>/<break>.
+        #    The subject is a modulo or a call, so the switch also runs through
+        #    its subject temporary inside the loop; the function variant has no
+        #    prints and falls through to a final <return>.
+        def switch_arms(name: str, other: str, subject: str, *, prints: bool,
+                        pool: tuple[int, ...] = (0, 1, 2, 3)) -> str:
+            values = rng.sample(pool, rng.randint(2, min(4, len(pool))))
+            terminals: list[str | None] = ["continue", "break"]
+            terminals += [None] * (len(values) - 2)
+            rng.shuffle(terminals)
+            parts = [f'<switch expr="{subject}">']
+            for value, terminal in zip(values, terminals):
+                body = [f'<set name="{name}" value="{value_of(name, other)}"/>']
+                if prints and rng.random() < 0.5:
+                    body.append(f'<print value="{name}"/>')
+                if terminal == "continue":
+                    body.append("<continue/>")
+                elif terminal == "break":
+                    body.append("<break/>")
+                parts.append(f'<case value="{value}">{"".join(body)}</case>')
+            if rng.random() < 0.7:
+                default_body = [f'<set name="{name}" value="{value_of(name, other)}"/>']
+                if prints and rng.random() < 0.5:
+                    default_body.append(f'<print value="{name}"/>')
+                parts.append(f'<default>{"".join(default_body)}</default>')
+            parts.append('</switch>')
+            return "".join(parts)
+
+        switch_rounds = rng.choice((2, 3, 4, 6))
+        main.append(
+            f'<repeat times="{switch_rounds}">'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            + switch_arms(acc, sel, f"({acc} + {rng.randint(0, 5)}) % 4", prints=True)
+            + f'<set name="{acc}" value="{value_of(acc, sel)}"/></repeat>')
+        switch_counter = self.fresh("cfc")
+        switch_max = rng.choice((3, 4, 5))
+        main.append(
+            f'<let name="{switch_counter}" value="0"/>'
+            f'<while test="{switch_counter} &lt; {switch_max}" max="{switch_max}">'
+            f'<set name="{switch_counter}" value="{switch_counter} + 1"/>'
+            + switch_arms(acc, sel, f"{bump}({arr}, 2, 1) % 4", prints=True)
+            + f'<set name="{acc}" value="{value_of(acc, sel)}"/></while>')
+        switch_fn = self.fresh("cfw")
+        switch_param = self.fresh("cfz")
+        switch_local = self.fresh("cfm")
+        switch_k = self.fresh("cfj")
+        fn_rounds = rng.choice((2, 3, 4))
+        functions.append(
+            f'<function name="{switch_fn}" params="{switch_param}:u64" returns="u64">'
+            f'<let name="{switch_local}" value="{switch_param}"/>'
+            f'<let name="{switch_k}" value="0"/>'
+            f'<while test="{switch_k} &lt; {fn_rounds}" max="{fn_rounds}">'
+            f'<set name="{switch_k}" value="{switch_k} + 1"/>'
+            + switch_arms(switch_local, switch_param,
+                          f"({switch_local} + {switch_k}) % 3", prints=False,
+                          pool=(0, 1, 2))
+            + f'<set name="{switch_local}" value="{switch_local} + {switch_k}"/></while>'
+            f'<return value="{switch_local} + {switch_k}"/></function>')
+        main.append(f'<print value="{switch_fn}({rng.randint(0, 9)})"/>')
+        main.append(f'<print value="{switch_fn}(v)"/>')
+
+        # 8. Early <return> inside loops and <elseif> arms of helper functions:
+        #    a taken return leaves from the middle of a loop body or a chain
+        #    link, and a typed u32 local rides along the loop control merges.
+        rfn = self.fresh("cfu")
+        rparam = self.fresh("cfy")
+        rlocal = self.fresh("cfv")
+        rwide = self.fresh("cfd")
+        rcount = self.fresh("cfk")
+        rmax = rng.choice((3, 4, 6))
+        functions.append(
+            f'<function name="{rfn}" params="{rparam}:u64" returns="u64">'
+            f'<let name="{rlocal}" value="{rparam}"/>'
+            f'<let name="{rwide}" type="u32" value="u32({rparam} + 4294967296)"/>'
+            f'<let name="{rcount}" value="0"/>'
+            f'<while test="{rcount} &lt; {rmax}" max="{rmax}">'
+            f'<set name="{rcount}" value="{rcount} + 1"/>'
+            f'<set name="{rlocal}" value="{value_of(rlocal, rparam)}"/>'
+            f'<if test="{self.control_test(rlocal, rparam, 1)}">'
+            f'<return value="{rlocal} + u64({rwide})"/></if>'
+            f'<if test="{self.control_test(rlocal, rparam, 2)}"><continue/></if>'
+            f'<set name="{rwide}" value="{rwide} + u32({rcount})"/>'
+            f'<if test="{self.control_test(rlocal, rparam, 3)}"><break/></if>'
+            f'<set name="{rlocal}" value="{rlocal} + u64({rwide})"/></while>'
+            f'<return value="{rlocal} + {rcount}"/></function>')
+        main.append(f'<print value="{rfn}({rng.randint(0, 9)})"/>')
+        main.append(f'<print value="{rfn}(v)"/>')
+        efn = self.fresh("cfe")
+        eparam = self.fresh("cft")
+        elocal = self.fresh("cfl")
+        erounds = rng.choice((1, 2, 3, 4, 5))
+        functions.append(
+            f'<function name="{efn}" params="{eparam}:u64" returns="u64">'
+            f'<let name="{elocal}" value="{eparam}"/>'
+            f'<repeat times="{erounds}">'
+            f'<set name="{elocal}" value="{value_of(elocal, eparam)}"/>'
+            + self.control_chain(
+                elocal, eparam,
+                [arm(elocal, eparam, prints=False),
+                 arm(elocal, eparam, prints=False, terminal="return"),
+                 arm(elocal, eparam, prints=False, terminal="return"),
+                 arm(elocal, eparam, prints=False, terminal="break")],
+                arm(elocal, eparam, prints=False))
+            + f'</repeat><return value="{elocal}"/></function>')
+        main.append(f'<print value="{efn}({rng.randint(0, 9)})"/>')
+        main.append(f'<print value="{efn}(v)"/>')
+
+        # 9. Typed payloads in control flow: a constructor call returning a
+        #    struct sits inside <elseif> and loop guards (a hoisted struct temp)
+        #    and a struct array index; u32/i32 locals and casts cross while,
+        #    repeat and for loop <continue>/<break> merges at the 2**31/2**32
+        #    edges.
+        spec = self.fresh("Cfd")
+        decls.append(f'<struct name="{spec}"><field name="x" type="u64"/>'
+                     f'<field name="y" type="u64"/></struct>')
+        mk = self.fresh("cfmk")
+        mk_local = self.fresh("cfp")
+        functions.append(
+            f'<function name="{mk}" params="x:u64,y:u64" returns="{spec}">'
+            f'<let name="{mk_local}" type="{spec}"/>'
+            f'<set name="{mk_local}.x" value="x"/>'
+            f'<set name="{mk_local}.y" value="y"/>'
+            f'<return value="{mk_local}"/></function>')
+        svar = self.fresh("cfsv")
+        tvar = self.fresh("cftv")
+        starr = self.fresh("cfst")
+        main.append(f'<let name="{svar}" type="{spec}"/>')
+        main.append(f'<set name="{svar}.x" value="{rng.randint(0, 3)}"/>'
+                    f'<set name="{svar}.y" value="{rng.randint(0, 3)}"/>')
+        main.append(f'<let name="{tvar}" type="{spec}" value="{svar}"/>')
+        main.append(f'<set name="{tvar}.x" value="{tvar}.x + {rng.randint(1, 2)}"/>')
+        main.append(f'<array name="{starr}" type="{spec}" length="3"/>')
+        for slot in range(3):
+            main.append(f'<set name="{starr}[{slot}].x" value="{slot + 1}"/>'
+                        f'<set name="{starr}[{slot}].y" value="{(slot + 1) * 2}"/>')
+        struct_counter = self.fresh("cfsc")
+        struct_guards = [
+            f"{mk}({acc}, {sel}) == {svar}",
+            f"{mk}({acc}, {sel}) != {tvar}",
+            f"{starr}[({struct_counter} + 1) % 3] == {svar}",
+            f"{starr}[{bump}({arr}, 3, 1) % 3] != {tvar}",
+        ]
+
+        def struct_test(index: int) -> str:
+            guard = rng.choice(struct_guards)
+            return (f"({guard} {rng.choice(('and', 'or'))} "
+                    f"({self.control_test(acc, sel, index)}))")
+
+        struct_rounds = rng.choice((2, 3, 4))
+        main.append(
+            f'<let name="{struct_counter}" value="0"/>'
+            f'<repeat times="{struct_rounds}">'
+            f'<set name="{struct_counter}" value="{struct_counter} + 1"/>'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            + self.control_chain(
+                acc, sel,
+                [arm(acc, sel, terminal="continue"),
+                 arm(acc, sel, terminal="break")],
+                arm(acc, sel) if rng.random() < 0.6 else None,
+                test=struct_test)
+            + '</repeat>')
+        struct_max = rng.choice((3, 4, 5))
+        main.append(
+            f'<while test="{struct_counter} &lt; {struct_rounds + struct_max} and '
+            f'(({mk}({acc}, {sel}) == {svar}) or ({self.control_test(acc, sel, 1)}))" '
+            f'max="{struct_max}">'
+            f'<set name="{struct_counter}" value="{struct_counter} + 1"/>'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/>'
+            f'<if test="{self.control_test(acc, sel, 2)}"><continue/></if>'
+            f'<if test="{self.control_test(acc, sel, 3)}"><break/></if>'
+            f'<set name="{acc}" value="{value_of(acc, sel)}"/></while>')
+        wide = self.fresh("cfv64")
+        sgn = self.fresh("cfi64")
+        narrow_u = self.fresh("cfu32")
+        narrow_s = self.fresh("cfi32")
+        main.append(f'<let name="{wide}" type="u64" '
+                    f'value="v + {rng.choice(("4294967296", "4294967297", "8589934593", "17179869184"))}"/>')
+        main.append(f'<let name="{sgn}" type="i64" '
+                    f'value="i64(v) - i64({rng.choice(("4294967296", "4294967297", "6000000000"))})"/>')
+        main.append(f'<let name="{narrow_u}" type="u32" value="u32({wide})"/>')
+        main.append(f'<let name="{narrow_s}" type="i32" value="i32({sgn})"/>')
+        narrow_counter = self.fresh("cfnc")
+        narrow_max = rng.choice((4, 5, 7))
+        wrap_u = rng.choice(("4294967295", "2147483648", "4294967296"))
+        wrap_s = rng.choice(("4294967296", "2147483649", "6000000000"))
+        main.append(
+            f'<let name="{narrow_counter}" value="0"/>'
+            f'<while test="{narrow_counter} &lt; {narrow_max}" max="{narrow_max}">'
+            f'<set name="{narrow_counter}" value="{narrow_counter} + 1"/>'
+            f'<set name="{wide}" value="{wide} + {wrap_u}"/>'
+            f'<set name="{sgn}" value="{sgn} - i64({wrap_s})"/>'
+            f'<if test="u32({wide}) % u32(3) == u32(0)"><continue/></if>'
+            f'<print value="u64(u32({wide}))"/>'
+            f'<print value="i64(i32({sgn}))"/>'
+            f'<set name="{narrow_u}" value="{narrow_u} + u32({wide})"/>'
+            f'<set name="{narrow_s}" value="{narrow_s} + i32({sgn})"/>'
+            f'<print value="u64({narrow_u})"/>'
+            f'<print value="i64({narrow_s})"/>'
+            f'<if test="{narrow_u} == u32(2147483648)"><break/></if>'
+            f'<print value="u64(u32({wide})) + u64({narrow_u})"/></while>')
+        main.append(f'<print value="u64(u32({wide}))"/>')
+        main.append(f'<print value="u64({narrow_u})"/>')
+        main.append(f'<print value="i64(i32({sgn}))"/>')
+        main.append(f'<print value="i64({narrow_s})"/>')
+        narrow_let_u = self.fresh("cfnu")
+        narrow_let_s = self.fresh("cfns")
+        narrow_rounds = rng.choice((2, 3, 5))
+        main.append(
+            f'<repeat times="{narrow_rounds}">'
+            f'<set name="{wide}" value="{wide} + 4294967295"/>'
+            f'<set name="{sgn}" value="{sgn} + i64(4294967296)"/>'
+            f'<if test="u32({wide}) == u32(4294967295)"><continue/></if>'
+            f'<let name="{narrow_let_u}" type="u32" value="u32({wide} + 4294967296)"/>'
+            f'<let name="{narrow_let_s}" type="i32" value="i32({sgn} + i64(4294967296))"/>'
+            f'<print value="u64({narrow_let_u})"/>'
+            f'<print value="i64({narrow_let_s})"/>'
+            f'<if test="u32({wide}) == u32(0)"><break/></if>'
+            f'<print value="u64(u32({wide})) + u64({narrow_u})"/></repeat>')
+        main.append(f'<print value="{acc}"/>')
+        return decls, functions, main
 
     def program(self) -> str:
 
@@ -1441,6 +1756,36 @@ def coverage(ir, source: str) -> dict[str, int]:
     counts["break_statements"] = source.count("<break/>")
     counts["continue_statements"] = source.count("<continue/>")
 
+    # Round 5 expansion: the control-flow blind spots counted from the parsed
+    # elements (returns inside loops/elseif arms, switches inside loops, case
+    # arms ending in break/continue) and from test= guards (helper calls under
+    # short-circuit and/or, struct-constructor temporaries named cfmkN).
+    def walk_control(element, ancestors: list[str]) -> None:
+        parent = ancestors[-1] if ancestors else None
+        in_loop = any(tag in ("repeat", "while", "for") for tag in ancestors)
+        if element.tag == "return":
+            counts["loop_returns"] += int(in_loop)
+            counts["elseif_return_arms"] += int(parent == "elseif")
+        elif element.tag == "switch":
+            counts["switch_in_loops"] += int(in_loop)
+        elif element.tag == "break" and parent in ("case", "default"):
+            counts["case_break_arms"] += 1
+        elif element.tag == "continue" and parent in ("case", "default"):
+            counts["case_continue_arms"] += 1
+        for child in element.children:
+            walk_control(child, ancestors + [element.tag])
+
+    for root in parse_elements(source):
+        walk_control(root, [])
+    cast_call = re.compile(r"\b(?:u32|u64|i32|i64)\(")
+    for test in re.findall(r'test="([^"]*)"', source):
+        if re.findall(r"([A-Za-z_]\w*)\(", cast_call.sub("", test)):
+            counts["guard_call_tests"] += 1
+            if " and " in test or " or " in test:
+                counts["guard_short_circuit_tests"] += 1
+        if re.search(r"\bcfmk\d+\(", test):
+            counts["guard_struct_temps"] += 1
+
     # Round 4: narrowing (64 -> 32) and widening (32 -> 64) conversions, split
     # by whether they sit inside a branch/loop body and whether they follow a
     # merged block (if/while/for) in the same statement list.
@@ -1489,6 +1834,48 @@ def coverage(ir, source: str) -> dict[str, int]:
     scan_nodes(ir.entry, False)
     for function in ir.functions:
         scan_nodes(function.body, False)
+
+    # Round 5 expansion: narrowing conversions (64 -> 32) that sit inside a
+    # loop carrying its own <break>/<continue>, or in the statement right after
+    # such a loop, where loop-carried range facts must not drop the truncation.
+    def loop_flow(nodes) -> bool:
+        for node in nodes:
+            if isinstance(node, (BreakIR, ContinueIR)):
+                return True
+            if isinstance(node, IfIR) and (loop_flow(node.body)
+                                          or loop_flow(node.alternative)):
+                return True
+        return False
+
+    def narrowing_in(expr) -> int:
+        found = 0
+        if isinstance(expr, ConvertIR):
+            if (isinstance(expr.source_type, Type) and isinstance(expr.type, Type)
+                    and expr.source_type.width == 64 and expr.type.width == 32):
+                found += 1
+        for child in expr.children():
+            found += narrowing_in(child)
+        return found
+
+    def scan_control_merges(nodes, active: bool) -> None:
+        follows_loop = False
+        for node in nodes:
+            flow_loop = (isinstance(node, (WhileIR, RepeatIR))
+                         and loop_flow(node.body))
+            in_zone = active or follows_loop or (flow_loop and isinstance(node, WhileIR))
+            if in_zone:
+                for expression in own_expressions(node):
+                    counts["narrowing_control_merges"] += narrowing_in(expression)
+            if isinstance(node, IfIR):
+                scan_control_merges(node.body, active)
+                scan_control_merges(node.alternative, active)
+            elif isinstance(node, (WhileIR, RepeatIR)):
+                scan_control_merges(node.body, active or flow_loop)
+            follows_loop = flow_loop
+
+    scan_control_merges(ir.entry, False)
+    for function in ir.functions:
+        scan_control_merges(function.body, False)
     # Whole-struct equality lowers slot by slot (CompareIR of FieldIR/ArrayFieldIR
     # nodes), so count the generated comparison forms from source: struct locals
     # are sp/sq, struct elements se, struct arrays sa.
