@@ -33,7 +33,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from compiler.htmlk import compile_html  # noqa: E402
-from compiler.ir import CompareIR, IfIR, LiteralIR, lower  # noqa: E402
+from compiler.ir import (  # noqa: E402
+    CompareIR, IfIR, LetIR, LiteralIR, NotIR, VarIR, lower,
+)
 from compiler.native_x86 import (  # noqa: E402
     _proven_array_bounds, _test_truth, compile_kernel_source, compile_source,
     compile_user_source,
@@ -70,6 +72,31 @@ def has_literal(test, value: int) -> bool:
         return any(isinstance(side, LiteralIR) and side.value == value
                    for side in (test.left, test.right))
     return False
+
+
+def scalar_facts(statements) -> dict[int, tuple[int, int]]:
+    """Range facts for the top-level constant ``<let>`` bindings."""
+    facts = {}
+    for node in statements:
+        if isinstance(node, LetIR) and isinstance(node.value, LiteralIR):
+            facts[node.binding.id] = (node.value.value, node.value.value)
+    return facts
+
+
+def comparison_on(test, name: str):
+    """The unsigned comparison inside ``test`` that reads variable ``name``."""
+    if isinstance(test, CompareIR):
+        if any(isinstance(side, VarIR) and side.binding.name == name
+               for side in (test.left, test.right)):
+            return test
+        return None
+    if isinstance(test, NotIR):
+        return comparison_on(test.operand, name)
+    for operand in getattr(test, "operands", ()):
+        found = comparison_on(operand, name)
+        if found is not None:
+            return found
+    return None
 
 
 class RewriteTests(unittest.TestCase):
@@ -199,9 +226,18 @@ class ExecutionTests(unittest.TestCase):
             '<print value="n"/><print value="status"/>')
         self.check_parity(source, b"7\n", b"84887\n1\n")
 
-    def check_fault_kept(self, source: str, code: int, stderr: bytes):
-        # The guard must survive the N2.77 rewrite: a partial range decision
-        # cannot settle a test whose other operand may fault.
+    def check_fault_kept(self, source: str, code: int, stderr: bytes,
+                         decided: bool):
+        # The range facts reaching the guard decide the `x` comparison, yet the
+        # test must stay open because its other operand may fault, and the
+        # whole guard must survive the N2.77 rewrite.
+        original = lower(source, target="linux").entry
+        guard = if_tests(original)[0]
+        facts = scalar_facts(original)
+        x_test = comparison_on(guard, "x")
+        self.assertIsNotNone(x_test)
+        self.assertIs(_test_truth(x_test, facts), decided)
+        self.assertIsNone(_test_truth(guard, facts))
         self.assertEqual(len(if_tests(rewritten(source))), 1)
         got = self.run_native(source)
         self.assertEqual((got.returncode, got.stdout, got.stderr),
@@ -230,7 +266,7 @@ class ExecutionTests(unittest.TestCase):
             '<if test="x == 2 and (10 / z) == 0"><print value="1"/>'
             '<else><print value="2"/></else></if>'
             '<print value="99"/>')
-        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n")
+        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n", True)
 
     def test_fact_false_in_or_before_divide_by_zero_keeps_the_fault(self):
         # x == 9 is decided false, but an `or` must still evaluate the right
@@ -241,7 +277,7 @@ class ExecutionTests(unittest.TestCase):
             '<if test="x == 9 or (10 / z) == 0"><print value="1"/>'
             '<else><print value="2"/></else></if>'
             '<print value="99"/>')
-        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n")
+        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n", False)
 
     def test_not_over_fact_false_or_divide_by_zero_keeps_the_fault(self):
         # `not` of an undecided `or` (fact-false left, faulting right) is still
@@ -252,7 +288,7 @@ class ExecutionTests(unittest.TestCase):
             '<if test="not (x == 9 or (10 / z) == 0)"><print value="1"/>'
             '<else><print value="2"/></else></if>'
             '<print value="99"/>')
-        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n")
+        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n", False)
 
     def test_out_of_bounds_load_before_fact_false_and_keeps_the_fault(self):
         # a[i] is out of bounds and runs first; the range-decided x == 9 after
@@ -264,7 +300,7 @@ class ExecutionTests(unittest.TestCase):
             '<if test="a[i] == 0 and x == 9"><print value="1"/>'
             '<else><print value="2"/></else></if>'
             '<print value="99"/>')
-        self.check_fault_kept(source, 66, b"HTMLK_ARRAY_BOUNDS\n")
+        self.check_fault_kept(source, 66, b"HTMLK_ARRAY_BOUNDS\n", False)
 
     def test_out_of_bounds_load_before_fact_true_or_keeps_the_fault(self):
         # Same out-of-bounds load before a range-decided true operand in `or`.
@@ -275,7 +311,7 @@ class ExecutionTests(unittest.TestCase):
             '<if test="a[i] == 0 or x == 2"><print value="1"/>'
             '<else><print value="2"/></else></if>'
             '<print value="99"/>')
-        self.check_fault_kept(source, 66, b"HTMLK_ARRAY_BOUNDS\n")
+        self.check_fault_kept(source, 66, b"HTMLK_ARRAY_BOUNDS\n", True)
 
     def test_fault_order_in_short_circuit_boolean_tests_is_kept(self):
         # a[i] is out of bounds and must fault before "1 == 0" can decide and.
