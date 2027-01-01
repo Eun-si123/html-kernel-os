@@ -56,6 +56,7 @@ if str(ROOT) not in sys.path:
 
 from compiler.diagnostics import check, runtime_failures  # noqa: E402
 from compiler import modules  # noqa: E402
+from compiler.language import MAX_ELSEIF_CLAUSES  # noqa: E402
 
 if __package__:  # imported as scripts.htmlk_explain (tests, libraries)
     from scripts.htmlk_report import (UsageError, failure_report, render_human,
@@ -1207,7 +1208,11 @@ CATALOG: tuple[Entry, ...] = (
         causes=("nested <repeat> bodies whose prints multiply past the output budget "
                 "(kernel target and browser /live/ guest)",
                 ("a source larger than the byte limit, or more than 1024 nodes "
-                 "(1000000 on Linux)")),
+                 "(1000000 on Linux)"),
+                (f"an <elseif> chain longer than {MAX_ELSEIF_CLAUSES} clauses (the "
+                 "Linux <switch> case ceiling), refused while parsing before its "
+                 "nested <if>/<else> tree is built; split that chain with <switch> "
+                 "or functions")),
         fix=("Reduce the multiplied work: a smaller times value, fewer prints "
              "inside the loop, or precompute a value instead of printing each "
              "step. `htmlk describe --json` lists every limit."),

@@ -236,7 +236,10 @@ def render() -> str:
          + ", ".join(f"`<{alias}>`" for alias in chain_caps["aliases"])
          + f") takes the inner form ({chain_caps['inner']}) or the sibling form "
          f"({chain_caps['sibling']}); at most one final `<else>`. Mixing the two "
-         f"forms is rejected with {chain_caps['mixing_code']}."),
+         f"forms is rejected with {chain_caps['mixing_code']}. A chain holds at most "
+         f"{chain_caps['max_clauses']} clauses (the Linux `<switch>` case ceiling); "
+         f"a longer chain is refused while parsing with "
+         f"{chain_caps['max_clauses_code']}."),
         (f"- Native Linux ELF (N2 direct x86-64): stdin and stdout are buffered in "
          f"two {IO_BUFFER_BYTES // 1024} KiB .bss buffers; the file size does not "
          "grow."),

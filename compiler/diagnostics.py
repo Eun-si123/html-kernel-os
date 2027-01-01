@@ -20,7 +20,7 @@ from .language import (
     CompileError,
     MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES,
     MAX_NODES, MAX_RUNTIME_STEPS, MAX_LOOP_TIMES, MAX_ARRAY_LENGTH,
-    MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES, MAX_BYTES_LENGTH, MAX_BYTES_DECLS,
+    MAX_LINUX_LOOP_TIMES, MAX_SWITCH_CASES, MAX_ELSEIF_CLAUSES, MAX_BYTES_LENGTH, MAX_BYTES_DECLS,
     MAX_ARRAY_DECLS, MAX_LINUX_ARRAY_LENGTH, MAX_LINUX_ARRAY_DECLS,
     MAX_FUNCTIONS, MAX_FUNCTION_ARGS, MAX_LINUX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH,
     VOID_TYPE, VOID_VALUE_ERROR,
@@ -537,6 +537,8 @@ def capabilities() -> dict[str, Any]:
             "inner": "inside <if> before </if>, preferred and matching <else>",
             "sibling": "after </if> or </elseif> at the same level",
             "mixing_code": "HK108_CHAIN",
+            "max_clauses": MAX_ELSEIF_CLAUSES,
+            "max_clauses_code": "HK301_BOUNDS",
         },
         "linux_unbounded": {
             "targets": ["linux"],
@@ -700,7 +702,7 @@ def describe() -> dict[str, Any]:
             " declarations, above 64 in static .bss). Kernel/Ring3 refuse them:"
             " an array is never a function parameter there; xs[index] reads one,"
             " so array work stays in the program that declares the array.",
-            "A branch chain writes <elseif test=\"...\"> (alias <elif>) in two forms: inside its <if> as the final clauses matching <else> (<if>...<elseif>...</elseif><else>...</else></if>, preferred), or as siblings directly after </if> or </elseif> at the same level (<if>...</if><elseif>...</elseif><else>...</else>); at most one final <else>. Both lower to the same nested <if>/<else> tree as <else><if>, so chains cost no nesting depth. Mixing the inner and sibling forms is refused with HK108_CHAIN.",
+            f"A branch chain writes <elseif test=\"...\"> (alias <elif>) in two forms: inside its <if> as the final clauses matching <else> (<if>...<elseif>...</elseif><else>...</else></if>, preferred), or as siblings directly after </if> or </elseif> at the same level (<if>...</if><elseif>...</elseif><else>...</else>); at most one final <else>. Both lower to the same nested <if>/<else> tree as <else><if>, so chains cost no nesting depth. Mixing the inner and sibling forms is refused with HK108_CHAIN. A chain holds at most {MAX_ELSEIF_CLAUSES} clauses (the Linux <switch> case ceiling); a longer chain is refused while parsing with HK301_BOUNDS.",
             "A <switch expr=\"...\"> holds one typed subject and only <case value=\"N\"> children plus at most one final <default>; a case value is an integer literal, values must differ, and at most 64 cases are accepted (4096 on Linux). It lowers to the same <if>/<else> tree, and a subject that is not a bare variable or literal is evaluated once through a temporary <let> named htmlk_switch_N.",
             "A <struct> name is a function parameter type (params=\"p:Point\", passed by value: the callee owns a copy), a function return type (returns=\"Point\", the caller owns the copy) and an <array> element type (fixed length, zero-initialised). Read p.x or pts[i].x, write <set name=\"p.x\"> or <set name=\"pts[i].x\">, and copy a whole value with <let type=\"Point\" value=\"source\"/> or <set name=\"target\" value=\"source\"/>, where source is a Point variable, a Point array element, a call that returns Point or a whole nested Point member such as r.tl. A field or a number is never copied into a struct parameter or a whole-struct assignment implicitly.",
             (f"On the Linux target only, <function> may call itself directly or mutually: each "
@@ -869,7 +871,7 @@ def brief() -> dict[str, Any]:
              "not scalar values."),
             "A comparison is a condition, not a number: it is accepted in test=... only.",
             'Keep it in one value with <let name="flag" type="bool" value="a == b"/> (true/false, <set>, params, returns and struct fields too), or as a number by starting at 0 and setting 1 inside an <if> (pattern 2).',
-            "A branch chain writes <elseif test=\"...\"> (alias <elif>) either inside its <if> as the final clauses before </if> (matching <else>, preferred) or as siblings after </if>; at most one final <else>, and mixing the two forms is HK108_CHAIN.",
+            f"A branch chain writes <elseif test=\"...\"> (alias <elif>) either inside its <if> as the final clauses before </if> (matching <else>, preferred) or as siblings after </if>; at most one final <else>, mixing the two forms is HK108_CHAIN, and a chain holds at most {MAX_ELSEIF_CLAUSES} clauses (a longer chain is HK301_BOUNDS, the Linux <switch> case ceiling).",
             (f"<print> prints a number (<print value=\"x\"/>), text (<print>hello</print>) "
              f"or {bytes_caps['type']} (<print value=\"s\" length=\"n\"/>); attributes: "
              f"{', '.join(print_caps['attributes'])}. Every <print> appends a newline by "
