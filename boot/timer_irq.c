@@ -38,6 +38,7 @@ struct m4_interrupt_frame {
 };
 __attribute__((interrupt))
 void htmlk_m4_irq0_entry(struct m4_interrupt_frame *frame) {
+    __asm__ volatile ("cld" ::: "memory"); /* keep every IRQ handler at DF=0 */
     (void)frame;
     htmlk_m4_irq0_handler();
 }

@@ -29,6 +29,7 @@ htmlk_m4_d1_irq_entry:
     jmp .Ld1_iret
 .Ld1_done:
     cli
+    cld /* returning to kernel C after a CPL3 task could have set DF=1 */
     movq htmlk_m4_d1_main_rsp(%rip), %rsp
     jmp .Ld1_main_restore
 .size htmlk_m4_d1_irq_entry, .-htmlk_m4_d1_irq_entry

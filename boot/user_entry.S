@@ -106,6 +106,7 @@ htmlk_m4_syscall_entry:
 .type htmlk_m4_user_return, @function
 htmlk_m4_user_return:
     cli
+    cld /* CPL3 may have set DF=1 before its fault; kernel resumes with DF=0. */
 #ifdef HTMLK_M5_USER_LOADER
     htmlk_m5_clear_segments
 #endif
