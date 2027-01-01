@@ -17,6 +17,10 @@ What this proves
   <switch> expression temporary.
 * F8: -(-1) folds to +1; -(-9223372036854775808) is refused on i64 and
   accepted on u64; -(-(-1)) is -1.
+* Hint classification: the F3 "is not an array" messages report HK202_TYPE,
+  the F5 empty/gapped values messages report HK301_BOUNDS, and an undeclared
+  array name keeps HK100_COMPILE with an <array name="..."/> hint (plus a
+  Did-you-mean for a near declared array name).
 
 What this does NOT prove
 ------------------------
@@ -29,7 +33,7 @@ import time
 import unittest
 
 from compiler import parser_core
-from compiler.diagnostics import check_with_c, diagnostic_from
+from compiler.diagnostics import check, check_with_c, diagnostic_from
 from compiler.htmlk import compile_html
 from compiler.ir import lower
 from compiler.language import (MAX_ELSEIF_CLAUSES, CompileError, parse)
@@ -179,6 +183,36 @@ class NotAnArrayMessageTests(unittest.TestCase):
         self.assertEqual(c_message, ir_message)
         self.assertIn("expected a whole P value but got u64", c_message)
 
+    def test_not_an_array_diagnostics_carry_type_code_and_repair_hint(self):
+        scalar = ('<program><main><let name="x" value="1"/>')
+        cases = (
+            (scalar + '<print value="x[0]"/><print value="1"/><halt/></main></program>',
+             "HK202_TYPE", "read x[i]", "<array name=\"x\""),
+            (scalar + '<store name="x" index="0" value="1"/><print value="1"/>'
+             '<halt/></main></program>',
+             "HK202_TYPE", "<set name=\"x\"", "<store"),
+        )
+        for source, code, first, second in cases:
+            with self.subTest(first=first):
+                result = check(source, target="linux", file="fixture.html")
+                self.assertFalse(result["ok"])
+                diagnostic = result["diagnostics"][0]
+                self.assertEqual(diagnostic["code"], code)
+                self.assertIn(first, diagnostic["hint"])
+                self.assertIn(second, diagnostic["hint"])
+
+    def test_undefined_array_gets_a_declaration_hint_and_typo_suggestion(self):
+        source = ('<program><main><print value="y[0]"/><print value="1"/>'
+                  '<halt/></main></program>')
+        diagnostic = check(source, target="linux", file="fixture.html")["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertIn("<array name=\"y\" values=\"1,2,3\"/>", diagnostic["hint"])
+        typo = ('<program><main><array name="vals" values="1,2"/>'
+                '<print value="val[0]"/><halt/></main></program>')
+        hint = check(typo, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
+        self.assertTrue(hint.startswith("Did you mean 'vals'? "), hint)
+        self.assertIn('<array name="vals"', hint)
+
 
 class EmptyArrayValuesTests(unittest.TestCase):
     def test_empty_and_gapped_values_name_the_real_problem(self):
@@ -207,6 +241,22 @@ class EmptyArrayValuesTests(unittest.TestCase):
                 r"array values require 1\.\.65536 decimal integer literals "
                 r"\(this list has 2\)"):
             compile_html(source, target="linux")
+
+    def test_empty_and_gapped_values_diagnostics_carry_bounds_code_and_hint(self):
+        cases = (
+            ('<array name="a" values=""/>', 'values="1,2,3"', 'type="u64" length="3"'),
+            ('<array name="a" values="1,,2"/>', 'values="1,2,3"', "doubled commas"),
+        )
+        for declaration, first, second in cases:
+            with self.subTest(declaration=declaration):
+                source = ('<program><main>' + declaration
+                          + '<print value="a[0]"/><halt/></main></program>')
+                result = check(source, target="linux", file="fixture.html")
+                self.assertFalse(result["ok"])
+                diagnostic = result["diagnostics"][0]
+                self.assertEqual(diagnostic["code"], "HK301_BOUNDS")
+                self.assertIn(first, diagnostic["hint"])
+                self.assertIn(second, diagnostic["hint"])
 
 
 class EntityEncodedSwitchNameTests(unittest.TestCase):
