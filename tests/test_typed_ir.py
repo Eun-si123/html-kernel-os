@@ -865,7 +865,11 @@ class _Interpreter:
         elif isinstance(statement, PrintValueIR):
             self.output.append(f"{self._eval(statement.value)}\n")
         elif isinstance(statement, LetIR):
-            self.values[statement.binding.id] = self._eval(statement.value)
+            value = self._eval(statement.value)
+            if isinstance(statement.binding.type, StructType):
+                self.structs[statement.binding.id] = list(value)
+            else:
+                self.values[statement.binding.id] = value
         elif isinstance(statement, CallStmtIR):
             self._eval(statement.value)
         elif isinstance(statement, ArrayDeclIR):
@@ -954,13 +958,15 @@ class _Interpreter:
                 raise _Fault("HTMLK_ARRAY_BOUNDS")
             return target[index]
         if isinstance(expr, CallIR):
-            arguments = [self._eval(arg) for arg in expr.args]
             function = self.program.function(expr.name)
-            for binding, value in zip(function.params, arguments):
-                if isinstance(binding.type, StructType):
-                    self.structs[binding.id] = list(value)
+            for binding, argument in zip(function.params, expr.args):
+                if isinstance(binding.type, ArrayType):
+                    # An array reference parameter aliases the caller's array.
+                    self.arrays[binding.id] = self.arrays[argument.binding.id]
+                elif isinstance(binding.type, StructType):
+                    self.structs[binding.id] = list(self._eval(argument))
                 else:
-                    self.values[binding.id] = value
+                    self.values[binding.id] = self._eval(argument)
             try:
                 self._block(function.body)
             except _Return as returned:
