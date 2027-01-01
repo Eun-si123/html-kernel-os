@@ -12,7 +12,8 @@ case.
 
 These tests pin the rewrite on both outcomes, the fault-order rule for
 short-circuit boolean tests (an unknown/faulting operand before a constant
-one must still run), that signed tests and unproven array loads stay open,
+one must still run, and a range-decided operand beside a faulting one must
+not settle the test), that signed tests and unproven array loads stay open,
 that Ring3/kernel never call the pass, and that the ``tiny-cpu`` fixture keeps
 its oracle output.
 """
@@ -197,6 +198,84 @@ class ExecutionTests(unittest.TestCase):
             '<else><set name="n" value="n + 1000"/></else></if></for>'
             '<print value="n"/><print value="status"/>')
         self.check_parity(source, b"7\n", b"84887\n1\n")
+
+    def check_fault_kept(self, source: str, code: int, stderr: bytes):
+        # The guard must survive the N2.77 rewrite: a partial range decision
+        # cannot settle a test whose other operand may fault.
+        self.assertEqual(len(if_tests(rewritten(source))), 1)
+        got = self.run_native(source)
+        self.assertEqual((got.returncode, got.stdout, got.stderr),
+                         (code, b"", stderr))
+        if GCC:
+            with tempfile.TemporaryDirectory(prefix="htmlk-n277-gcc-") as directory:
+                c_path = Path(directory) / "oracle.c"
+                c_path.write_text(compile_html(source, target="linux"),
+                                  encoding="utf-8")
+                oracle = Path(directory) / "oracle"
+                built = subprocess.run(
+                    ["gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+                     str(c_path), "-o", str(oracle)],
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual(built.returncode, 0, built.stderr)
+                want = subprocess.run([str(oracle)], capture_output=True, timeout=20)
+                self.assertEqual((want.returncode, want.stdout, want.stderr),
+                                 (code, b"", stderr))
+
+    def test_fact_true_in_and_before_divide_by_zero_keeps_the_fault(self):
+        # x == 2 is decided true by the facts, but an `and` must still
+        # evaluate y, so the divide-by-zero fault must survive.
+        source = program(
+            '<let name="x" value="2"/>'
+            '<let name="z" value="0"/>'
+            '<if test="x == 2 and (10 / z) == 0"><print value="1"/>'
+            '<else><print value="2"/></else></if>'
+            '<print value="99"/>')
+        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n")
+
+    def test_fact_false_in_or_before_divide_by_zero_keeps_the_fault(self):
+        # x == 9 is decided false, but an `or` must still evaluate the right
+        # operand, so the divide-by-zero fault must survive.
+        source = program(
+            '<let name="x" value="2"/>'
+            '<let name="z" value="0"/>'
+            '<if test="x == 9 or (10 / z) == 0"><print value="1"/>'
+            '<else><print value="2"/></else></if>'
+            '<print value="99"/>')
+        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n")
+
+    def test_not_over_fact_false_or_divide_by_zero_keeps_the_fault(self):
+        # `not` of an undecided `or` (fact-false left, faulting right) is still
+        # undecided; the fault must survive.
+        source = program(
+            '<let name="x" value="2"/>'
+            '<let name="z" value="0"/>'
+            '<if test="not (x == 9 or (10 / z) == 0)"><print value="1"/>'
+            '<else><print value="2"/></else></if>'
+            '<print value="99"/>')
+        self.check_fault_kept(source, 65, b"HTMLK_DIVIDE_BY_ZERO\n")
+
+    def test_out_of_bounds_load_before_fact_false_and_keeps_the_fault(self):
+        # a[i] is out of bounds and runs first; the range-decided x == 9 after
+        # it cannot drop the load or the bounds fault.
+        source = program(
+            '<array name="a" values="1,2,3"/>'
+            '<let name="i" value="3"/>'
+            '<let name="x" value="2"/>'
+            '<if test="a[i] == 0 and x == 9"><print value="1"/>'
+            '<else><print value="2"/></else></if>'
+            '<print value="99"/>')
+        self.check_fault_kept(source, 66, b"HTMLK_ARRAY_BOUNDS\n")
+
+    def test_out_of_bounds_load_before_fact_true_or_keeps_the_fault(self):
+        # Same out-of-bounds load before a range-decided true operand in `or`.
+        source = program(
+            '<array name="a" values="1,2,3"/>'
+            '<let name="i" value="3"/>'
+            '<let name="x" value="2"/>'
+            '<if test="a[i] == 0 or x == 2"><print value="1"/>'
+            '<else><print value="2"/></else></if>'
+            '<print value="99"/>')
+        self.check_fault_kept(source, 66, b"HTMLK_ARRAY_BOUNDS\n")
 
     def test_fault_order_in_short_circuit_boolean_tests_is_kept(self):
         # a[i] is out of bounds and must fault before "1 == 0" can decide and.
