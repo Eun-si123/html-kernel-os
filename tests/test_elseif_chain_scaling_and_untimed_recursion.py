@@ -122,23 +122,31 @@ class UntimedDeepRecursionTests(unittest.TestCase):
 
 class ElseifChainTailTests(unittest.TestCase):
     def test_long_elseif_chain_parses_in_linear_time(self):
-        # Quadratic before: 5,000 clauses ~1.9 s, 10,000 ~7.2 s, 20,000 ~30 s.
-        # 4,096 clauses is the largest chain the parser accepts (the cap test
-        # below covers 4,097+).
-        for count, budget in ((2_000, 1.0), (4_096, 2.0)):
-            with self.subTest(count=count):
-                source = linux_chain_program(count)
+        # Quadratic before: 5,000 clauses ~1.9 s, 10,000 ~7.2 s, 20,000 ~30 s
+        # (~4x per doubling). 4,096 clauses is the largest chain the parser
+        # accepts (the cap test below covers 4,097+).
+        timings: dict[int, float] = {}
+        for count, budget in ((1_024, 1.0), (4_096, 2.0)):
+            source = linux_chain_program(count)
+            # Best of three keeps CI jitter from masking the scaling ratio.
+            for _ in range(3):
                 started = time.perf_counter()
                 program = language.parse(source, target="linux")
                 elapsed = time.perf_counter() - started
-                self.assertLess(elapsed, budget,
-                                f"{count} clauses took {elapsed:.2f}s")
-                self.assertEqual(program.statements[0].tag, "let")
-                clauses, leaf = chain_tail(program.statements[1])
-                self.assertEqual(clauses, count)
-                self.assertEqual(leaf.source_tag, "elseif")
-                self.assertEqual(leaf.attrs["test"], f"x == {count - 1}")
-                self.assertEqual([child.tag for child in leaf.children], ["print"])
+                timings[count] = min(elapsed, timings.get(count, elapsed))
+            self.assertLess(timings[count], budget,
+                            f"{count} clauses took {timings[count]:.2f}s")
+            self.assertEqual(program.statements[0].tag, "let")
+            clauses, leaf = chain_tail(program.statements[1])
+            self.assertEqual(clauses, count)
+            self.assertEqual(leaf.source_tag, "elseif")
+            self.assertEqual(leaf.attrs["test"], f"x == {count - 1}")
+            self.assertEqual([child.tag for child in leaf.children], ["print"])
+        # 4x the clauses must cost linear ~4x, not the ~16x of a quadratic
+        # re-walk (which the old absolute budgets alone would have passed).
+        self.assertLess(timings[4_096], timings[1_024] * 8,
+                        f"4,096 clauses took {timings[4_096]:.2f}s vs "
+                        f"{timings[1_024]:.2f}s at 1,024; expected linear scaling")
 
     def test_runaway_chain_is_a_located_error_quickly(self):
         # 20,000 clauses (~1.0 MiB): used to spend ~30 s before the located
