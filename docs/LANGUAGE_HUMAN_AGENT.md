@@ -1007,7 +1007,8 @@ executes the example as a Linux ELF. The call prints 24 and the caller's
 `p.x` remains 3. For a Ring3 program, run `htmlk check --native --target user`
 before packaging. Each field of every array row and parameter copy takes eight
 bytes. `HK212_NATIVE_SCOPE` identifies a code or stack page overflow.
-The browser exporter still accepts only local structs.
+The browser exporter carries local structs, struct parameters, whole struct
+values and struct arrays since M2-UX28 (see [TARGET_PARITY.md](TARGET_PARITY.md)).
 
 [Implementation, lowering and limits](M2_SWITCH_STRUCTS.md).
 

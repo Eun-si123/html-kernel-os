@@ -192,7 +192,7 @@ undeclared or non-`bool` `ok=` target is refused like `<read eof="...">`
 
 On the Linux target only, `<let name="s" type="bytes" length="N"/>` declares a
 fixed-length stack byte buffer: `N` is a decimal literal in `1..65536`, at most
-16 buffers are allowed per program, and `value=` is refused. The buffer is
+65536 buffers are allowed per program, and `value=` is refused. The buffer is
 zero-initialised, or initialised from a literal with
 `<let name="s" type="bytes" length="N" text="..."/>`: `text=` is UTF-8 text
 encoded verbatim as bytes, with exactly four backslash escapes — `\n`, `\t`,

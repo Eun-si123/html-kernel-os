@@ -149,8 +149,11 @@ catalog cannot drift from the compiler.
 - The static work and output estimate takes the **largest** branch, not the sum,
   exactly as for exclusive `<if>/<else>`. Ring3's eight-report budget counts one
   worst path through a switch.
-- A struct array is one `<array>` declaration: at most 16 arrays, at most 64
-  elements each, and every element field is one 8-byte slot.
+- A struct array is one `<array>` declaration: on kernel/Ring3 at most 16
+  arrays of at most 64 elements each; on Linux at most 65,536 arrays of at most
+  65,536 elements each (a struct array lives on the stack, so the 134,217,728
+  element top-level numeric limit does not apply), and every element field is
+  one 8-byte slot.
 - No limit was relaxed: array length, loop count, output bytes, function count,
   parameter count and call depth are unchanged.
 
@@ -162,8 +165,9 @@ row index is checked once before converting it to a word offset. Stores preserve
 that offset while evaluating the value, including nested calls. Scalar arrays
 read through computed indices in a store destination must stay in memory too.
 
-The browser IR exporter still rejects struct parameters and struct arrays.
-It supports ordinary local structs and their fields.
+Since M2-UX28 the browser IR exporter and the `/live/` x86 lowering carry
+struct parameters, whole struct values and struct arrays as well as ordinary
+local structs and their fields (see [target parity](TARGET_PARITY.md)).
 
 ## Evidence and reproduction
 
