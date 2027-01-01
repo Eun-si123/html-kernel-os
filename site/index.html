@@ -165,7 +165,7 @@ Native code, not a browser.</code></pre>
       <div class="cmd">
         <p>저장소 루트에서 검사 및 빌드</p>
         <pre tabindex="0"><code><span class="cmd-comment"># 문법과 타입 검사 (Python 3)</span>
-python3 scripts/htmlk_check.py examples/human-agent-human-agent-program.html --target linux
+python3 scripts/htmlk_check.py examples/human-agent-hello.html --target linux
 
 <span class="cmd-comment"># C를 거쳐 커널 ISO 빌드 (Limine, gcc, xorriso 필요)</span>
 python3 scripts/build_boot.py --out build/html-kernel.iso
@@ -201,7 +201,7 @@ python3 scripts/build_boot.py --source examples/kernel.html --out build/native.i
       <div class="editor">
         <div class="editor-header">
           <div class="tabs" role="tablist" aria-label="코드 선택">
-            <button class="tab active" type="button" id="tab-html" role="tab" aria-controls="panel-html" aria-selected="true" data-tab="html">human-agent-human-agent-program.html</button>
+            <button class="tab active" type="button" id="tab-html" role="tab" aria-controls="panel-html" aria-selected="true" data-tab="html">human-agent-hello.html</button>
             <button class="tab" type="button" id="tab-c" role="tab" aria-controls="panel-c" aria-selected="false" data-tab="c" tabindex="-1">생성된 C</button>
           </div>
           <span>읽기 전용</span>
@@ -250,7 +250,7 @@ void kernel_main(void) {
   for (;;) __asm__ volatile ("hlt");
 }</code></pre>
         </div>
-        <div class="editor-footer"><span>examples/human-agent-human-agent-program.html · Linux 출력 · 3 3 3 4294967296</span><button type="button" id="copy-code" aria-live="polite">코드 복사</button></div>
+        <div class="editor-footer"><span>examples/human-agent-hello.html · Linux 출력 · 3 3 3 4294967296</span><button type="button" id="copy-code" aria-live="polite">코드 복사</button></div>
       </div>
     </section>
 

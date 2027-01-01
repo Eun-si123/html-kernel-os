@@ -378,6 +378,27 @@ class SiteTests(unittest.TestCase):
         # Catalog rows must not become a second copy of the demo table.
         self.assertEqual(script.count("iso: '"), len(demos))
 
+    def test_source_panel_command_and_footer_name_the_shipped_example(self):
+        """The Source code tab, its command and its output label name the file they show."""
+        home = (SITE / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("human-agent-human-agent", home)
+        commands = re.findall(
+            r"python3 scripts/htmlk_check\.py (examples/\S+) --target linux", home)
+        self.assertEqual(len(commands), 1)
+        example = commands[0]
+        self.assertEqual(example, "examples/human-agent-hello.html")
+        source_path = ROOT / example
+        self.assertTrue(source_path.is_file(), example)
+        panel = re.search(
+            r'<div id="panel-html"[^>]*>\s*<pre[^>]*><code>(.*?)</code>', home, re.S)
+        self.assertIsNotNone(panel)
+        self.assertEqual(unescape(panel.group(1)),
+                         source_path.read_text(encoding="utf-8").rstrip("\n"))
+        tab = re.search(r'<button[^>]*id="tab-html"[^>]*>([^<]*)</button>', home)
+        self.assertIsNotNone(tab)
+        self.assertEqual(tab.group(1), Path(example).name)
+        self.assertIn(f"{example} · Linux 출력 · 3 3 3 4294967296", home)
+
 
 if __name__ == "__main__":
     unittest.main()
