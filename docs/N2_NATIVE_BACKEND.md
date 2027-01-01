@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31) · [§79 N2.73](#79-n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-2026-12-31) · [§80 N2.74](#80-n274--branchless-bit-tested-counteraccumulator-increments-2026-12-31) · [§81 Correctness fix #532](#81-correctness-fix--keep-a-select-conditions-reads-live-in-dead-store-elimination-pr-532-2027-01-01) · [§82 N2.75](#82-n275--absolute-addressed-static-bss-word-indexing-and-shift-base-trim-2027-01-01) · [§83 N2.76](#83-n276--share-loop-counter-registers-with-disjoint-nested-lets-2027-01-02)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31) · [§79 N2.73](#79-n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-2026-12-31) · [§80 N2.74](#80-n274--branchless-bit-tested-counteraccumulator-increments-2026-12-31) · [§81 Correctness fix #532](#81-correctness-fix--keep-a-select-conditions-reads-live-in-dead-store-elimination-pr-532-2027-01-01) · [§82 N2.75](#82-n275--absolute-addressed-static-bss-word-indexing-and-shift-base-trim-2027-01-01) · [§83 N2.76](#83-n276--share-loop-counter-registers-with-disjoint-nested-lets-2027-01-02) · [§84 N2.77](#84-n277--prune-range-decided-unsigned-branches-2027-01-02)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -7883,3 +7883,123 @@ reuse a counter register.
 - The register sharing only applies where `register_locals` is on (Linux) and
   only reuses a counter register whose loop-subtree interval is disjoint from
   the nested let's interval; Ring3/kernel images are byte-identical.
+
+## 84. N2.77 — prune range-decided unsigned branches (2027-01-02)
+
+Linux-only measured speedup that also shrinks `tiny-cpu` and the Linux corpus
+(`compiler/native_x86.py`, `+114/−0`; PR #560, merged `87a7740`, timing base
+`bf7b0bff`). `_proven_array_bounds` already carried exact unsigned intervals
+from literal array contents, taken guard clauses, `<for>` ranges and loop
+invariants, but only used them to tag array accesses; the pass now decides a
+conditional test outright from those intervals and prunes it in place.
+
+- Where: `_test_truth(test, facts)` answers only for unsigned comparisons whose
+  operands both have total, fault-free intervals (plus `not` and
+  short-circuit `and`/`or` in source order). Signed tests, unproven array
+  loads and calls stay open; an unknown operand before a constant-deciding
+  operand keeps the whole test open, so its runtime fault is preserved (an
+  out-of-bounds `a[i] == 0 and 1 == 0` still exits 66 with
+  `HTMLK_ARRAY_BOUNDS`).
+- The two pruning paths in `_proven_array_bounds.rewrite`: a test the
+  intervals settle **false** keeps only its fallthrough and its negated facts
+  (`alt_start = merge(current, _negated_test_facts(test))`); the dead body
+  (including any `break`/`return`/halt) is not emitted. A test settled
+  **true** flattens its body into the enclosing block with the test's range
+  facts and drops the unreachable alternative.
+- The rule is general, not benchmark-specific: six example programs shrink
+  and none grow. Linux-only (inside the existing `_optimize_operands` gate);
+  `compile_user_source` / `compile_kernel_source` never enter the optimizer.
+- In `tiny-cpu` the literal `code` array's value hull tops out at 25,092, so
+  the `word > 65535` guard is provably false and disappears. Its
+  `op = word >> 12` range is then `0..6`, which removes `op > 7`, the
+  unreachable final `op == 7` switch case, and (through the switch chain's
+  else facts) the last `op == 6` test before its case body. All remaining
+  validation guards stay.
+
+### 84.1 Evidence (PR #560, merged `87a7740`; timing base `bf7b0bff`)
+
+- Timing: same VM (4-vCPU AMD EPYC 9R45, Linux 6.12.123), 5 warmups +
+  **101 ABBA-interleaved paired trials**, child CPU time (`ru_utime +
+  ru_stime` via `wait4`), stdout sha256 checked against the oracle before
+  timing (`tiny-cpu` → `9e7de317e61c…`, `sieve` → `c3fc390500d8…`,
+  `fizzbuzz` → `95195a65da8d…`, `bytes-upper-loop` → `72cba03e8ecd…`,
+  `wordcount` → `ea05fa9a3f08…`, `compute` → `3746beb60a15…`; identical for
+  both builds, rc=0). Ratio = candidate / base median; paired median =
+  median of per-pair candidate/base ratios; base = `main` `bf7b0bff`.
+
+| workload | base median (IQR) ms | this PR median (IQR) ms | ratio | paired median |
+|---|---:|---:|---:|---:|
+| `tiny-cpu` (limit = 5,000,000; 20,000,006 interpreter steps) | 50.062 (49.411–50.787) | **39.071 (38.338–39.783)** | **0.7805** | **0.7785** |
+| `sieve` (n = 100,000,000) | 213.076 (209.613–216.307) | 211.651 (208.483–215.454) | 0.9933 | 0.9927 |
+| `fizzbuzz` (1,000,000 lines) | 5.156 (5.127–5.198) | 5.145 (5.115–5.190) | 0.9979 | 0.9967 |
+| `bytes-upper-loop` (64 KiB × 64) | 3.393 (3.335–3.485) | 3.355 (3.302–3.457) | 0.9888 | 0.9916 |
+| `wordcount` (22 MiB stdin) | 12.285 (12.118–12.534) | 12.266 (12.071–12.538) | 0.9985 | 1.0024 |
+| `compute` control (20M xorshift) | 18.185 (18.101–18.285) | 18.161 (18.091–18.261) | 0.9987 | 0.9990 |
+
+  **`tiny-cpu` is 21.9 % faster (ratio 0.7805, paired 0.7785; ≈11.0 ms less
+  CPU time).** A second independent 101-pair session reproduced it: 50.519 →
+  39.262 ms, ratio 0.7772, paired 0.7743. A base-vs-base self control (51
+  pairs, `tiny-cpu`) measured ratio 0.9967, paired 0.9953. `sieve`,
+  `fizzbuzz`, `bytes-upper-loop`, `wordcount` and `compute` ELF binaries are
+  **byte-identical** to the base build, so those rows are noise-floor controls
+  only. Single-VM signal, not a certified benchmark; no GCC ratio is claimed.
+- #544 harness (`scripts/benchmark_linux.py --htmlk-only --workloads tiny-cpu
+  --trials 21 --warmups 3`, limit 5,000,000): child peak RSS is unchanged at
+  **24 KiB median** (base samples 24/28/24, candidate 20/24/24). Single-reading
+  compile 13.889 → 13.303 ms, build 14.045 → 13.452 ms, artifact 2,384 →
+  2,304 B. Five alternating sessions of 30 compiles each gave base medians
+  12.04–12.18 ms (min 11.74–11.96) and candidate medians 11.46–11.89 ms
+  (min 11.24–11.59): compile time is no worse (slightly lower because the
+  rewritten IR is smaller).
+- Size: `tiny-cpu` `.text` 1,593 → **1,516 B** (−77), `.data` 400 B
+  unchanged; the other five Linux workloads are byte-identical ELF. 14
+  `examples/algorithms/` programs `.text` 9,356 → **9,281 B** (−75), `.data`
+  4,294 B unchanged; whole 64-program Linux `examples/**` corpus `.text`
+  35,709 → **35,497 B** (−212), `.data` 9,432 → **9,397 B** (−35). Six
+  changed Linux examples (all smaller):
+  `examples/algorithms/tiny-cpu.html` 848 → 773 B,
+  `examples/block-locals.html` 411 → 385 B,
+  `examples/else-kernel.html` 466 → 437 B (`.data` 78 → 58 B),
+  `examples/elseif-kernel.html` 439 → 385 B (`.data` 54 → 39 B),
+  `examples/ergonomic-program.html` 286 → 272 B and
+  `examples/starters/total.html` 286 → 272 B; the other 58 compiled Linux
+  programs and all 17 refused entries are identical. Ring3 + kernel
+  images/errors over `examples/**`: **164/164 identical** (Linux-only pass;
+  `compile_user_source` / `compile_kernel_source` never enter the optimizer).
+- Correctness: new `tests/test_native_range_branch_pruning_n277.py` —
+  **10 tests**: literal-array hull guard pruning, true-branch flattening with
+  dropped else, guard-narrowed follow-up guard, open array-load and signed
+  comparisons left untouched, `_test_truth` totality/short-circuit checks,
+  C ↔ native parity on pruned/flattened programs, fault-order preservation
+  for `and`/`or`, `tiny-cpu` guard removal plus oracle output, and Ring3/kernel
+  never calling the pass. `tests/test_native_backend.py` and
+  `tests/test_native_perf_n2.py`: six existing tests that isolate earlier
+  passes or pin branch encodings now also patch `_test_truth` closed, matching
+  how they already patch `_prune_constant_branches` /
+  `_reuse_scalar_expressions`.
+- PR local: `python3 -m pytest tests/test_native*.py` — **1,044 passed,
+  7 skipped, 2,185 subtests passed**; `python3 scripts/test_native_linux.py` —
+  **ALL NATIVE PROOFS PASS**; fresh fuzz seeds `20270121`, `20270122`,
+  `20270123` × 1,000 cases — **0 mismatch, 0 refused** (213 / 215 / 234
+  runtime faults agreed by both backends; every compared program matched the
+  C backend); `.agents/check_standards.py .` PASS; `scripts/check_docs.py`
+  OK; `scripts/roadmap.py --check` valid; `scripts/agent_feature_map.py
+  validate` verified 48 features.
+- Cumulative with N2.76 (same VM, separate sessions — keep the session bases
+  distinct, do not chain the ratios): N2.76 (`3d9b6155` → `bf7b0bf`)
+  56.175 → 51.702 ms, then N2.77 (`bf7b0bff` → `87a7740`) 50.062 → 39.071 ms;
+  end-to-end `tiny-cpu` 56.175 → 39.071 ms is ≈0.70× (~30 % less child CPU
+  time) across the two merges. The two sessions read the same N2.76 state as
+  51.702 ms vs 50.062 ms; the gap is session-to-session variance.
+
+### 84.2 Not claimed
+
+- No GCC ratio; no cross-host, kernel or Ring3 timing. The gain is measured
+  on one VM on the fixed Linux workloads; only `tiny-cpu` changes binary
+  among them.
+- Branch pruning does not attempt to prove loops infinite or rewrite `<while>`
+  tests themselves; it only removes an `if` test that the carried unsigned
+  intervals already settle, and leaves open, signed or potentially faulting
+  tests unchanged.
+- QEMU Ring3 / kernel boot gates were not run in the PR #560 sandbox (no QEMU
+  available); byte-identical target hashes cover the codegen boundary.
