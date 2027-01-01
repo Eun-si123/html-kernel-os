@@ -364,6 +364,8 @@ class Round5ControlFlowSceneTests(unittest.TestCase):
                                       "a <return> inside a loop escaped its function")
                         seen["loop_return"] += 1
                     if ancestors and ancestors[-1] == "elseif":
+                        self.assertIn("function", ancestors,
+                                      "an <elseif> return was counted outside a function")
                         seen["elseif_return"] += 1
                 if (element.tag == "switch"
                         and {"while", "repeat", "for"} & set(ancestors)):
@@ -391,6 +393,11 @@ class Round5ControlFlowSceneTests(unittest.TestCase):
                                 "guard_short_circuit_tests", "guard_struct_temps",
                                 "narrowing_control_merges"):
                         self.assertGreater(counts[key], 0, f"{key} missing in case {index}")
+                    tests = re.findall(r'test="([^"]*)"', source)
+                    self.assertTrue(
+                        any(re.search(r"\b(?:cfb|cfq)\d+\(", test)
+                            and (" and " in test or " or " in test) for test in tests),
+                        f"no array-mutating helper under a short-circuit guard in case {index}")
 
     @unittest.skipUnless(HOST, "requires x86-64 Linux to execute the native image")
     def test_control_programs_match_the_ir_interpreter(self):
