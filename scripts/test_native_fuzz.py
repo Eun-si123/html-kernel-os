@@ -36,8 +36,13 @@ narrowing and widening conversions, the narrowing ones nested in branch or
 loop bodies, and those that follow a merged block.
 
 This is a build-and-execute check of fixed, repository-owned fixtures generated
-in-process; it never runs user input. A mismatch is printed as a minimal source
-with the seed needed to reproduce it.
+in-process; it never runs user input. A mismatch is printed with the seed
+needed to reproduce it, and is first shrunk: elements are removed one at a time
+(a top-level struct or function, or a statement in <main>, a function body or a
+nested block) while the direct and C builds still disagree, for at most
+``--shrink-budget`` predicate calls (default 200, 0 disables). The shrunk
+program is deterministic, is printed with its size change, and is the one whose
+two outputs are shown.
 """
 from __future__ import annotations
 
@@ -1404,11 +1409,170 @@ def build_and_run(source: str, work: Path) -> tuple:
     return execute(native), execute(binary)
 
 
+# ---------------------------------------------------------------------------
+# Shrinking a mismatch
+# ---------------------------------------------------------------------------
+
+#: Predicate calls one mismatch may spend by default (``--shrink-budget``).
+SHRINK_BUDGET = 200
+
+_TAG_NAME = re.compile(r"<([A-Za-z_][A-Za-z0-9_.:-]*)")
+
+
+class _Element:
+    """One element of the HTML-like program together with its source span."""
+
+    __slots__ = ("tag", "start", "end", "children")
+
+    def __init__(self, tag: str, start: int) -> None:
+        self.tag = tag
+        self.start = start
+        self.end = start
+        self.children: list[_Element] = []
+
+
+def _tag_close(source: str, index: int) -> int:
+    """Index of the ``>`` ending the tag at ``index`` (quote aware)."""
+    quote = ""
+    for position in range(index + 1, len(source)):
+        char = source[position]
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == ">":
+            return position
+    raise ValueError(f"unterminated tag at offset {index}")
+
+
+def _parse_element(source: str, index: int) -> tuple[_Element, int]:
+    match = _TAG_NAME.match(source, index)
+    if match is None:
+        raise ValueError(f"no element starts at offset {index}")
+    element = _Element(match.group(1), index)
+    close = _tag_close(source, index)
+    if source[close - 1] == "/":
+        element.end = close + 1
+        return element, close + 1
+    cursor = close + 1
+    while True:
+        if cursor >= len(source):
+            raise ValueError(f"<{element.tag}> is never closed")
+        if source.startswith("</", cursor):
+            end = source.find(">", cursor)
+            if end < 0:
+                raise ValueError(f"<{element.tag}> has an unterminated close tag")
+            name = source[cursor + 2:end].strip()
+            if name != element.tag:
+                raise ValueError(f"</{name}> closes <{element.tag}>")
+            element.end = end + 1
+            return element, end + 1
+        if source[cursor] == "<":
+            child, cursor = _parse_element(source, cursor)
+            element.children.append(child)
+        else:
+            # The generator writes markup only; skip text up to the next tag.
+            following = source.find("<", cursor)
+            cursor = len(source) if following < 0 else following
+
+
+def parse_elements(source: str) -> list[_Element]:
+    """Parse a generated program into its top-level elements (one <program>)."""
+    elements: list[_Element] = []
+    cursor = 0
+    while True:
+        while cursor < len(source) and source[cursor].isspace():
+            cursor += 1
+        if cursor >= len(source):
+            return elements
+        element, cursor = _parse_element(source, cursor)
+        elements.append(element)
+
+
+def _walk(element: _Element):
+    yield element
+    for child in element.children:
+        yield from _walk(child)
+
+
+def removal_candidates(source: str):
+    """Yield ``source`` with one element removed, in document order."""
+    for root in parse_elements(source):
+        for element in _walk(root):
+            for child in element.children:
+                yield source[:child.start] + source[child.end:]
+
+
+def shrink_source(source: str, is_mismatch, budget: int = SHRINK_BUDGET) -> tuple[str, int]:
+    """Shrink ``source`` while ``is_mismatch`` still answers True.
+
+    One element is removed at a time -- a top-level struct or function, or a
+    statement inside <main>, a function body or a nested block -- and the
+    removal is kept while the two backends still disagree. Deterministic: the
+    same source, predicate and budget always give the same result. Returns
+    ``(shrunk, attempts)`` where ``attempts`` counts predicate calls and never
+    exceeds ``budget``. A candidate the checker refuses (``CompileError``) is
+    not a mismatch.
+    """
+    attempts = 0
+    cache: dict[str, bool] = {}
+
+    def check(candidate: str) -> bool:
+        nonlocal attempts
+        if candidate in cache:
+            return cache[candidate]
+        attempts += 1
+        try:
+            keep = bool(is_mismatch(candidate))
+        except CompileError:
+            keep = False
+        cache[candidate] = keep
+        return keep
+
+    current = source
+    while attempts < budget:
+        smaller = None
+        for candidate in removal_candidates(current):
+            if attempts >= budget:
+                break
+            if len(candidate) >= len(current):
+                continue
+            if check(candidate):
+                smaller = candidate
+                break
+        if smaller is None:
+            break
+        current = smaller
+    return current, attempts
+
+
+def mismatch_checker(work: Path):
+    """Predicate for ``shrink_source``: does this candidate still disagree?"""
+
+    def check(candidate: str) -> bool:
+        try:
+            native, reference = build_and_run(candidate, work)
+        except CompileError:
+            return False
+        except AssertionError:
+            # gcc refused the generated C for this candidate: not a mismatch.
+            return False
+        except subprocess.TimeoutExpired:
+            return False
+        return native != reference
+
+    return check
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cases", type=int, default=1200)
     parser.add_argument("--seed", type=int, default=20261214)
     parser.add_argument("--limit-failures", type=int, default=3)
+    parser.add_argument("--shrink-budget", type=int, default=SHRINK_BUDGET,
+                        help="predicate calls allowed to shrink one mismatching "
+                             "case (0 disables shrinking)")
     args = parser.parse_args()
     if not shutil.which("gcc"):
         parser.error("gcc is required for the reference build")
@@ -1435,7 +1599,13 @@ def main() -> int:
             for key, value in features_of.items():
                 totals[key] += value
             if native != reference:
-                failures.append((index, source, native, reference))
+                shrunk, used = source, 0
+                if args.shrink_budget > 0:
+                    shrunk, used = shrink_source(source, mismatch_checker(work),
+                                                 budget=args.shrink_budget)
+                    if shrunk != source:
+                        native, reference = build_and_run(shrunk, work)
+                failures.append((index, source, shrunk, used, native, reference))
                 if len(failures) >= args.limit_failures:
                     break
                 continue
@@ -1446,8 +1616,17 @@ def main() -> int:
         print(f"{key:16s} {value}")
     print(f"compared {compared} cases, {refused} refused by the checker, "
           f"{faults} ended in a runtime fault (both backends agreed), seed {args.seed}")
-    for index, source, native, reference in failures:
-        print(f"\nMISMATCH at case {index} (seed {args.seed})\n{source}")
+    for index, source, shrunk, used, native, reference in failures:
+        print(f"\nMISMATCH at case {index} (seed {args.seed})")
+        if shrunk != source:
+            print(f"  shrink: {len(source)} -> {len(shrunk)} chars in {used} "
+                  f"attempts (budget {args.shrink_budget})")
+        elif args.shrink_budget == 0:
+            print("  shrink: disabled (--shrink-budget 0)")
+        else:
+            print(f"  shrink: no smaller mismatch in {used} attempts "
+                  f"(budget {args.shrink_budget})")
+        print(shrunk)
         print(f"  direct:    {native}\n  reference: {reference}")
     if failures:
         print(f"\nFAIL: {len(failures)} mismatch(es)")
