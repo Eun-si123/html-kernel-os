@@ -2541,7 +2541,8 @@ def _register_locals(statements: tuple, params: tuple = (),
 
 
 def _nested_let_homes(statements: tuple, occupied: set[int],
-                      pool: tuple[int, ...] = LOCAL_REGISTERS) -> dict[int, int]:
+                      pool: tuple[int, ...] = LOCAL_REGISTERS,
+                      counter_homes: dict[int, int] | None = None) -> dict[int, int]:
     """Give loop- and branch-body ``<let>`` scalars a leftover register home (N2.62).
 
     ``_register_locals`` only sees top-level declarations, so a scalar declared
@@ -2559,6 +2560,13 @@ def _nested_let_homes(statements: tuple, occupied: set[int],
     declared inside the loop body is re-created each iteration and keeps its
     within-iteration interval. Intervals are coloured among the nested bindings
     themselves in weighted read order, so disjoint blocks may reuse one register.
+
+    Loop-counter registers are shared by interval too (N2.76): ``counter_homes``
+    maps each loop node id to the register its counter occupies, which is busy
+    only over that loop's own subtree. A nested let whose interval is disjoint
+    from every such loop may reuse the register, so a counter of a later loop no
+    longer pins the register inside an earlier hot loop. A counter register
+    whose loop cannot be located stays busy over the whole body.
     """
     positions: dict[int, int] = {}
     subtree_end: dict[int, int] = {}
@@ -2687,18 +2695,34 @@ def _nested_let_homes(statements: tuple, occupied: set[int],
     candidates = [key for key in starts if reads.get(key, 0) >= 2]
     candidates.sort(key=lambda key: (-reads[key], order_index[key]))
     homes: dict[int, int] = {}
+    # A loop counter allocated to a register of this pool is live over that
+    # loop's subtree. A nested let whose own interval is disjoint from every
+    # such loop can reuse the register (N2.76): for example, the loop counter
+    # of a later output loop no longer pins the register inside an earlier
+    # hot loop that declares its own nested scalar.
+    busy: dict[int, list[tuple[int, int]]] = {reg: [] for reg in free}
+    for loop_id, reg in (counter_homes or {}).items():
+        if reg in busy:
+            busy[reg].append((positions[loop_id], subtree_end[loop_id])
+                             if loop_id in positions else (0, total))
+
+    def available(reg: int, start: int, end: int, *, skip: int | None = None) -> bool:
+        if any(not (end < s0 or start > e0) for s0, e0 in busy[reg]):
+            return False
+        return all(end < s0 or start > e0
+                   for s0, e0, other in intervals[reg] if other != skip)
+
     for key in candidates:
         start, end = starts[key], ends[key]
         source = copy_source.get(key)
         if source is not None and source in homes and ends[source] == start:
             reg = homes[source]
-            if all(end < s0 or start > e0
-                   for s0, e0, other in intervals[reg] if other != source):
+            if available(reg, start, end, skip=source):
                 homes[key] = reg
                 intervals[reg].append((start, end, key))
                 continue
         for reg in free:
-            if all(end < s0 or start > e0 for s0, e0, _ in intervals[reg]):
+            if available(reg, start, end):
                 homes[key] = reg
                 intervals[reg].append((start, end, key))
                 break
@@ -3693,14 +3717,16 @@ def _make_frame(statements: tuple, params: tuple = (),
                  if register_locals else None)
     if register_locals and registers is not None:
         # Nested <let> scalars take only the pool registers no other home used.
-        occupied = set(registers.values())
+        # Loop-counter registers are checked by interval instead (N2.76), so
+        # the repeat-index aliases that mirror them are not permanently busy.
+        counter_regs = set((counters or {}).values())
+        occupied = {reg for reg in registers.values() if reg not in counter_regs}
         for homes in (elements or {}).values():
             occupied.update(reg for reg in homes if reg is not None)
-        occupied.update((counters or {}).values())
         occupied.update((constants or {}).values())
         for pair in (views or {}).values():
             occupied.update(pair)
-        nested = _nested_let_homes(statements, occupied, scalar_pool)
+        nested = _nested_let_homes(statements, occupied, scalar_pool, counters)
         if nested:
             registers = dict(registers)
             registers.update(nested)
