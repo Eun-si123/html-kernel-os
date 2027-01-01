@@ -24,8 +24,15 @@ python3 -m unittest tests.test_target_parity tests.test_agent_docs_sync tests.te
 python3 scripts/test_native_linux.py    # N2 direct Linux ELF vs generated-C oracle
 python3 scripts/test_native_ring3.py    # N3 direct Ring 3 HKEX in BIOS QEMU vs C/HKEX oracle
 python3 scripts/test_native_kernel.py   # N4 direct kernel object linked & booted in BIOS QEMU
-python3 scripts/test_native_fuzz.py     # differential fuzzing across generated C and N2
+python3 scripts/test_native_fuzz.py     # differential fuzzing across generated C and N2; a mismatch is shrunk first
 ```
+
+A `test_native_fuzz.py` mismatch is shrunk before it is printed: one element is
+removed at a time (a top-level struct or function, or a statement inside
+`<main>`, a function body or a nested block) while the direct and C builds
+still disagree, for at most `--shrink-budget` predicate calls (default 200,
+`0` disables). The shrunk program and its size change are printed with the two
+outputs.
 
 For M5 interactive shell, ROMFS, dual-HKEX, HTML user programs, and Ring 3 fault/timeout proofs, run the per-slice `scripts/test_m5_*.py` harnesses indexed in [docs/README.md](README.md) and [CODEMAP.md](../CODEMAP.md).
 
