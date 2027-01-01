@@ -21,6 +21,12 @@ What this proves
   the F5 empty/gapped values messages report HK301_BOUNDS, and an undeclared
   array name keeps HK100_COMPILE with an <array name="..."/> hint (plus a
   Did-you-mean for a near declared array name).
+* #562 follow-up hint UX: an indexed <set name="x[0]"> target gets a write
+  hint instead of a read hint, a close array-name typo suggests replacing the
+  misspelled name (never re-declaring the existing array), and the array
+  candidate scan accepts single quotes/spacing around '=', ignores HTML
+  comments, and only offers arrays visible at the diagnostic's position
+  (same or enclosing block, declared earlier).
 
 What this does NOT prove
 ------------------------
@@ -201,6 +207,62 @@ class NotAnArrayMessageTests(unittest.TestCase):
                 self.assertIn(first, diagnostic["hint"])
                 self.assertIn(second, diagnostic["hint"])
 
+    def test_indexed_set_gives_a_write_hint_not_a_read_hint(self):
+        scalar = ('<program><main><let name="x" value="1"/>'
+                  '<set name="x[0]" value="2"/><print value="x"/>'
+                  '<halt/></main></program>')
+        diagnostic = check(scalar, target="linux", file="fixture.html")["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("cannot assign x[i]", diagnostic["hint"])
+        self.assertIn('<set name="x" value="..."/>', diagnostic["hint"])
+        self.assertIn('<store name="x" index="i" value="..."/>', diagnostic["hint"])
+        self.assertIn("replace its declaration with <array name=\"x\"",
+                      diagnostic["hint"])
+        self.assertNotIn("cannot be read", diagnostic["hint"])
+        struct = ('<program><struct name="Point"><field name="x" type="u64"/></struct>'
+                  '<main><let name="p" type="Point"/>'
+                  '<set name="p[0].x" value="1"/><print value="p.x"/>'
+                  '</main></program>')
+        diagnostic = check(struct, target="linux", file="fixture.html")["diagnostics"][0]
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("indexed target p[0].x", diagnostic["hint"])
+        self.assertIn('<set name="p.x" value="..."/>', diagnostic["hint"])
+        self.assertIn("replace the declaration with an <array", diagnostic["hint"])
+        self.assertNotIn("cannot be read", diagnostic["hint"])
+        nested = ('<program><struct name="In"><field name="y" type="u64"/></struct>'
+                  '<struct name="P"><field name="inner" type="In"/></struct>'
+                  '<main><let name="p" type="P"/>'
+                  '<set name="p[0].inner.y" value="1"/>'
+                  '<print value="p.inner.y"/></main></program>')
+        diagnostic = check(nested, target="linux", file="fixture.html")["diagnostics"][0]
+        self.assertIn('<set name="p.inner.y" value="..."/>', diagnostic["hint"])
+        self.assertNotIn("cannot be read", diagnostic["hint"])
+
+    def test_indexed_struct_field_read_keeps_the_read_hint(self):
+        read = ('<program><struct name="P"><field name="x" type="u64"/></struct>'
+                '<main><let name="p" type="P"/><print value="p[0].x"/>'
+                '<print value="1"/><halt/></main></program>')
+        hint = check(read, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
+        self.assertIn("cannot be read", hint)
+        # A read inside the value= of a <set> is still a read, not a bad target.
+        value_read = ('<program><struct name="P"><field name="x" type="u64"/></struct>'
+                      '<main><let name="p" type="P"/><let name="a" value="1"/>'
+                      '<set name="a" value="p[0].x"/><print value="a"/>'
+                      '<halt/></main></program>')
+        hint = check(value_read, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
+        self.assertIn("cannot be read", hint)
+        self.assertNotIn("cannot assign", hint)
+        # Even with a valid indexed struct-array LHS, a failing value= read is a read.
+        masked = ('<program><struct name="P"><field name="v" type="u64"/></struct>'
+                  '<main><array name="rows" type="P" length="2"/>'
+                  '<let name="x" value="1"/>'
+                  '<set name="rows[0].v" value="x[0].v"/>'
+                  '<print value="1"/><halt/></main></program>')
+        diagnostic = check(masked, target="linux", file="fixture.html")["diagnostics"][0]
+        self.assertIn("variable 'x' is not an array", diagnostic["message"])
+        self.assertIn("cannot be read", diagnostic["hint"])
+        self.assertNotIn("indexed target", diagnostic["hint"])
+
     def test_undefined_array_gets_a_declaration_hint_and_typo_suggestion(self):
         source = ('<program><main><print value="y[0]"/><print value="1"/>'
                   '<halt/></main></program>')
@@ -211,7 +273,72 @@ class NotAnArrayMessageTests(unittest.TestCase):
                 '<print value="val[0]"/><halt/></main></program>')
         hint = check(typo, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
         self.assertTrue(hint.startswith("Did you mean 'vals'? "), hint)
-        self.assertIn('<array name="vals"', hint)
+        self.assertIn("Replace 'val' with the declared array 'vals'", hint)
+        self.assertIn("vals[0]", hint)
+        self.assertNotIn("Declare it", hint)
+        self.assertNotIn('<array name="vals"', hint)
+        fixed = typo.replace('value="val[0]"', 'value="vals[0]"')
+        self.assertTrue(check(fixed, target="linux", file="fixture.html")["ok"])
+
+    def test_array_candidates_accept_single_quotes_and_spacing_but_not_comments(self):
+        for declaration in ("<array name='items' values='1,2,3'/>",
+                            '<array name = "items" values="1,2,3"/>',
+                            "<array name = 'items' values = '1,2,3'/>"):
+            with self.subTest(declaration=declaration):
+                source = ('<program><main>' + declaration
+                          + '<print value="item[0]"/><halt/></main></program>')
+                hint = check(source, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
+                self.assertIn("Did you mean 'items'?", hint)
+                self.assertNotIn("Declare it", hint)
+        for source in (
+                '<program><main><!-- <array name="items" values="1,2,3"/> -->'
+                '<print value="item[0]"/><halt/></main></program>',
+                '<program><main><print value="item[0]"/>'
+                '<!-- example: <array name="items" values="1,2,3"/> -->'
+                '<halt/></main></program>'):
+            with self.subTest(source=source[:70]):
+                hint = check(source, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
+                self.assertNotIn("Did you mean", hint)
+                self.assertIn('<array name="item"', hint)
+
+    def test_array_candidates_respect_function_and_block_scope(self):
+        hidden = (
+            '<program><function name="make" params="" returns="u64">'
+            '<array name="items" values="1,2,3"/><return value="items[0]"/>'
+            '</function><main><print value="item[0]"/><halt/></main></program>',
+            '<program><main><if test="1 == 1">'
+            '  <array name="items" values="1,2,3"/>'
+            '  <print value="items[0]"/></if>'
+            '<print value="item[0]"/><halt/></main></program>',
+            '<program><main><if test="1 == 1">'
+            '  <print value="item[0]"/></if>'
+            '<array name="items" values="1,2,3"/>'
+            '<print value="items[0]"/><halt/></main></program>',
+            '<program><main><if test="1 == 1">'
+            '  <array name="items" values="1,2,3"/>'
+            '  <print value="items[0]"/><else><print value="item[0]"/></else>'
+            '</if><print value="1"/></main></program>',
+            '<program><main><if test="1 == 1"><print value="1"/>'
+            '<elseif test="1 == 2"><array name="items" values="1,2,3"/>'
+            '<print value="items[0]"/></elseif>'
+            '<else><print value="item[0]"/></else></if></main></program>',
+            '<program><main><if test="1 == 1">'
+            '  <array name="items" values="1,2,3"/>'
+            '  <print value="items[0]"/>'
+            '  <if test="1 == 0"/>'
+            '  <else><print value="item[0]"/></else>'
+            '</if></main></program>',
+        )
+        for source in hidden:
+            with self.subTest(source=source[:70]):
+                hint = check(source, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
+                self.assertNotIn("Did you mean", hint)
+                self.assertIn('<array name="item"', hint)
+        visible = ('<program><main><array name="items" values="1,2,3"/>'
+                   '<if test="1 == 1"><print value="item[0]"/></if>'
+                   '<halt/></main></program>')
+        hint = check(visible, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
+        self.assertIn("Did you mean 'items'?", hint)
 
 
 class EmptyArrayValuesTests(unittest.TestCase):

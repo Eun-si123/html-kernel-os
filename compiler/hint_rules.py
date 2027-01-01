@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from difflib import get_close_matches
+from html.parser import HTMLParser
 import ast
 import re
 
@@ -276,6 +277,139 @@ def _user_missing_halt(source: str | None) -> bool:
         return False
     return bool(re.search(r"(?:<print\b[^>]*/>|<print\b[^>]*>.*?</print>)\Z",
                           text, re.S))
+
+
+#: Elements whose children open a nested variable scope: a declaration inside
+#: one of them is not visible after its closing tag.
+_SCOPE_TAGS = frozenset({
+    "if", "elseif", "elif", "else", "repeat", "for", "while", "switch",
+    "case", "default", "function", "main", "onboot",
+})
+_BRANCH_TAGS = frozenset({"if", "elseif", "elif", "else"})
+_NAME = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+
+
+class _SourceScan(HTMLParser):
+    """Limited source scan: the element at a position, arrays, and block scope.
+
+    The HTML parser skips comments, accepts single- or double-quoted attribute
+    values and spacing around '=', and reports each tag's line/offset. The scan
+    keeps only what one hint needs: the element at ``target`` and the <array>
+    declarations before it (a large source is not duplicated in memory).
+    Each source block gets a scope id; an inner <elseif>/<else> clause is a
+    sibling branch of the <if> body that encloses it, not a block nested in it.
+    """
+
+    def __init__(self, target: tuple[int, int] | None = None) -> None:
+        super().__init__(convert_charrefs=True)
+        self.target = target
+        self.element: tuple[str, dict[str, str | None]] | None = None
+        # (array name, block path open at the declaration)
+        self.arrays: list[tuple[str, tuple[int, ...]]] = []
+        self.active_at_target: tuple[int, ...] = ()
+        self._snapshot_done = target is None
+        # Open scope elements: (tag, block id, parent block path).
+        self._frames: list[tuple[str, int, tuple[int, ...]]] = []
+        self._block = 0
+
+    def _active_path(self) -> tuple[int, ...]:
+        if not self._frames:
+            return ()
+        _tag, block, parent = self._frames[-1]
+        return parent + (block,)
+
+    def _before_target(self, position: tuple[int, int]) -> bool:
+        """True while the tag is before the target, else record the target path."""
+        if self.target is None:
+            return True
+        if position < self.target:
+            return True
+        if not self._snapshot_done:
+            self.active_at_target = self._active_path()
+            self._snapshot_done = True
+        return False
+
+    def _start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        position = self.getpos()
+        if not self._before_target(position):
+            if position == self.target:
+                self.element = (tag, dict(attrs))
+            return
+        values = dict(attrs)
+        if tag in _SCOPE_TAGS:
+            parent = self._active_path()
+            if (tag in {"elseif", "elif", "else"} and self._frames
+                    and self._frames[-1][0] in _BRANCH_TAGS):
+                # Inner branch clause: sibling of the enclosing if body.
+                parent = self._frames[-1][2]
+            self._block += 1
+            self._frames.append((tag, self._block, parent))
+        if tag == "array":
+            name = values.get("name") or ""
+            if _NAME.fullmatch(name):
+                self.arrays.append((name, self._active_path()))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag, attrs)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._start(tag, attrs)
+        self._end(tag)
+
+    def _end(self, tag: str) -> None:
+        tag = tag.lower()
+        if not self._before_target(self.getpos()):
+            return
+        if tag in _SCOPE_TAGS and self._frames and self._frames[-1][0] == tag:
+            self._frames.pop()
+
+    def handle_endtag(self, tag: str) -> None:
+        self._end(tag)
+
+
+def _scan_source(source: str | None,
+                 target: tuple[int, int] | None = None) -> _SourceScan | None:
+    """Scan only up to target: its element, prior arrays and block scope."""
+    if not source:
+        return None
+    scan = _SourceScan(target)
+    scan.feed(source)
+    scan.close()
+    return scan
+
+
+def _diagnostic_position(ctx: _SourceContext) -> tuple[int, int] | None:
+    """The diagnostic's source position as (line, 0-based offset)."""
+    if not ctx.line:
+        return None
+    return (ctx.line, max((ctx.column or 1) - 1, 0))
+
+
+def _indexed_field(target: str) -> str | None:
+    """The field path of a <set> target after its index: p[0].inner.x -> inner.x."""
+    depth = 0
+    for index, char in enumerate(target):
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+        elif char == "." and depth == 0:
+            return target[index + 1:]
+    return None
+
+
+def _visible_array_names(scan: _SourceScan | None,
+                         exclude: str = "") -> list[str]:
+    """<array> names declared before the diagnostic and still in scope."""
+    if scan is None:
+        return []
+    if scan.target is None:
+        return sorted({name for name, _path in scan.arrays} - {exclude})
+    active = scan.active_at_target
+    names = {name for name, path in scan.arrays
+             if active[:len(path)] == path}
+    return sorted(names - {exclude})
 
 
 def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
@@ -571,6 +705,34 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
                 f'<store> cannot write it. Assign a variable with <set name="{name}" '
                 'value="..."/>; <store name="a" index="i" value="..."/> writes one '
                 'element of a declared <array> or one byte of a bytes buffer.')
+        # #562 follow-up: <set name="x[0]"> names an indexed target; the index
+        # is only valid on an <array>, so give the write repair, not a read one.
+        # The hint is for the LHS only when the failing name is its base, so a
+        # value="x[0].f" read error on a valid indexed target keeps the read hint.
+        scan = _scan_source(ctx.source, _diagnostic_position(ctx))
+        element = scan.element if scan is not None and ctx.line else None
+        if element is not None and element[0] == "set":
+            target = (element[1].get("name") or "").strip()
+            base = target.split("[", 1)[0].strip() if "[" in target else ""
+            if base == name:
+                field = _indexed_field(target)
+                if field:
+                    return "HK202_TYPE", (
+                        f"'{name}' is not an <array>: it is one declared variable or "
+                        f"struct, so <set> cannot assign the indexed target {target}. "
+                        f'Drop the index: for a struct field write <set name="{name}.'
+                        f'{field}" value="..."/>; to index it, replace the declaration '
+                        'with an <array .../> (or declare an array under a new name) '
+                        'and write one element with <store name="..." index="i" '
+                        'value="..."/>.')
+                return "HK202_TYPE", (
+                    f"'{name}' is not an <array>: it is one declared variable or struct, "
+                    f"so <set> cannot assign {name}[i]. Assign the variable itself with "
+                    f'<set name="{name}" value="..."/>; to index it, replace its '
+                    f'declaration with <array name="{name}" values="1,2,3"/> (or '
+                    f'type="u64" length="4") and write one element with <store '
+                    f'name="{name}" index="i" value="..."/>; a new array under '
+                    'another name works too.')
         return "HK202_TYPE", (
             f"'{name}' is not an <array>: it is one declared variable or struct, so "
             f"{name}[i] cannot be read. Read {name} itself, or declare storage with "
@@ -1167,16 +1329,18 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
     undefined_array = re.match(r"undefined array '([^']*)'", message)
     if undefined_array:
         name = undefined_array.group(1)
-        declared = sorted(set(re.findall(
-            r"<array\b[^>]*?\bname=\"([A-Za-z_][A-Za-z_0-9]*)\"", ctx.source or "")) - {name})
+        scan = _scan_source(ctx.source, _diagnostic_position(ctx))
+        declared = _visible_array_names(scan, exclude=name)
         close = get_close_matches(name, declared, n=1, cutoff=0.6)
-        target = close[0] if close else name
-        declare = (f'Declare it before use with <array name="{target}" values="1,2,3"/> '
-                   f'(or <array name="{target}" type="u64" length="4"/>), in the same or '
-                   'an enclosing block.')
         if close:
-            return "HK100_COMPILE", f"Did you mean '{close[0]}'? {declare}"
-        return "HK100_COMPILE", declare
+            return "HK100_COMPILE", (
+                f"Did you mean '{close[0]}'? Replace '{name}' with the declared array "
+                f"'{close[0]}' (for example {close[0]}[0]) — declaring "
+                f"'{close[0]}' again is an error.")
+        return "HK100_COMPILE", (
+            f'Declare it before use with <array name="{name}" values="1,2,3"/> '
+            f'(or <array name="{name}" type="u64" length="4"/>), in the same or '
+            'an enclosing block.')
     if "undefined variable" in message:
         quoted = re.search(r"undefined variable '([^']*)'", message)
         name = quoted.group(1) if quoted else ""
