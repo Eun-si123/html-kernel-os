@@ -122,23 +122,38 @@ class UntimedDeepRecursionTests(unittest.TestCase):
 
 class ElseifChainTailTests(unittest.TestCase):
     def test_long_elseif_chain_parses_in_linear_time(self):
-        # Quadratic before: 5,000 clauses ~1.9 s, 10,000 ~7.2 s, 20,000 ~30 s.
-        # 4,096 clauses is the largest chain the parser accepts (the cap test
-        # below covers 4,097+).
-        for count, budget in ((2_000, 1.0), (4_096, 2.0)):
-            with self.subTest(count=count):
-                source = linux_chain_program(count)
-                started = time.perf_counter()
-                program = language.parse(source, target="linux")
-                elapsed = time.perf_counter() - started
-                self.assertLess(elapsed, budget,
-                                f"{count} clauses took {elapsed:.2f}s")
-                self.assertEqual(program.statements[0].tag, "let")
-                clauses, leaf = chain_tail(program.statements[1])
-                self.assertEqual(clauses, count)
-                self.assertEqual(leaf.source_tag, "elseif")
-                self.assertEqual(leaf.attrs["test"], f"x == {count - 1}")
-                self.assertEqual([child.tag for child in leaf.children], ["print"])
+        # Quadratic before: 5,000 clauses ~1.9 s, 10,000 ~7.2 s, 20,000 ~30 s
+        # (~4x per doubling). 4,096 clauses is the largest chain the parser
+        # accepts (the cap test below covers 4,097+).
+        counts = (1_024, 4_096)
+        sources = {count: linux_chain_program(count) for count in counts}
+        best = {count: float("inf") for count in counts}
+        programs: dict[int, Node] = {}
+        # Interleaved best-of-three CPU time: process_time ignores host
+        # contention and each round shares the same throttling window, so the
+        # ratio reflects algorithmic scaling rather than runner load.
+        for _ in range(3):
+            for count in counts:
+                started = time.process_time()
+                program = language.parse(sources[count], target="linux")
+                elapsed = time.process_time() - started
+                best[count] = min(best[count], elapsed)
+                programs[count] = program
+        for count, budget in ((1_024, 1.0), (4_096, 2.0)):
+            self.assertLess(best[count], budget,
+                            f"{count} clauses took {best[count]:.2f}s CPU")
+            program = programs[count]
+            self.assertEqual(program.statements[0].tag, "let")
+            clauses, leaf = chain_tail(program.statements[1])
+            self.assertEqual(clauses, count)
+            self.assertEqual(leaf.source_tag, "elseif")
+            self.assertEqual(leaf.attrs["test"], f"x == {count - 1}")
+            self.assertEqual([child.tag for child in leaf.children], ["print"])
+        # 4x the clauses must cost linear ~4x, not the ~16x of a quadratic
+        # re-walk (which the old absolute budgets alone would have passed).
+        self.assertLess(best[4_096], best[1_024] * 8,
+                        f"4,096 clauses took {best[4_096]:.3f}s CPU vs "
+                        f"{best[1_024]:.3f}s at 1,024; expected linear scaling")
 
     def test_runaway_chain_is_a_located_error_quickly(self):
         # 20,000 clauses (~1.0 MiB): used to spend ~30 s before the located

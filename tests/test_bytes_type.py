@@ -142,6 +142,66 @@ class SemanticsTests(unittest.TestCase):
                 compile_html(source, target="linux")
                 lower(source, target="linux")
 
+    def test_sign_folded_literal_store_keeps_the_0_to_255_range_check(self):
+        """A literal-only unary sign chain cannot bypass the bytes range check."""
+        def store_source(literal: str) -> str:
+            return program('<let name="b" type="bytes" length="4"/>'
+                           f'<store name="b" index="0" value="{literal}"/>'
+                           '<print value="b[0]"/><halt/>')
+
+        rejected = {
+            "-(-256)": "256", "--256": "256", "-(-256) + 0": "256",
+            "-(+(-256))": "256", "+( -(-256) )": "256",
+            "-(-1) + 256": "257", "+(256)": "256", "+(-1)": "18446744073709551615",
+            "-(-(-1))": "18446744073709551615",
+            "-(-(-256))": "18446744073709551360",
+            "-(-9223372036854775808)": "9223372036854775808",
+            "-(-18446744073709551615)": "18446744073709551615",
+            "-(-256) * 1": "256",
+        }
+        for literal, shown in rejected.items():
+            expected = f"bytes store literal value must be in 0..255 (got {shown})"
+            with self.subTest(literal=literal):
+                messages = []
+                for run in (lambda: compile_html(store_source(literal), target="linux"),
+                            lambda: lower(store_source(literal), target="linux")):
+                    with self.assertRaises(CompileError) as caught:
+                        run()
+                    messages.append(str(caught.exception))
+                self.assertEqual(messages[0], messages[1])
+                self.assertIn(expected, messages[0])
+                report = diagnostics.check(store_source(literal), target="linux",
+                                           file="bytes.html")
+                self.assertFalse(report["ok"])
+                self.assertEqual(report["diagnostics"][0]["code"], "HK301_BOUNDS")
+                self.assertIn(expected, report["diagnostics"][0]["message"])
+                self.assertTrue(report["diagnostics"][0]["hint"])
+
+        accepted = {
+            "-(-255)": "255", "--255": "255", "-(-(-0))": "0",
+            "+(-(-1))": "1", "-(-255) - 1": None, "-(-1) + 254": None,
+        }
+        for literal, emitted in accepted.items():
+            with self.subTest(literal=literal):
+                code = compile_html(store_source(literal), target="linux")
+                lower(store_source(literal), target="linux")
+                if emitted is not None:
+                    self.assertIn(f"(unsigned char)(UINT64_C({emitted}))", code)
+
+        # A sign-folded constant still outside u64 keeps the literal range error
+        # on both frontends instead of becoming a bytes range message.
+        messages = []
+        for run in (lambda: compile_html(
+                        store_source("-(-18446744073709551616)"), target="linux"),
+                    lambda: lower(
+                        store_source("-(-18446744073709551616)"), target="linux")):
+            with self.assertRaises(CompileError) as caught:
+                run()
+            messages.append(str(caught.exception))
+        self.assertEqual(messages[0], messages[1])
+        self.assertIn("integer literal", messages[0])
+        self.assertIn("outside u64 range", messages[0])
+
     @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
     def test_edge_values_are_truncated_and_zero_extended(self):
         with tempfile.TemporaryDirectory(prefix="htmlk-bytes-edge-") as directory:

@@ -280,6 +280,11 @@ def literal_constant_u64(item: ast.AST) -> int | None:
             if isinstance(node.op, ast.USub):
                 if inner == "literal":
                     return "negative_literal"
+                if inner == "negative_literal":
+                    # A second negation flips the sign back: -(-256) is a
+                    # positive literal chain and must reach the 0..255 bytes
+                    # store check instead of folding to None.
+                    return "literal"
                 return inner if inner in ("i32", "i64") else None
             if isinstance(node.op, ast.UAdd):
                 return inner
