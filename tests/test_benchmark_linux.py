@@ -31,6 +31,13 @@ class BenchmarkLinuxTests(unittest.TestCase):
         self.assertEqual(bench.oracle("sieve", bench.sieve_input(100)), b"25\n1060\n")
         self.assertEqual(bench.oracle("sieve", bench.sieve_input(1000)), b"168\n76127\n")
         self.assertEqual(bench.oracle("sieve", bench.sieve_input(10000)), b"1229\n5736396\n")
+        self.assertEqual(bench.tiny_cpu_input(1), b"20 1\n")
+        self.assertEqual(bench.oracle("tiny-cpu", bench.tiny_cpu_input(1)),
+                         b"0\n10\n10\n2\n1\n0\n1\n" + b"1\n" + b"0\n" * 14 + b"1\n")
+        self.assertEqual(bench.oracle("tiny-cpu", bench.tiny_cpu_input(3)),
+                         b"0\n18\n10\n4\n6\n0\n1\n" + b"6\n" + b"0\n" * 14 + b"3\n")
+        self.assertEqual(bench.oracle("tiny-cpu", bench.tiny_cpu_input(1000)),
+                         b"0\n4006\n10\n1001\n500500\n0\n1\n" + b"500500\n" + b"0\n" * 14 + b"1000\n")
 
     def test_wordcount_generator_is_deterministic_and_bounded(self):
         small = bench.wordcount_text(1024)
@@ -52,6 +59,22 @@ class BenchmarkLinuxTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bench.sieve_input(bad)
 
+    def test_tiny_cpu_generator_is_deterministic_and_bounded(self):
+        self.assertEqual(bench.tiny_cpu_input(1), b"20 1\n")
+        self.assertEqual(bench.tiny_cpu_input(1000), b"4016 1000\n")
+        self.assertEqual(bench.tiny_cpu_input(bench.MAX_TINY_CPU_LIMIT),
+                         f"{bench.MAX_TINY_CPU_LIMIT * 4 + 16} {bench.MAX_TINY_CPU_LIMIT}\n".encode("ascii"))
+        for bad in (0, bench.MAX_TINY_CPU_LIMIT + 1, True, 1.5, "100"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    bench.tiny_cpu_input(bad)
+
+    def test_tiny_cpu_reference_stops_at_the_fuel_bound(self):
+        # Ten fetched instructions on a limit-5 guest: the guest cannot halt inside the budget.
+        out = bench.tiny_cpu_reference(10, 5).split()
+        self.assertEqual(out[:3], [b"4", b"10", b"6"])
+        self.assertEqual(len(out), 23)
+
     def test_oracle_rejects_unknown_workload_and_bad_input(self):
         with self.assertRaises(ValueError):
             bench.oracle("missing")
@@ -65,6 +88,13 @@ class BenchmarkLinuxTests(unittest.TestCase):
             with self.subTest(bad=bad):
                 with self.assertRaises(ValueError):
                     bench.oracle("sieve", bad)
+        with self.assertRaises(ValueError):
+            bench.oracle("tiny-cpu")
+        for bad in (b"abc\n", b"20\n", b"0 5\n", b"20 0\n", b"1 2 3\n",
+                    f"20 {bench.MAX_TINY_CPU_LIMIT + 1}\n".encode("ascii"), b"\xff\n"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    bench.oracle("tiny-cpu", bad)
 
     def test_check_output_fails_closed_on_mismatch_stderr_or_exit(self):
         for code, stdout, stderr in [(0, b"wrong", b""), (0, b"ok", b"warning"), (1, b"ok", b"")]:
@@ -75,7 +105,8 @@ class BenchmarkLinuxTests(unittest.TestCase):
 
     def test_parameter_bounds_are_enforced(self):
         good = dict(trials=3, warmups=0, seed=0, timeout_s=1, wordcount_bytes=bench.MIN_WORDCOUNT_BYTES,
-                    order="abba", workloads=["bytes-upper-loop"], sieve_n=bench.MIN_SIEVE_N)
+                    order="abba", workloads=["bytes-upper-loop"], sieve_n=bench.MIN_SIEVE_N,
+                    tiny_cpu_limit=bench.MIN_TINY_CPU_LIMIT)
         self.assertEqual(bench.validate_parameters(**good), ["bytes-upper-loop"])
         bad_changes = [
             {"trials": 2}, {"trials": 52}, {"trials": True},
@@ -84,6 +115,8 @@ class BenchmarkLinuxTests(unittest.TestCase):
             {"timeout_s": 0}, {"timeout_s": 121},
             {"wordcount_bytes": 1023}, {"wordcount_bytes": bench.MAX_WORDCOUNT_BYTES + 1},
             {"sieve_n": 1}, {"sieve_n": bench.MAX_SIEVE_N + 1}, {"sieve_n": True}, {"sieve_n": 1.5},
+            {"tiny_cpu_limit": 0}, {"tiny_cpu_limit": bench.MAX_TINY_CPU_LIMIT + 1},
+            {"tiny_cpu_limit": True}, {"tiny_cpu_limit": 1.5},
             {"order": "random"},
             {"workloads": []}, {"workloads": ["bytes-upper-loop", "bytes-upper-loop"]},
             {"workloads": ["missing"]},
@@ -235,6 +268,23 @@ class BenchmarkLinuxTests(unittest.TestCase):
         self.assertEqual(case["input"]["generator"],
                          "sieve_input(n): decimal n followed by a newline")
         self.assertEqual(case["expected_stdout"]["sha256"], bench.digest(b"1229\n5736396\n"))
+        row = case["backends"]["direct"]
+        self.assertEqual(row["status"], "ok")
+        self.assertGreater(row["text_bytes"], 0)
+        self.assertEqual(len(row["run"]["samples_ns"]), 3)
+
+    @unittest.skipUnless(HOST, "requires x86-64 Linux")
+    def test_real_direct_tiny_cpu_run_matches_oracle(self):
+        report = bench.run(workloads=["tiny-cpu"], trials=3, warmups=1, seed=5, order="abba",
+                           aa=False, htmlk_only=True, tiny_cpu_limit=1000, timeout_s=10)
+        case = report["cases"]["tiny-cpu"]
+        self.assertEqual(report["tiny_cpu_limit"], 1000)
+        self.assertEqual(case["input"]["bytes"], len(b"4016 1000\n"))
+        self.assertEqual(case["input"]["generator"],
+                         "tiny_cpu_input(limit): interpreter fuel 4 * limit + 16, "
+                         "a space, then the guest loop limit")
+        self.assertEqual(case["expected_stdout"]["sha256"],
+                         bench.digest(bench.oracle("tiny-cpu", b"4016 1000\n")))
         row = case["backends"]["direct"]
         self.assertEqual(row["status"], "ok")
         self.assertGreater(row["text_bytes"], 0)

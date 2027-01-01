@@ -32,7 +32,7 @@ from compiler.htmlk import compile_html
 from compiler.native_x86 import compile_source
 
 FIX = ROOT / "benchmarks" / "linux"
-WORKLOADS = ("bytes-upper-loop", "fizzbuzz", "wordcount", "sieve")
+WORKLOADS = ("bytes-upper-loop", "fizzbuzz", "wordcount", "sieve", "tiny-cpu")
 REFERENCE_KINDS = ("gcc", "g++", "rustc")
 GCC_FLAGS = ["-std=c11", "-O2", "-static", "-Wall", "-Wextra"]
 GXX_FLAGS = ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror"]
@@ -45,6 +45,12 @@ MAX_WORDCOUNT_BYTES = 64 * 1024 * 1024
 DEFAULT_SIEVE_N = 100_000_000
 MIN_SIEVE_N = 2
 MAX_SIEVE_N = 100_000_000
+DEFAULT_TINY_CPU_LIMIT = 5_000_000
+MIN_TINY_CPU_LIMIT = 1
+MAX_TINY_CPU_LIMIT = 10_000_000
+# The guest program of benchmarks/linux/tiny-cpu.html: sums 1..limit into memory
+# cell 0 with four instructions per iteration after a four-instruction preamble.
+TINY_CPU_CODE = (4352, 4097, 4865, 16911, 8448, 12848, 8240, 25092, 20736, 0)
 MIN_TRIALS, MAX_TRIALS = 3, 51
 MAX_WARMUPS = 10
 MIN_TIMEOUT_S, MAX_TIMEOUT_S = 1, 120
@@ -79,6 +85,66 @@ def sieve_input(n: int) -> bytes:
     if isinstance(n, bool) or not isinstance(n, int) or not MIN_SIEVE_N <= n <= MAX_SIEVE_N:
         raise ValueError(f"sieve n must be an integer in [{MIN_SIEVE_N}, {MAX_SIEVE_N}]")
     return f"{n}\n".encode("ascii")
+
+
+def tiny_cpu_fuel(limit: int) -> int:
+    """Interpreter step budget for tiny-cpu: the guest program halts after 4 * limit + 6 steps."""
+    return 4 * limit + 16
+
+
+def tiny_cpu_input(limit: int) -> bytes:
+    """Deterministic stdin for tiny-cpu: the interpreter fuel, a space, then the guest limit."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or not MIN_TINY_CPU_LIMIT <= limit <= MAX_TINY_CPU_LIMIT:
+        raise ValueError(f"tiny-cpu limit must be an integer in [{MIN_TINY_CPU_LIMIT}, {MAX_TINY_CPU_LIMIT}]")
+    return f"{tiny_cpu_fuel(limit)} {limit}\n".encode("ascii")
+
+
+def tiny_cpu_reference(fuel: int, limit: int) -> bytes:
+    """Independent Python interpreter for the fixture's guest program (same eight-opcode ISA)."""
+    code = TINY_CPU_CODE
+    registers = [0] * 4
+    memory = [0] * 16
+    memory[15] = limit
+    pc = steps = 0
+    status = 4
+    while steps < fuel:
+        if pc >= len(code):
+            status = 1
+            break
+        word = code[pc]
+        pc += 1
+        steps += 1
+        if word == 0:
+            status = 0
+            break
+        opcode = word >> 12
+        a = (word >> 8) & 15
+        b = (word >> 4) & 15
+        immediate = word & 255
+        if opcode > 7:
+            status = 2
+            break
+        if (a >= 4 or (opcode in (2, 3, 7) and (b >= 4 or (word & 15) != 0))
+                or (opcode in (4, 5) and immediate >= 16)
+                or (opcode == 6 and immediate >= len(code))):
+            status = 3
+            break
+        if opcode == 1:
+            registers[a] = immediate
+        elif opcode == 2:
+            registers[a] = (registers[a] + registers[b]) & MASK64
+        elif opcode == 3:
+            registers[a] = (registers[a] - registers[b]) & MASK64
+        elif opcode == 4:
+            registers[a] = memory[immediate]
+        elif opcode == 5:
+            memory[immediate] = registers[a]
+        elif opcode == 6:
+            if registers[a]:
+                pc = immediate
+        else:
+            registers[a] ^= registers[b]
+    return "".join(f"{value}\n" for value in (status, steps, pc, *registers, *memory)).encode("ascii")
 
 
 def oracle(name: str, stdin_bytes: bytes | None = None) -> bytes:
@@ -129,6 +195,18 @@ def oracle(name: str, stdin_bytes: bytes | None = None) -> bytes:
         count = prime.count(1)
         total = sum(k for k, flag in enumerate(prime) if flag)
         return f"{count}\n{total}\n".encode("ascii")
+    if name == "tiny-cpu":
+        if stdin_bytes is None:
+            raise ValueError("tiny-cpu requires generated stdin")
+        try:
+            parts = stdin_bytes.decode("ascii").split()
+            fuel, limit = (int(parts[0]), int(parts[1])) if len(parts) == 2 else (0, 0)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError("tiny-cpu stdin must be two decimal integers (fuel limit) and a newline") from exc
+        if fuel < 1 or not MIN_TINY_CPU_LIMIT <= limit <= MAX_TINY_CPU_LIMIT:
+            raise ValueError("tiny-cpu stdin must be fuel >= 1 and a limit in "
+                             f"[{MIN_TINY_CPU_LIMIT}, {MAX_TINY_CPU_LIMIT}]")
+        return tiny_cpu_reference(fuel, limit)
     raise ValueError(f"unknown workload: {name}")
 
 
@@ -345,7 +423,8 @@ def build_reference(kind: str, name: str, text: str, work: Path, binary: Path, t
 
 def validate_parameters(*, trials: int, warmups: int, seed: int, timeout_s: int,
                         wordcount_bytes: int, order: str, workloads: list[str],
-                        sieve_n: int = DEFAULT_SIEVE_N) -> list[str]:
+                        sieve_n: int = DEFAULT_SIEVE_N,
+                        tiny_cpu_limit: int = DEFAULT_TINY_CPU_LIMIT) -> list[str]:
     if isinstance(trials, bool) or not isinstance(trials, int) or not MIN_TRIALS <= trials <= MAX_TRIALS:
         raise ValueError(f"trials must be an integer in [{MIN_TRIALS}, {MAX_TRIALS}]")
     if isinstance(warmups, bool) or not isinstance(warmups, int) or not 0 <= warmups <= MAX_WARMUPS:
@@ -358,6 +437,8 @@ def validate_parameters(*, trials: int, warmups: int, seed: int, timeout_s: int,
         raise ValueError(f"wordcount bytes must be an integer in [{MIN_WORDCOUNT_BYTES}, {MAX_WORDCOUNT_BYTES}]")
     if isinstance(sieve_n, bool) or not isinstance(sieve_n, int) or not MIN_SIEVE_N <= sieve_n <= MAX_SIEVE_N:
         raise ValueError(f"sieve n must be an integer in [{MIN_SIEVE_N}, {MAX_SIEVE_N}]")
+    if isinstance(tiny_cpu_limit, bool) or not isinstance(tiny_cpu_limit, int) or not MIN_TINY_CPU_LIMIT <= tiny_cpu_limit <= MAX_TINY_CPU_LIMIT:
+        raise ValueError(f"tiny-cpu limit must be an integer in [{MIN_TINY_CPU_LIMIT}, {MAX_TINY_CPU_LIMIT}]")
     if order not in ("abba", "shuffle"):
         raise ValueError("order must be 'abba' or 'shuffle'")
     if not workloads or len(set(workloads)) != len(workloads) or any(name not in WORKLOADS for name in workloads):
@@ -389,13 +470,13 @@ def guard_output_path(path: Path) -> Path:
 def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 3,
         seed: int = 118, order: str = "abba", aa: bool = False, htmlk_only: bool = False,
         wordcount_bytes: int = DEFAULT_WORDCOUNT_BYTES, timeout_s: int = 30,
-        sieve_n: int = DEFAULT_SIEVE_N) -> dict:
+        sieve_n: int = DEFAULT_SIEVE_N, tiny_cpu_limit: int = DEFAULT_TINY_CPU_LIMIT) -> dict:
     if sys.platform != "linux" or platform.machine() != "x86_64":
         raise RuntimeError("requires x86-64 Linux")
     chosen = validate_parameters(trials=trials, warmups=warmups, seed=seed, timeout_s=timeout_s,
                                  wordcount_bytes=wordcount_bytes, order=order,
                                  workloads=list(WORKLOADS) if workloads is None else workloads,
-                                 sieve_n=sieve_n)
+                                 sieve_n=sieve_n, tiny_cpu_limit=tiny_cpu_limit)
     rng = random.Random(seed)
     report = {
         "schema": 1,
@@ -412,6 +493,7 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
         "order": order,
         "wordcount_bytes": wordcount_bytes,
         "sieve_n": sieve_n,
+        "tiny_cpu_limit": tiny_cpu_limit,
         "timeout_s": timeout_s,
         "compile_timeout_s": COMPILE_TIMEOUT_S,
         "flags": {"gcc": GCC_FLAGS, "g++": GXX_FLAGS, "rustc": RUSTC_FLAGS},
@@ -456,6 +538,10 @@ def run(*, workloads: list[str] | None = None, trials: int = 21, warmups: int = 
             elif name == "sieve":
                 input_bytes = sieve_input(sieve_n)
                 input_generator = "sieve_input(n): decimal n followed by a newline"
+            elif name == "tiny-cpu":
+                input_bytes = tiny_cpu_input(tiny_cpu_limit)
+                input_generator = ("tiny_cpu_input(limit): interpreter fuel 4 * limit + 16, "
+                                   "a space, then the guest loop limit")
             else:
                 input_bytes = None
             expected = oracle(name, input_bytes)
@@ -598,6 +684,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="generated stdin size for wordcount in bytes")
     parser.add_argument("--sieve-n", type=int, default=DEFAULT_SIEVE_N,
                         help=f"sieve upper limit n written to stdin ({MIN_SIEVE_N}..{MAX_SIEVE_N})")
+    parser.add_argument("--tiny-cpu-limit", type=int, default=DEFAULT_TINY_CPU_LIMIT,
+                        help=f"guest loop count for tiny-cpu ({MIN_TINY_CPU_LIMIT}..{MAX_TINY_CPU_LIMIT})")
     parser.add_argument("--timeout", type=int, default=30, help="per-process timeout in seconds")
     args = parser.parse_args(argv)
     try:
@@ -606,7 +694,7 @@ def main(argv: list[str] | None = None) -> int:
         report = run(workloads=names, trials=args.trials, warmups=args.warmups, seed=args.seed,
                      order=args.order, aa=args.aa, htmlk_only=args.htmlk_only,
                      wordcount_bytes=args.wordcount_bytes, timeout_s=args.timeout,
-                     sieve_n=args.sieve_n)
+                     sieve_n=args.sieve_n, tiny_cpu_limit=args.tiny_cpu_limit)
         with args.out.open("x", encoding="utf-8") as handle:
             json.dump(report, handle, indent=2)
             handle.write("\n")

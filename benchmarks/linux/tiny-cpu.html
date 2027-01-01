@@ -1,0 +1,106 @@
+<!-- Linux-only: a bounded virtual CPU interpreter over the same eight-opcode ISA
+     as examples/algorithms/tiny-cpu.html. Stdin is "<fuel> <limit>\n": fuel is the
+     interpreter step budget and limit is the guest loop count. The guest program
+     below (LDI r1,0; LDI r0,1; LDI r3,1; LOAD r2,15; ADD r1,r0; SUB r2,r3;
+     ADD r0,r3; JNZ r2,4; STORE r1,0; HALT) sums 1..limit into memory cell 0, then
+     the program prints the guest status, step count, program counter, four
+     registers and sixteen memory cells, one integer per line. -->
+<program>
+  <main>
+    <input name="fuel" type="u64"/>
+    <input name="limit" type="u64"/>
+    <array name="code" values="4352, 4097, 4865, 16911, 8448, 12848, 8240, 25092, 20736, 0"/>
+    <let name="length" value="10"/>
+    <array name="regs" type="u64" length="4"/>
+    <array name="mem" type="u64" length="16"/>
+    <store name="mem" index="15" value="limit"/>
+    <let name="pc" value="0"/>
+    <let name="steps" value="0"/>
+    <let name="status" value="4"/>
+    <while test="steps &lt; fuel">
+      <if test="pc &gt;= length">
+        <set name="status" value="1"/>
+        <break/>
+      </if>
+      <let name="word" value="code[pc]"/>
+      <set name="pc" value="pc + 1"/>
+      <set name="steps" value="steps + 1"/>
+      <if test="word &gt; 65535">
+        <set name="status" value="2"/>
+        <break/>
+      </if>
+      <let name="op" value="word &gt;&gt; 12"/>
+      <let name="a" value="(word &gt;&gt; 8) &amp; 15"/>
+      <let name="b" value="(word &gt;&gt; 4) &amp; 15"/>
+      <let name="imm" value="word &amp; 255"/>
+      <if test="op == 0">
+        <if test="word == 0">
+          <set name="status" value="0"/>
+          <else>
+            <set name="status" value="2"/>
+          </else>
+        </if>
+        <break/>
+      </if>
+      <if test="op &gt; 7">
+        <set name="status" value="2"/>
+        <break/>
+      </if>
+      <if test="a &gt;= 4">
+        <set name="status" value="3"/>
+        <break/>
+      </if>
+      <if test="op == 2 or op == 3 or op == 7">
+        <if test="b &gt;= 4 or (word &amp; 15) != 0">
+          <set name="status" value="3"/>
+          <break/>
+        </if>
+      </if>
+      <if test="op == 4 or op == 5">
+        <if test="imm &gt;= 16">
+          <set name="status" value="3"/>
+          <break/>
+        </if>
+      </if>
+      <if test="op == 6 and imm &gt;= length">
+        <set name="status" value="3"/>
+        <break/>
+      </if>
+      <switch expr="op">
+        <case value="1">
+          <store name="regs" index="a" value="imm"/>
+        </case>
+        <case value="2">
+          <store name="regs" index="a" value="regs[a] + regs[b]"/>
+        </case>
+        <case value="3">
+          <store name="regs" index="a" value="regs[a] - regs[b]"/>
+        </case>
+        <case value="4">
+          <store name="regs" index="a" value="mem[imm]"/>
+        </case>
+        <case value="5">
+          <store name="mem" index="imm" value="regs[a]"/>
+        </case>
+        <case value="6">
+          <if test="regs[a] != 0">
+            <set name="pc" value="imm"/>
+          </if>
+        </case>
+        <case value="7">
+          <store name="regs" index="a" value="regs[a] ^ regs[b]"/>
+        </case>
+      </switch>
+    </while>
+    <print value="status"/>
+    <print value="steps"/>
+    <print value="pc"/>
+    <for name="i" from="0" to="3">
+      <print value="regs[i]"/>
+    </for>
+    <for name="i" from="0" to="15">
+      <print value="mem[i]"/>
+    </for>
+    <halt/>
+  </main>
+</program>

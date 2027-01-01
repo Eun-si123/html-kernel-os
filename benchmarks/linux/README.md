@@ -25,8 +25,8 @@ taskset -c 2 python3 scripts/benchmark_linux.py --aa --trials 21 --out /tmp/html
   `PATH`. A missing tool or missing reference source is recorded as `unavailable` with a
   reason and never aborts the run; a present tool whose build fails is a hard error.
 - `--order shuffle --seed N` selects seeded-shuffle trial ordering instead of ABBA.
-  `--workloads a,b`, `--wordcount-bytes N`, `--sieve-n N`, `--timeout S`, `--warmups N`,
-  `--trials N` tune the run within fixed bounds.
+  `--workloads a,b`, `--wordcount-bytes N`, `--sieve-n N`, `--tiny-cpu-limit N`,
+  `--timeout S`, `--warmups N`, `--trials N` tune the run within fixed bounds.
 - `--out` must be a **new** path (existing files, symlinks and missing parent
   directories are refused before any work; the report is written with exclusive create).
 
@@ -38,6 +38,7 @@ taskset -c 2 python3 scripts/benchmark_linux.py --aa --trials 21 --out /tmp/html
 | [fizzbuzz.html](fizzbuzz.html) | FizzBuzz over 1,000,000 lines | none | 6,274,073 B | `95195a65da8ddd2b9147e90a13efc6bade06c20a7c64a41b247d23a487e14d06` |
 | [wordcount.html](wordcount.html) | `<read mode="word">` word and byte count over stdin | generated text (default 22 MiB) | 17 B `4352580\n18716093\n` | `ea05fa9a3f08379751130bc4c1f1e19824f230a89216dde1664ec9db3f81100e` |
 | [sieve.html](sieve.html) | Eratosthenes sieve (bitset in a 1,562,501-word `u64` array) over 2..n for the stdin limit n; prints prime count and prime sum | generated decimal n + newline (default 100,000,000) | 24 B `5761455\n279209790387276\n` | `c3fc390500d8870b53ecf36983cfddd4fb93a11a32862bd3f33c9c5df72f8867` |
+| [tiny-cpu.html](tiny-cpu.html) | Bounded virtual CPU interpreter (the eight-opcode ISA of `examples/algorithms/tiny-cpu.html`) running a fixed ten-word guest program that sums 1..limit; prints guest status, step count, program counter, four registers and sixteen memory cells | generated `fuel limit` + newline (default `20000016 5000000`) | 92 B (23 lines, `0\n20000006\n10\n5000001\n12500002500000\n…`) | `9e7de317e61ce33721d552dde35cd5a4dd0ead64500a571b292e3ce5ef8cf2d7` |
 
 The three HTML fixtures `bytes-upper-loop`, `fizzbuzz` and `wordcount` are byte-identical
 to the audit fixtures whose hashes are cited in the 2026-12-20 and 2026-12-21 sections of
@@ -64,6 +65,21 @@ followed by one newline, so the default input is 10 bytes `100000000\n` (sha256
 `n` within `[2, 100000000]`; the fixture's `u64` bitset array is sized for the maximum
 (the index `n / 64` must stay below 1,562,501). The independent Python oracle runs the
 same sieve in a `bytearray` and prints the prime count and the sum of the primes.
+
+**Tiny-cpu input (no input file is committed).** `tiny_cpu_input(limit)` writes the
+interpreter step budget `4 * limit + 16`, one space, the guest loop count `limit`, and a
+newline, so the default `limit = 5,000,000` is the 17-byte stdin `20000016 5000000\n`
+(sha256 `689ec6e9b6f5952ec95cec6abbacbb4c02aeb269a12199c0bd08e0ee041db7d3`).
+`--tiny-cpu-limit` changes `limit` within `[1, 10000000]`. The guest program is the
+fixture's compile-time array (`LDI r1,0; LDI r0,1; LDI r3,1; LOAD r2,15; ADD r1,r0;
+SUB r2,r3; ADD r0,r3; JNZ r2,4; STORE r1,0; HALT`): it reads `limit` from guest memory
+cell 15, adds `1..limit` into cell 0 and halts after `4 * limit + 6` fetched instructions
+(status 0). Both `fuel` and `limit` are runtime values, so no reference compiler can fold
+the answer. The independent Python oracle is a step-by-step interpreter of the same
+eight-opcode ISA under the same fuel bound and prints the same 23 integers. This fixture
+has no independent C++/Rust reference sources: the `gcc` row is generated C from the
+HTMLK source, while `g++` and `rustc` rows report `unavailable` ("no independent
+reference source") on hosts that have those tools.
 
 The optional [C++20](bytes-upper-loop.cpp) and [Rust](bytes-upper-loop.rs) reference
 sources (`.cpp` / `.rs` beside each fixture) are independent implementations of the same
