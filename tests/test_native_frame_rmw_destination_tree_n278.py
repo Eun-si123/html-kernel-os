@@ -79,6 +79,8 @@ def run_native(source: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
 
 def check_parity(case: unittest.TestCase, source: str, stdin: bytes,
                  outcome: tuple[int, bytes, bytes]) -> None:
+    if not HOST:
+        case.skipTest("executes Linux x86-64 machine code")
     got = run_native(source, stdin)
     case.assertEqual((got.returncode, got.stdout, got.stderr), outcome)
     if GCC:
