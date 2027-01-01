@@ -53,6 +53,19 @@ sometimes runs before the counter update so only ``max=`` ends the loop;
 returns, switch-in-loop and case-arm control, guard calls, guard struct temps
 and narrowing control merges so a run cannot pass by never reaching them.
 
+Round 6 adds ``scene_loop_versioning``: every generated program ends with a
+bounded leaf loop whose upper bound ``n`` is a runtime ``<input>`` and whose
+body stores into an array at ``i``, ``i / D`` or ``i >> s`` before it updates
+``i``. It varies the element type (u64/u32), array length, index scale, an
+inclusive or exclusive test, the start and stride, and an optional second
+array/conditional store, and feeds an ``n`` next to the N2.79 guard threshold
+(``D * length``, or ``D * length + 1`` for ``<``: one below, equal, one above,
+nearby and the type maximum) on stdin so the fast copy, the slow guard
+fallback and the out-of-bounds fault all run. The audit of PR #582 found the
+old generator produced zero versioned loops in 900 programs; ``features()``
+now hooks ``_version_bounded_loops`` to count the loops the pass actually
+rewrote (``versioned_loops``) and the run fails if that count is zero.
+
 This is a build-and-execute check of fixed, repository-owned fixtures generated
 in-process; it never runs user input. A mismatch is printed with the seed
 needed to reproduce it, and is first shrunk: elements are removed one at a time
@@ -85,6 +98,7 @@ from compiler.ir import (  # noqa: E402
     RepeatIR, ReturnIR, SetFieldIR, SetIR, StoreIR, StructDeclIR, StructType, Type,
     UnaryIR, UnaryOp, WhileIR, lower,
 )
+from compiler import native_x86  # noqa: E402
 from compiler.language import CompileError  # noqa: E402
 from compiler.native_x86 import (  # noqa: E402
     CALLER_SAVED_HOMES, _CodeGen, _call_free_body, _make_frame, compile_source,
@@ -118,6 +132,7 @@ COVERAGE_KEYS = (
     "case_break_arms", "case_continue_arms",
     "guard_call_tests", "guard_short_circuit_tests", "guard_struct_temps",
     "narrowing_control_merges",
+    "versioned_loops",
 )
 INT_BOUNDARY_LITERALS = frozenset((-(2 ** 63), 2 ** 63 - 1, -(2 ** 31), 2 ** 31 - 1))
 
@@ -156,6 +171,8 @@ class Generator:
         self.counters = 0
         self.lets = 0
         self.scene_uid = 0
+        #: stdin bytes belonging to the most recently generated program.
+        self.input_data = b""
 
     def zero_divisor(self, names: list[str]) -> str:
         """A divisor that is 0 at runtime without being a rejected literal.
@@ -1620,10 +1637,142 @@ class Generator:
         main.append(f'<print value="{acc}"/>')
         return decls, functions, main
 
+    # -- Round 6: N2.79 loop-versioning scene ------------------------------
+    def scene_loop_versioning(self) -> tuple[list[str], list[str], list[str]]:
+        """A runtime <input>-bounded leaf loop that reaches N2.79 versioning.
+
+        The audit of PR #582 found the default fuzzer generated zero versioned
+        loops in 900 programs, so ``_version_bounded_loops`` was never
+        exercised. This scene always emits one qualifying loop: an unsigned
+        ``while i <= n`` (or ``i < n``) over a runtime ``<input>`` bound
+        ``n``, an array access at ``i``, ``i / D`` or ``i >> s`` before the
+        loop body writes ``i``, and start/stride variations with an optional
+        second array of a different length and scale. ``self.input_data`` is
+        set to an ``n`` just below, at or just above the guard threshold
+        ``D * length`` (``D * length + 1`` for ``<``), plus the type maximum,
+        so the fast copy, the slow fallback and the out-of-bounds fault are
+        all reached deterministically under the seed.
+        """
+        rng = self.rng
+        main: list[str] = []
+        type_ = rng.choice(("u64", "u64", "u64", "u32"))
+        width = 32 if type_ == "u32" else 64
+        width_max = (1 << width) - 1
+        length = rng.choice((2, 3, 4, 5, 6, 8))
+
+        def lit(value: int) -> str:
+            return str(value) if type_ == "u64" else f"u32({value})"
+
+        def show(expr: str) -> str:
+            return expr if type_ == "u64" else f"u64({expr})"
+
+        arr = self.fresh("lva")
+        main.append(f'<array name="{arr}" type="{type_}" length="{length}"/>')
+        bound = self.fresh("lvn")
+        main.append(f'<input name="{bound}" type="{type_}"/>')
+        fill = self.fresh("lvf")
+        init = f"{fill} + 10" if type_ == "u64" else f"u32({fill}) + u32(10)"
+        main.append(f'<for name="{fill}" from="0" to="{length - 1}">'
+                    f'<store name="{arr}" index="{fill}" value="{init}"/></for>')
+
+        def index_of(var: str, seed_roll: float) -> tuple[str, int]:
+            if seed_roll < 0.4:
+                return var, 1
+            if seed_roll < 0.75:
+                divisor = rng.choice((2, 3, 4, 5, 8, 16, 64))
+                return f"{var} / {divisor}", divisor
+            shift = rng.choice((1, 2, 3, 4, 6))
+            return f"{var} >> {shift}", 1 << shift
+
+        var = self.fresh("lvi")
+        acc = self.fresh("lvs")
+        idx_a, scale = index_of(var, rng.random())
+        inclusive = rng.random() < 0.5
+        threshold = scale * length if inclusive else scale * length + 1
+        start = rng.choice((0, 0, 0, 1, 2, 3))
+        step = rng.choice((1, 1, 1, 2, 3, 5))
+        main.append(f'<let name="{var}" type="{type_}" value="{lit(start)}"/>')
+        main.append(f'<let name="{acc}" type="{type_}" value="{lit(rng.choice((0, 0, 1, 7)))}"/>')
+
+        second = None
+        if rng.random() < 0.5:
+            other = self.fresh("lvb")
+            other_len = rng.choice((1, 2, 3, 4, 5, 6))
+            main.append(f'<array name="{other}" type="{type_}" length="{other_len}"/>')
+            other_fill = self.fresh("lvg")
+            other_init = (f"{other_fill} + 1" if type_ == "u64"
+                          else f"u32({other_fill}) + u32(1)")
+            main.append(f'<for name="{other_fill}" from="0" to="{other_len - 1}">'
+                        f'<store name="{other}" index="{other_fill}" '
+                        f'value="{other_init}"/></for>')
+            idx_b, _scale_b = index_of(var, rng.random())
+            second = (other, other_len, idx_b)
+
+        # Qualifying access first, before the body writes ``var``.
+        body = [f'<store name="{arr}" index="{idx_a}" '
+                f'value="{acc} + {lit(1)}"/>']
+        for _ in range(rng.randint(0, 2)):
+            kind = rng.random()
+            if kind < 0.35:
+                body.append(f'<set name="{acc}" value="{acc} + {arr}[{idx_a}]"/>')
+            elif kind < 0.6 and second is not None:
+                other, _other_len, idx_b = second
+                body.append(f'<store name="{other}" index="{idx_b}" '
+                            f'value="{acc} + {lit(2)}"/>')
+            elif kind < 0.8:
+                body.append(f'<if test="{var} == {acc}">'
+                            f'<set name="{acc}" value="{acc} + {lit(2)}"/></if>')
+            elif second is not None:
+                other, _other_len, idx_b = second
+                body.append(f'<if test="{var} &lt;= {bound}">'
+                            f'<store name="{other}" index="{idx_b}" '
+                            f'value="{acc} + {lit(3)}"/></if>')
+            else:
+                body.append(f'<if test="{var} &lt;= {bound}">'
+                            f'<store name="{arr}" index="{idx_a}" '
+                            f'value="{acc} + {lit(3)}"/></if>')
+        body.append(f'<set name="{var}" value="{var} + {lit(step)}"/>')
+        compare = "&lt;=" if inclusive else "&lt;"
+        main.append(f'<while test="{var} {compare} {bound}">'
+                    + "".join(body) + "</while>")
+
+        main.append(f'<print value="{show(acc)}"/>')
+        main.append(f'<print value="{show(f"{arr}[0]")}"/>')
+        main.append(f'<print value="{show(f"{arr}[{length - 1}]")}"/>')
+        if second is not None:
+            other, other_len, _idx_b = second
+            main.append(f'<print value="{show(f"{other}[0]")}"/>')
+            main.append(f'<print value="{show(f"{other}[{other_len - 1}]")}"/>')
+
+        # Boundary n around the guard threshold: fast copy below it, slow
+        # guard fallback at/above it (which faults at the first out-of-range
+        # index), plus zero-iteration and type-maximum inputs.
+        roll = rng.random()
+        if roll < 0.18:
+            n = threshold - 1
+        elif roll < 0.32:
+            n = threshold
+        elif roll < 0.46:
+            n = threshold + 1
+        elif roll < 0.56:
+            n = threshold - 2
+        elif roll < 0.64:
+            n = threshold + 2
+        elif roll < 0.78:
+            n = max(0, threshold - rng.randint(3, 7))
+        elif roll < 0.95:
+            n = rng.choice((0, 1, 2, start))
+        else:
+            n = width_max
+        n = max(0, min(n, width_max))
+        self.input_data = f"{n}\n".encode("ascii")
+        return [], [], main
+
     def program(self) -> str:
 
         rng = self.rng
         self.scene_uid = 0
+        self.input_data = b""
         functions = []
         for index in range(rng.randint(0, 2)):
             names = ["v"]
@@ -1649,6 +1798,13 @@ class Generator:
             structs.extend(decls)
             functions.extend(extra_functions)
             main.extend(statements)
+        # Round 6: always end with the N2.79 bounded-loop scene so every
+        # default fuzz run (even one case) exercises loop versioning. It reads
+        # stdin, so it comes after the other scenes that may print or fault.
+        decls, extra_functions, statements = self.scene_loop_versioning()
+        structs.extend(decls)
+        functions.extend(extra_functions)
+        main.extend(statements)
         main.append('<print value="v"/><halt/>')
         return (f"<program>{''.join(structs)}{''.join(functions)}"
                 f"<main>{''.join(main)}</main></program>")
@@ -1920,10 +2076,20 @@ def features(source: str) -> dict[str, int]:
         shift_xor += bool(taken)
         return taken
 
+    versioned_loops = 0
+    original_version = native_x86._version_bounded_loops
+
+    def counting_version(statements):
+        nonlocal versioned_loops
+        rewritten, fast_loops = original_version(statements)
+        versioned_loops += len(fast_loops)
+        return rewritten, fast_loops
+
     _CodeGen._emit_select = counting
     _CodeGen._emit_lea = counting_lea
     _CodeGen._emit_bool_bit = counting_bool_bit
     _CodeGen._emit_shift_xor = counting_shift_xor
+    native_x86._version_bounded_loops = counting_version
     try:
         ir = lower(source, target="linux")
         generator = _CodeGen(ir)
@@ -1933,6 +2099,7 @@ def features(source: str) -> dict[str, int]:
         _CodeGen._emit_lea = original_lea
         _CodeGen._emit_bool_bit = original_bit
         _CodeGen._emit_shift_xor = original_shift_xor
+        native_x86._version_bounded_loops = original_version
     framed = 0
     coalesced = 0
     caller_saved = 0
@@ -1949,10 +2116,19 @@ def features(source: str) -> dict[str, int]:
               "frameless": len(generator.program.functions) - framed,
               "coalesced": coalesced, "entry_frameless": int(entry.size == 0)}
     result.update(coverage(ir, source))
+    # coverage() only sees the lowered IR; the true count of loops the N2.79
+    # pass rewrote comes from the hook above.
+    result["versioned_loops"] = versioned_loops
     return result
 
 
-def build_and_run(source: str, work: Path) -> tuple:
+#: Deterministic stdin for callers that do not generate a scene reading <input>.
+#: It is ignored by programs without <input> and lets the generated N2.79 loop
+#: scene run its bounded body instead of stopping at EOF.
+DEFAULT_STDIN = b"0\n"
+
+
+def build_and_run(source: str, work: Path, stdin: bytes = DEFAULT_STDIN) -> tuple:
     native = work / "native"
     compile_source(source).write(native)
     c_source = work / "program.c"
@@ -1970,7 +2146,8 @@ def build_and_run(source: str, work: Path) -> tuple:
                              + built.stderr.decode("utf-8", "replace"))
 
     def execute(path):
-        done = subprocess.run([str(path)], capture_output=True, timeout=TIMEOUT)
+        done = subprocess.run([str(path)], input=stdin, capture_output=True,
+                              timeout=TIMEOUT)
         return done.returncode, done.stdout, done.stderr
 
     return execute(native), execute(binary)
@@ -2114,12 +2291,12 @@ def shrink_source(source: str, is_mismatch, budget: int = SHRINK_BUDGET) -> tupl
     return current, attempts
 
 
-def mismatch_checker(work: Path):
+def mismatch_checker(work: Path, stdin: bytes = DEFAULT_STDIN):
     """Predicate for ``shrink_source``: does this candidate still disagree?"""
 
     def check(candidate: str) -> bool:
         try:
-            native, reference = build_and_run(candidate, work)
+            native, reference = build_and_run(candidate, work, stdin)
         except CompileError:
             return False
         except AssertionError:
@@ -2149,29 +2326,32 @@ def main() -> int:
     totals = {key: 0 for key in FEATURE_KEYS + COVERAGE_KEYS}
     failures = []
     faults = 0
+    versioned_cases = 0
     with tempfile.TemporaryDirectory(prefix="htmlk-fuzz-") as directory:
         work = Path(directory)
         for index in range(args.cases):
             source = generator.program()
+            stdin = generator.input_data
             try:
                 features_of = features(source)
             except CompileError:
                 refused += 1
                 continue
             try:
-                native, reference = build_and_run(source, work)
+                native, reference = build_and_run(source, work, stdin)
             except CompileError:
                 refused += 1
                 continue
             for key, value in features_of.items():
                 totals[key] += value
+            versioned_cases += int(features_of.get("versioned_loops", 0) > 0)
             if native != reference:
                 shrunk, used = source, 0
                 if args.shrink_budget > 0:
-                    shrunk, used = shrink_source(source, mismatch_checker(work),
+                    shrunk, used = shrink_source(source, mismatch_checker(work, stdin),
                                                  budget=args.shrink_budget)
                     if shrunk != source:
-                        native, reference = build_and_run(shrunk, work)
+                        native, reference = build_and_run(shrunk, work, stdin)
                 failures.append((index, source, shrunk, used, native, reference))
                 if len(failures) >= args.limit_failures:
                     break
@@ -2182,7 +2362,9 @@ def main() -> int:
     for key, value in totals.items():
         print(f"{key:16s} {value}")
     print(f"compared {compared} cases, {refused} refused by the checker, "
-          f"{faults} ended in a runtime fault (both backends agreed), seed {args.seed}")
+          f"{faults} ended in a runtime fault (both backends agreed), "
+          f"{versioned_cases} cases exercised {totals['versioned_loops']} N2.79 "
+          f"versioned loops, seed {args.seed}")
     for index, source, shrunk, used, native, reference in failures:
         print(f"\nMISMATCH at case {index} (seed {args.seed})")
         if shrunk != source:
@@ -2200,6 +2382,9 @@ def main() -> int:
         return 1
     if compared < args.cases // 2:
         print("\nFAIL: too few comparable cases")
+        return 1
+    if totals["versioned_loops"] == 0:
+        print("\nFAIL: no N2.79 versioned loop was exercised")
         return 1
     print("\nPASS: every compared program matched the C backend")
     return 0
