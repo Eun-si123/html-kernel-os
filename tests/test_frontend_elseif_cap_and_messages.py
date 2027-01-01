@@ -27,6 +27,9 @@ What this proves
   candidate scan accepts single quotes/spacing around '=', ignores HTML
   comments, and only offers arrays visible at the diagnostic's position
   (same or enclosing block, declared earlier).
+* #569 follow-up declaration candidates: undefined-variable/function typo
+  suggestions accept quoted and spaced name=/params= attributes and ignore
+  declarations inside HTML comments.
 
 What this does NOT prove
 ------------------------
@@ -41,6 +44,7 @@ import unittest
 from compiler import parser_core
 from compiler.diagnostics import check, check_with_c, diagnostic_from
 from compiler.htmlk import compile_html
+from compiler.hint_rules import _declared_names, _function_names
 from compiler.ir import lower
 from compiler.language import (MAX_ELSEIF_CLAUSES, CompileError, parse)
 from compiler.numeric_types import MAX_LINUX_SWITCH_CASES
@@ -339,6 +343,91 @@ class NotAnArrayMessageTests(unittest.TestCase):
                    '<halt/></main></program>')
         hint = check(visible, target="linux", file="fixture.html")["diagnostics"][0]["hint"]
         self.assertIn("Did you mean 'items'?", hint)
+
+    def test_variable_candidates_accept_quotes_spacing_and_skip_comments(self):
+        for declaration in ("<let name='count' value='3'/>",
+                            '<let name = "count" value="3"/>',
+                            "<let name = 'count' value = '3'/>"):
+            with self.subTest(declaration=declaration):
+                source = ('<program><main>' + declaration
+                          + '<print value="cuont"/><halt/></main></program>')
+                diagnostic = check(source, target="linux",
+                                   file="fixture.html")["diagnostics"][0]
+                self.assertEqual(diagnostic["message"], "undefined variable 'cuont'")
+                self.assertIn("Did you mean 'count'?", diagnostic["hint"])
+        for source in (
+                '<program><main><!-- <let name="count" value="3"/> -->'
+                '<print value="cuont"/><halt/></main></program>',
+                '<program><main><print value="cuont"/>'
+                '<!-- <let name="count" value="3"/> --><halt/></main></program>'):
+            with self.subTest(source=source[:60]):
+                diagnostic = check(source, target="linux",
+                                   file="fixture.html")["diagnostics"][0]
+                self.assertNotIn("Did you mean", diagnostic["hint"])
+                self.assertIn('<let name="cuont"', diagnostic["hint"])
+
+    def test_function_and_param_candidates_accept_quotes_spacing_and_skip_comments(self):
+        for declaration in (
+                "<function name='double' params='x:u64' returns='u64'>"
+                "<return value='x'/></function>",
+                '<function name = "double" params = "x:u64" returns="u64">'
+                '<return value="x"/></function>',
+                "<function name = 'double' params = 'x:u64' returns = 'u64'>"
+                "<return value = 'x'/></function>"):
+            with self.subTest(declaration=declaration[:60]):
+                source = ('<program>' + declaration
+                          + '<main><print value="doubel(2)"/><halt/></main></program>')
+                diagnostic = check(source, target="linux",
+                                   file="fixture.html")["diagnostics"][0]
+                self.assertEqual(diagnostic["message"], "undefined function 'doubel'")
+                self.assertIn("Did you mean 'double'?", diagnostic["hint"])
+        for params in ("params='count:u64'", 'params = "count:u64"',
+                       "params = 'count:u64'"):
+            with self.subTest(params=params):
+                source = ('<program><function name="f" ' + params + ' returns="u64">'
+                          '<return value="coun"/></function><main><print value="1"/>'
+                          '<halt/></main></program>')
+                diagnostic = check(source, target="linux",
+                                   file="fixture.html")["diagnostics"][0]
+                self.assertEqual(diagnostic["message"], "undefined variable 'coun'")
+                self.assertIn("Did you mean 'count'?", diagnostic["hint"])
+        commented_fn = ('<program><!-- <function name="double" params="x:u64" '
+                        'returns="u64"><return value="x"/></function> -->'
+                        '<main><print value="doubel(2)"/><halt/></main></program>')
+        hint = check(commented_fn, target="linux",
+                     file="fixture.html")["diagnostics"][0]["hint"]
+        self.assertNotIn("Did you mean", hint)
+        self.assertIn('<function name="doubel"', hint)
+        commented_let = ('<program><function name="f" params="flag:u64" returns="u64">'
+                         '<!-- <let name="count" value="1"/> -->'
+                         '<return value="coun"/></function><main><print value="1"/>'
+                         '<halt/></main></program>')
+        hint = check(commented_let, target="linux",
+                     file="fixture.html")["diagnostics"][0]["hint"]
+        self.assertNotIn("Did you mean", hint)
+        self.assertIn('<let name="coun"', hint)
+
+    def test_declaration_scan_uses_parsed_tags_not_raw_regex(self):
+        # Comment markers inside quoted attribute values are not comments.
+        self.assertEqual(
+            _declared_names('<program><main><print value="<!--"/>'
+                            '<let name="real" value="1"/>'
+                            '<print value="-->"/></main></program>'),
+            ["real"])
+        # Attribute-like text inside another attribute value is not a declaration.
+        self.assertEqual(
+            _declared_names('<program><main><let name="real" value="1"/>'
+                            '<print title="<let name=\'fake\'/>"/></main></program>'),
+            ["real"])
+        # Parsed tag and attribute names are case-insensitive.
+        self.assertEqual(
+            _declared_names('<PROGRAM><MAIN><LET NAME="count" VALUE="1"/>'
+                            '</MAIN></PROGRAM>'), ["count"])
+        self.assertEqual(_declared_names('<!-- <let name="count"/> -->'), [])
+        self.assertEqual(
+            _function_names("<function name='double' params='x:u64'/>"), ["double"])
+        self.assertEqual(
+            _declared_names("<function name='double' params='x:u64'/>"), ["x"])
 
 
 class EmptyArrayValuesTests(unittest.TestCase):

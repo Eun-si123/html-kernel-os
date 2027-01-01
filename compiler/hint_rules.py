@@ -100,6 +100,8 @@ TYPE_LOOKALIKES = frozenset({
 })
 
 
+# Raw-source patterns kept for the compiler.diagnostics re-export; hint candidates
+# are collected from parsed tag attributes by _SourceScan below.
 DECLARED_NAME = re.compile(r"<(?:let|array|input|for)\b[^>]*?\bname=\"([A-Za-z_][A-Za-z_0-9]*)\"")
 FUNCTION_NAMES = re.compile(r"<function\b[^>]*?\bname=\"([A-Za-z_][A-Za-z_0-9]*)\"")
 FUNCTION_PARAMS = re.compile(r"params=\"([^\"]*)\"")
@@ -231,22 +233,14 @@ def _operator_habit_hint(expr: str) -> str | None:
 
 def _declared_names(source: str | None) -> list[str]:
     """Variable and parameter names declared in the source, for typo matches."""
-    if not source:
-        return []
-    names = set(DECLARED_NAME.findall(source))
-    for params in FUNCTION_PARAMS.findall(source):
-        for part in params.replace(" ", "").split(","):
-            name = part.split(":", 1)[0]
-            if re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name):
-                names.add(name)
-    return sorted(names)
+    scan = _scan_source(source)
+    return sorted(scan.declared_names) if scan is not None else []
 
 
 def _function_names(source: str | None) -> list[str]:
     """Function names declared in the source, for undefined-call typo matches."""
-    if not source:
-        return []
-    return sorted(set(FUNCTION_NAMES.findall(source)))
+    scan = _scan_source(source)
+    return sorted(scan.function_names) if scan is not None else []
 
 
 def _unknown_attr_suggestion(tag: str, message: str) -> str:
@@ -294,8 +288,8 @@ class _SourceScan(HTMLParser):
 
     The HTML parser skips comments, accepts single- or double-quoted attribute
     values and spacing around '=', and reports each tag's line/offset. The scan
-    keeps only what one hint needs: the element at ``target`` and the <array>
-    declarations before it (a large source is not duplicated in memory).
+    keeps only what one hint needs: the element at ``target`` and the declarations
+    before it (a large source is not duplicated in memory).
     Each source block gets a scope id; an inner <elseif>/<else> clause is a
     sibling branch of the <if> body that encloses it, not a block nested in it.
     """
@@ -306,6 +300,9 @@ class _SourceScan(HTMLParser):
         self.element: tuple[str, dict[str, str | None]] | None = None
         # (array name, block path open at the declaration)
         self.arrays: list[tuple[str, tuple[int, ...]]] = []
+        # Variable/parameter and function names declared in parsed tags.
+        self.declared_names: set[str] = set()
+        self.function_names: set[str] = set()
         self.active_at_target: tuple[int, ...] = ()
         self._snapshot_done = target is None
         # Open scope elements: (tag, block id, parent block path).
@@ -349,6 +346,18 @@ class _SourceScan(HTMLParser):
             name = values.get("name") or ""
             if _NAME.fullmatch(name):
                 self.arrays.append((name, self._active_path()))
+        if tag in {"let", "array", "input", "for"}:
+            name = values.get("name") or ""
+            if _NAME.fullmatch(name):
+                self.declared_names.add(name)
+        if tag == "function":
+            name = values.get("name") or ""
+            if _NAME.fullmatch(name):
+                self.function_names.add(name)
+            for param in (values.get("params") or "").split(","):
+                param = param.split(":", 1)[0].strip()
+                if _NAME.fullmatch(param):
+                    self.declared_names.add(param)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._start(tag, attrs)
