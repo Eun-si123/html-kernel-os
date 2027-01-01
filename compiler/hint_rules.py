@@ -561,6 +561,21 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'and checked at run time). A bool is a condition, not an index. A negative '
             'or too-large runtime index exits 66 with HTMLK_ARRAY_BOUNDS on both '
             'generated C and the direct x86-64 backend.')
+    # #557 F3: a declared scalar/struct indexed or <store>-ed like an array.
+    not_array = re.search(r"variable '([^']*)' is not an array; (.*)", message)
+    if not_array:
+        name, rest = not_array.groups()
+        if rest.startswith("<store>"):
+            return "HK202_TYPE", (
+                f"'{name}' is not an <array>: it is one declared variable or struct, so "
+                f'<store> cannot write it. Assign a variable with <set name="{name}" '
+                'value="..."/>; <store name="a" index="i" value="..."/> writes one '
+                'element of a declared <array> or one byte of a bytes buffer.')
+        return "HK202_TYPE", (
+            f"'{name}' is not an <array>: it is one declared variable or struct, so "
+            f"{name}[i] cannot be read. Read {name} itself, or declare storage with "
+            f'<array name="{name}" values="1,2,3"/> (or type="u64" length="4") and '
+            f"read {name}[i].")
     if "returns void and has no value" in message:
         return "HK202_TYPE", (
             'A returns="void" function produces no value: call it as a statement with '
@@ -762,6 +777,18 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK202_TYPE", (
             'Stop the path at the integer field: only a member whose type is another '
             'declared <struct> has fields of its own.')
+    # #557 F5: an empty or gapped <array values="..."> literal list.
+    if message.startswith("array values is empty"):
+        return "HK301_BOUNDS", (
+            'A <array values="..."/> needs at least one element: write '
+            '<array name="a" values="1,2,3"/> with decimal integer literals separated '
+            'by commas. For an all-zero array omit values= and give '
+            '<array name="a" type="u64" length="3"/>.')
+    if message.startswith("array values has an empty item"):
+        return "HK301_BOUNDS", (
+            'Remove the extra comma or blank gap: values= is a comma-separated list of '
+            'decimal integer literals with no leading, trailing or doubled commas — '
+            'write values="1,2,3", not values="1,,2" or values="1,2,".')
     near = ARRAY_LIMIT.search(message) or ARRAY_LENGTH_LIMIT.search(message)
     if near:
         count = near.groupdict().get("count") or near.groupdict().get("size")
@@ -1137,6 +1164,19 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'Wrap the program in <program><main>...</main></program> (or <kernel '
             'arch="x86_64"><onboot>...</onboot></kernel>); <function> definitions alone '
             'are not a program.')
+    undefined_array = re.match(r"undefined array '([^']*)'", message)
+    if undefined_array:
+        name = undefined_array.group(1)
+        declared = sorted(set(re.findall(
+            r"<array\b[^>]*?\bname=\"([A-Za-z_][A-Za-z_0-9]*)\"", ctx.source or "")) - {name})
+        close = get_close_matches(name, declared, n=1, cutoff=0.6)
+        target = close[0] if close else name
+        declare = (f'Declare it before use with <array name="{target}" values="1,2,3"/> '
+                   f'(or <array name="{target}" type="u64" length="4"/>), in the same or '
+                   'an enclosing block.')
+        if close:
+            return "HK100_COMPILE", f"Did you mean '{close[0]}'? {declare}"
+        return "HK100_COMPILE", declare
     if "undefined variable" in message:
         quoted = re.search(r"undefined variable '([^']*)'", message)
         name = quoted.group(1) if quoted else ""
