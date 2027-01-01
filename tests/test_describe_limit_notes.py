@@ -18,9 +18,23 @@ what it publishes to agents:
 
 Each note is now read from the compiler constants, so these tests change a
 constant, ask `describe()` again, and require the published text to follow.
+
+The follow-up Low polish pins the remaining published surfaces:
+
+  * `describe()["limits"]["print_text_bytes"]` is read from the named
+    `diagnostics.MAX_PRINT_TEXT_BYTES` constant instead of a literal (L2);
+  * the 256-byte / 64-AST-node attribute-expression limits are published as a
+    `describe()` note read from named constants (L1, the limits object itself is
+    rendered into `site/llms.txt`);
+  * `docs/LANGUAGE_HUMAN_AGENT.md` calls the 1,000,000 Linux ceiling AST nodes,
+    not "elements" (L5).
+
+Each new constant is also pinned to the parser's real boundary, so changing
+only one side fails a test.
 """
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 import sys
 import unittest
@@ -175,6 +189,103 @@ class DocumentedLimitAndExporterClaimsTests(unittest.TestCase):
         self.assertFalse(diagnostics.check(
             struct_array(language.MAX_LINUX_LOCAL_ARRAY_LENGTH + 1), target="linux",
             file="s.html")["ok"])
+
+    def test_agent_doc_states_the_linux_node_ceiling_as_ast_nodes(self):
+        doc = " ".join((ROOT / "docs/LANGUAGE_HUMAN_AGENT.md").read_text(
+            encoding="utf-8").split())
+        self.assertNotIn("1,000,000 elements per program", doc)
+        self.assertIn(
+            f"up to {language.MAX_LINUX_NODES:,} AST nodes per program", doc)
+
+
+class ExpressionLimitNoteTests(unittest.TestCase):
+    """L1: the 256-byte / 64-node expression bounds are published in describe()."""
+
+    def test_describe_publishes_the_expression_limits(self):
+        self.assertEqual(
+            (diagnostics.MAX_EXPRESSION_BYTES, diagnostics.MAX_EXPRESSION_AST_NODES),
+            (256, 64))
+        note = note_containing("stays within")
+        self.assertIn("256 UTF-8 bytes and 64 AST nodes on every target", note)
+
+    def test_expression_note_follows_changed_constants(self):
+        original = (diagnostics.MAX_EXPRESSION_BYTES, diagnostics.MAX_EXPRESSION_AST_NODES)
+        diagnostics.MAX_EXPRESSION_BYTES = 1111
+        diagnostics.MAX_EXPRESSION_AST_NODES = 22
+        try:
+            schema = diagnostics.describe()
+        finally:
+            diagnostics.MAX_EXPRESSION_BYTES, diagnostics.MAX_EXPRESSION_AST_NODES = original
+        note = note_containing("stays within", schema)
+        self.assertIn("1111 UTF-8 bytes and 22 AST nodes on every target", note)
+
+    def test_expression_byte_limit_matches_the_compiler(self):
+        limit = diagnostics.MAX_EXPRESSION_BYTES
+        expression = "1" + " " * (limit - 1)
+        self.assertEqual(len(expression.encode("utf-8")), limit)
+
+        def program(expr: str) -> str:
+            return ('<program><main><let name="x" value="'
+                    f'{expr}"/><print value="x"/><halt/></main></program>')
+        self.assertTrue(diagnostics.check(
+            program(expression), target="linux", file="e.html")["ok"])
+        report = diagnostics.check(
+            program(expression + " "), target="linux", file="e.html")
+        self.assertFalse(report["ok"])
+        self.assertIn(f"expression must contain 1..{limit} UTF-8 bytes",
+                      report["diagnostics"][0]["message"])
+
+    def test_expression_ast_node_limit_matches_the_compiler(self):
+        limit = diagnostics.MAX_EXPRESSION_AST_NODES
+        accepted = "-1" + "+1" * 20
+        refused = "+".join(["1"] * 22)
+        self.assertEqual(
+            sum(1 for _ in ast.walk(ast.parse(accepted, mode="eval"))), limit)
+        self.assertEqual(
+            sum(1 for _ in ast.walk(ast.parse(refused, mode="eval"))), limit + 1)
+
+        def program(expr: str) -> str:
+            return ('<program><main><let name="x" value="'
+                    f'{expr}"/><print value="x"/><halt/></main></program>')
+        self.assertTrue(diagnostics.check(
+            program(accepted), target="linux", file="e.html")["ok"])
+        report = diagnostics.check(
+            program(refused), target="linux", file="e.html")
+        self.assertFalse(report["ok"])
+        self.assertIn(f"expression too complex (over {limit} AST nodes)",
+                      report["diagnostics"][0]["message"])
+
+
+class PrintTextLimitConstantTests(unittest.TestCase):
+    """L2: print_text_bytes is a named constant, pinned to the parser check."""
+
+    def test_describe_publishes_the_named_print_text_constant(self):
+        self.assertEqual(diagnostics.MAX_PRINT_TEXT_BYTES, 4096)
+        self.assertEqual(diagnostics.describe()["limits"]["print_text_bytes"],
+                         diagnostics.MAX_PRINT_TEXT_BYTES)
+
+    def test_print_text_limit_follows_a_changed_constant(self):
+        original = diagnostics.MAX_PRINT_TEXT_BYTES
+        diagnostics.MAX_PRINT_TEXT_BYTES = 1234
+        try:
+            schema = diagnostics.describe()
+        finally:
+            diagnostics.MAX_PRINT_TEXT_BYTES = original
+        self.assertEqual(schema["limits"]["print_text_bytes"], 1234)
+
+    def test_parser_print_text_boundary_matches_the_published_limit(self):
+        limit = diagnostics.MAX_PRINT_TEXT_BYTES
+
+        def kernel_print(size: int) -> str:
+            return ('<kernel arch="x86_64"><onboot><print>'
+                    + "a" * size + "</print></onboot></kernel>")
+        self.assertTrue(diagnostics.check(
+            kernel_print(limit), target="kernel", file="p.html")["ok"])
+        report = diagnostics.check(
+            kernel_print(limit + 1), target="kernel", file="p.html")
+        self.assertFalse(report["ok"])
+        self.assertIn(f"<print> must contain 1..{limit} UTF-8 bytes",
+                      report["diagnostics"][0]["message"])
 
 
 if __name__ == "__main__":

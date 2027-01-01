@@ -35,7 +35,7 @@ targets keep small fixed counts (64-element arrays, 64-iteration loops, 32
 functions, 8 struct slots, 16 KiB static output). Since the owner decision of
 2026-12-31 the **Linux** target behaves like an ordinary general-purpose
 language: loops up to 2,147,483,647 iterations or an unbounded `<while>`,
-unlimited static output, up to 1,000,000 elements per program, 65,536
+unlimited static output, up to 1,000,000 AST nodes per program, 65,536
 functions, arrays and structs, 4,096 struct slots, and real memory checks (1 GiB
 of static array storage, a 2 MiB static frame path, a 4 MiB recursion budget)
 instead of small counts. `python3 scripts/htmlk.py describe --brief` prints

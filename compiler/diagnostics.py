@@ -64,6 +64,19 @@ ARRAY_BOUNDS_EXIT = 66
 INPUT_ERROR_EXIT = 67
 STACK_OVERFLOW_EXIT = 68
 
+# The Kernel/Ring3/browser <print> text byte cap. compiler/parser_core.py
+# enforces the same number inline in its <print> check and the Linux target
+# swaps in numeric_types.MAX_LINUX_PRINT_TEXT_BYTES;
+# tests/test_describe_limit_notes.py pins the parser boundary to this constant
+# so the published limit cannot drift from what compiles.
+MAX_PRINT_TEXT_BYTES = 4096
+# Shared attribute-expression bounds enforced by compiler/language.py
+# parse_expression_ast() and compiler/ir.py _lower_struct_value() on every
+# target. Published as a describe() note;
+# tests/test_describe_limit_notes.py pins the real parser boundary to these.
+MAX_EXPRESSION_BYTES = 256
+MAX_EXPRESSION_AST_NODES = 64
+
 
 # Python AST node class names the compiler prints in "unsupported expression
 # syntax: <Name>". Each is replaced by what the reader actually wrote; a class
@@ -665,7 +678,7 @@ def describe() -> dict[str, Any]:
             "module_depth": modules.MAX_MODULE_DEPTH,
             "module_path_bytes": modules.MAX_PATH_BYTES,
             "nesting": MAX_NESTING,
-            "print_text_bytes": 4096,
+            "print_text_bytes": MAX_PRINT_TEXT_BYTES,
             # Linux is an ordinary process: these replace the counts above
             # there (owner decision 2026-12-31); real memory limits remain.
             "linux_source_bytes": MAX_LINUX_SOURCE_BYTES,
@@ -684,6 +697,7 @@ def describe() -> dict[str, Any]:
         },
         "notes": [
             "Use quoted attribute expressions; raw < and > or &lt; and &gt; are equivalent. Escape literal ampersands when needed.",
+            f"Every expression stays within {MAX_EXPRESSION_BYTES} UTF-8 bytes and {MAX_EXPRESSION_AST_NODES} AST nodes on every target.",
             "A let type is optional: infer from the initializer; literal-only expressions default to u64 or i64 when a negative literal is present. Assignments do not change the inferred type.",
             "In main/onboot and functions, if/else/repeat/while bodies have separate local scopes; initializers see earlier bindings and local names do not escape.",
             "for name/from/to is an inclusive ascending literal u64 range of 1..64 iterations on Kernel and in the browser (up to 2147483647 on Linux and Ring3); its local index is reset each iteration.",
