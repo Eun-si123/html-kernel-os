@@ -984,7 +984,10 @@ integer literal, values are unique after normalisation, at most one `<default>`
 closes the switch, and a subject that is not a bare variable or literal is
 evaluated once through one temporary `htmlk_switch_N`. Every shape mistake is
 one positioned code, `HK110_SWITCH`; `<else>`/`<elseif>` after a switch is
-`HK108_CHAIN`, and a case outside a switch is `HK101_TAG`.
+`HK108_CHAIN`, and a case outside a switch is `HK101_TAG`. A `bool` is not a
+switch subject (`HK202_TYPE`, with a hint to write the exhaustive
+`<if test="flag">…<else>…</else></if>`) and `true`/`false` are not `<case>`
+values (`HK110_SWITCH`): switch dispatches on integer literals only.
 
 `params="p:Point"` is a **by-value** struct parameter: the callee owns a copy of
 every field slot, exactly as a C struct argument does, so a write inside the

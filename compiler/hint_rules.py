@@ -140,6 +140,20 @@ class _SourceContext:
         return match.group(1) if match else None
 
 
+def _at_case_tag(ctx: _SourceContext) -> bool:
+    """True when the positioned diagnostic sits on a <case> element.
+
+    A <switch> is lowered into <if> nodes positioned at their <case> line and
+    column, so a type error on the lowered comparison points at that <case>.
+    """
+    line = ctx.line_text()
+    if not line:
+        return False
+    if ctx.column is not None and 1 <= ctx.column <= len(line):
+        return line[ctx.column - 1:].startswith("<case")
+    return ctx.line_tag() == "case"
+
+
 def _operator_in_line(line: str) -> str | None:
     """The unsupported binary operator written on the diagnostic's line."""
     if not line:
@@ -662,6 +676,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'the inner and sibling forms in one chain.')
     switch = next((fragment for fragment in SWITCH_ERRORS if fragment in message), None)
     if switch:
+        if re.search(r"<case> value '(?:true|false)'", message):
+            return "HK110_SWITCH", (
+                '<case> accepts only an integer literal (decimal or 0x hexadecimal); '
+                'true and false are bool literals, not case values. Branch on a flag '
+                'with <if test="flag">...<else>...</else></if>, which covers the true '
+                'and false outcomes directly.')
         return "HK110_SWITCH", (
             'Write <switch expr="..."> as one or more <case value="N"> and at '
             'most one final <default>; every case value is a unique integer '
@@ -810,8 +830,8 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'body, or compute a value once before the loop instead of inside it.' + CAP_REASON)
     if BOOLEAN_AS_NUMBER in message:
         return "HK202_TYPE", (
-            'A comparison is a condition, not a number: it belongs in test=..., a <case> '
-            'subject, a boolean operator, or one bool value. To keep the result as a '
+            'A comparison is a condition, not a number: use it in test=..., with '
+            'and/or/not, or as one bool value. To keep the result as a '
             'bool write <let name="flag" type="bool" value="x > 3"/> and use '
             'test="flag"; to keep it as a number start it at 0 and set 1 inside a '
             'branch: <let name="flag" value="0"/><if test="x &gt; 3"><set name="flag" '
@@ -855,6 +875,19 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'test=... needs a comparison, not a bare value: write test="n != 0" (or '
             'test="1 == 1" for an always-true loop). Comparisons produce a condition, not '
             'a number, so there is nothing to print directly.')
+    if message.startswith("comparison operands must be integers, not boolean"):
+        if _at_case_tag(ctx):
+            return "HK202_TYPE", (
+                '<switch> matches its subject against integer <case value="N"> '
+                'literals, and a bool is not an integer, so no case can match a '
+                'flag. A bool has exactly two outcomes: write <if test="flag">...'
+                '<else>...</else></if> — the <else> branch is the false case, so '
+                'both values are covered.')
+        return "HK202_TYPE", (
+            'A bool is compared only with another bool (== or !=): a flag never '
+            'equals a number. Use <if test="flag">...<else>...</else></if> for '
+            'the two outcomes, or compare the numbers the flag came from inside '
+            'test=... (for example test="n != 0").')
     if "operands must be integers, not boolean" in message:
         return "HK202_TYPE", (
             'Arithmetic and bitwise operators take numbers. Keep the comparison (or '

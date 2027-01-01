@@ -182,6 +182,21 @@ class SemanticsTests(unittest.TestCase, PairMixin):
         self.check_both(source, stdout=expected)
 
     @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_the_same_buffer_may_be_passed_to_two_bytes_reference_parameters(self):
+        functions = """
+          <function name="alias" params="x:bytes,y:bytes,i:u64" returns="u64">
+            <store name="x" index="i" value="y[i] + 1"/>
+            <return value="x[i] * 10 + y[i]"/>
+          </function>
+        """
+        body = ('<let name="b" type="bytes" length="4"/>'
+                '<store name="b" index="0" value="10"/>'
+                '<print value="alias(b, b, 0)"/>'
+                '<print value="b[0]"/>'
+                '<halt/>')
+        self.check_both(program(functions, body), stdout=b"121\n11\n")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
     def test_print_param_bytes_with_and_without_newline(self):
         functions = """
           <function name="emit" params="buf:bytes,n:u64" returns="u64">
