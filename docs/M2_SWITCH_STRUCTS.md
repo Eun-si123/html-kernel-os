@@ -46,8 +46,9 @@ no second parser, no interpreter and no conditional form below the front end.
 - `<default>` holds the branch that runs when no case matches. It has no
   attributes and must be the last child of the switch.
 - A switch with no `<case>` is refused: use the statements directly, or an
-  `<if>`. At most 64 cases are accepted, which is also the depth bound of the
-  lowered chain.
+  `<if>`. At most 64 cases are accepted on kernel/Ring3, and 4,096 on Linux
+  (`MAX_SWITCH_CASES` / `MAX_LINUX_SWITCH_CASES`), which is also the depth
+  bound of the lowered chain.
 
 ### 2. A struct as a parameter and as an array element
 
@@ -129,7 +130,7 @@ diagnostic (`HK202_TYPE`), and a negative case needs a signed subject.
 | a `true`/`false` case value | `HK110_SWITCH` | the same message for `true`/`false`; the hint names `true`/`false` as bool literals and the exhaustive `<if test="flag">…<else>…</else></if>` form |
 | a bare `bool` switch subject (`<switch expr="flag">`) | `HK202_TYPE` | positioned at the first `<case>` of the lowered comparison: `comparison operands must be integers, not boolean`; the hint says `<switch>` matches integer `<case value="N">` literals and names the same `<if>/<else>` form |
 | a computed `bool` switch subject (`<switch expr="flag == true">`) | `HK202_TYPE` | the subject is stored in a synthetic `<let>` positioned at the `<switch>` tag, so `expected number expression, got boolean` reports there with the general comparison-as-condition hint, not at the first `<case>` |
-| more than 64 cases | `HK110_SWITCH` | `a <switch> supports at most 64 <case> elements, which also bounds the lowered branch depth` |
+| more than 64 cases on kernel/Ring3, or more than 4,096 on Linux | `HK110_SWITCH` | `a <switch> supports at most 64 <case> elements, which also bounds the lowered branch depth` (Linux: `a <switch> supports at most 4096 <case> elements, which also bounds the lowered branch depth`) |
 | `<case>`/`<default>` outside a switch | `HK101_TAG` | `<case> is not allowed under <onboot>` |
 | `<else>`/`<elseif>` after a switch | `HK108_CHAIN` | `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |
 | native Ring3 frame or code page overflow | `HK212_NATIVE_SCOPE` | The diagnostic gives the requested bytes and page limit. |
@@ -142,7 +143,8 @@ catalog cannot drift from the compiler.
 ## Bounds stay the same shape
 
 - A switch costs one `ast_nodes` entry per branch (the `<case>` element becomes
-  one `<if>`), and its `if` nesting is bounded by the 64-case limit; a
+  one `<if>`), and its `if` nesting is bounded by the case limit (64 on
+  kernel/Ring3, 4,096 on Linux); a
   statement-level switch adds one open-element level exactly like `<if>`.
 - The static work and output estimate takes the **largest** branch, not the sum,
   exactly as for exclusive `<if>/<else>`. Ring3's eight-report budget counts one
