@@ -6,11 +6,11 @@
 #ifdef HTMLK_M5_USER_LOADER
 #include "romfs.h"
 #include "user_image.h"
+#include "user_fault_policy.h"
 #ifdef HTMLK_M5_USER_TEXT
 #include "user_text_policy.h"
 #endif
 #ifdef HTMLK_M5_USER_FAULT_RECOVER
-#include "user_fault_policy.h"
 #include "user_syscall_policy.h"
 #include "tss_ist.h"
 #ifdef HTMLK_M5_USER_TIMEOUT
@@ -310,7 +310,11 @@ void htmlk_m4_syscall_dispatch(void *raw_frame) {
 #ifdef HTMLK_M5_USER_LOADER
     uint64_t running_cr3;
     __asm__ volatile ("mov %%cr3,%0" : "=r"(running_cr3));
-    if (running_cr3 != frames[0] || (f->rflags & (UINT64_C(3) << 12)) != 0)
+    /* Resume proof: the same strict RFLAGS predicate as the dual-HKEX,
+     * timeout and preempt validators. An NT=1 or otherwise non-resumable
+     * frame is retired as this task's own bad syscall, never IRETed. */
+    if (running_cr3 != frames[0] ||
+        !htmlk_m5_user_resume_rflags_inline(f->rflags))
         invalid_syscall_frame(f,"M5_C_INVALID_SYSCALL_ADDRESS_SPACE\n");
 #endif
     const uint64_t id = f->rax;

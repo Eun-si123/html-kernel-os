@@ -2,6 +2,7 @@
 #include "user_pages.h"
 #include "user_image.h"
 #include "page_pool.h"
+#include "user_fault_policy.h"
 #include <stdint.h>
 
 bool htmlk_m5_timeout_frame_valid(const struct htmlk_m4_d1_irq_frame *f,
@@ -17,8 +18,6 @@ bool htmlk_m5_timeout_frame_valid(const struct htmlk_m4_d1_irq_frame *f,
         f->rip - HTMLK_M4_USER_BASE >= code_length ||
         f->rsp <= HTMLK_M4_USER_BASE + HTMLK_PAGE_SIZE ||
         f->rsp > HTMLK_M4_USER_STACK ||
-        (f->rflags & UINT64_C(0x202)) != UINT64_C(0x202) ||
-        (f->rflags & (UINT64_C(3)<<12 | UINT64_C(1)<<14 |
-                      UINT64_C(1)<<17)) != 0) return false;
+        !htmlk_m5_user_resume_rflags_inline(f->rflags)) return false;
     return true;
 }

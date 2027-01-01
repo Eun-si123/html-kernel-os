@@ -108,13 +108,16 @@ static bool origin(unsigned id) {
         cr3()==tasks[id].phys[0] && htmlk_tss_rsp0()==top(id) &&
         kstack[id][0]==CANARY && htmlk_m4_d1_main_rsp;
 }
+/* Shared strict resume-RFLAGS predicate: IF and reserved bit 1 set,
+ * IOPL/NT/VM clear. An NT=1 task is retired, never resumed. */
 static bool flags_valid(uint64_t flags) {
-    return (flags&0x202U)==0x202U && !(flags&((3U<<12)|(1U<<14)|(1U<<17)));
+    return htmlk_m5_user_resume_rflags_inline(flags);
 }
 /* Provenance of an INT80/IRQ frame: the retirement RFLAGS proof (IF set,
  * IOPL/VM clear) admits CPL3-settable NT so an owned NT=1 frame is retired
  * by the caller instead of failing the whole batch as a forged origin.
- * `resumable` adds the strict flags_valid check: NT is never resumed. */
+ * `resumable` adds the strict shared resume-RFLAGS check (flags_valid): NT is
+ * never resumed. */
 static bool frame_owned(unsigned id,const struct htmlk_m4_d1_irq_frame *f) {
     return id<COUNT && tasks[id].live && kstack[id][0]==CANARY &&
         (uintptr_t)f==top(id)-sizeof(*f) && f->cs==0x2b && f->ss==0x33 &&
@@ -335,8 +338,9 @@ bool htmlk_m5_dual_fault(unsigned vector,uintptr_t address,uint64_t cs,
                          uint64_t ss,uint64_t flags,uint64_t error) {
     unsigned id=active;
     /* Retire-only RFLAGS proof: IF must be set and IOPL/VM clear, but NT is
-     * CPL3-settable (POPFQ) and is admitted here. `resumable` still rejects
-     * NT, so such a task is retired and never resumed. */
+     * CPL3-settable (POPFQ) and is admitted here. `resumable` uses the shared
+     * strict resume-RFLAGS predicate, which rejects NT, so such a task is
+     * retired and never resumed. */
     if (!origin(id) || cs!=0x2b || ss!=0x33 || !(flags&0x200U) ||
         !htmlk_m5_user_retire_rflags_inline(flags)) return false;
     if (vector==14) {

@@ -1076,6 +1076,24 @@ int main(void) {
     assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x4200)));
     assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x5202)));
     assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x24202)));
+    /* The strict resume predicate (single-shell syscall resume, dual
+     * resumable, timeout and preempt guards) requires the same bits plus
+     * IF=1, and rejects CPL3-settable NT=1; clean resume RFLAGS pass. */
+    assert(htmlk_m5_user_resume_rflags_inline(UINT64_C(0x202)));
+    assert(htmlk_m5_user_resume_rflags_inline(UINT64_C(0x246)));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x2))); /* no IF */
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x200))); /* no bit1 */
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x4202))); /* NT=1 */
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x1202))); /* IOPL=1 */
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x2202))); /* IOPL=2 */
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x3202))); /* IOPL=3 */
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x20202))); /* VM=1 */
+    for (uint64_t f=0; f<(UINT64_C(1)<<19); ++f) {
+        const bool want=(f&UINT64_C(0x202))==UINT64_C(0x202) &&
+            (f&(UINT64_C(3)<<12|UINT64_C(1)<<14|UINT64_C(1)<<17))==0;
+        assert(htmlk_m5_user_resume_rflags_inline(f)==want);
+        assert(!want || htmlk_m5_user_retire_rflags_inline(f));
+    }
     /* The strict frame gate admits an NT=1 CPL3 exception for every owned
      * vector/error form, and still rejects IOPL/VM and a missing bit 1. */
 #define NT_GOOD(v,e,fl) ok(v,HTMLK_M4_USER_BASE,0x2bU,fl,HTMLK_M4_USER_STACK-16U,0x33U,e,0x2000U,0x2000U,64U)
