@@ -19,7 +19,7 @@ if __package__:
         struct_code, struct_details, struct_member, struct_store, struct_target_type,
         set_target,
     )
-    from .numeric_types import c_type
+    from .numeric_types import NOT_AN_ARRAY_STORE, c_type
 else:
     from language import (
         BYTES_REF, BYTES_TYPE, DYNAMIC_LENGTH, FunctionDef, INPUT_KIND, MAX_RUNTIME_STEPS,
@@ -32,7 +32,7 @@ else:
         struct_code, struct_details, struct_member, struct_store, struct_target_type,
         set_target,
     )
-    from numeric_types import c_type
+    from numeric_types import NOT_AN_ARRAY_STORE, c_type
 
 
 def _result_type(kind: str) -> str:
@@ -208,7 +208,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                 elif node.tag == "let":
                     name = validate_name(node)
                     if name in scopes[-1]:
-                        fail(node, f"variable {name!r} already declared in this scope")
+                        fail(node, f"variable {name!r} is already declared in this scope")
                     declared = node.attrs.get("type")
                     if declared == BYTES_TYPE:
                         size = int(node.attrs["length"])
@@ -290,7 +290,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                 elif node.tag == "input":
                     name = validate_name(node)
                     if name in scopes[-1]:
-                        fail(node, f"variable {name!r} already declared in this scope")
+                        fail(node, f"variable {name!r} is already declared in this scope")
                     ok_name = check_input_ok(node, resolve_types())
                     ok_symbol = resolve()[ok_name] if ok_name is not None else None
                     typ = node.attrs["type"]
@@ -310,7 +310,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                 elif node.tag == "array":
                     name = validate_name(node)
                     if name in scopes[-1]:
-                        fail(node, f"variable {name!r} already declared in this scope")
+                        fail(node, f"variable {name!r} is already declared in this scope")
                     typ = node.attrs["type"]
                     element = element_code(typ)
                     size = int(node.attrs["length"])
@@ -365,7 +365,9 @@ def compile_functions(functions: dict[str, FunctionDef],
                         continue
                     detail = array_details(raw_type)
                     if detail is None:
-                        fail(node, f"undefined array {name!r}; declare <array> first")
+                        if not raw_type:
+                            fail(node, f"undefined array {name!r}; declare <array> first")
+                        fail(node, NOT_AN_ARRAY_STORE.format(name=name))
                     element, length = detail
                     if struct_details(element) is not None:
                         fail(node, f"array {name!r} holds struct "

@@ -22,7 +22,7 @@ if __package__:
                            struct_target_type, validate_name)
     from .function_codegen import compile_functions
     from .language import deep_recursion
-    from .numeric_types import c_type, c_helpers
+    from .numeric_types import NOT_AN_ARRAY_STORE, c_type, c_helpers
 else:
     from language import (BYTES_REF, BYTES_TYPE, CompileError, INPUT_KIND, MAX_RUNTIME_STEPS, Node,
                           MAX_ARRAY_LENGTH, READ_LINUX_ONLY, READ_MODES, SCALAR_TYPES,
@@ -40,7 +40,7 @@ else:
                           struct_target_type, validate_name)
     from function_codegen import compile_functions
     from language import deep_recursion
-    from numeric_types import c_type, c_helpers
+    from numeric_types import NOT_AN_ARRAY_STORE, c_type, c_helpers
 
 
 @deep_recursion
@@ -886,7 +886,9 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     continue
                 detail = array_details(raw_type)
                 if detail is None:
-                    fail(node, f"undefined array {name!r}; declare <array> first")
+                    if not raw_type:
+                        fail(node, f"undefined array {name!r}; declare <array> first")
+                    fail(node, NOT_AN_ARRAY_STORE.format(name=name))
                 element, length = detail
                 if struct_details(element) is not None:
                     fail(node, f"array {name!r} holds struct "

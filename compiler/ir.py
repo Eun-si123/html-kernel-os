@@ -77,7 +77,7 @@ if __package__:
         struct_path_error,
         struct_value_as_number, validate_name,
     )
-    from .numeric_types import INTEGER_TYPE_SET
+    from .numeric_types import INTEGER_TYPE_SET, NOT_AN_ARRAY_READ, NOT_AN_ARRAY_STORE
     from .language import deep_recursion
 else:
     from language import (
@@ -101,7 +101,7 @@ else:
         struct_path_error,
         struct_value_as_number, validate_name,
     )
-    from numeric_types import INTEGER_TYPE_SET
+    from numeric_types import INTEGER_TYPE_SET, NOT_AN_ARRAY_READ, NOT_AN_ARRAY_STORE
     from language import deep_recursion
 
 if __package__:
@@ -427,13 +427,18 @@ class _Lowerer(_ExpressionLowering):
                 f"{required} variable, a call that returns {required}, a "
                 f"{required} array element or a whole {required} member (r.tl)")
 
-    def _struct_element(self, item: ast.Subscript, node: Node):
+    def _struct_element(self, item: ast.Subscript, node: Node, required: str):
         """Resolve one ``name[index]`` struct array element and its index."""
         if not isinstance(item.value, ast.Name):
             fail(node, "only a declared array can be indexed")
         binding = self._lookup(item.value.id)
-        if binding is None or not isinstance(binding.type, ArrayType):
+        if binding is None:
             fail(node, f"undefined array {item.value.id!r}; declare <array> first")
+        if isinstance(binding.type, BytesType):
+            # The C path indexes the bytes byte (u64) and refuses the struct copy.
+            fail(node, self._not_a_struct_value(item, node, required))
+        if not isinstance(binding.type, ArrayType):
+            fail(node, NOT_AN_ARRAY_READ.format(name=item.value.id))
         element = binding.type.element
         index = self._build_index(item.slice, node, binding.type.length)
         return binding, index, element
@@ -456,7 +461,7 @@ class _Lowerer(_ExpressionLowering):
                 return VarIR(binding.type, pos, binding)
             fail(node, self._not_a_struct_value(item, node, required))
         if isinstance(item, ast.Subscript):
-            binding, index, element = self._struct_element(item, node)
+            binding, index, element = self._struct_element(item, node, required)
             if not isinstance(element, StructType) or element.name != required:
                 fail(node, self._not_a_struct_value(item, node, required))
             return ArrayLoadIR(element, pos, binding, index,
@@ -925,8 +930,10 @@ class _Lowerer(_ExpressionLowering):
         if tag == "store":
             name = validate_name(node)
             array = self._lookup(name)
-            if array is None or not isinstance(array.type, (ArrayType, BytesType)):
+            if array is None:
                 fail(node, f"undefined array {name!r}; declare <array> first")
+            if not isinstance(array.type, (ArrayType, BytesType)):
+                fail(node, NOT_AN_ARRAY_STORE.format(name=name))
             if isinstance(array.type, BytesType):
                 index = self._lower_expr(node.attrs["index"], node)
                 index = self._checked_index_ir(index, node, array.type.length,

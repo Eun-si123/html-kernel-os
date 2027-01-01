@@ -12,6 +12,12 @@
    compile. It now resumes from a memoised chain tail, so long chains parse in
    linear time with the same AST, generated C and diagnostics.
 
+3. The chain is capped at 4,096 clauses (the Linux <switch> case ceiling,
+   MAX_ELSEIF_CLAUSES): every clause lowers to one nested <if>/<else>, so a
+   10,000-clause source used to pass compile_html in 14 s / ~840 MB RSS while
+   ir.lower rejected it after 8.9 s. Both paths now refuse 4,097+ clauses at
+   parse time with the same located HK301 diagnostic (F1, 2027-01-02).
+
 No generated C is compiled or executed here: these tests only drive the Python
 frontend (parse, lower, diagnostics) and run anywhere.
 """
@@ -117,7 +123,9 @@ class UntimedDeepRecursionTests(unittest.TestCase):
 class ElseifChainTailTests(unittest.TestCase):
     def test_long_elseif_chain_parses_in_linear_time(self):
         # Quadratic before: 5,000 clauses ~1.9 s, 10,000 ~7.2 s, 20,000 ~30 s.
-        for count, budget in ((5_000, 1.0), (10_000, 2.0)):
+        # 4,096 clauses is the largest chain the parser accepts (the cap test
+        # below covers 4,097+).
+        for count, budget in ((2_000, 1.0), (4_096, 2.0)):
             with self.subTest(count=count):
                 source = linux_chain_program(count)
                 started = time.perf_counter()
@@ -134,10 +142,14 @@ class ElseifChainTailTests(unittest.TestCase):
 
     def test_runaway_chain_is_a_located_error_quickly(self):
         # 20,000 clauses (~1.0 MiB): used to spend ~30 s before the located
-        # CompileError; the error itself is unchanged.
+        # CompileError; the error is now the 4,096-clause cap, located at the
+        # first clause over the limit and still carrying the deep-nesting code.
         source = linux_chain_program(20_000)
         started = time.perf_counter()
-        with self.assertRaisesRegex(CompileError, "nests too deeply for the compiler"):
+        with self.assertRaisesRegex(
+                CompileError,
+                r"an <elseif> chain supports at most 4096 clauses.*"
+                r"nests too deeply for the compiler"):
             language.parse(source, target="linux")
         elapsed = time.perf_counter() - started
         self.assertLess(elapsed, 5.0, f"20,000 clauses took {elapsed:.2f}s")

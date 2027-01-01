@@ -30,7 +30,7 @@ if __package__:
         parse_expression_ast, leaf_not_struct_error, struct_code, struct_comparison,
         struct_details, struct_path_error, struct_value_as_number,
     )
-    from .numeric_types import INTEGER_TYPE_SET
+    from .numeric_types import INTEGER_TYPE_SET, NOT_AN_ARRAY_READ, literal_unary_value
 else:
     from language import (
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE,
@@ -42,7 +42,7 @@ else:
         parse_expression_ast, leaf_not_struct_error, struct_code, struct_comparison,
         struct_details, struct_path_error, struct_value_as_number,
     )
-    from numeric_types import INTEGER_TYPE_SET
+    from numeric_types import INTEGER_TYPE_SET, NOT_AN_ARRAY_READ, literal_unary_value
 
 TARGETS = ("kernel", "linux", "user")
 LITERAL_KINDS = ("literal", "negative_literal")
@@ -1050,7 +1050,7 @@ class _ExpressionLowering:
                 type_, pos, binding, index, f"{path}.{field}", first + slot,
                 bounds, FaultRule.ARRAY_BOUNDS)
         if isinstance(item, ast.Subscript):
-            binding, index, element = self._struct_element(item, node)
+            binding, index, element = self._struct_element(item, node, required)
             if not isinstance(element, StructType) or element.name != required:
                 fail(node, f"that array element is not a whole {required} value")
             bounds = self._bounds_rule(index, binding.type.length)
@@ -1122,8 +1122,10 @@ class _ExpressionLowering:
             if not isinstance(item.value, ast.Name):
                 fail(node, "only a declared array can be indexed")
             binding = self._lookup(item.value.id)
-            if binding is None or not isinstance(binding.type, (ArrayType, BytesType)):
+            if binding is None:
                 fail(node, f"undefined array {item.value.id!r}; declare <array> first")
+            if not isinstance(binding.type, (ArrayType, BytesType)):
+                fail(node, NOT_AN_ARRAY_READ.format(name=item.value.id))
             index_kind = self._kind(item.slice, node)
             if isinstance(binding.type, BytesType):
                 if index_kind not in ("u32", "u64", "i32", "i64", "literal", "negative_literal"):
@@ -1225,6 +1227,9 @@ class _ExpressionLowering:
             inner = self._kind(item.operand, node)
             if inner == "literal":
                 return "negative_literal"
+            if inner == "negative_literal":
+                # -(-1) is the positive literal +1 (folded at build time).
+                return "literal"
             if inner in ("i32", "i64"):
                 return inner
             fail(node, "unary minus requires a signed i32/i64 value or literal")
@@ -1472,18 +1477,26 @@ class _ExpressionLowering:
 
     def _negative_literal(self, item: ast.AST, node: Node,
                           preferred: Type | None) -> ExprIR | None:
-        operand = item.operand
-        if not (isinstance(operand, ast.Constant) and type(operand.value) is int):
+        value = literal_unary_value(item)
+        if value is None:
             return None
+        if value >= 0:
+            type_ = preferred or Type.U64
+            limit = (1 << (type_.width - (1 if type_.signed else 0))) - 1
+            if value > limit:
+                fail(node, f"integer literal {value} outside {type_.value} range; "
+                           "use an explicit numeric conversion")
+            return LiteralIR(type_, _pos(node), value)
         type_ = preferred or Type.I64
         if not type_.signed:
             fail(node, "negative literal requires signed i32/i64 type or an "
                        "explicit conversion")
+        magnitude = -value
         limit = 1 << (type_.width - 1)
-        if operand.value > limit:
-            fail(node, f"negative integer literal -{operand.value} outside "
+        if magnitude > limit:
+            fail(node, f"negative integer literal -{magnitude} outside "
                        f"{type_.value} range")
-        return LiteralIR(type_, _pos(node), -operand.value)
+        return LiteralIR(type_, _pos(node), -magnitude)
 
     def _array_load(self, node: Node, binding: Binding,
                     index: ExprIR) -> ArrayLoadIR:
