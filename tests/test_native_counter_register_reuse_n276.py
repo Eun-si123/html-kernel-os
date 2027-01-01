@@ -243,8 +243,10 @@ class ParityTests(unittest.TestCase):
               '<print value="a2 + a0"/><print value="a1 + a2"/>'
               '<print value="a3 + a2"/><print value="a0 + a1 + a3"/>')
         outputs = self.check_inputs(source, [b"0\n", b"1\n", b"7\n", b"200\n"])
-        self.assertEqual(outputs[0], b"14\n15\n17\n7\n")
-        self.assertEqual(outputs[3], b"40194\n40195\n40393\n203\n")
+        self.assertEqual(outputs, [b"14\n15\n17\n7\n",
+                                   b"14\n15\n17\n7\n",
+                                   b"50\n51\n56\n10\n",
+                                   b"40194\n40195\n40393\n203\n"])
 
     def test_overlapping_nested_lets_match_the_c_backend(self):
         source = program(
@@ -261,8 +263,9 @@ class ParityTests(unittest.TestCase):
               '<print value="a2 + a0"/><print value="a1 + a2"/>'
               '<print value="a3 + a2"/><print value="a0 + a1 + a3"/>')
         outputs = self.check_inputs(source, [b"0\n", b"5\n", b"100\n"])
-        self.assertEqual(outputs[0], b"52\n53\n55\n7\n")
-        self.assertEqual(outputs[2], b"652\n653\n655\n7\n")
+        self.assertEqual(outputs, [b"52\n53\n55\n7\n",
+                                   b"82\n83\n85\n7\n",
+                                   b"652\n653\n655\n7\n"])
 
     def test_call_free_function_shared_counter_matches_the_c_backend(self):
         functions = (
