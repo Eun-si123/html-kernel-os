@@ -68,14 +68,16 @@ def main() -> int:
     if args.brief:
         sheet = brief()
         if fmt == "json":
-            print(json.dumps(sheet, ensure_ascii=False, sort_keys=True))
+            print(json.dumps(sheet, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")))
         else:
             print(render_brief(sheet))
         return 0
     if args.describe:
         schema = describe()
         if fmt == "json":
-            print(json.dumps(schema, ensure_ascii=False, sort_keys=True))
+            print(json.dumps(schema, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")))
         else:
             print("HTML Kernel Language (strict HTML-shaped, native compiled subset)")
             print("Targets: " + ", ".join(schema["supported_targets"]))

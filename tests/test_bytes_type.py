@@ -548,5 +548,87 @@ class RefusalTests(unittest.TestCase):
         self.assertTrue(diagnostics.check(source, target="linux", file="b.html")["ok"])
 
 
+class BytesOperandDiagnosticParityTests(unittest.TestCase):
+    """bool/struct operands on a bytes length or index quote the C path's message.
+
+    The generated-C checker classifies the raw expression kind first and
+    reports the bytes-specific HK202_TYPE message; ``ir.lower`` gates the same
+    root kind, so ``compile_html``/``diagnostics.check`` and the typed IR give
+    one message and one hint for the same source.
+    """
+
+    FUNCTIONS = (
+        '<struct name="P"><field name="x" type="u64"/></struct>'
+        '<function name="bf" params="a:u64" returns="bool">'
+        '<return value="a == 1"/></function>'
+        '<function name="mk" params="a:P" returns="P">'
+        '<return value="a"/></function>'
+    )
+    DECLARATIONS = (
+        '<let name="s" type="bytes" length="4" text="ab"/>'
+        '<let name="b" type="bool" value="1 == 1"/>'
+        '<let name="x" type="u64" value="1"/>'
+        '<let name="pv" type="P"/>'
+        '<let name="p" type="P" value="pv"/>'
+    )
+    # bool literal, bool variable, bool-returning call, comparisons and not,
+    # whole struct variable and struct-returning call.
+    OPERANDS = ("true", "false", "b", "bf(1)", "bf(x)", "1 == 1", "x == 1",
+                "not (x == 1)", "p", "mk(pv)")
+    CASES = (
+        ("length", '<print value="s" length="{operand}"/><print>ok</print>',
+         "bytes length must be u32/u64 or a non-negative integer literal",
+         'The length= of <print value="s" length="n"/>'),
+        ("index", '<store name="s" index="{operand}" value="65"/><print>ok</print>',
+         "bytes index must be u32/u64/i32/i64 or an integer literal",
+         "A bytes index is a u32/u64/i32/i64 value or an integer literal"),
+    )
+
+    def source(self, statement: str) -> str:
+        return (f'<program>{self.FUNCTIONS}<main>{self.DECLARATIONS}'
+                f'{statement}<halt/></main></program>')
+
+    def test_bool_and_struct_operands_quote_the_same_message_and_hint(self):
+        for label, template, message, hint_fragment in self.CASES:
+            for operand in self.OPERANDS:
+                with self.subTest(label=label, operand=operand):
+                    source = self.source(template.format(operand=operand))
+                    report = diagnostics.check(source, target="linux", file="bytes.html")
+                    self.assertFalse(report["ok"])
+                    diagnostic, = report["diagnostics"]
+                    self.assertEqual(diagnostic["code"], "HK202_TYPE")
+                    self.assertEqual(diagnostic["message"], message)
+                    self.assertIn(hint_fragment, diagnostic["hint"])
+                    self.assertNotIn("is not a number", diagnostic["hint"])
+                    with self.assertRaises(CompileError) as c_error:
+                        compile_html(source, target="linux")
+                    with self.assertRaises(CompileError) as ir_error:
+                        lower(source, target="linux")
+                    self.assertEqual(str(ir_error.exception), str(c_error.exception))
+                    self.assertEqual(
+                        str(ir_error.exception),
+                        f'line {diagnostic["line"]}, column {diagnostic["column"]}: '
+                        f'{message}')
+
+    def test_accepted_operands_still_build_in_both_front_ends(self):
+        statements = (
+            '<print value="s" length="x"/><print>ok</print>',
+            '<print value="s" length="p.x"/><print>ok</print>',
+            '<print value="s" length="u32(2)"/><print>ok</print>',
+            '<store name="s" index="x" value="65"/>'
+            '<store name="s" index="p.x" value="66"/>'
+            '<store name="s" index="-0" value="67"/><print>ok</print>',
+            '<let name="i" type="i64" value="1"/>'
+            '<store name="s" index="i" value="65"/><print>ok</print>',
+        )
+        for statement in statements:
+            with self.subTest(statement=statement):
+                source = self.source(statement)
+                compile_html(source, target="linux")
+                lower(source, target="linux")
+                self.assertTrue(diagnostics.check(source, target="linux",
+                                                  file="bytes.html")["ok"])
+
+
 if __name__ == "__main__":
     unittest.main()
