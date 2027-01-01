@@ -86,7 +86,7 @@ def _array_limit_hint(over: str) -> str:
             f'arrays{over}. For 65-128 flags keep two u64 words and read bit b as '
             '"(flags[b / 64] >> (b % 64)) & 1"; for longer data split it into two arrays '
             'read by two bounded <for> loops. Run `htmlk describe --brief` before the '
-            'first attempt: it prints this limit and the three patterns that stay '
+            'first attempt: it prints this limit and the four patterns that stay '
             'inside it.')
 
 

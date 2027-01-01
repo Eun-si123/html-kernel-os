@@ -698,8 +698,9 @@ def describe() -> dict[str, Any]:
             "A function parameter is " + "/".join(sorted(SCALAR_TYPES)) +
             " or a declared struct; on Linux only, a numeric array (a:u64[]) or"
             " bytes buffer (b:bytes) is passed by reference with runtime capacity"
-            " checks (top-level Linux numeric arrays: up to 65536 elements, 64"
-            " declarations, above 64 in static .bss). Kernel/Ring3 refuse them:"
+            f" checks (top-level Linux numeric arrays: up to {MAX_LINUX_ARRAY_LENGTH}"
+            f" elements, {MAX_LINUX_ARRAY_DECLS} declarations, above {MAX_ARRAY_LENGTH}"
+            " in static .bss). Kernel/Ring3 refuse them:"
             " an array is never a function parameter there; xs[index] reads one,"
             " so array work stays in the program that declares the array.",
             f"A branch chain writes <elseif test=\"...\"> (alias <elif>) in two forms: inside its <if> as the final clauses matching <else> (<if>...<elseif>...</elseif><else>...</else></if>, preferred), or as siblings directly after </if> or </elseif> at the same level (<if>...</if><elseif>...</elseif><else>...</else>); at most one final <else>. Both lower to the same nested <if>/<else> tree as <else><if>, so chains cost no nesting depth. Mixing the inner and sibling forms is refused with HK108_CHAIN. A chain holds at most {MAX_ELSEIF_CLAUSES} clauses (the Linux <switch> case ceiling); a longer chain is refused while parsing with HK301_BOUNDS.",
@@ -729,7 +730,7 @@ def describe() -> dict[str, Any]:
             "Only supported tags and attributes compile; no DOM scripting, JS, or browser HTML semantics.",
             "For native Linux/Ring3 apps, <program><main> aliases <kernel><onboot> with identical typed semantics; kernel target requires <kernel>.",
             "Modules: an import is resolved before parsing, not a new statement. Write <import path=\"./lib/math.html\"/> as a direct child of the <kernel> or <program> root. A module file is a function fragment: <function> exports and its own <import> declarations, no root and no entrypoint.",
-            "An import path is relative to the importing file, ends with .html and stays inside the program's own directory: absolute paths, '..' escapes, symlinks and non-regular files are compile errors (HK230-HK234). Circular imports, duplicate function names across files, more than 16 modules or nesting deeper than 4 are rejected.",
+            f"An import path is relative to the importing file, ends with .html and stays inside the program's own directory: absolute paths, '..' escapes, symlinks and non-regular files are compile errors (HK230-HK234). Circular imports, duplicate function names across files, more than {modules.MAX_MODULES} modules or nesting deeper than {modules.MAX_MODULE_DEPTH} are rejected.",
             "Each module is expanded once in document order, then exactly one composed document is parsed and compiled, so <import> never guesses, never downloads and never resolves a package name.",
             "Check source with scripts/htmlk_check.py before building a native artifact.",
         ],
