@@ -137,7 +137,11 @@ class _SourceContext:
 
     def line_tag(self) -> str | None:
         # HTMLParser lowercases tag names, so match the raw source the same way.
-        match = re.search(r"<([a-z][a-z0-9_-]*)", self.line_text(), re.IGNORECASE)
+        # Drop same-line HTML comments first so `<!-- <set> --> <case ...>`
+        # names <case>, not the tag spelled inside the comment.
+        line = re.sub(r"<!--.*?-->", "", self.line_text())
+        line = re.sub(r"<!--.*", "", line)
+        match = re.search(r"<([a-z][a-z0-9_-]*)", line, re.IGNORECASE)
         return match.group(1).lower() if match else None
 
 
@@ -677,7 +681,10 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'the inner and sibling forms in one chain.')
     switch = next((fragment for fragment in SWITCH_ERRORS if fragment in message), None)
     if switch:
-        if re.search(r"<case> value '\s*(?:true|false)\s*'", message):
+        # CASE_VALUE_ERROR quotes the attribute with repr(), so a raw tab,
+        # newline or CR inside value="..." reaches the message as \t, \n or \r.
+        space = r"(?:\s|\\(?:[tnr]|x0[bBcC]))"
+        if re.search(rf"<case> value '{space}*(?:true|false){space}*'", message):
             return "HK110_SWITCH", (
                 '<case> accepts only an integer literal (decimal or 0x hexadecimal); '
                 'true and false are bool literals, not case values. Branch on a flag '

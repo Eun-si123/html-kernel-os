@@ -413,6 +413,32 @@ class BoolRefusalTests(unittest.TestCase):
                               diagnostic["hint"])
                 self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
 
+    def test_an_escaped_whitespace_bool_case_value_keeps_the_exhaustive_if_else_repair(self) -> None:
+        for padded in ("\ttrue ", "true\n", " \tfalse\n"):
+            with self.subTest(value=repr(padded)):
+                diagnostic = diagnose(program(
+                    '<let name="f" type="bool" value="true"/>'
+                    f'<switch expr="f"><case value="{padded}">'
+                    '<print>x</print></case></switch>'))
+                self.assertEqual(diagnostic["code"], "HK110_SWITCH")
+                self.assertIn("true and false are bool literals, not case values",
+                              diagnostic["hint"])
+                self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
+
+    def test_a_same_line_comment_does_not_shadow_the_case_tag(self) -> None:
+        for comment in ("<!-- <set> -->", "<!-- <SET> -->"):
+            with self.subTest(comment=comment):
+                diagnostic = diagnose(program(
+                    '<let name="n" value="1"/>'
+                    '<switch expr="n">\n'
+                    f'{comment} <case value="1"><print value="nope"/></case>\n'
+                    '</switch>'))
+                self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+                self.assertIn("undefined variable 'nope'", diagnostic["message"])
+                self.assertIn('Declare it with <let name="nope" value="..."/> before use',
+                              diagnostic["hint"])
+                self.assertNotIn("Declare it first with", diagnostic["hint"])
+
     def test_an_uppercase_case_tag_keeps_the_switch_bool_hint(self) -> None:
         for tag in ("CASE", "Case"):
             with self.subTest(tag=tag):
