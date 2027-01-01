@@ -6246,8 +6246,9 @@ in `-128..127` (`PUSH`/`POP` store) take the new forms on the Linux
 `_compact_immediates` path; out-of-range values keep their existing forms.
 Ring3 and kernel images are byte-identical. The QEMU Ring3 opt-in test was
 skipped in the local sandbox. A pre-existing store RCX-clobber miscompilation
-found by the round-4 fuzzer (#482: seed `202612338` case `760`) is still open
-at this snapshot and is not addressed by #481.
+found by the round-4 fuzzer (#482: seed `202612338` case `760`) was still open
+at this snapshot and is not addressed by #481 (fixed later by PR #488, N2.66,
+`b8c3c49`).
 
 ## 70. N2.67 — loop-head test bounds, in-place BSS count add and loop counter INC/DEC (2026-12-31)
 
@@ -6359,7 +6360,8 @@ on the existing loop-invariant range analysis and only applies on the Linux
 `rle-roundtrip` decoded index) need element-level content reasoning and are
 left for a later slice. Ring3 and kernel images are byte-identical. The QEMU
 Ring3 opt-in test was skipped in the local sandbox. The pre-existing store
-RCX-clobber miscompilation (#482) is still open at this snapshot.
+RCX-clobber miscompilation (#482) was still open at this snapshot (fixed later
+by PR #488, N2.66, `b8c3c49`).
 
 ## 71. N2.68 — ENTER frame prologues, 32-bit helper encodings, an out_bytes tail jump and merged literal prints (2026-12-31)
 

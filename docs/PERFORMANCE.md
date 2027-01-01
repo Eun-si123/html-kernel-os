@@ -1383,8 +1383,8 @@ recompiling `a041e14` in this measurement gives **423 / 658 / 409 B**, and the
 14-algorithm / 64-program aggregates (9,064 / 35,186) match exactly, so that
 row is corrected to `423 / 658 / 409 B` with deltas `+13 / −18 / −5 B`. The old
 values match an earlier prototype note rather than the merged revert commit;
-the Pre-N2.70 (#502) section's own workload row still carries them and was not
-changed here.
+the Pre-N2.70 (#502) section's own workload row carried the same old pair and
+is corrected in the 2027-01-01 docs sync (after #543; see the † note there).
 
 ## N2.75 — absolute-addressed static `.bss` word indexing and shift-base trim (#537, 2027-01-01)
 
@@ -1921,7 +1921,7 @@ not used for the cross-commit comparison.
 | 14 algorithm programs `.text` | 2,662 insns / 8,888 B | **2,738 insns / 9,064 B** | +76 insns / +176 B |
 | 14 compute kernels | 371 insns / 1,157 B | **381 insns / 1,183 B** | +10 / +26 |
 | 64-program Linux corpus `.text` | 34,552 B | **35,186 B** | +634 B (62/64 larger, 2 unchanged) |
-| Linux workloads (fizzbuzz / wordcount / bytes-upper-loop) | 416 / 644 / 406 B | 424 / 651 / 410 B | +8 / +7 / +4 B |
+| Linux workloads (fizzbuzz / wordcount / bytes-upper-loop) | 415 / 643 / 405 B † | 423 / 658 / 409 B | +8 / +15 / +4 B |
 
 `.data` stays 1,894 B (14 algorithm programs) and 4,432 B (Linux corpus);
 runtime bounds guards stay 2; Ring3 and kernel images are byte-identical (164
@@ -1932,6 +1932,16 @@ N2.68 changes (32-bit helper encodings, `out_bytes` tail jump, merged literal
 prints) are untouched. Verification: `test_native*` 887 tests OK (1 skipped),
 `scripts/test_native_linux.py` ALL NATIVE PROOFS PASS, fuzz 200 cases PASS,
 `check_docs.py` OK.
+
+† Corrected in the 2027-01-01 docs sync (after #543): the row printed
+`416 / 644 / 406 B` → `424 / 651 / 410 B` (`+8 / +7 / +4 B`). Re-measured with
+`len(compiler.native_x86.compile_source(source).text)` on the same three
+`benchmarks/linux` programs: N2.69 (`c203e6e`; the pre-#502 tree `0c45568`
+gives the same) **415 / 643 / 405 B** → #502 (`a041e14`) **423 / 658 / 409 B**,
+deltas `+8 / +15 / +4 B`. The old pair came from the earlier prototype note
+that also produced the N2.70 table's `424 / 651 / 410 B` base column (corrected
+in PR #542); the `a041e14` column now agrees with that re-measurement, and the
+aggregate rows above (9,064 B / 35,186 B) already matched it.
 
 ## N2.69 — a zero-based `<for>` index shares the counter slot, print helpers swap with XCHG and tail-jump (2026-12-31)
 
