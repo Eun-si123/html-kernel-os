@@ -427,6 +427,46 @@ class EvaluationOrderTests(unittest.TestCase, PairMixin):
                 self.check_both(program(functions, body), stdout=b"7\n")
 
 
+class ReferenceAliasTests(unittest.TestCase, PairMixin):
+    """Aliasing a numeric array through two reference parameters stays defined.
+
+    Both parameters name the caller's one storage (no copy), and arguments are
+    evaluated left to right, so a write through one parameter is visible through
+    the other immediately. These are the deterministic counterparts of the
+    fuzzer's ``alias`` scene; generated C and N2 must produce the same bytes.
+    """
+
+    FUNCTIONS = """
+      <function name="alias" params="x:u64[],y:u64[],i:u64" returns="u64">
+        <store name="x" index="i" value="y[i] + 5"/>
+        <return value="x[i] * 10 + y[i]"/>
+      </function>
+      <function name="bump" params="a:u64[],d:u64" returns="u64">
+        <store name="a" index="1" value="a[1] + d"/>
+        <return value="a[1]"/>
+      </function>
+      <function name="pair" params="x:u64,y:u64" returns="u64">
+        <return value="x * 10 + y"/>
+      </function>
+    """
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_two_reference_parameters_may_alias_one_array(self):
+        body = ('<array name="a" type="u64" length="4"/>'
+                '<store name="a" index="1" value="2"/>'
+                '<print value="alias(a, a, 1)"/>'
+                '<print value="a[1]"/><halt/>')
+        self.check_both(program(self.FUNCTIONS, body), stdout=b"77\n7\n")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_left_to_right_arguments_observe_earlier_alias_writes(self):
+        body = ('<array name="a" type="u64" length="4"/>'
+                '<store name="a" index="1" value="2"/>'
+                '<print value="pair(bump(a, 3), bump(a, 10))"/>'
+                '<print value="a[1]"/><halt/>')
+        self.check_both(program(self.FUNCTIONS, body), stdout=b"65\n15\n")
+
+
 class TopLevelImplicitProgramTests(unittest.TestCase, PairMixin):
     """Short <program> form and leading-zero decimal lengths are accepted."""
 

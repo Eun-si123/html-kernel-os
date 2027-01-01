@@ -75,6 +75,7 @@ The long feature-by-feature narratives that used to live in `README.md`,
 | [M2_STATIC_BOUNDS.md](M2_STATIC_BOUNDS.md) | M2-UX14/U15 branch-sensitive work bounds and literal index checks. |
 | [M2_BRANCH_CHAINS.md](M2_BRANCH_CHAINS.md) | M2-UX20 flat `<elseif>` / `<elif>` chains. |
 | [M2_SWITCH_STRUCTS.md](M2_SWITCH_STRUCTS.md) | M2-UX21 `<switch>` and struct members. |
+| [M2_CONTRACT_BOUNDARY.md](M2_CONTRACT_BOUNDARY.md) | Blood-inspired design boundary: bool dispatch, reference aliasing and a proposed minimal runtime `requires`/`ensures` contract (proposal, not implemented). |
 | [M2_NESTED_STRUCTS.md](M2_NESTED_STRUCTS.md) | M2-UX24/U25 nested value structs and whole nested member values. |
 | [M2_STRUCT_EQUALITY.md](M2_STRUCT_EQUALITY.md) | M2-UX26 struct equality and struct values wherever the language takes one. |
 | [M2_FUNCTION_EVAL.md](M2_FUNCTION_EVAL.md) | M2-UX12 executable human/agent comparison foundation. |

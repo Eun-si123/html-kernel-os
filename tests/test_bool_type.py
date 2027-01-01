@@ -364,6 +364,41 @@ class BoolRefusalTests(unittest.TestCase):
         self.assertIn("operands must be integers, not boolean", diagnostic["message"])
         self.assertIn("a flag has no numeric value", diagnostic["hint"])
 
+    def test_comparing_a_flag_with_a_number_names_the_branch_form(self) -> None:
+        diagnostic = diagnose(program('<let name="f" type="bool" value="true"/>'
+                                      '<if test="f == 1"><print>x</print></if>'))
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("comparison operands must be integers, not boolean",
+                      diagnostic["message"])
+        self.assertIn('A bool is compared only with another bool', diagnostic["hint"])
+        self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
+        self.assertNotIn("Arithmetic and bitwise operators", diagnostic["hint"])
+
+    def test_a_bool_switch_subject_names_the_exhaustive_if_else_form(self) -> None:
+        diagnostic = diagnose(program(
+            '<let name="f" type="bool" value="true"/>'
+            '<switch expr="f">'
+            '<case value="1"><print>x</print></case>'
+            '<case value="0"><print>y</print></case>'
+            '</switch>'))
+        self.assertEqual(diagnostic["code"], "HK202_TYPE")
+        self.assertIn("comparison operands must be integers, not boolean",
+                      diagnostic["message"])
+        self.assertIn('<switch> matches its subject against integer', diagnostic["hint"])
+        self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
+        self.assertIn("both values are covered", diagnostic["hint"])
+
+    def test_a_bool_case_value_names_the_exhaustive_if_else_form(self) -> None:
+        diagnostic = diagnose(program(
+            '<let name="f" type="bool" value="true"/>'
+            '<switch expr="f"><case value="true"><print>x</print></case></switch>'))
+        self.assertEqual(diagnostic["code"], "HK110_SWITCH")
+        self.assertIn("<case> value 'true' must be an integer literal",
+                      diagnostic["message"])
+        self.assertIn("true and false are bool literals, not case values",
+                      diagnostic["hint"])
+        self.assertIn('<if test="flag">...<else>...</else></if>', diagnostic["hint"])
+
     def test_a_number_is_not_a_bool(self) -> None:
         for body in ('<let name="f" type="bool" value="3"/><print value="1"/><halt/>',
                      '<let name="n" value="3"/>'
