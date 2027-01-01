@@ -45,7 +45,10 @@ class ElseifCapAgentExposureTests(unittest.TestCase):
         causes = " ".join(document["explain"]["causes"])
         self.assertIn("elseif", causes)
         self.assertIn(str(MAX_ELSEIF_CLAUSES), causes)
-        self.assertIn("<switch>", document["explain"]["fix"])
+        # The chain-specific remedy stays with its own cause; the shared fix is general.
+        self.assertIn("<switch>", causes)
+        self.assertIn("functions", causes)
+        self.assertNotIn("elseif", document["explain"]["fix"])
 
 
 if __name__ == "__main__":

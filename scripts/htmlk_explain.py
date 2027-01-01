@@ -1211,11 +1211,11 @@ CATALOG: tuple[Entry, ...] = (
                  "(1000000 on Linux)"),
                 (f"an <elseif> chain longer than {MAX_ELSEIF_CLAUSES} clauses (the "
                  "Linux <switch> case ceiling), refused while parsing before its "
-                 "nested <if>/<else> tree is built")),
+                 "nested <if>/<else> tree is built; split that chain with <switch> "
+                 "or functions")),
         fix=("Reduce the multiplied work: a smaller times value, fewer prints "
              "inside the loop, or precompute a value instead of printing each "
-             "step; split an over-long <elseif> chain with <switch> or functions. "
-             "`htmlk describe --json` lists every limit."),
+             "step. `htmlk describe --json` lists every limit."),
         failing=Example(
             kind="source",
             description="64 x 64 prints exceed the 16384-byte output budget kept by the kernel target.",
