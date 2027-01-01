@@ -86,7 +86,12 @@ def guards(source: str) -> int:
 
 
 def proven(source: str):
-    return _proven_array_bounds(lower(source, target="linux").entry)
+    # The proof-contract checks below read the unversioned rewrite: N2.79's
+    # loop versioning (covered in its own test module) can soundly drop the
+    # inner check in a guard-proven fast copy of an input-bounded loop.
+    with patch("compiler.native_x86._version_bounded_loops",
+               side_effect=lambda statements: (statements, frozenset())):
+        return _proven_array_bounds(lower(source, target="linux").entry)
 
 
 def accesses(statements):

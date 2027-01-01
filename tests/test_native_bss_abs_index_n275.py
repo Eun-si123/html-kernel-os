@@ -207,7 +207,9 @@ class CodegenRuleTests(unittest.TestCase):
 
         with mock.patch.object(_Assembler, "mov_load_indexed_abs_bss", spy), \
                 mock.patch.object(_Assembler, "mov_load_indexed_base",
-                                  side_effect=AssertionError("base-register load used")):
+                                  side_effect=AssertionError("base-register load used")), \
+                mock.patch.object(native_x86, "_version_bounded_loops",
+                                  side_effect=lambda statements: (statements, frozenset())):
             text = compile_source(source).text
         self.assertEqual(len(calls), 1)
         self.assertIn(ABS_LOAD_RAX, text)
@@ -233,7 +235,9 @@ class CodegenRuleTests(unittest.TestCase):
 
         with mock.patch.object(_Assembler, "mov_store_indexed_abs_bss", spy), \
                 mock.patch.object(_Assembler, "mov_store_indexed_base",
-                                  side_effect=AssertionError("base-register store used")):
+                                  side_effect=AssertionError("base-register store used")), \
+                mock.patch.object(native_x86, "_version_bounded_loops",
+                                  side_effect=lambda statements: (statements, frozenset())):
             text = compile_source(source).text
         # homed value, leaf literal value and general expression value
         self.assertEqual(len(calls), 3)
