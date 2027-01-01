@@ -65,7 +65,12 @@ x2APIC timeout frame validator and the M4-D preempt frame guard pass
 gate passes `true` only in the `HTMLK_M5_USER_TIMEOUT` build and `false`
 otherwise, because its CPL3 entry uses `RFLAGS=0x2` (IF=0) without the timeout
 build and `0x202` with it (`boot/user_entry.S`). A non-resumable frame is
-retired by its owning gate, never resumed. Before this rule an NT=1 fault
+retired by its owning gate, never resumed, but only when it passes that
+gate's retirement checks (the retirement RFLAGS proof above, frame position,
+selectors and ownership): a frame that fails them — for example `IOPL!=0`,
+`VM=1` or reserved bit 1 clear — is fail-stop, not retired, like the other
+non-retired faults above (the M4-D preempt IRQ handler fail-stops on any
+frame its guard rejects). Before this rule an NT=1 fault
 fail-stopped the whole batch (`M3_EXCEPTION V=06`, exit 45) and an NT=1
 syscall or timer tick failed it as a forged origin (`M5_DUAL_SYSCALL_ORIGIN` /
 `M5_DUAL_IRQ_ORIGIN`, exit 57); the healthy peer never ran. An NT=1 task that
