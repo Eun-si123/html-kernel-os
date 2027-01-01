@@ -31,7 +31,6 @@ MANUAL = {
     "test_m5_fxstate.py": "long real QEMU x87/SSE/FS/GS context proof, kept local",
     "test_m5_runtime_lifecycle.py": "long real QEMU Ring3 lifecycle proof, kept local",
     "test_native_frame_order.py": "frame-order differential, run beside the fuzz check locally",
-    "test_native_fuzz.py": "random differential fuzz, run locally before an N2 slice merges",
 }
 
 
