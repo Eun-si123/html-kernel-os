@@ -150,7 +150,12 @@ bool htmlk_m5_nx_stack_fault_owned(const struct htmlk_m5_bad_pf_owner *ctx);
  * (no NX), that private stack page. A CPL3 instruction fetch the CPU refuses
  * (#PF with the I bit set and saved RIP == CR2) is the same kind of
  * self-inflicted transfer, and it may target the unmapped private space or the
- * supervisor half.
+ * supervisor half. An instruction starting on the last bytes of an owned
+ * executable page may also span the page boundary: RIP stays at the
+ * instruction start while CR2 is the first byte of the next page (error
+ * 0x14/0x15). Trap-class #DB/#BP save the post-instruction RIP, which may be
+ * one past the code page (BASE+4096) or one past the no-NX executable stack
+ * page (STACK); fault-class vectors are never admitted there.
  *
  * These gates are published separately instead of widening the strict in-image
  * RIP bound or the bad-user-RSP proofs, and none of them inspects the saved user
@@ -160,9 +165,16 @@ bool htmlk_m5_nx_stack_fault_owned(const struct htmlk_m5_bad_pf_owner *ctx);
 bool htmlk_m5_code_tail_rip(uint64_t rip, uint64_t code_bytes);
 bool htmlk_m5_exec_stack_rip(uint64_t rip, bool stack_executable);
 bool htmlk_m5_refused_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2);
+/* M5 H-1: page-spanning instruction fetch (error 0x14/0x15) whose RIP is an
+ * owned executable user byte and whose CR2 is the first byte of the next page
+ * within the 15-byte maximum instruction length. */
+bool htmlk_m5_spanning_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2,
+                                  uint64_t code_bytes, bool stack_executable);
 /* Exact five-qword TSS.RSP0 frame for a no-error-code vector with an owned
- * out-of-image executable RIP. */
-bool htmlk_m5_offimage_noerr_owned(const struct htmlk_m5_bad_noerr_owner *ctx,
+ * out-of-image executable RIP. Only trap-class vectors 1/3 may report RIP one
+ * past the owned executable page (H-2); fault-class vectors 0/6/16 may not. */
+bool htmlk_m5_offimage_noerr_owned(unsigned vector,
+                                   const struct htmlk_m5_bad_noerr_owner *ctx,
                                    bool stack_executable);
 /* #GP at TSS.RSP0, error word at RSP0-48, out-of-image executable RIP. */
 bool htmlk_m5_offimage_gp_owned(const struct htmlk_m5_bad_gp_owner *ctx,
@@ -172,8 +184,9 @@ bool htmlk_m5_offimage_gp_owned(const struct htmlk_m5_bad_gp_owner *ctx,
 bool htmlk_m5_offimage_ss_owned(const struct htmlk_m5_bad_gp_owner *ctx,
                                 bool stack_executable);
 /* #PF on IST2, error word at IST2-48: an out-of-image executable RIP with a
- * data fault (error 4..7) or a refused CPL3 instruction fetch (0x14/0x15 with
- * RIP == CR2). */
+ * data fault (error 4..7), a refused CPL3 instruction fetch (0x14/0x15 with
+ * RIP == CR2) or a page-spanning instruction fetch (0x14/0x15 with CR2 at the
+ * next page within 15 bytes of RIP). */
 bool htmlk_m5_offimage_pf_owned(const struct htmlk_m5_bad_pf_owner *ctx,
                                 bool stack_executable);
 #endif

@@ -318,15 +318,57 @@ bool htmlk_m5_refused_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2) {
     return (error == UINT64_C(0x14) || error == UINT64_C(0x15)) && rip == cr2;
 }
 
+/* M5 H-1: a single x86-64 instruction may start on the last bytes of an owned
+ * executable page and fetch the rest of its encoding (ModRM/immediate) from
+ * the next page. The CPU then saves RIP at the instruction start and CR2 at
+ * the first byte of the refused page, so RIP != CR2. Admit only a fetch fault
+ * whose RIP is an owned executable user byte and whose CR2 is the first byte
+ * of the immediately following page within the 15-byte architectural maximum
+ * instruction length. Non-fetch errors and far-away or backwards CR2 stay
+ * rejected; the unrelated RIP == CR2 form keeps using the predicate above. */
+bool htmlk_m5_spanning_user_fetch(uint64_t error, uint64_t rip, uint64_t cr2,
+                                  uint64_t code_bytes, bool stack_executable) {
+    if (error != UINT64_C(0x14) && error != UINT64_C(0x15)) return false;
+    if (!htmlk_m5_code_tail_rip(rip, code_bytes) &&
+        !htmlk_m5_exec_stack_rip(rip, stack_executable))
+        return false;
+    if (cr2 <= rip || cr2 - rip > UINT64_C(15)) return false;
+    return cr2 == (rip | UINT64_C(0xFFF)) + UINT64_C(1);
+}
+
+/* M5 H-2: trap-class #DB/#BP save the post-instruction RIP, so an instruction
+ * whose last byte is the last byte of an owned executable page reports RIP
+ * exactly one page past it: BASE+4096 after the code-page tail, or STACK after
+ * the no-NX executable stack page. Only those two exact boundary addresses,
+ * only when RIP-1 is still an owned executable byte, and only for the two
+ * trap-class vectors are admitted. Fault-class #DE/#UD/#MF keep rejecting
+ * one-past-page RIPs. */
+static bool offimage_trap_onepast_page(unsigned vector, uint64_t rip,
+                                       uint64_t code_bytes,
+                                       bool stack_executable) {
+    if (vector != 1U && vector != 3U) return false;
+    if (rip == HTMLK_M4_USER_BASE + UINT64_C(4096))
+        return htmlk_m5_code_tail_rip(rip - UINT64_C(1), code_bytes);
+    if (rip == HTMLK_M4_USER_STACK)
+        return htmlk_m5_exec_stack_rip(rip - UINT64_C(1), stack_executable);
+    return false;
+}
+
 /* No-error-code vector with an owned out-of-image executable RIP: the same
  * exact five-qword TSS.RSP0 frame and owner state as the strict gates, but the
  * saved user RSP is deliberately not inspected (valid or already poisoned). */
-bool htmlk_m5_offimage_noerr_owned(const struct htmlk_m5_bad_noerr_owner *ctx,
+bool htmlk_m5_offimage_noerr_owned(unsigned vector,
+                                   const struct htmlk_m5_bad_noerr_owner *ctx,
                                    bool stack_executable) {
+    if (vector != 0U && vector != 1U && vector != 3U &&
+        vector != 6U && vector != 16U)
+        return false;
     return ctx && cpu_owner_valid(ctx) &&
            ctx->frame_address == ctx->tss_rsp0 - UINT64_C(40) &&
            (htmlk_m5_code_tail_rip(ctx->rip, ctx->code_bytes) ||
-            htmlk_m5_exec_stack_rip(ctx->rip, stack_executable));
+            htmlk_m5_exec_stack_rip(ctx->rip, stack_executable) ||
+            offimage_trap_onepast_page(vector, ctx->rip, ctx->code_bytes,
+                                       stack_executable));
 }
 
 /* #GP keeps its error word at RSP0-48 and its five-word frame at RSP0-40.
@@ -361,14 +403,19 @@ bool htmlk_m5_offimage_ss_owned(const struct htmlk_m5_bad_gp_owner *ctx,
 }
 
 /* #PF is delivered to IST2. Two off-image forms are owned: a refused CPL3
- * instruction fetch (any target address, error 0x14/0x15, RIP == CR2) and a
- * data fault raised by the task's own out-of-image executable bytes (error
- * 4..7). Such a data fault's CR2 is whatever address those bytes addressed, so
- * it is not bounded here; the out-of-image executable RIP is the provenance. */
+ * instruction fetch (any target address, error 0x14/0x15, RIP == CR2, or a
+ * page-spanning instruction whose CR2 is the next page) and a data fault
+ * raised by the task's own out-of-image executable bytes (error 4..7). Such a
+ * data fault's CR2 is whatever address those bytes addressed, so it is not
+ * bounded here; the out-of-image executable RIP is the provenance. */
 bool htmlk_m5_offimage_pf_owned(const struct htmlk_m5_bad_pf_owner *ctx,
                                 bool stack_executable) {
     if (!pf_frame_owned(ctx)) return false;
     if (htmlk_m5_refused_user_fetch(ctx->error_code, ctx->frame.rip, ctx->cr2))
+        return true;
+    if (htmlk_m5_spanning_user_fetch(ctx->error_code, ctx->frame.rip,
+                                     ctx->cr2, ctx->frame.code_bytes,
+                                     stack_executable))
         return true;
     return (ctx->error_code == 4U || ctx->error_code == 5U ||
             ctx->error_code == 6U || ctx->error_code == 7U) &&
