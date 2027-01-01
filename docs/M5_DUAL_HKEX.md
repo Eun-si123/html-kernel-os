@@ -50,17 +50,28 @@ active CR3, CPL3 selectors and valid owner state before retirement; other
 faults are fail-stop. Kernel faults are not swallowed.
 
 The retirement RFLAGS proof (`htmlk_m5_user_retire_rflags_inline()` in
-`boot/user_fault_policy.h`, shared with the single-user shell) requires IF,
-reserved bit 1, IOPL 0 and VM 0, but admits NT (bit 14): CPL3 `POPFQ` can set
-NT, so `pushfq; orq $0x4000,(%rsp); popfq; ud2` is self-inflicted user state.
-The INT80/IRQ provenance check (`frame_owned`) uses the same predicate.
-Before this rule an NT=1 fault fail-stopped the whole batch (`M3_EXCEPTION
-V=06`, exit 45) and an NT=1 syscall or timer tick failed it as a forged origin
-(`M5_DUAL_SYSCALL_ORIGIN` / `M5_DUAL_IRQ_ORIGIN`, exit 57); the healthy peer
-never ran. Resumption (`resumable`) still rejects NT, so an NT=1 task that
+`boot/user_fault_policy.h`, shared with the single-user shell) requires
+reserved bit 1 and IOPL 0 and VM 0 (dual callers also require IF), but admits
+NT (bit 14): CPL3 `POPFQ` can set NT, so `pushfq; orq $0x4000,(%rsp); popfq;
+ud2` is self-inflicted user state. The INT80/IRQ provenance check
+(`frame_owned`) and the single-shell bad-syscall retirement gate use the same
+predicate. Retirement is not resumption: the CPL3 resumption paths share the
+strict resume predicate `htmlk_m5_user_resume_rflags_inline(flags,
+expected_if)`, which requires reserved bit 1 set, IF (bit 9) equal to
+`expected_if`, and IOPL (bits 12-13), NT (bit 14) and VM (bit 17) clear, leaving
+other flag bits unrestricted. Dual HKEX `resumable` (`flags_valid()`), the
+x2APIC timeout frame validator and the M4-D preempt frame guard pass
+`expected_if=true`; the single-shell `HTMLK_M5_USER_LOADER` INT 0x80 resume
+gate passes `true` only in the `HTMLK_M5_USER_TIMEOUT` build and `false`
+otherwise, because its CPL3 entry uses `RFLAGS=0x2` (IF=0) without the timeout
+build and `0x202` with it (`boot/user_entry.S`). A non-resumable frame is
+retired by its owning gate, never resumed. Before this rule an NT=1 fault
+fail-stopped the whole batch (`M3_EXCEPTION V=06`, exit 45) and an NT=1
+syscall or timer tick failed it as a forged origin (`M5_DUAL_SYSCALL_ORIGIN` /
+`M5_DUAL_IRQ_ORIGIN`, exit 57); the healthy peer never ran. An NT=1 task that
 reaches a syscall or timer tick is retired (`syscall=` / `bad-frame=0`) rather
-than resumed; `scripts/test_m5_dual_hkex.py`
-pins the `nt-*` offenders in both slots.
+than resumed; `scripts/test_m5_dual_hkex.py` pins the `nt-*` offenders in both
+slots.
 
 Exception entry now clears `RFLAGS.DF`. x86 does not clear DF on exception
 delivery and GCC's `interrupt` handlers emit no `cld` in their prologue, so a
