@@ -106,7 +106,7 @@ class ArrayTests(unittest.TestCase):
                     '<print value="a[0][0]"/>', "only a declared array")
         self.reject('<print value="b[0]"/>', "undefined array")
         self.reject('<let name="x" type="u64" value="2"/>'
-                    '<print value="x[0]"/>', "undefined array")
+                    '<print value="x[0]"/>', "is not an array")
 
     def test_reject_bad_arrays_and_type_mismatches(self):
         self.reject('<array name="a" type="u64" length="0"/>', "length must")
@@ -128,7 +128,14 @@ class ArrayTests(unittest.TestCase):
         self.reject('<array name="a" type="u64" length="1"/>'
                     '<set name="a" value="1"/>', "requires an indexed element")
         self.reject('<let name="a" type="u64" value="1"/>'
-                    '<store name="a" index="0" value="1"/>', "undefined array")
+                    '<store name="a" index="0" value="1"/>', "is not an array")
+
+    def test_reject_empty_array_values_with_an_accurate_message(self):
+        self.reject('<array name="a" values=""/>', "array values is empty")
+        self.reject('<array name="a" values="   "/>', "array values is empty")
+        self.reject('<array name="a" values="1,,2"/>', "empty item")
+        self.reject('<array name="a" values="1,2,"/>', "empty item")
+        self.reject('<array name="a" values=",1"/>', "empty item")
 
     def test_reject_array_count_limit(self):
         self.reject(''.join(f'<array name="a{i}" type="u64" length="1"/>'

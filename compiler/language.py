@@ -27,7 +27,8 @@ if __package__:
         MAX_LINUX_SOURCE_BYTES, MAX_LINUX_STATIC_BYTES, MAX_LINUX_ARRAY_LENGTH,
         MAX_LINUX_LOCAL_ARRAY_LENGTH, MAX_LINUX_CHAIN_STACK, COMPILER_RECURSION_LIMIT,
         DEEP_NESTING_ERROR, deep_recursion, source_size_limit, linux_stack_array_error,
-        linux_static_error, linux_limit, function_costs,
+        linux_static_error, linux_limit, function_costs, literal_unary_value,
+        NOT_AN_ARRAY_READ, NOT_AN_ARRAY_STORE,
     )
     from .value_types import (
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
@@ -58,7 +59,8 @@ else:
         MAX_LINUX_SOURCE_BYTES, MAX_LINUX_STATIC_BYTES, MAX_LINUX_ARRAY_LENGTH,
         MAX_LINUX_LOCAL_ARRAY_LENGTH, MAX_LINUX_CHAIN_STACK, COMPILER_RECURSION_LIMIT,
         DEEP_NESTING_ERROR, deep_recursion, source_size_limit, linux_stack_array_error,
-        linux_static_error, linux_limit, function_costs,
+        linux_static_error, linux_limit, function_costs, literal_unary_value,
+        NOT_AN_ARRAY_READ, NOT_AN_ARRAY_STORE,
     )
     from value_types import (
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
@@ -89,7 +91,8 @@ if __package__:
         INPUT_ARG_LIMIT, INPUT_BYTES_ERROR, INPUT_KIND, INPUT_LINUX_ONLY, INPUT_TYPE_ERROR,
         INT_TYPES, KernelParser, LET_COUNT_ERROR, LET_COUNT_REQUIRES_TEXT, LET_TEXT_ERROR,
         MAX_ARRAY_DECLS, MAX_ARRAY_LENGTH, MAX_BYTES_DECLS, MAX_BYTES_LENGTH,
-        MAX_DEFAULT_DEPTH, MAX_DEPTH_ERROR, MAX_DEPTH_LINUX_ONLY, MAX_FUNCTIONS,
+        MAX_DEFAULT_DEPTH, MAX_DEPTH_ERROR, MAX_DEPTH_LINUX_ONLY, MAX_ELSEIF_CLAUSES,
+        MAX_FUNCTIONS,
         MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH, MAX_LINUX_ARRAY_DECLS, MAX_LINUX_LOOP_TIMES,
         MAX_LOOP_TIMES, MAX_NODES, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES,
         MAX_STACK_BUDGET, MAX_STRUCTS, MAX_STRUCT_DEPTH, MAX_STRUCT_FIELDS,
@@ -114,7 +117,8 @@ else:
         INPUT_ARG_LIMIT, INPUT_BYTES_ERROR, INPUT_KIND, INPUT_LINUX_ONLY, INPUT_TYPE_ERROR,
         INT_TYPES, KernelParser, LET_COUNT_ERROR, LET_COUNT_REQUIRES_TEXT, LET_TEXT_ERROR,
         MAX_ARRAY_DECLS, MAX_ARRAY_LENGTH, MAX_BYTES_DECLS, MAX_BYTES_LENGTH,
-        MAX_DEFAULT_DEPTH, MAX_DEPTH_ERROR, MAX_DEPTH_LINUX_ONLY, MAX_FUNCTIONS,
+        MAX_DEFAULT_DEPTH, MAX_DEPTH_ERROR, MAX_DEPTH_LINUX_ONLY, MAX_ELSEIF_CLAUSES,
+        MAX_FUNCTIONS,
         MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH, MAX_LINUX_ARRAY_DECLS, MAX_LINUX_LOOP_TIMES,
         MAX_LOOP_TIMES, MAX_NODES, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES,
         MAX_STACK_BUDGET, MAX_STRUCTS, MAX_STRUCT_DEPTH, MAX_STRUCT_FIELDS,
@@ -379,8 +383,10 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             declared = types.get(name, "")
             detail = array_details(declared)
             is_bytes = is_bytes_kind(declared)
-            if name not in variables or (detail is None and not is_bytes):
+            if name not in variables:
                 fail(node, f"undefined array {name!r}; declare <array> first")
+            if detail is None and not is_bytes:
+                fail(node, NOT_AN_ARRAY_READ.format(name=name))
             index_type = kind(item.slice)
             if index_type not in unsigned | signed | literals:
                 fail(node, BYTES_INDEX_TYPE_ERROR if is_bytes else ARRAY_INDEX_TYPE_ERROR)
@@ -472,6 +478,9 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             inner = kind(item.operand)
             if inner == "literal":
                 return "negative_literal"
+            if inner == "negative_literal":
+                # -(-1) is the positive literal +1 (folded at emission).
+                return "literal"
             if inner in signed:
                 return inner
             fail(node, "unary minus requires a signed i32/i64 value or literal")
@@ -958,20 +967,36 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             return variables[item.id] if isinstance(variables, dict) else "htmlk_" + item.id
         if isinstance(item, ast.UnaryOp):
             if isinstance(item.op, ast.USub):
-                resolved = inferred if inferred not in literals else (preferred or "i64")
-                if resolved not in signed:
-                    fail(node, "negative literal requires signed i32/i64 type or an explicit conversion")
-                if isinstance(item.operand, ast.Constant) and type(item.operand.value) is int:
-                    value = item.operand.value
+                # A literal-only sign chain folds first: -(-1) is +1 and
+                # -(-(-1)) is -1, range-checked against the resolved type.
+                folded = literal_unary_value(item) if inferred in literals else None
+                if folded is not None:
+                    if folded >= 0:
+                        resolved = preferred or "u64"
+                        limit = (1 << (width(resolved)
+                                       - (1 if resolved in signed else 0))) - 1
+                        if folded > limit:
+                            fail(node, f"integer literal {folded} outside {resolved} "
+                                       f"range; use an explicit numeric conversion")
+                        return f"{literal_macro(resolved)}({folded})"
+                    resolved = preferred or "i64"
+                    if resolved not in signed:
+                        fail(node, "negative literal requires signed i32/i64 type or "
+                                   "an explicit conversion")
+                    value = -folded
                     limit = 1 << (width(resolved) - 1)
                     if value > limit:
-                        fail(node, f"negative integer literal -{value} outside {resolved} range")
+                        fail(node, f"negative integer literal -{value} outside "
+                                   f"{resolved} range")
                     # -INT{width}_MIN cannot be represented as a positive C literal.
                     if value == limit:
                         largest = limit - 1
                         macro = literal_macro(resolved)
                         return f"(-{macro}({largest}) - {macro}(1))"
                     return f"(-{literal_macro(resolved)}({value}))"
+                resolved = inferred if inferred not in literals else (preferred or "i64")
+                if resolved not in signed:
+                    fail(node, "negative literal requires signed i32/i64 type or an explicit conversion")
                 if inferred not in signed:
                     fail(node, "unary minus requires signed type")
                 return f"htmlk_neg_{resolved}({emit(item.operand, resolved)})"

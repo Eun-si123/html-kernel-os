@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
+import html
 from html.parser import HTMLParser
 import keyword
 import re
@@ -167,6 +168,16 @@ MAX_STRUCT_DEPTH = 4
 # One <switch> lowers to one <if> per <case>, so the case count also bounds the
 # depth of the statement tree the parser builds (and every backend walks).
 MAX_SWITCH_CASES = 64
+# A flat <elseif> chain lowers to one nested <if>/<else> per clause, the same
+# depth a <switch> gets from its <case> count. Cap the chain at the Linux
+# <case> ceiling so a huge chain is refused while parsing, before synthetic
+# nesting can exhaust time or memory (Kernel/Ring3 stay far below this through
+# MAX_NODES and MAX_SOURCE_BYTES).
+MAX_ELSEIF_CLAUSES = MAX_LINUX_SWITCH_CASES
+ELSEIF_CHAIN_ERROR = (
+    "an <elseif> chain supports at most {limit} clauses: every clause lowers "
+    "to a nested <if>/<else>, so a longer chain nests too deeply for the "
+    "compiler; split it with <switch> or functions")
 MAX_FUNCTIONS = 32
 MAX_FUNCTION_ARGS = 4
 MAX_FUNCTION_DEPTH = 8
@@ -459,8 +470,11 @@ class KernelParser(HTMLParser):
         self.chain_target: dict[int, Node] = {}
         # _chain_tail memo per inner mode: chains only grow at the tail.
         self.chain_tails = ({}, {})
+        # Node id of one chain tail -> total clauses (head <if> + <elseif>s).
+        self.chain_clauses: dict[int, int] = {}
         # <switch> expression temporaries get a deterministic unique name.
         self.switch_counter = 0
+        self.unescaped_source: str | None = None
 
     def limit(self, bounded: int, linux: int) -> int:
         return linux_limit(self.target, bounded, linux)
@@ -522,10 +536,17 @@ class KernelParser(HTMLParser):
             last = self.stack[-1].children[-1] if branch and self.stack[-1].children else None
             if branch and (last is None or last.tag not in {"if", "else"}):
                 node.inner = True
-                self.chain_target[id(node)] = self.stack[-1]
+                previous = self.stack[-1]
             else:
                 node.inner = bool(last is not None and last.inner)
-                self.chain_target[id(node)] = self._chain_head(node)
+                previous = self._chain_head(node)
+            self.chain_target[id(node)] = previous
+            # Count this clause before the chain is materialised as synthetic
+            # nesting; the head <if> itself is clause 1.
+            clauses = self.chain_clauses.get(id(previous), 1) + 1
+            if clauses > MAX_ELSEIF_CLAUSES:
+                fail(node, ELSEIF_CHAIN_ERROR.format(limit=MAX_ELSEIF_CLAUSES))
+            self.chain_clauses[id(node)] = clauses
         elif canonical == "else" and parent != "if":
             self.chain_target[id(node)] = self._chain_head(node)
         elif canonical == "else" and self._continues_chain(parent):
@@ -697,8 +718,17 @@ class KernelParser(HTMLParser):
             if "values" in pairs:
                 if "length" in pairs:
                     fail(node, "array values and length are mutually exclusive")
-                values = [v.strip() for v in pairs["values"].split(",")]
+                raw_values = pairs["values"]
                 values_limit = self.limit(MAX_ARRAY_LENGTH, MAX_LINUX_LOCAL_ARRAY_LENGTH)
+                if not raw_values.strip():
+                    fail(node, f"array values is empty; list 1..{values_limit} decimal "
+                               "integer literals separated by commas, e.g. "
+                               'values="1,2,3"')
+                values = [v.strip() for v in raw_values.split(",")]
+                if "" in values:
+                    fail(node, "array values has an empty item; separate decimal integer "
+                               "literals by single commas without gaps "
+                               f"(got {raw_values!r})")
                 if not 1 <= len(values) <= values_limit or any(
                     not re.fullmatch(r"-?[0-9]{1,20}", v) for v in values
                 ):
@@ -900,9 +930,13 @@ class KernelParser(HTMLParser):
                     used.add(part.split(":")[0].strip())
         # A declaration written after this <switch> in the same block has not
         # been parsed yet, so also avoid every name in that internal shape
-        # that the source text spells anywhere.
+        # that the source text spells anywhere. Attribute values are entity-
+        # decoded by the HTML parser, so scan the decoded text too
+        # (htmlk_switch_&#48; is the same name as htmlk_switch_0).
+        if self.unescaped_source is None:
+            self.unescaped_source = html.unescape("\n".join(self.source_lines))
         used.update(re.findall(r"(?<![A-Za-z0-9_])htmlk_switch_[0-9]+",
-                               "\n".join(self.source_lines)))
+                               self.unescaped_source))
         while True:
             name = f"htmlk_switch_{self.switch_counter}"
             self.switch_counter += 1

@@ -8,6 +8,7 @@ This module also holds the full-program bounds and Linux recursion budget
 analyses re-exported by ``language.py``; keeping them here keeps that canonical
 module under the 128 KiB browser cap.
 """
+import ast
 import functools
 import re
 import sys
@@ -63,6 +64,12 @@ COMPILER_RECURSION_LIMIT = 30000
 DEEP_NESTING_ERROR = ("line 1, column 1: program nests too deeply for the compiler "
                       "(a very long <elseif>/<switch> chain, element nesting or "
                       "call chain); split the work into smaller functions")
+#: One message per array misread, shared by the C half and the typed IR so a
+#: declared scalar/struct is not reported as an undeclared array (F3).
+NOT_AN_ARRAY_READ = ("variable {name!r} is not an array; only an <array> element "
+                     "or a bytes byte can be read with [index]")
+NOT_AN_ARRAY_STORE = ("variable {name!r} is not an array; <store> writes one "
+                      "element of an <array> or one byte of a bytes buffer")
 
 
 def deep_recursion(func):
@@ -87,6 +94,25 @@ def deep_recursion(func):
 def linux_limit(target, bounded, linux):
     """The Kernel/Ring3 count, or the generous Linux ceiling."""
     return linux if target == "linux" else bounded
+
+
+def literal_unary_value(item) -> int | None:
+    """Exact integer value of a literal-only chain of unary + and -, or None.
+
+    ``-(-1)`` is +1 and ``-(-(-1))`` is -1: the sign folds over the integer
+    literal before any target width is chosen, so the range check and the
+    INT64_MIN spelling happen once at emission. Only an integer ``ast.Constant``
+    at the bottom of the unary chain qualifies; any variable or arithmetic
+    expression returns None and keeps the existing signed-value path.
+    """
+    sign = 1
+    while isinstance(item, ast.UnaryOp) and isinstance(item.op, (ast.USub, ast.UAdd)):
+        if isinstance(item.op, ast.USub):
+            sign = -sign
+        item = item.operand
+    if isinstance(item, ast.Constant) and type(item.value) is int:
+        return sign * item.value
+    return None
 
 
 def source_size_limit(target):
