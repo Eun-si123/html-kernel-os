@@ -1206,6 +1206,17 @@ class _Assembler:
         self.code += (self._rex(1, src, 0, RBP) + bytes([opcode])
                       + self._frame_operand(src, disp))
 
+    def mem_alu_rr_indexed(self, opcode: int, index: int, disp: int, src: int) -> None:
+        """ALU [rbp + index*8 + disp], r64 (opcode from _ALU: the r/m, r form).
+
+        One memory-operand read-modify-write of an indexed frame word with a
+        register source (N2.78).
+        """
+        if index == RSP:
+            raise NativeBackendError("native backend: invalid indexed frame operand")
+        self.code += (self._rex(1, src, index, RBP) + bytes([opcode])
+                      + self._frame_operand(src, disp, index=index))
+
     def mem_alu_imm_indexed(self, digit: int, index: int, disp: int, value: int) -> None:
         """Group-1 64-bit ALU with a sign-extended immediate into [rbp + index*8 + disp]."""
         short = -128 <= value <= 127
@@ -10048,6 +10059,13 @@ class _CodeGen:
         evaluation order and faults are unchanged. The index is named by the
         instruction (its register home, or RAX after its own load); the
         forwarding fact is cleared because RAX no longer holds the result.
+
+        N2.78 extends the non-literal side: when the other operand is any
+        call-free value instead of a literal, a register-homed index names the
+        destination and the value is the source of
+        ``op [rbp + index*8 + disp], reg`` (RCX for a leaf, RAX otherwise). The
+        guard is still emitted before the value is evaluated, so a faulting
+        value keeps its place after the index's own bounds fault.
         """
         if not self._optimize_operands:
             return False
@@ -10067,7 +10085,7 @@ class _CodeGen:
             return False
         for load, other, is_left in ((expr.left, expr.right, True),
                                      (expr.right, expr.left, False)):
-            if not isinstance(load, ArrayLoadIR) or not isinstance(other, LiteralIR):
+            if not isinstance(load, ArrayLoadIR):
                 continue
             if expr.op is BinaryOp.SUB and not is_left:
                 continue
@@ -10076,14 +10094,40 @@ class _CodeGen:
             if not (isinstance(load.index, VarIR)
                     and load.index.binding.id == node.index.binding.id):
                 continue
-            immediate = self._signed_imm32(other)
+            immediate = (self._signed_imm32(other)
+                         if isinstance(other, LiteralIR) else None)
             if immediate is None:
-                continue
+                if not _call_free_expr(other):
+                    continue
             asm = self.asm
             disp = frame.slot(node.array.id)
             index = self._homed_operand(node.index, frame)
             if index is not None and index not in frame.homes():
                 index = None
+            if immediate is None:
+                # N2.78: the other operand is any call-free value, not just a
+                # literal. The element is read-modify-written in place with the
+                # value as a register source (``ADD [rbp + index*8 + disp], RCX``
+                # / ``..., RAX``): the duplicate load of the destination and the
+                # store back both disappear. The index must already be a stable
+                # home so evaluating the value cannot overwrite it; the value's
+                # own evaluation then happens at the same point in the source
+                # order as the original (after the index and its guard). The
+                # matching load of the destination is unguarded only when the
+                # guard is already proven, so one guard covers both accesses.
+                if index is None:
+                    continue
+                if id(node) not in self._unguarded or id(load) not in self._unguarded:
+                    self._guard_index(array_type.length, reg=index)
+                if self._emit_leaf(other, frame, RCX):
+                    source = RCX
+                else:
+                    self._emit_expr(other, frame)
+                    source = RAX
+                asm.mem_alu_rr_indexed(_ALU_RMW[_BINARY_ALU[expr.op]], index, disp, source)
+                self._forward = None
+                self._compare_left_slot = None
+                return True
             if index is None:
                 self._emit_expr(node.index, frame)
                 index = RAX
@@ -10616,6 +10660,13 @@ class _CodeGen:
         unobservable; RCX is the only scratch register and is never a home.
         Constant-strength forms (``x * 0``, ``x / 2``, ``x % 4`` ...) keep their
         ``_reduced_binary`` lowering and are not handled here.
+
+        N2.78 lets the left operand be a nested chain of the same leaf
+        operations (see ``_emit_destination_left``): the chain is computed in
+        ``dst`` itself (``MOV dst, leaf`` then one in-place operation per
+        level). A zero-result form (overshift, multiply by zero) still requires
+        a leaf left operand, because a nested tree may contain a division whose
+        fault must keep happening.
         """
         if not self._optimize_operands or not isinstance(expr, BinaryIR):
             return False
@@ -10624,7 +10675,10 @@ class _CodeGen:
                 return False
         op = expr.op
         left, right = expr.left, expr.right
-        if not self._is_leaf(left, frame) or self._is_forwarded_leaf(left, frame):
+        leaf_left = self._is_leaf(left, frame)
+        if leaf_left and self._is_forwarded_leaf(left, frame):
+            return False
+        if not leaf_left and not isinstance(left, BinaryIR):
             return False
         if self._optimize_constants and _constant_value(expr) is not None:
             return False
@@ -10634,10 +10688,15 @@ class _CodeGen:
                 return False
             count = right.value
             if count >= expr.type.width:
+                if not leaf_left:
+                    # A nested left tree is not evaluated by a zero result; it
+                    # could hold a division or a checked load whose fault must
+                    # still happen, so keep the general path.
+                    return False
                 self._emit_zero_register(dst)
             else:
-                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
-                    raise AssertionError("an operand checked as a leaf was not one")
+                if not self._emit_destination_left(dst, left, frame):
+                    return False
                 if count:
                     asm.shift_imm(dst, left=op is BinaryOp.SHL, count=count)
             self._forward = None
@@ -10655,21 +10714,25 @@ class _CodeGen:
         if reduction is not None:
             kind, argument = reduction
             if kind is _FORM_LEFT:
-                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
-                    raise AssertionError("an operand checked as a leaf was not one")
+                if not self._emit_destination_left(dst, left, frame):
+                    return False
             elif kind is _FORM_ZERO:
+                if not leaf_left:
+                    return False        # the left tree must still be evaluated
                 self._emit_zero_register(dst)
             elif kind in (_FORM_SHL, _FORM_SHR):
                 if argument >= expr.type.width:
+                    if not leaf_left:
+                        return False    # the left tree must still be evaluated
                     self._emit_zero_register(dst)
                 else:
-                    if not self._emit_leaf(left, frame, dst):  # pragma: no cover
-                        raise AssertionError("an operand checked as a leaf was not one")
+                    if not self._emit_destination_left(dst, left, frame):
+                        return False
                     if argument:
                         asm.shift_imm(dst, left=kind is _FORM_SHL, count=argument)
             elif kind is _FORM_AND:
-                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
-                    raise AssertionError("an operand checked as a leaf was not one")
+                if not self._emit_destination_left(dst, left, frame):
+                    return False
                 mask = argument
                 if mask < 2 ** 31:
                     asm.alu_imm(4, dst, mask)
@@ -10678,15 +10741,19 @@ class _CodeGen:
                     asm.shift_imm(dst, left=True, count=64 - bits)
                     asm.shift_imm(dst, left=False, count=64 - bits)
             elif kind is _FORM_LEA:
-                if not self._emit_leaf(left, frame, dst):  # pragma: no cover
-                    raise AssertionError("an operand checked as a leaf was not one")
+                if not self._emit_destination_left(dst, left, frame):
+                    return False
                 asm.lea_scaled(dst, dst, dst, argument)
             else:
                 return False
             self._forward = None
             return True
-        left_home = self._homed_operand(left, frame)
+        left_home = self._homed_operand(left, frame) if leaf_left else None
         right_home = self._homed_operand(right, frame)
+        if not leaf_left and right_home == dst:
+            # The destination already holds the right operand, which the nested
+            # left tree would overwrite before it is read; keep the general path.
+            return False
         if (self._optimize_operands and op in (BinaryOp.ADD, BinaryOp.SUB)
                 and expr.type in (Type.U64, Type.I64)
                 and left_home is not None and left_home != dst and right_home != dst
@@ -10700,18 +10767,35 @@ class _CodeGen:
                     asm.lea_disp(dst, left_home, delta)
                     self._forward = None
                     return True
-        if left_home != dst and right_home == dst:
+        if leaf_left and left_home != dst and right_home == dst:
             if op not in _COMMUTATIVE_OPERATORS:
                 return False
             self._apply_leaf_op(dst, op, left, left_home, frame)
             self._forward = None
             return True
         if left_home != dst:
-            if not self._emit_leaf(left, frame, dst):  # pragma: no cover
-                raise AssertionError("an operand checked as a leaf was not one")
+            if not self._emit_destination_left(dst, left, frame):
+                return False
         self._apply_leaf_op(dst, op, right, right_home, frame)
         self._forward = None
         return True
+
+    def _emit_destination_left(self, dst: int, expr: ExprIR, frame: _Frame) -> bool:
+        """Write a leaf, or a nested leaf-binary tree, straight into ``dst`` (N2.78).
+
+        N2.19's destination form covered a two-operand operation whose left
+        operand is one load. A left operand that is itself a pure operation over
+        loads -- ``(word >> 8) & 15`` -- was still materialised in RAX and then
+        copied to its home. ``_emit_leaf_binary`` is already atomic (it emits
+        only when every operand and operation is accepted), so recursing into it
+        computes the whole tree in the destination register: ``MOV dst, leaf``
+        followed by one in-place operation per level. Returns False, having
+        emitted nothing, when the tree is not a chain of accepted leaf
+        operations.
+        """
+        if self._is_leaf(expr, frame):
+            return self._emit_leaf(expr, frame, dst)
+        return self._emit_leaf_binary(dst, expr, frame)
 
     def _emit_scalar_update(self, node: SetIR, frame: _Frame) -> bool:
         """Lower a fault-free 64-bit left chain into its own stable home.

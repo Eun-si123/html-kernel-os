@@ -193,7 +193,7 @@ class CodegenTests(unittest.TestCase):
         exact = bench.function_bytes(
             source, helpers=bench.WORKLOAD_HELPERS.get("local-cse", ()),
             external_helpers=bench.WORKLOAD_EXTERNAL.get("local-cse", ()))
-        self.assertEqual(len(exact), 45)  # 47 before N2.64's compact immediates
+        self.assertEqual(len(exact), 42)  # 45 before N2.78's nested destination form
         # No stack frame at all: no RBP prologue and no frame store remains.
         self.assertNotIn(b"\x55", exact[:1])
         self.assertNotIn(b"\x48\x89\x45", exact)
