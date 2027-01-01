@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from difflib import get_close_matches
+import ast
 import re
 
 from . import modules
@@ -686,10 +687,19 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'the inner and sibling forms in one chain.')
     switch = next((fragment for fragment in SWITCH_ERRORS if fragment in message), None)
     if switch:
-        # CASE_VALUE_ERROR quotes the attribute with repr(), so a raw tab,
-        # newline or CR inside value="..." reaches the message as \t, \n or \r.
-        space = r"(?:\s|\\(?:[tnr]|x0[bBcC]))"
-        if re.search(rf"<case> value '{space}*(?:true|false){space}*'", message):
+        # CASE_VALUE_ERROR quotes the attribute with repr(); decode that quoted
+        # literal instead of matching escape spellings so any surrounding
+        # whitespace (\xa0, \u2003, \x1c, tab, newline) is recognised while
+        # literal backslash text such as \\ttrue is not.
+        literal = r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\""
+        quoted = re.search(r"<case> value (" + literal + ")", message)
+        case_value = None
+        if quoted:
+            try:
+                case_value = ast.literal_eval(quoted.group(1))
+            except (ValueError, SyntaxError):
+                case_value = None
+        if isinstance(case_value, str) and case_value.strip() in ("true", "false"):
             return "HK110_SWITCH", (
                 '<case> accepts only an integer literal (decimal or 0x hexadecimal); '
                 'true and false are bool literals, not case values. Branch on a flag '
