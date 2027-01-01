@@ -56,7 +56,8 @@ if str(ROOT) not in sys.path:
 
 from compiler.diagnostics import check, runtime_failures  # noqa: E402
 from compiler import modules  # noqa: E402
-from compiler.language import MAX_ELSEIF_CLAUSES  # noqa: E402
+from compiler.language import (  # noqa: E402
+    MAX_ELSEIF_CLAUSES, MAX_LINUX_SWITCH_CASES, MAX_SWITCH_CASES)
 
 if __package__:  # imported as scripts.htmlk_explain (tests, libraries)
     from scripts.htmlk_report import (UsageError, failure_report, render_human,
@@ -685,18 +686,25 @@ CATALOG: tuple[Entry, ...] = (
             "whose literal value equals it, or the final <default>. The parser "
             "lowers the switch into the same <if>/<else> tree the language "
             "already had, and checks its shape before lowering: one value per "
-            "case, at most one <default> and it last. A case value is an integer "
+            "case, at most one <default> and it last, and no more cases than "
+            "that lowered branch tree can carry. A case value is an integer "
             "literal, never an expression, exactly as C requires a constant "
             "expression and Zig a comptime-known prong."),
         causes=("two <case> elements with the same value, such as 1 and 0x1",
                 "a <case> written after the <default> that ends the switch",
                 "a second <default> in the same <switch>",
                 "a <switch> with no <case>, or a case value that is a name or "
-                "another expression"),
+                "another expression",
+                f"more than {MAX_SWITCH_CASES} <case> elements in one <switch> "
+                f"on kernel/Ring3, or more than {MAX_LINUX_SWITCH_CASES} <case> "
+                "elements on Linux, because every case lowers to one nested "
+                "<if> and the count bounds the branch depth"),
         fix=("Write <case value=\"1\">...</case> for every branch with a unique "
              "integer literal, then at most one final <default>...</default>. "
              "<switch> replaces a hand-written <if>/<elseif> chain on one value; "
-             "`htmlk fmt` keeps the layout canonical."),
+             "`htmlk fmt` keeps the layout canonical. Over the case ceiling, "
+             "split the dispatch across <function>s, each with its own "
+             "<switch>, or merge cases that share a body."),
         failing=Example(
             kind="source",
             description="The second case repeats the first value in hex.",
@@ -723,7 +731,7 @@ CATALOG: tuple[Entry, ...] = (
                    '      </case>\n      <default>\n        <print value="0"/>\n'
                    '      </default>\n    </switch>\n    <halt/>\n'
                    '  </main>\n</program>\n'),
-        related=("HK108_CHAIN", "HK201_EXPR", "HK101_TAG"),
+        related=("HK108_CHAIN", "HK201_EXPR", "HK101_TAG", "HK301_BOUNDS"),
         docs=(SYNTAX_DOC, EXPLAIN_DOC)),
     Entry(
         code="HK201_EXPR",
@@ -1209,10 +1217,11 @@ CATALOG: tuple[Entry, ...] = (
                 "(kernel target and browser /live/ guest)",
                 ("a source larger than the byte limit, or more than 1024 nodes "
                  "(1000000 on Linux)"),
-                (f"an <elseif> chain longer than {MAX_ELSEIF_CLAUSES} clauses (the "
-                 "Linux <switch> case ceiling), refused while parsing before its "
-                 "nested <if>/<else> tree is built; split that chain with <switch> "
-                 "or functions")),
+                (f"an <elseif> chain longer than {MAX_ELSEIF_CLAUSES} clauses "
+                 "(the same bound as the Linux <switch> case ceiling, whose own "
+                 "over-limit error is HK110_SWITCH), refused while parsing "
+                 "before its nested <if>/<else> tree is built; split that chain "
+                 "with <switch> or functions")),
         fix=("Reduce the multiplied work: a smaller times value, fewer prints "
              "inside the loop, or precompute a value instead of printing each "
              "step. `htmlk describe --json` lists every limit."),
@@ -1233,7 +1242,7 @@ CATALOG: tuple[Entry, ...] = (
             source='<program>\n  <main>\n    <repeat times="4">\n'
                    '      <repeat times="4">\n        <print value="1"/>\n'
                    '      </repeat>\n    </repeat>\n    <halt/>\n  </main>\n</program>\n'),
-        related=("HK210_USER_TARGET", "HK100_COMPILE"),
+        related=("HK210_USER_TARGET", "HK100_COMPILE", "HK110_SWITCH"),
         docs=(SYNTAX_DOC, EXPLAIN_DOC)),
     Entry(
         code="HK310_TOOLCHAIN",

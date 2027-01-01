@@ -267,7 +267,10 @@ CHAIN_NEEDS_HEAD = ("an <{tag}> must directly follow an </if>, </elseif> or "
 # Zig's comptime-known prong.
 CASE_VALUE_ERROR = ("<case> value {text!r} must be an integer literal "
                     "(decimal or 0x hexadecimal)")
-SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]{1,20})\Z")
+# A subject that is one bare name or one decimal literal is compared in place;
+# anything else is bound to one temporary <let> first. The literal's value (not
+# its digit count) is bounded by u64 when the switch is lowered.
+SIMPLE_SWITCH_EXPR = re.compile(r"(?:[A-Za-z_][A-Za-z_0-9]*|[0-9]+)\Z")
 
 #: The one comparison spelling table both front halves share.
 COMPARISON_SYMBOLS = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
@@ -333,18 +336,38 @@ FIELD_ACCESS_ERROR = ("only a struct variable field (name.field or "
                       "accessed")
 
 
+#: case_literal's answer for a well-formed decimal or 0x literal whose
+#: magnitude is past UINT64_MAX. The caller reports that as the ordinary
+#: ``integer literal outside u64 range`` a 20-digit decimal already gets,
+#: never as "must be an integer literal".
+CASE_LITERAL_OUT_OF_RANGE = UINT64_MAX + 1
+
+
 def case_literal(text: str) -> int | None:
-    """The integer value of one <case value="..."> literal, or None."""
+    """The integer value of one <case value="..."> literal, or None.
+
+    Decimal and 0x hexadecimal literals are read by value, both optionally
+    signed and with leading zeros ("02" is 2, "0x10" is 16). The bound is
+    the value, not the digit count: a magnitude past UINT64_MAX returns
+    CASE_LITERAL_OUT_OF_RANGE with the same sign so the range error is the
+    one every other integer literal gets.
+    """
     body = text.strip()
     sign = 1
     if body[:1] in {"+", "-"}:
         sign = -1 if body[0] == "-" else 1
         body = body[1:].strip()
-    if re.fullmatch(r"[0-9]{1,20}", body):
-        return sign * int(body, 10)
-    if re.fullmatch(r"0[xX][0-9a-fA-F]{1,16}", body):
-        return sign * int(body, 16)
-    return None
+    if not body.isascii():
+        return None
+    if re.fullmatch(r"[0-9]+", body):
+        digits, base, most = body.lstrip("0") or "0", 10, 20
+    elif re.fullmatch(r"0[xX][0-9a-fA-F]+", body):
+        digits, base, most = body[2:].lstrip("0") or "0", 16, 16
+    else:
+        return None
+    if len(digits) > most:  # 10**20 and 16**16 digits already exceed u64
+        return sign * CASE_LITERAL_OUT_OF_RANGE
+    return sign * int(digits, base)
 
 
 class CompileError(ValueError):
@@ -805,9 +828,14 @@ class KernelParser(HTMLParser):
                                '<print value="s" length="n"/>')
         elif tag == "case":
             # Placement is checked by CHILDREN; the value must be a literal that
-            # the switch compares against, not a second expression.
-            if case_literal(node.attrs["value"]) is None:
+            # the switch compares against, not a second expression. A decimal
+            # or 0x literal too large for u64 is a range error, not a malformed
+            # literal, whichever base it is written in.
+            value = case_literal(node.attrs["value"])
+            if value is None:
                 fail(node, CASE_VALUE_ERROR.format(text=node.attrs["value"]))
+            if abs(value) > UINT64_MAX:
+                fail(node, "integer literal outside u64 range")
         elif tag == "input":
             validate_name(node)
             if self.target != "linux":
@@ -976,8 +1004,16 @@ class KernelParser(HTMLParser):
         if len(cases) > case_limit:
             fail(node, f"a <switch> supports at most {case_limit} <case> "
                        "elements, which also bounds the lowered branch depth")
-        if SIMPLE_SWITCH_EXPR.match(expr.strip()):
-            subject = expr.strip()
+        subject = expr.strip()
+        if SIMPLE_SWITCH_EXPR.match(subject):
+            if subject[0].isdigit():
+                # A numeric subject is compared by value, like a <case> value:
+                # leading zeros stay decimal ("02" is 2, "00" is 0) and the
+                # lowered comparison is built from the canonical digits.
+                digits = subject.lstrip("0") or "0"
+                if len(digits) > 20 or int(digits) > UINT64_MAX:
+                    fail(node, "integer literal outside u64 range")
+                subject = digits
         else:
             subject = self._free_switch_name()
             self.stack[-1].children.append(

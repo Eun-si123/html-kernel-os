@@ -23,7 +23,8 @@ from .language import (
     MAX_LINUX_CHAIN_STACK, MAX_LINUX_FUNCTIONS, MAX_LINUX_FUNCTION_ARGS,
     MAX_LINUX_LOCAL_ARRAY_LENGTH, MAX_LINUX_STATIC_BYTES,
     MAX_LINUX_STRUCTS, MAX_LINUX_STRUCT_DEPTH, MAX_LINUX_STRUCT_FIELDS,
-    MAX_STACK_BUDGET, MAX_STRUCTS, MAX_STRUCT_DEPTH, MAX_STRUCT_FIELDS,
+    MAX_LINUX_SWITCH_CASES, MAX_STACK_BUDGET, MAX_STRUCTS, MAX_STRUCT_DEPTH,
+    MAX_STRUCT_FIELDS, MAX_SWITCH_CASES,
 )
 
 
@@ -873,6 +874,13 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'the inner and sibling forms in one chain.')
     switch = next((fragment for fragment in SWITCH_ERRORS if fragment in message), None)
     if switch:
+        if "a <switch> supports at most" in message:
+            return "HK110_SWITCH", (
+                f"One <switch> takes at most {MAX_SWITCH_CASES} <case> elements on "
+                f"kernel/Ring3 and {MAX_LINUX_SWITCH_CASES} on Linux, because each "
+                f"<case> lowers to one nested <if>. Split the dispatch across "
+                f"<function>s (each <switch> counts its own cases), or merge "
+                f"cases whose bodies are the same.")
         # CASE_VALUE_ERROR quotes the attribute with repr(); decode that quoted
         # literal instead of matching escape spellings so any surrounding
         # whitespace (\xa0, \u2003, \x1c, tab, newline) is recognised while
