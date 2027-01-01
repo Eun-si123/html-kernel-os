@@ -6520,6 +6520,79 @@ def _test_holds(test: ExprIR, facts: dict[int, tuple[int, int]]) -> bool:
     return False
 
 
+def _test_truth(test: ExprIR, facts: dict[int, tuple[int, int]]) -> bool | None:
+    """Constant truth of an unsigned comparison test under interval facts.
+
+    Returns True/False only when the carried ranges decide every branch of the
+    test. A CompareIR operand without a range (a call, an unprovable load, a
+    signed value) leaves the answer open, and so does any other expression
+    shape, so a caller never drops a test whose evaluation could fault or be
+    observed. ``_index_range`` certifies each operand it answers is total.
+    """
+    if isinstance(test, CompareIR):
+        if _unsigned_operand_type(test) is None:
+            return None
+        left = _index_range(test.left, facts)
+        right = _index_range(test.right, facts)
+        if left is None or right is None:
+            return None
+        op = test.op
+        if op is CompareOp.EQ:
+            if left[0] == left[1] == right[0] == right[1]:
+                return True
+            if left[1] < right[0] or right[1] < left[0]:
+                return False
+            return None
+        if op is CompareOp.NE:
+            if left[1] < right[0] or right[1] < left[0]:
+                return True
+            if left[0] == left[1] == right[0] == right[1]:
+                return False
+            return None
+        if op is CompareOp.LT:
+            if left[1] < right[0]:
+                return True
+            if left[0] >= right[1]:
+                return False
+            return None
+        if op is CompareOp.LE:
+            if left[1] <= right[0]:
+                return True
+            if left[0] > right[1]:
+                return False
+            return None
+        if op is CompareOp.GT:
+            if left[0] > right[1]:
+                return True
+            if left[1] <= right[0]:
+                return False
+            return None
+        if op is CompareOp.GE:
+            if left[0] >= right[1]:
+                return True
+            if left[1] < right[0]:
+                return False
+            return None
+        return None
+    if isinstance(test, NotIR):
+        inner = _test_truth(test.operand, facts)
+        return None if inner is None else not inner
+    if isinstance(test, BoolOpIR):
+        # Follow the language's short-circuit order: an operand is only skipped
+        # once an earlier one has decided the result, so an unknown operand
+        # before that point (which could fault) keeps the test open.
+        for operand in test.operands:
+            value = _test_truth(operand, facts)
+            if value is None:
+                return None
+            if test.op is BoolOpKind.AND and value is False:
+                return False
+            if test.op is BoolOpKind.OR and value is True:
+                return True
+        return test.op is BoolOpKind.AND
+    return None
+
+
 def _expr_bindings(expr: ExprIR) -> set[int]:
     """Every binding an expression reads."""
     if isinstance(expr, VarIR):
@@ -6596,6 +6669,14 @@ def _proven_array_bounds(statements: tuple,
     ``BoundsRule.STATIC_IN_RANGE``, which also lets the existing static element
     home keep it in a register. Accesses the proof cannot reach are returned
     unchanged, check and all.
+
+    N2.77 lets the same facts prune an unsigned conditional test: a test the
+    intervals settle false keeps only its fallthrough and its negated facts, a
+    test settled true is flattened so its body always runs and its alternative
+    disappears, and an open, signed or possibly faulting operand leaves the
+    branch unchanged. In ``tiny-cpu`` the literal ``code`` array's value hull
+    tops out at 25,092, which decides ``word > 65535`` false; the narrowed
+    ``op`` range then removes ``op > 7`` and the unreachable last switch case.
     """
     unguarded: set[int] = set()
     trackable = _trackable_arrays(statements)
@@ -6730,6 +6811,39 @@ def _proven_array_bounds(statements: tuple,
                                 min(known[0], span[0]), max(known[1], span[1]))
             elif isinstance(node, IfIR):
                 test = rewrite_expr(node.test, current)
+                truth = _test_truth(test, current)
+                if truth is False:
+                    # The carried ranges decide the guard false: only the
+                    # fallthrough can run, so keep it and its negated facts.
+                    alt_start = _merge_facts(current, _negated_test_facts(test, current))
+                    alt_start = _apply_implications(alt_start, impls)
+                    alt_exit: dict[int, tuple[int, int]] = {}
+                    alternative = rewrite(node.alternative, alt_start, alt_exit,
+                                          tuple(impls))
+                    written_here = _written_bindings(node.alternative)
+                    current = ({} if node.alternative
+                               and _always_terminates(node.alternative) else alt_exit)
+                    impls = _filter_implications(impls, written_here)
+                    out.extend(alternative)
+                    continue
+                if truth is True:
+                    # The ranges decide the guard true: the body always runs
+                    # and the alternative is unreachable.
+                    body_start = _merge_facts(current, _test_range_facts(test, current))
+                    body_start = _apply_implications(body_start, impls)
+                    body_exit: dict[int, tuple[int, int]] = {}
+                    body = rewrite(node.body, body_start, body_exit, tuple(impls))
+                    body_ends = _always_terminates(node.body)
+                    written_here = _written_bindings(node.body)
+                    if not body_ends and node.body and body_exit:
+                        impls.append((test,
+                                      {key: value for key, value in body_exit.items()
+                                       if not isinstance(key, tuple)},
+                                      _expr_bindings(test)))
+                    impls = _filter_implications(impls, written_here)
+                    current = {} if body_ends else body_exit
+                    out.extend(body)
+                    continue
                 body_exit: dict[int, tuple[int, int]] = {}
                 body_start = _merge_facts(current, _test_range_facts(test, current))
                 body = rewrite(node.body, _apply_implications(body_start, impls),

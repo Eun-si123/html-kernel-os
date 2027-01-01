@@ -1017,7 +1017,8 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
 
     def test_a_comparison_test_branches_without_materialising_a_boolean(self):
         # Keep the earlier branch-encoding pass observable in isolation.
-        with mock.patch("compiler.native_x86._prune_constant_branches", side_effect=lambda nodes: nodes):
+        with mock.patch("compiler.native_x86._prune_constant_branches", side_effect=lambda nodes: nodes), \
+                mock.patch("compiler.native_x86._test_truth", return_value=None):
             source = program(
                 '<let name="a" type="u64" value="1"/><let name="b" type="u64" value="2"/>'
                 '<if test="a &lt; b"><print value="1"/><else><print value="0"/></else></if>')
@@ -1048,7 +1049,8 @@ class NativeOperandLoweringEncodingTests(unittest.TestCase):
 
     def test_boolean_operators_and_not_branch_without_materialising_comparisons(self):
         # Keep the earlier branch-encoding pass observable in isolation.
-        with mock.patch("compiler.native_x86._prune_constant_branches", side_effect=lambda nodes: nodes):
+        with mock.patch("compiler.native_x86._prune_constant_branches", side_effect=lambda nodes: nodes), \
+                mock.patch("compiler.native_x86._test_truth", return_value=None):
             for test in ("a &lt; b and b &lt; c", "a &lt; b or a &gt; c", "not (a &lt; b)"):
                 with self.subTest(test=test):
                     source = program(
