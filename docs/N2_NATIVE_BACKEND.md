@@ -2391,8 +2391,8 @@ two-pass emission it would take to be exact is not worth the structure.
 
 **Timing.** None claimed, and none expected: the same instructions execute, with
 a different displacement value. The eleven fixed kernels were therefore not
-re-timed, and this host has no `gcc`/`objcopy` to run `scripts/bench_compute.py`
-anyway.
+re-timed, and this host has no `gcc`/`objcopy` to run
+`scripts/benchmark_compute.py` anyway.
 
 ### 20.4 The remaining bytes
 
