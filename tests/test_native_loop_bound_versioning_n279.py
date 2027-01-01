@@ -38,8 +38,8 @@ from compiler import native_x86  # noqa: E402
 from compiler.htmlk import compile_html  # noqa: E402
 from compiler.ir import (  # noqa: E402
     ArrayFieldIR, ArrayLoadIR, ArrayType, BinaryIR, BinaryOp, Binding,
-    BoundsRule, CompareIR, CompareOp, FaultRule, IfIR, LetIR, LiteralIR, Pos,
-    RepeatIR, SetIR, StoreIR, Type, VarIR, WhileIR, lower,
+    BoundsRule, CallIR, CompareIR, CompareOp, FaultRule, IfIR, LetIR,
+    LiteralIR, Pos, RepeatIR, SetIR, StoreIR, Type, VarIR, WhileIR, lower,
 )
 from compiler.native_x86 import (  # noqa: E402
     _PROVEN_LIMIT, _proven_array_bounds, _version_bounded_loops,
@@ -131,6 +131,40 @@ def guarded_nodes(nodes):
     return found
 
 
+def call_count(statements) -> int:
+    """Number of ``CallIR`` nodes in every expression slot of a statement tree."""
+    count = 0
+
+    def walk_expr(expr):
+        nonlocal count
+        if expr is None:
+            return
+        if isinstance(expr, CallIR):
+            count += 1
+        for child in expr.children():
+            walk_expr(child)
+
+    def walk(nodes):
+        for node in nodes:
+            if isinstance(node, StoreIR):
+                walk_expr(node.index)
+                walk_expr(node.value)
+            elif isinstance(node, IfIR):
+                walk_expr(node.test)
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, WhileIR):
+                walk_expr(node.test)
+                walk(node.body)
+            elif isinstance(node, RepeatIR):
+                walk(node.body)
+            elif isinstance(node, (SetIR, LetIR)):
+                walk_expr(node.value)
+
+    walk(statements)
+    return count
+
+
 def rewritten(source: str):
     return _proven_array_bounds(lower(source, target="linux").entry)
 
@@ -181,6 +215,24 @@ def bitmap_loop(body: str = "", length: int = 8) -> str:
         f'{body}'
         '<set name="m" value="m + 16"/></while>'
         '<print value="bits[0]"/><print value="bits[1]"/>')
+
+
+TWICE = ('<function name="twice" params="x:u64" returns="u64">'
+         '<return value="x * 2"/></function>')
+
+
+def guarded_loop(body: str) -> str:
+    """A bounded leaf loop ``i = 0..n`` whose body is ``body`` plus ``i += 1``."""
+    return program(
+        '<array name="a" type="u64" length="30"/>'
+        '<input name="n" type="u64"/>'
+        '<let name="i" type="u64" value="0"/>'
+        '<let name="s" type="u64" value="0"/>'
+        '<while test="i &lt; n">'
+        f'{body}'
+        '<set name="i" value="i + 1"/></while>'
+        '<print value="a[0]"/>',
+        functions=TWICE)
 
 
 class VersioningShapeTests(unittest.TestCase):
@@ -338,6 +390,71 @@ class VersioningShapeTests(unittest.TestCase):
         with mock.patch.object(native_x86, "_version_bounded_loops", spy):
             compile_source(bitmap_loop(length=8))
         self.assertGreaterEqual(len(calls), 1)
+
+
+class FollowUpFilterTests(unittest.TestCase):
+    """N2.79 follow-up: no call duplication and no dead-access versioning."""
+
+    def test_call_in_leaf_expressions_is_not_versioned(self):
+        cases = {
+            "set value": (
+                '<set name="s" value="twice(i)"/>'
+                '<store name="a" index="i" value="s"/>', 1),
+            "store value": (
+                '<store name="a" index="i" value="twice(i)"/>', 1),
+            "store index": (
+                '<store name="a" index="i" value="i"/>'
+                '<store name="a" index="twice(0)" value="i"/>', 2),
+            "if test": (
+                '<if test="twice(i) &gt; 0">'
+                '<store name="a" index="i" value="i"/></if>', 1),
+        }
+        for label, (body, guarded) in cases.items():
+            with self.subTest(label):
+                result, unguarded = rewritten(guarded_loop(body))
+                self.assertEqual(versioned_ifs(result), [], label)
+                self.assertEqual(call_count(result), 1, label)
+                self.assertEqual(unguarded, frozenset(), label)
+                self.assertEqual(len(guarded_nodes(result)), guarded, label)
+        # control: the same loop without a call is versioned
+        result, unguarded = rewritten(guarded_loop(
+            '<set name="s" value="i + 1"/>'
+            '<store name="a" index="i" value="s"/>'))
+        self.assertEqual(len(versioned_ifs(result)), 1)
+        self.assertEqual(call_count(result), 0)
+        self.assertEqual(len(unguarded), 1)
+
+    def test_unreachable_access_after_control_transfer_is_not_versioned(self):
+        access = '<store name="a" index="i" value="i"/>'
+        cases = {
+            "break": '<break/>' + access,
+            "continue": '<continue/>' + access,
+            "break in if branch": '<if test="i &gt; 0"><break/>' + access + '</if>',
+            "continue in if branch": '<if test="i &gt; 0"><continue/>' + access + '</if>',
+        }
+        for label, body in cases.items():
+            with self.subTest(label):
+                result, unguarded = rewritten(guarded_loop(body))
+                self.assertEqual(versioned_ifs(result), [], label)
+                self.assertEqual(unguarded, frozenset(), label)
+        # control: the access alone (no preceding jump) is versioned
+        result, unguarded = rewritten(guarded_loop(access))
+        self.assertEqual(len(versioned_ifs(result)), 1)
+        self.assertEqual(len(unguarded), 1)
+
+    def test_reachable_access_around_a_jump_still_versions(self):
+        access = '<store name="a" index="i" value="i"/>'
+        cases = {
+            "access before unconditional break": access + '<break/>',
+            "conditional break before access": '<if test="i &gt; 2"><break/></if>' + access,
+        }
+        for label, body in cases.items():
+            with self.subTest(label):
+                result, unguarded = rewritten(guarded_loop(body))
+                guards = versioned_ifs(result)
+                self.assertEqual(len(guards), 1, label)
+                self.assertTrue(guarded_nodes(guards[0].body), label)
+                self.assertGreaterEqual(len(unguarded), 1, label)
 
 
 class SieveTransformationTests(unittest.TestCase):
