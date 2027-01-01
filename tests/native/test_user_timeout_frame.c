@@ -44,26 +44,27 @@ int main(void) {
     assert(!htmlk_m5_timeout_frame_valid((void *)((uintptr_t)f+8U),top,45U,root,root));
     assert(!htmlk_m5_timeout_frame_valid(0,top,45U,root,root));
     /* Unified strict resume-RFLAGS predicate (shared with single-shell
-     * syscall resume, dual resumable and M4-D preempt guards): IF and
-     * reserved bit 1 set; IOPL/NT/VM clear. The timeout validator must agree
-     * with it across every low-19-bit combination, including NT=1 and
-     * IOPL!=0, while accepting clean resume RFLAGS. */
+     * syscall resume, dual resumable and M4-D preempt guards): reserved
+     * bit 1 set; IF matches this build's expected IF (true for timeout);
+     * IOPL/NT/VM clear. The timeout validator must agree with it across
+     * every low-19-bit combination, including NT=1 and IOPL!=0, while
+     * accepting clean resume RFLAGS. */
     for (uint64_t fl=0; fl<(UINT64_C(1)<<19); ++fl) {
         const bool want=(fl&UINT64_C(0x202))==UINT64_C(0x202) &&
             (fl&(UINT64_C(3)<<12|UINT64_C(1)<<14|UINT64_C(1)<<17))==0;
-        assert(htmlk_m5_user_resume_rflags_inline(fl)==want);
+        assert(htmlk_m5_user_resume_rflags_inline(fl,true)==want);
         f->rflags=fl;
         assert(ACCEPT()==want);
     }
     f->rflags=0x202U;
-    assert(htmlk_m5_user_resume_rflags_inline(0x202U));
-    assert(htmlk_m5_user_resume_rflags_inline(0x246U)); /* CF/PF/ZF clean */
-    assert(!htmlk_m5_user_resume_rflags_inline(0x200U)); /* reserved bit 1 */
-    assert(!htmlk_m5_user_resume_rflags_inline(0x2U)); /* IF clear */
-    assert(!htmlk_m5_user_resume_rflags_inline(0x4202U)); /* NT=1 */
-    assert(!htmlk_m5_user_resume_rflags_inline(0x1202U)); /* IOPL=1 */
-    assert(!htmlk_m5_user_resume_rflags_inline(0x2202U)); /* IOPL=2 */
-    assert(!htmlk_m5_user_resume_rflags_inline(0x3202U)); /* IOPL=3 */
-    assert(!htmlk_m5_user_resume_rflags_inline(0x20202U)); /* VM=1 */
+    assert(htmlk_m5_user_resume_rflags_inline(0x202U,true));
+    assert(htmlk_m5_user_resume_rflags_inline(0x246U,true)); /* CF/PF/ZF */
+    assert(!htmlk_m5_user_resume_rflags_inline(0x200U,true)); /* bit 1 */
+    assert(!htmlk_m5_user_resume_rflags_inline(0x2U,true)); /* IF clear */
+    assert(!htmlk_m5_user_resume_rflags_inline(0x4202U,true)); /* NT=1 */
+    assert(!htmlk_m5_user_resume_rflags_inline(0x1202U,true)); /* IOPL=1 */
+    assert(!htmlk_m5_user_resume_rflags_inline(0x2202U,true)); /* IOPL=2 */
+    assert(!htmlk_m5_user_resume_rflags_inline(0x3202U,true)); /* IOPL=3 */
+    assert(!htmlk_m5_user_resume_rflags_inline(0x20202U,true)); /* VM=1 */
     return 0;
 }

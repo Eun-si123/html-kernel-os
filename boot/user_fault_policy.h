@@ -25,13 +25,18 @@ static inline bool htmlk_m5_user_retire_rflags_inline(uint64_t flags) {
  * The strict counterpart of the retirement proof above, shared inline by
  * every path that resumes CPL3 state: the single-shell INT 0x80 return, the
  * dual-HKEX `resumable` frame check, the x2APIC timeout frame validator and
- * the M4-D preempt frame guard. IF (bit 9) and reserved bit 1 must be set;
- * IOPL (bits 12-13), NT (bit 14) and VM (bit 17) must be clear. CPL3 POPFQ
- * can set NT, but IA-32e IRET of NT=1 is not a resumed state this kernel
- * supports: an NT=1 frame is retired by its owning gate, not resumed. Other
- * flag bits (CF..OF, TF, DF, RF, AC, ID) are left unrestricted. */
-static inline bool htmlk_m5_user_resume_rflags_inline(uint64_t flags) {
-    return (flags & UINT64_C(0x202)) == UINT64_C(0x202) &&
+ * the M4-D preempt frame guard. Reserved bit 1 must be set and IOPL
+ * (bits 12-13), NT (bit 14) and VM (bit 17) must be clear. CPL3 POPFQ can set
+ * NT, but IA-32e IRET of NT=1 is not a resumed state this kernel supports:
+ * an NT=1 frame is retired by its owning gate, not resumed. IF (bit 9) must
+ * equal `expected_if`: the single-shell entry leaves IF=0 unless
+ * HTMLK_M5_USER_TIMEOUT enters with IF=1 (boot/user_entry.S), while the dual,
+ * timeout and preempt validators always expect IF=1. Other flag bits
+ * (CF..OF, TF, DF, RF, AC, ID) are left unrestricted. */
+static inline bool htmlk_m5_user_resume_rflags_inline(uint64_t flags,
+                                                       bool expected_if) {
+    return (flags & UINT64_C(0x2)) != 0 &&
+           (((flags >> 9U) & UINT64_C(1)) == (uint64_t)expected_if) &&
            (flags & (UINT64_C(3) << 12 | UINT64_C(1) << 14 |
                      UINT64_C(1) << 17)) == 0;
 }

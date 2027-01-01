@@ -18,7 +18,7 @@ bool htmlk_m4_d1_frame_guard(const struct htmlk_m4_d1_irq_frame *f,
         f->rip-HTMLK_M4_USER_BASE>=code_len ||
         f->rsp<=HTMLK_M4_USER_BASE+HTMLK_PAGE_SIZE ||
         f->rsp>HTMLK_M4_USER_STACK ||
-        !htmlk_m5_user_resume_rflags_inline(f->rflags)) return false;
+        !htmlk_m5_user_resume_rflags_inline(f->rflags, true)) return false;
     if (f->rip>=HTMLK_M4_USER_BASE+loop_offset &&
         (f->rbx!=rbx || f->r12!=r12)) return false;
     return true;

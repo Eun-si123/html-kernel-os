@@ -18,6 +18,6 @@ bool htmlk_m5_timeout_frame_valid(const struct htmlk_m4_d1_irq_frame *f,
         f->rip - HTMLK_M4_USER_BASE >= code_length ||
         f->rsp <= HTMLK_M4_USER_BASE + HTMLK_PAGE_SIZE ||
         f->rsp > HTMLK_M4_USER_STACK ||
-        !htmlk_m5_user_resume_rflags_inline(f->rflags)) return false;
+        !htmlk_m5_user_resume_rflags_inline(f->rflags, true)) return false;
     return true;
 }

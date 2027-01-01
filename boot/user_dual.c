@@ -108,10 +108,10 @@ static bool origin(unsigned id) {
         cr3()==tasks[id].phys[0] && htmlk_tss_rsp0()==top(id) &&
         kstack[id][0]==CANARY && htmlk_m4_d1_main_rsp;
 }
-/* Shared strict resume-RFLAGS predicate: IF and reserved bit 1 set,
- * IOPL/NT/VM clear. An NT=1 task is retired, never resumed. */
+/* Shared strict resume-RFLAGS predicate: reserved bit 1 set; IF=1 for dual
+ * tasks; IOPL/NT/VM clear. An NT=1 task is retired, never resumed. */
 static bool flags_valid(uint64_t flags) {
-    return htmlk_m5_user_resume_rflags_inline(flags);
+    return htmlk_m5_user_resume_rflags_inline(flags, true);
 }
 /* Provenance of an INT80/IRQ frame: the retirement RFLAGS proof (IF set,
  * IOPL/VM clear) admits CPL3-settable NT so an owned NT=1 frame is retired

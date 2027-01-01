@@ -119,17 +119,18 @@ int main(void) {
     assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x2202)));
     assert(!htmlk_m5_user_retire_rflags_inline(UINT64_C(0x20202)));
     /* The dual resumable gate shares the strict resume-RFLAGS predicate:
-     * IF and reserved bit 1 set; IOPL/NT/VM clear. NT=1 is retire-only and
-     * never resumable; missing IF, IOPL!=0 and VM are non-resumable too. */
-    assert(htmlk_m5_user_resume_rflags_inline(UINT64_C(0x202)));
-    assert(htmlk_m5_user_resume_rflags_inline(UINT64_C(0x246)));
-    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x2)));
-    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x200)));
-    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x4202)));
-    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x1202)));
-    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x2202)));
-    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x3202)));
-    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x20202)));
+     * reserved bit 1 set; IF=1 (dual tasks always run with IF set);
+     * IOPL/NT/VM clear. NT=1 is retire-only and never resumable; missing
+     * IF, IOPL!=0 and VM are non-resumable too. */
+    assert(htmlk_m5_user_resume_rflags_inline(UINT64_C(0x202), true));
+    assert(htmlk_m5_user_resume_rflags_inline(UINT64_C(0x246), true));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x2), true));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x200), true));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x4202), true));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x1202), true));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x2202), true));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x3202), true));
+    assert(!htmlk_m5_user_resume_rflags_inline(UINT64_C(0x20202), true));
     for (uint64_t f = 0; f < (UINT64_C(1) << 19); ++f) {
         const bool retire = (f & UINT64_C(2)) != 0 &&
                             (f & (UINT64_C(3) << 12)) == 0 &&
@@ -137,7 +138,7 @@ int main(void) {
         const bool resume = (f & UINT64_C(0x202)) == UINT64_C(0x202) &&
                             (f & (UINT64_C(3) << 12 | UINT64_C(1) << 14 |
                                   UINT64_C(1) << 17)) == 0;
-        assert(htmlk_m5_user_resume_rflags_inline(f) == resume);
+        assert(htmlk_m5_user_resume_rflags_inline(f, true) == resume);
         assert(!resume || retire); /* resumable implies retirement-owned */
         if ((f & (UINT64_C(1) << 14)) != 0) assert(!resume);
     }
