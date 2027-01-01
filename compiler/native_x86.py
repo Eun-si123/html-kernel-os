@@ -6736,11 +6736,26 @@ def _loop_test_upper_bound(test: ExprIR, wrote: set[int]):
 
 
 def _leaf_loop_body(nodes) -> bool:
-    """True for a loop body with no nested loop, declaration or call."""
+    """True for a loop body with no nested loop, declaration or call.
+
+    Every expression slot of the leaf statements (``<set>`` value, ``<store>``
+    index and value, ``<if>`` test) must be call-free too, so cloning the loop
+    into a fast copy never duplicates a function call.
+    """
     for node in nodes:
-        if isinstance(node, (SetIR, StoreIR, BreakIR, ContinueIR)):
+        if isinstance(node, SetIR):
+            if not _call_free_expr(node.value):
+                return False
+            continue
+        if isinstance(node, StoreIR):
+            if not (_call_free_expr(node.index) and _call_free_expr(node.value)):
+                return False
+            continue
+        if isinstance(node, (BreakIR, ContinueIR)):
             continue
         if isinstance(node, IfIR):
+            if not _call_free_expr(node.test):
+                return False
             if not _leaf_loop_body(node.body) or not _leaf_loop_body(node.alternative):
                 return False
             continue
@@ -6753,7 +6768,9 @@ def _guarded_accesses_before_write(nodes, variable_id: int) -> list[ExprIR | Stm
 
     The loop-head cap on ``v`` only holds until the body assigns it, so only
     accesses textually ahead of the first ``<set>`` to ``v`` can use it. The
-    walk is conservative: an unknown statement or a write ends the scan.
+    walk is conservative: an unknown statement or a write ends the scan, and a
+    ``<break/>`` or ``<continue/>`` ends the current block because the rest of
+    that block is unreachable.
     """
     found: list = []
     stopped = False
@@ -6788,7 +6805,9 @@ def _guarded_accesses_before_write(nodes, variable_id: int) -> list[ExprIR | Stm
                 scan(node.body)
                 scan(node.alternative)
             elif isinstance(node, (BreakIR, ContinueIR)):
-                continue
+                # Statements after an unconditional jump in this block are
+                # unreachable; sibling branches and outer blocks still scan.
+                return
             else:
                 stopped = True
                 return
