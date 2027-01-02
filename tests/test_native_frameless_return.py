@@ -184,6 +184,33 @@ class CoalescingTests(unittest.TestCase):
         self.assertIsNone(frame.coalesced)
         self.assertTrue(0 in frame.slots or 0 in (frame.registers or {}))
 
+    def test_a_want_read_counts_as_a_second_read(self):
+        source = function(
+            '<let name="v" value="x"/>'
+            '<let name="buf" type="bytes" length="4"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<read into="buf" count="n" mode="bytes" want="x"/>'
+            '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+            '<return value="v + n"/>')
+        body = lower(source, target="linux").functions[0].body
+        self.assertEqual(_variable_reads(body)[0], 2)
+        frame = frame_of(source)
+        self.assertIsNone(frame.coalesced)
+        self.assertTrue(0 in frame.slots or 0 in (frame.registers or {}))
+
+    def test_a_want_read_of_another_binding_still_allows_coalescing(self):
+        source = function(
+            '<let name="v" value="x"/>'
+            '<let name="lim" type="u64" value="4"/>'
+            '<let name="buf" type="bytes" length="8"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<read into="buf" count="n" mode="bytes" want="lim" eof="eof"/>'
+            '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+            '<return value="v + n"/>')
+        frame = frame_of(source)
+        self.assertIsNotNone(frame.coalesced)
+
     def test_a_later_let_keeps_the_parameter_storage(self):
         source = function('<let name="w" value="1"/>'
                           '<let name="v" value="x"/>'

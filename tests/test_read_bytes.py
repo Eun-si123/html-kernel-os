@@ -575,6 +575,238 @@ class BytesModeTests(unittest.TestCase):
                 assert_parity(self, source, work, stdin)
 
 
+class CoalescedWantTests(unittest.TestCase):
+    """<read want="..."> reads a Binding, so parameter coalescing must count it.
+
+    A function whose first statement copies a parameter (``<let name="v"
+    value="w"/>``) is coalesced only when the parameter is read exactly once.
+    A ``want="w"`` read is not an ExprIR, so ``_variable_reads`` used to miss
+    it and the parameter's home was never loaded with its argument register:
+    an uninitialised register then became the want limit.
+    """
+
+    LOCALBUF_FUNCTION = (
+        '<function name="take" params="w:u64" returns="u64">'
+        '<let name="v" value="w"/>'
+        '<let name="buf" type="bytes" length="8"/>'
+        '<let name="n" type="u64" value="0"/>'
+        '<let name="eof" type="bool" value="false"/>'
+        '<read into="buf" count="n" mode="bytes" want="w"/>'
+        '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+        '<return value="v + n"/>'
+        '</function>')
+
+    REF_FUNCTION = (
+        '<function name="take" params="buff:bytes,w:u64" returns="u64">'
+        '<let name="v" value="w"/>'
+        '<let name="n" type="u64" value="0"/>'
+        '<let name="eof" type="bool" value="false"/>'
+        '<read into="buff" count="n" mode="bytes" want="w" eof="eof"/>'
+        '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+        '<return value="v + n"/>'
+        '</function>')
+
+    def assert_cases(self, source: str, cases) -> None:
+        with tempfile.TemporaryDirectory(prefix="htmlk-read-want-coalesce-") as directory:
+            work = Path(directory)
+            for stdin, code, stdout, stderr in cases:
+                with self.subTest(stdin=stdin):
+                    if HOST:
+                        assert_same(self, run_native(source, work, stdin),
+                                    code, stdout, stderr)
+                    if GCC and HOST:
+                        assert_same(self, run_c(source, work, stdin),
+                                    code, stdout, stderr)
+                        assert_parity(self, source, work, stdin)
+
+    def test_local_buffer_reproducer_matches_c(self):
+        source = program(
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(4)"/>'
+            '<print value="r"/><halt/>', self.LOCALBUF_FUNCTION)
+        self.assert_cases(source, (
+            (b"ABCD", 0, b"16\n", b""),
+            (b"AB", 0, b"14\n", b""),
+            (b"", 67, b"", EOF_MARKER),
+        ))
+
+    def test_bytes_ref_parameter_reproducer_matches_c(self):
+        source = program(
+            '<let name="b" type="bytes" length="8"/>'
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(b, 4)"/>'
+            '<print value="r"/><halt/>', self.REF_FUNCTION)
+        over_capacity = program(
+            '<let name="b" type="bytes" length="8"/>'
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(b, 9)"/>'
+            '<print value="r"/><halt/>', self.REF_FUNCTION)
+        self.assert_cases(source, (
+            (b"ABCD", 0, b"16\n", b""),
+            (b"", 0, b"12\n", b""),
+        ))
+        # want= 9 > capacity 8 must fail before consuming stdin, not read 0.
+        self.assert_cases(over_capacity, (
+            (b"ABCDEFGHI", 67, b"", RANGE_MARKER),
+        ))
+
+    def test_want_parameter_in_other_argument_slots_matches_c(self):
+        third_argument = program(
+            '<let name="b" type="bytes" length="8"/>'
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(b, 1, 4)"/>'
+            '<print value="r"/><halt/>',
+            '<function name="take" params="buff:bytes,a:u64,w:u64" returns="u64">'
+            '<let name="v" value="w"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<read into="buff" count="n" mode="bytes" want="w" eof="eof"/>'
+            '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+            '<return value="v + n + a"/>'
+            '</function>')
+        second_scalar = program(
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(9, 4)"/>'
+            '<print value="r"/><halt/>',
+            '<function name="take" params="a:u64,w:u64" returns="u64">'
+            '<let name="v" value="w"/>'
+            '<let name="buf" type="bytes" length="8"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<read into="buf" count="n" mode="bytes" want="w" eof="eof"/>'
+            '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+            '<return value="v + n + a"/>'
+            '</function>')
+        self.assert_cases(third_argument, ((b"ABCD", 0, b"17\n", b""),))
+        self.assert_cases(second_scalar, ((b"ABCD", 0, b"25\n", b""),))
+
+    def test_let_before_or_after_the_read_matches_c(self):
+        let_not_leading = program(
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(4)"/>'
+            '<print value="r"/><halt/>',
+            '<function name="take" params="w:u64" returns="u64">'
+            '<let name="lim" type="u64" value="4"/>'
+            '<let name="v" value="w"/>'
+            '<let name="buf" type="bytes" length="8"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<read into="buf" count="n" mode="bytes" want="w" eof="eof"/>'
+            '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+            '<return value="v + n + lim"/>'
+            '</function>')
+        let_after_read = program(
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(4)"/>'
+            '<print value="r"/><halt/>',
+            '<function name="take" params="w:u64" returns="u64">'
+            '<let name="buf" type="bytes" length="8"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<read into="buf" count="n" mode="bytes" want="w" eof="eof"/>'
+            '<let name="v" value="w"/>'
+            '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+            '<return value="v + n"/>'
+            '</function>')
+        self.assert_cases(let_not_leading, ((b"ABCD", 0, b"20\n", b""),))
+        self.assert_cases(let_after_read, ((b"ABCD", 0, b"16\n", b""),))
+
+    def test_valid_coalescing_with_want_of_another_binding_still_matches_c(self):
+        source = program(
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take(7)"/>'
+            '<print value="r"/><halt/>',
+            '<function name="take" params="w:u64" returns="u64">'
+            '<let name="v" value="w"/>'
+            '<let name="lim" type="u64" value="4"/>'
+            '<let name="buf" type="bytes" length="8"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<read into="buf" count="n" mode="bytes" want="lim" eof="eof"/>'
+            '<repeat times="8"><set name="v" value="v + 1"/></repeat>'
+            '<return value="v + n"/>'
+            '</function>')
+        self.assert_cases(source, ((b"ABCD", 0, b"19\n", b""),))
+
+    def test_want_read_inside_a_loop_is_counted(self):
+        source = program(
+            '<let name="r" type="u64" value="0"/>'
+            '<set name="r" value="take_loop(3)"/>'
+            '<print value="r"/><halt/>',
+            '<function name="take_loop" params="w:u64" returns="u64">'
+            '<let name="v" value="w"/>'
+            '<let name="buf" type="bytes" length="4"/>'
+            '<let name="n" type="u64" value="0"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<while test="eof == false">'
+            '<read into="buf" count="n" mode="bytes" want="w" eof="eof"/>'
+            '<set name="v" value="v + n"/>'
+            '</while>'
+            '<return value="v"/>'
+            '</function>')
+        self.assert_cases(source, (
+            (b"ABCD", 0, b"7\n", b""),
+            (b"ABCDEFGH", 0, b"11\n", b""),
+            (b"", 0, b"3\n", b""),
+        ))
+
+
+class ReadBindingBookkeepingTests(unittest.TestCase):
+    """ReadIR count/eof/truncated writes stay visible to loop analyses.
+
+    ``<read count="p">`` overwrites p with a runtime byte count. Loop-step
+    and halving-search proofs may only assume a binding still holds its
+    ``<let>`` expression while nothing else writes it; missing that write let
+    the optimizer drop a ``max=`` guard and disagree with the C oracle.
+    """
+
+    assert_cases = CoalescedWantTests.assert_cases
+
+    def test_read_count_write_does_not_become_a_loop_counter_step(self):
+        # <let p = i + 1> must not be resolved into the loop's advance as if it
+        # were never overwritten: <read count="p"> writes p at runtime, so i
+        # jumps to the read count. Counting that write keeps the loop's max=
+        # guard, matching the C oracle; missing it dropped the guard.
+        source = program(
+            '<let name="buf" type="bytes" length="4"/>'
+            '<let name="one" type="u64" value="1"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<let name="i" type="u64" value="0"/>'
+            '<while test="i &lt; 8" max="10">'
+            '<let name="p" type="u64" value="i + 1"/>'
+            '<read into="buf" count="p" mode="bytes" want="one" eof="eof"/>'
+            '<set name="i" value="p"/>'
+            '</while>'
+            '<print value="i"/><halt/>')
+        self.assert_cases(source, (
+            (b"X" * 32, 0, b"1\n", b""),
+            (b"", 0, b"0\n", b""),
+        ))
+
+    def test_read_count_write_to_midpoint_keeps_the_max_guard(self):
+        # A binary-search-shaped loop whose mid is overwritten by <read
+        # count="mid"> is not a halving search any more. The read returns 1
+        # while input remains, so lo stays 0 and hi stays 1; without the max=
+        # guard the loop drains all input before reporting, while the C oracle
+        # stops after max=10. Counting the ReadIR write restores parity.
+        source = program(
+            '<let name="buf" type="bytes" length="4"/>'
+            '<let name="one" type="u64" value="1"/>'
+            '<let name="eof" type="bool" value="false"/>'
+            '<let name="lo" type="u64" value="0"/>'
+            '<let name="hi" type="u64" value="100"/>'
+            '<while test="lo &lt; hi" max="10">'
+            '<let name="mid" type="u64" value="lo + (hi - lo) / 2"/>'
+            '<read into="buf" count="mid" mode="bytes" want="one" eof="eof"/>'
+            '<if test="eof"><set name="lo" value="mid + 1"/>'
+            '<else><set name="hi" value="mid"/></else></if>'
+            '</while>'
+            '<print value="lo"/><print value="hi"/><halt/>')
+        self.assert_cases(source, (
+            (b"X" * 100, 0, b"0\n1\n", b""),
+        ))
+
+
 class TruncatedLineTests(unittest.TestCase):
     """mode="line" truncated="cut": cut over-capacity lines, keep line sync."""
 
