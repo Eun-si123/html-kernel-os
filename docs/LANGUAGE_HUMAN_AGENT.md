@@ -829,7 +829,10 @@ Rules an agent can rely on without reading the resolver:
   shadow. Qualified names, versioning and visibility are not implemented.
 - **Per-file diagnostics.** `check --json` puts the file that actually failed in
   `file` and reports that file's own line and column, so a caret points into the
-  module. Results also carry `resolved_sha256` and a `modules` list (path,
+  module. The same rule holds for `run`, `build`, `fmt` and every `--native`
+  path: each names the failing file with that file's own line, caret and hint,
+  and reports `source_sha256` for the application file exactly as `check` does.
+  Results also carry `resolved_sha256` and a `modules` list (path,
   SHA-256, bytes, role) whenever imports were resolved; `check` on a module file
   alone reports `kind: "module"`.
 - **No file, no import.** An editor buffer, stdin or the browser workbench has
