@@ -1,6 +1,7 @@
 """M2-UX19: static file modules resolved into one canonical document."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -742,3 +743,147 @@ class ModuleBomTests(unittest.TestCase):
         diagnostic = json.loads(done.stdout)["diagnostics"][0]
         self.assertEqual(diagnostic["code"], "HK002_UTF8")
         self.assertIn("UTF-8 BOM", diagnostic["hint"])
+
+
+class ModuleCliDiagnosticTests(unittest.TestCase):
+    """Every CLI command names the file a module diagnostic really came from.
+
+    `check` (generated C) already translated module diagnostics. `run`,
+    `build --native`, `check --native` and `fmt` must give the same answer:
+    the failing file's own path, line, caret and hint, and the application
+    file's own SHA-256 as `source_sha256` (never the import-expanded text's).
+    """
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.root = Path(self._temp.name)
+        tree(self.root, {"lib/math.html": LIB, "lib/consts.html": CONSTS,
+                         "app.html": APP})
+        (self.root / "lib" / "math.html").write_text(
+            '<import path="./consts.html"/>\n' + LIB, encoding="utf-8")
+        tree(self.root, {
+            # A module error on lib/broken.html line 2, reached from broken.html.
+            "lib/broken.html": LIB.replace("x * x", "nope(x)"),
+            "broken.html": APP.replace("./lib/math.html", "./lib/broken.html"),
+            # A syntax error in a module: fmt's own parse step must translate it.
+            "lib/syntax.html": LIB.replace("x * x", "x * "),
+            "syntax.html": APP.replace("./lib/math.html", "./lib/syntax.html"),
+            # An application error on line 6, after the import is expanded.
+            "app_error.html": APP.replace(
+                '<print value="sum_squares(3, 4)"/>',
+                '<print value="sum_squares(3, 4)"/>\n'
+                '    <let name="y" value="7"/>\n'
+                '    <print value="y + missing_name"/>'),
+            "solo.html": '<kernel arch="x86_64"><onboot>'
+                         '<print value="missing_name"/><halt/></onboot></kernel>\n',
+        })
+
+    def tearDown(self):
+        self._temp.cleanup()
+
+    def app_sha(self, name: str) -> str:
+        return hashlib.sha256((self.root / name).read_bytes()).hexdigest()
+
+    def reports(self, name: str) -> dict[str, dict]:
+        """The failure document each CLI command gives for one source file."""
+        commands = {
+            "check": ["check", name, "--json"],
+            "check-native": ["check", name, "--native", "--json"],
+            "run-native": ["run", name, "--native", "--json"],
+            "build-native": ["build", name, "--native", "--target", "user",
+                             "--out", name + ".hke", "--json"],
+            "fmt": ["fmt", name, "--json"],
+        }
+        reports: dict[str, dict] = {}
+        for label, args in commands.items():
+            done = run(*args, cwd=self.root)
+            self.assertEqual(done.returncode, 1, (label, done.stdout, done.stderr))
+            document = json.loads(done.stdout)
+            reports[label] = document["files"][0] if label == "fmt" else document
+        return reports
+
+    def test_check_native_reports_the_application_file_hash(self):
+        checked = json.loads(run("check", "app.html", "--json", cwd=self.root).stdout)
+        native = json.loads(run("check", "app.html", "--native", "--json",
+                                cwd=self.root).stdout)
+        executed = json.loads(run("run", "app.html", "--native", "--json",
+                                  cwd=self.root).stdout)
+        self.assertTrue(native["ok"] and executed["ok"])
+        self.assertEqual(checked["source_sha256"], self.app_sha("app.html"))
+        self.assertEqual(native["source_sha256"], checked["source_sha256"])
+        self.assertNotEqual(native["source_sha256"], native["resolved_sha256"])
+        # The native record still attests the import-expanded source it encoded.
+        self.assertEqual(native["native"]["source_sha256"], native["resolved_sha256"])
+        self.assertEqual(executed["native"]["source_sha256"],
+                         native["resolved_sha256"])
+
+    def test_a_module_error_is_reported_in_the_module_by_every_command(self):
+        reports = self.reports("broken.html")
+        expected = reports["check"]["diagnostics"]
+        self.assertEqual(reports["check"]["file"], "lib/broken.html")
+        self.assertEqual(expected[0]["line"], 2)
+        fields = ("severity", "code", "message", "line", "column")
+        for label, report in reports.items():
+            with self.subTest(command=label):
+                self.assertEqual(report["file"], "lib/broken.html")
+                diagnostic, = report["diagnostics"]
+                self.assertEqual({key: diagnostic[key] for key in fields},
+                                 {key: expected[0][key] for key in fields})
+                if label == "fmt":
+                    # fmt keeps the compiler's hint and adds bundle advice for
+                    # an `undefined function` (its documented library case).
+                    self.assertTrue(
+                        diagnostic["hint"].startswith(expected[0]["hint"]))
+                else:
+                    self.assertEqual(report["diagnostics"], expected)
+                self.assertEqual(report["source_sha256"], self.app_sha("broken.html"))
+
+    def test_human_output_points_into_the_module_for_run_build_and_fmt(self):
+        for args in (["run", "broken.html", "--native"],
+                     ["build", "broken.html", "--native", "--target", "user",
+                      "--out", "human.hke"],
+                     ["fmt", "broken.html"]):
+            with self.subTest(command=args[0]):
+                done = run(*args, cwd=self.root)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertTrue(done.stderr.startswith(
+                    "lib/broken.html:2:3: error "), done.stderr)
+                self.assertIn('     2 |   <return value="nope(x)"/>', done.stderr)
+                self.assertIn("       |   ^", done.stderr)
+
+    def test_a_module_syntax_error_is_placed_in_the_module(self):
+        reports = self.reports("syntax.html")
+        self.assertEqual(reports["check"]["file"], "lib/syntax.html")
+        self.assertEqual(reports["check"]["diagnostics"][0]["line"], 2)
+        for label, report in reports.items():
+            with self.subTest(command=label):
+                self.assertEqual(report["file"], "lib/syntax.html")
+                self.assertEqual(report["diagnostics"],
+                                 reports["check"]["diagnostics"])
+
+    def test_an_application_error_keeps_the_application_line_and_hash(self):
+        reports = self.reports("app_error.html")
+        expected = reports["check"]["diagnostics"]
+        self.assertEqual(reports["check"]["file"], "app_error.html")
+        self.assertEqual(expected[0]["line"], 6)
+        for label, report in reports.items():
+            with self.subTest(command=label):
+                self.assertEqual(report["file"], "app_error.html")
+                self.assertEqual(report["diagnostics"], expected)
+                self.assertEqual(report["source_sha256"],
+                                 self.app_sha("app_error.html"))
+        human = run("run", "app_error.html", "--native", cwd=self.root)
+        self.assertTrue(human.stderr.startswith("app_error.html:6:5: error "),
+                        human.stderr)
+        self.assertIn('     6 |     <print value="y + missing_name"/>',
+                      human.stderr)
+
+    def test_a_single_file_failure_is_unchanged(self):
+        reports = self.reports("solo.html")
+        expected = reports["check"]["diagnostics"]
+        for label, report in reports.items():
+            with self.subTest(command=label):
+                self.assertEqual(report["file"], "solo.html")
+                self.assertEqual(report["diagnostics"], expected)
+                self.assertEqual(report["source_sha256"], self.app_sha("solo.html"))
+                self.assertNotIn("resolved_sha256", report)
