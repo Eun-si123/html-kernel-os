@@ -6,7 +6,7 @@ and hard shadow rays) in Q16.16 fixed point with i64 arithmetic and writes a
 binary P6 PPM image to stdout.  It imports only ``@stdlib/math.html``
 (``isqrt_u64``) and needs no compiler, IR or stdlib change.
 
-Contract pinned here: stdout is ``P6\n160 90\n255\n`` (14 bytes) then
+Contract pinned here: stdout is ``P6\\n160 90\\n255\\n`` (14 bytes) then
 160 * 90 * 3 = 43,200 raster bytes, row-major, one r g b triple per pixel,
 43,214 bytes in all; stderr is empty; exit status is 0; arguments are
 ignored and stdin is not read.  The camera sits at (0, 91750, -163840)
