@@ -14639,14 +14639,107 @@ class _CodeGen:
         EOF failure; a partial read returns count<want with done=false.
 
         Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] want, [rbp-32] allow_eof.
-        R8 = n (preserved by stdin_getc), all other state is reloaded from the
-        slots because stdin_getc clobbers RAX/RSI/RDI/RDX/RCX/R11.
+
+        N2.84 (Linux gate): the helper copies whole runs of the 64 KiB stdin
+        buffer with REP MOVSB instead of calling stdin_getc per byte. R8 is the
+        destination cursor (buf + n), R9 the destination end (buf + want), RSI
+        the stdin cursor and RDX the stdin buffer end; RCX and R10 are the
+        per-chunk scratch (need / available). stdin_getc clobbers RAX/RCX/RDX/
+        RSI/RDI/R11 and preserves R8-R10, so the two destination registers
+        survive a refill and the cursor pair is reloaded from the .bss words.
+        The copy loop takes min(buffered, still wanted) bytes per REP MOVSB and
+        rewinds the byte stdin_getc consumed on a refill, so every byte is
+        copied exactly once and EOF is observed only when the buffer is empty
+        with bytes still wanted. The ungated path below is the original
+        per-byte stdin_getc loop, kept for a disabled Linux gate.
         """
         asm = self.asm
         getc = self._helper("stdin_getc")
-        loop, at_eof, finish, zero = (asm.label(), asm.label(),
-                                      asm.label(), asm.label())
+        finish, zero = asm.label(), asm.label()
         fault_eof, out_of_range = asm.label(), asm.label()
+        if self._optimize_operands:
+            loop_top, refill, at_eof = (asm.label(), asm.label(),
+                                        asm.label())
+            asm.enter_frame(48)
+            asm.mov_store(-8, RDI)
+            asm.mov_store(-16, RSI)
+            asm.mov_store(-24, RDX)
+            asm.mov_store(-32, RCX)
+            asm.call(self._helper("flush_stdout"))
+            asm.mov_load(RAX, -24)                 # want
+            asm.mov_load(R9, -16)                  # cap
+            asm.alu_rr(_ALU["cmp"], RAX, R9)
+            asm.jcc(CONDITIONS["a"], out_of_range)
+            asm.alu_rr(_ALU["test"], RAX, RAX)
+            asm.jcc(CONDITIONS["e"], zero)
+            # R8 = destination cursor (buf), R9 = destination end (buf + want).
+            asm.mov_load(R8, -8)
+            asm.mov_rr(R9, R8)
+            asm.alu_rr(_ALU["add"], R9, RAX)
+            asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+            asm.bind(loop_top)
+            asm.mov_rr(RCX, R9)
+            asm.alu_rr(_ALU["sub"], RCX, R8)       # still wanted
+            asm.jcc(CONDITIONS["be"], finish)      # want satisfied
+            asm.mov_rr(R10, RDX)
+            asm.alu_rr(_ALU["sub"], R10, RSI)      # buffered bytes
+            asm.jcc(CONDITIONS["be"], refill)      # buffer empty
+            asm.alu_rr(_ALU["cmp"], R10, RCX)      # buffered < wanted?
+            asm.cmov_rr(CONDITIONS["b"], RCX, R10)  # take the smaller run
+            asm.mov_rr(RDI, R8)
+            asm.rep_movsb()                        # advances RSI and RDI by RCX
+            asm.mov_rr(R8, RDI)
+            asm.jmp(loop_top)
+            # Buffer exhausted: stdin_getc flushes stdout, refills the 64 KiB
+            # buffer (or returns -1 at EOF, leaving PTR == END) and consumes
+            # its first byte. Rewind PTR by one so the whole refill is copied.
+            asm.bind(refill)
+            asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.call(getc)
+            asm.cmp_r32_imm(RAX, -1)
+            asm.jcc(CONDITIONS["e"], at_eof)
+            asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.dec_rr(RSI)
+            asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+            asm.jmp(loop_top)
+            asm.bind(at_eof)
+            # stdin_getc clobbers RSI on its EOF path; the cursor word already
+            # holds the true position (stored just before the call).
+            asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+            # No byte read (dest cursor == buf): allow_eof -> (0, true), else
+            # the exit-67 EOF fault; otherwise a partial read returns count.
+            asm.mov_load(RCX, -8)
+            asm.alu_rr(_ALU["cmp"], R8, RCX)
+            asm.jcc(CONDITIONS["ne"], finish)
+            asm.mov_load(RAX, -32)                 # allow_eof
+            asm.alu_rr(_ALU["test"], RAX, RAX)
+            asm.jcc(CONDITIONS["e"], fault_eof)
+            self._zero_reg_gated(RAX)      # count = 0
+            asm.mov_ri(RDX, 1, bits=32)            # done = true
+            asm.leave()
+            asm.ret()
+            asm.bind(zero)
+            self._zero_reg_gated(RAX)      # count = 0
+            self._zero_reg_gated(RDX)      # done = false
+            asm.leave()
+            asm.ret()
+            asm.bind(finish)
+            asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+            asm.mov_rr(RAX, R8)
+            asm.mov_load(RCX, -8)                  # buf
+            asm.alu_rr(_ALU["sub"], RAX, RCX)      # count = dest - buf
+            self._zero_reg_gated(RDX)      # done = false
+            asm.leave()
+            asm.ret()
+            asm.bind(fault_eof)
+            asm.call(self._helper("fault_input_eof"))
+            asm.ud2()
+            asm.bind(out_of_range)
+            asm.call(self._helper("fault_input_out_of_range"))
+            asm.ud2()
+            return
+        loop, at_eof = asm.label(), asm.label()
         asm.enter_frame(48)
         asm.mov_store(-8, RDI)
         asm.mov_store(-16, RSI)
