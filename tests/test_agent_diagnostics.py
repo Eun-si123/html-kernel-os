@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler.diagnostics import brief, check, render_brief  # noqa: E402
+from compiler.diagnostics import brief, check, check_with_c, render_brief  # noqa: E402
 from compiler.language import MAX_ARRAY_LENGTH, MAX_LOOP_TIMES, MAX_RUNTIME_STEPS  # noqa: E402
 from compiler.native_x86 import compile_source  # noqa: E402
 
@@ -196,6 +196,51 @@ class BriefSheet(unittest.TestCase):
         self.assertLessEqual(len(self.text.splitlines()), 80)
         self.assertIn("before the first attempt", self.text)
         self.assertIn("condition, not a number", self.text)
+
+    def test_ring3_limit_wording_names_the_timed_and_untimed_profiles(self):
+        # Owner decision 2026-12-31 (#493): the 64-iteration loop cap, 20000-step
+        # budget and 16384-byte output cap apply only on the kernel and untimed
+        # bounded Ring3 (browser /live/ guest, --user-untimed-bounded images);
+        # default timed Ring3 and Linux lift them. The brief used to say all of
+        # Ring3 was capped and only Linux was lifted.
+        self.assertNotIn("Kernel/Ring3 only", self.text)
+        self.assertNotIn("; Linux accepts up to", self.text)
+        self.assertNotIn("kernel/user keep", self.text)
+        loops = next(line for line in self.text.splitlines()
+                     if line.startswith("  loops "))
+        self.assertIn("64 iterations", loops)
+        self.assertIn("on Kernel and untimed bounded Ring3", loops)
+        self.assertIn("Linux and default timed Ring3 accept up to", loops)
+        program_line = next(line for line in self.text.splitlines()
+                            if line.startswith("  program "))
+        self.assertIn("Kernel and untimed bounded Ring3 only", program_line)
+        self.assertIn("lifted on Linux and default timed Ring3", program_line)
+        note = next(note for note in self.sheet["numbers"]
+                    if "lift the loop, step" in note)
+        self.assertIn("Linux and default timed Ring3 (target user) lift", note)
+        self.assertIn("--user-untimed-bounded", note)
+
+    def test_ring3_limit_wording_matches_the_compiler_boundaries(self):
+        # Ground the wording in compiler behavior: a 200-iteration loop and an
+        # unbounded <while> compile on default timed Ring3 and Linux, while the
+        # kernel and the untimed bounded Ring3 profile refuse them.
+        line = "<print>" + "A" * 90 + "</print>"
+        for_loop = ('<program><main>'
+                    f'<for name="i" from="1" to="200">{line}</for>'
+                    '<print value="1"/><halt/></main></program>')
+        while_loop = ('<program><main><let name="n" value="0"/>'
+                      f'<while test="n &lt; 3"><set name="n" value="n + 1"/>{line}</while>'
+                      '<print value="1"/><halt/></main></program>')
+        for source, untimed_reason in ((for_loop, "64 iterations"),
+                                       (while_loop, "missing=['max']")):
+            with self.subTest(source=source[:60]):
+                self.assertTrue(check(source, target="user", file="ring3.html")["ok"])
+                self.assertTrue(check(source, target="linux", file="ring3.html")["ok"])
+                self.assertFalse(check(source, target="kernel", file="ring3.html")["ok"])
+                untimed, _ = check_with_c(source, target="user", file="ring3.html",
+                                          untimed=True)
+                self.assertFalse(untimed["ok"])
+                self.assertIn(untimed_reason, untimed["diagnostics"][0]["message"])
 
     def test_every_pattern_compiles(self):
         for pattern in self.sheet["patterns"]:

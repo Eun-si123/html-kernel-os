@@ -835,7 +835,6 @@ def brief() -> dict[str, Any]:
     read_signature = " ".join(f'{name}="..."' for name in read_names)
     required_read = ", ".join(read_caps["required_attributes"])
     input_types = "|".join(input_caps["types"])
-    bounded = "/".join(caps["linux_unbounded"]["bounded_targets"])
     recursion = caps["recursion"]
     return {
         "schema_version": 1,
@@ -905,11 +904,13 @@ def brief() -> dict[str, Any]:
             (f"Linux only: <input name=\"n\" type=\"{input_types}\" arg=\"k\"/> reads one "
              "integer token from stdin, or argv[k] with arg= (attributes: "
              f"{', '.join(input_caps['attributes'])})."),
-            ("Linux lifts the loop, step and static-output caps: <while test=\"...\"> needs no "
-             f"max=, loops accept up to {limits['linux_loop_max']} iterations and <print> "
-             f"inside them compiles; {bounded} keep {limits['loop_max']} iterations, "
-             f"{limits['estimated_steps']} steps and {limits['estimated_output_bytes']} "
-             "output bytes."),
+            ("Linux and default timed Ring3 (target user) lift the loop, step and "
+             "static-output caps: <while test=\"...\"> needs no max=, loops accept up to "
+             f"{limits['linux_loop_max']} iterations and <print> inside them compiles; "
+             "kernel and untimed bounded Ring3 (browser /live/ guest and "
+             f"build_boot.py --user-untimed-bounded images) keep {limits['loop_max']} "
+             f"iterations, {limits['estimated_steps']} steps and "
+             f"{limits['estimated_output_bytes']} output bytes."),
             (f"Linux only: <function> may call itself directly or mutually; max_depth=\"N\" "
              f"caps the shared call depth (default min({recursion['default_max_depth']}, "
              f"{recursion['stack_budget']} // frame_size)), and the "
@@ -957,13 +958,15 @@ def render_brief(document: dict[str, Any]) -> str:
          f"{limits['linux_array_declarations']} declarations, >64 in static .bss; "
          "ref params a:u64[])"),
         (f"  loops {limits['loop_iterations']} iterations (<for> from/to, <while> max, "
-         f"<repeat> times); Linux accepts up to {limits['linux_loop_iterations']} and "
-         "<while> without max"),
+         f"<repeat> times) on Kernel and untimed bounded Ring3; Linux and default "
+         f"timed Ring3 accept up to {limits['linux_loop_iterations']} and <while> "
+         "without max"),
         (f"  bytes {limits['bytes_length']} length, {limits['bytes_declarations']} "
          "buffers (<let type=\"bytes\" length=\"N\" text=\"...\" count=\"n\"/>, Linux only)"),
         (f"  program {limits['estimated_steps']} estimated steps, "
          f"{limits['output_bytes']} output bytes (steps and output capped on "
-         f"Kernel/Ring3 only, lifted on Linux), {limits['ast_nodes']} nodes, "
+         f"Kernel and untimed bounded Ring3 only, lifted on Linux and default "
+         f"timed Ring3), {limits['ast_nodes']} nodes, "
          f"{limits['source_bytes']} source bytes (Linux {limits['linux_ast_nodes']} "
          f"nodes, {limits['linux_source_bytes']} source bytes)"),
         (f"  functions {limits['functions']} ({limits['function_parameters']} parameters, "
