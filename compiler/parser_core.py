@@ -166,6 +166,8 @@ BYTES_INDEX_TYPE_ERROR = "bytes index must be u32/u64/i32/i64 or an integer lite
 ARRAY_INDEX_TYPE_ERROR = "array index must be u32/u64/i32/i64 or an integer literal"
 BYTES_LENGTH_TYPE_ERROR = ("bytes length must be u32/u64 or a non-negative "
                            "integer literal")
+BYTES_OFFSET_TYPE_ERROR = ("bytes print offset must be u32/u64 or a non-negative "
+                           "integer literal")
 #: Every <print> form appends a trailing LF unless newline="false" (Linux/kernel).
 PRINT_NEWLINE_ERROR = 'newline must be "true" or "false" (got {value!r})'
 PRINT_NEWLINE_USER_ERROR = ("<print newline=\"false\"> is not supported on the "
@@ -173,6 +175,8 @@ PRINT_NEWLINE_USER_ERROR = ("<print newline=\"false\"> is not supported on the "
 PRINT_TEXT_ATTR_ERROR = ("<print> has no text= attribute: write <print>text</print>, "
                          'or <print newline="false">text</print> to omit the '
                          "trailing newline")
+PRINT_OFFSET_LENGTH_ERROR = ('<print offset=...> needs length=: write '
+                             '<print value="s" offset="k" length="n"/>')
 #: The four backslash escapes allowed in a bytes text="..." literal.
 BYTES_TEXT_ESCAPES = {"n": b"\n", "t": b"\t", "\\": b"\\", '"': b'"'}
 BYTES_TEXT_ESCAPE_ERROR = ("bytes text has unsupported escape '{escape}'; "
@@ -259,7 +263,7 @@ CHILDREN["case"] = {"switch"}
 CHILDREN["default"] = {"switch"}
 ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "program": {"arch"}, "main": set(),
-           "print": {"value", "length", "newline", "stream"},
+           "print": {"value", "length", "offset", "newline", "stream"},
            "let": {"name", "type", "value", "length", "text", "count"}, "set": {"name", "value"},
            "struct": {"name"}, "field": {"name", "type"},
            "array": {"name", "type", "length", "values"}, "store": {"name", "index", "value"},
@@ -882,6 +886,8 @@ class KernelParser(HTMLParser):
                 if "value" not in pairs:
                     fail(node, "bytes print requires value= naming the buffer: "
                                '<print value="s" length="n"/>')
+            elif "offset" in pairs:
+                fail(node, PRINT_OFFSET_LENGTH_ERROR)
         elif tag == "case":
             # Placement is checked by CHILDREN; the value must be a literal that
             # the switch compares against, not a second expression. A decimal
