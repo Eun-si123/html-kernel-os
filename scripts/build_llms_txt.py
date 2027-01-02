@@ -219,7 +219,15 @@ def render() -> str:
          f"{halt_caps['literal']} in {halt_caps['range']}; on Linux it flushes "
          f"buffered stdout first and exits with N (or "
          f"{halt_caps['linux_exit_on_stdout_error']} when that stdout write fails). "
-         "Kernel refuses code= with HK211_TARGET."),
+         "Linux only: <halt/> and <halt code=\"...\"/> also exit early inside "
+         f"{', '.join(halt_caps['linux_early_in'])}, and code= may be a canonical "
+         f"{halt_caps['linux_expression_type']} expression exiting with its "
+         f"{halt_caps['linux_expression_exit']} (a u32 needs u64(x); a constant "
+         f"expression outside {halt_caps['range']} is a "
+         f"{halt_caps['linux_constant_out_of_range']}). "
+         f"{', '.join(halt_caps['literals_only_targets'])} keep a "
+         f"{halt_caps['literals_only_position']} only; kernel refuses code= "
+         "with HK211_TARGET."),
         (f"- Indexes: array, struct-array and bytes indexes accept "
          f"{'/'.join(index_caps['types'])}; {index_caps['literal']}; "
          f"{index_caps['runtime_signed']}."),

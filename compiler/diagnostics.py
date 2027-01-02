@@ -529,6 +529,13 @@ def capabilities() -> dict[str, Any]:
             "literal": "decimal integer literal",
             "linux_exit_on_stdout_error": 1,
             "linux_flushes_stdout": True,
+            "linux_early_in": ["if", "else", "while", "repeat", "for",
+                               "switch", "function"],
+            "linux_expression_type": "u64",
+            "linux_expression_exit": "low 8 bits (v & 0xFF)",
+            "linux_constant_out_of_range": "compile error",
+            "literals_only_targets": ["user", "browser"],
+            "literals_only_position": "final top-level <halt code=\"N\"/>",
         },
         "branch_chains": {
             "tag": "elseif",
@@ -725,7 +732,7 @@ def describe() -> dict[str, Any]:
             "On the Linux target only, <print> accepts optional stream=\"stdout|stderr\" (default \"stdout\"): stream=\"stderr\" flushes buffered stdout first, then writes that print's text, number or bytes to stderr, so interleaved stdout/stderr bytes match between generated C and the direct x86-64 backend. Kernel and Ring3 refuse stream=\"stderr\" with HK211_TARGET. Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
             "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode= is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. Instead of mode=, <read into=\"buf\" count=\"n\" arg=\"k\"/> copies the raw bytes of argv[k] (a 1-based decimal literal 1..2147483647, matching <input arg=\"k\"/>) into the buffer and stores its byte count in count=; a missing argv[k] writes HTMLK_INPUT_ERROR: MISSING_ARG to stderr and exits 67, and argv[k] longer than the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. arg= cannot be combined with mode= or eof=. Every outcome is identical in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
             "Calls are written <call value=\"fn(a, b)\"/>; a function with returns=\"void\" produces no value and is only called this way, while a scalar-returning function's result may also be discarded by <call>. Struct-returning calls stay bound with <let>. A returns=\"void\" function may write a bare <return/> (no value=) to return early; <return value=\"...\"/> is refused there and a bare <return/> is refused in a value-returning function.",
-            "On the Linux and Ring3 user targets, a final top-level <halt code=\"N\"/> (decimal integer literal 0..255) sets the process exit status: Linux flushes buffered stdout first and exits 1 if that write fails, otherwise N; Ring3 reports N to the kernel. The kernel target refuses code= with HK211_TARGET.",
+            "On Linux, <halt/> and <halt code=\"N\"/> work at the final top level or early inside <if>/<else>, <while>, <repeat>, <for>/<switch> cases and <function>: buffered stdout flushes first, then the process exits with N (0 if omitted), or 1 if that fails. Linux code= is a decimal literal 0..255 or any canonical u64 expression, exiting with its low 8 bits (v & 0xFF); u32 needs an explicit u64(x) cast, and a constant outside 0..255 is a compile error. Ring3 user and browser accept only a final top-level literal <halt code=\"N\"/> (Ring3 reports N to the kernel) and refuse nested <halt> (HK101_TAG); kernel refuses code= with HK211_TARGET.",
             "Linux functions accept up to 6 parameters (System V registers rdi, rsi, rdx, rcx, r8, r9); kernel and Ring3 keep the 4-parameter limit.",
             "Array and bytes indexes accept u32/u64/i32/i64 and integer literals: a constant out-of-range index is a compile-time error, while a signed runtime value that is negative or at or above the length exits 66 with HTMLK_ARRAY_BOUNDS on both generated C and the direct x86-64 backend.",
             "Literal-only integer array indices are checked using native wrapping arithmetic; all generated accesses retain runtime guards.",
@@ -886,10 +893,15 @@ def brief() -> dict[str, Any]:
              "move text and numeric <print> into <main>/<onboot>."),
             ("A returns=\"void\" function may write a bare <return/> (no value=) to "
              "return early (<return value=\"...\"/> is refused there and a bare "
-             "<return/> is refused in a value-returning function). On Linux and Ring3 "
-             "user, a final <halt code=\"N\"/> (decimal literal 0..255) sets the exit "
-             "code; Linux flushes stdout first and exits 1 if that write fails. Kernel "
-             "refuses code= with HK211_TARGET."),
+             "<return/> is refused in a value-returning function). On Linux, "
+             "<halt/> and <halt code=\"...\"/> work at the final top level and early "
+             "inside <if>/<else>, <while>, <repeat>, <for>/<switch> and "
+             "<function>; stdout flushes first, then the process exits (1 if that "
+             "fails). Linux code= is a decimal literal 0..255 or any canonical u64 "
+             "expression exiting with its low 8 bits (v & 0xFF) (u32 needs u64(x); "
+             "a constant outside 0..255 is a compile error). Ring3 user and browser "
+             "accept only a final top-level literal <halt code=\"N\"/> (Ring3 "
+             "reports N to the kernel); kernel refuses code= with HK211_TARGET."),
             (f"Linux only: <let name=\"s\" type=\"{bytes_caps['type']}\" length=\"N\" "
              f"text=\"...\" count=\"n\"/> declares a byte buffer (attributes: "
              f"{', '.join(bytes_caps['let_attributes'])}; length 1..{bytes_caps['max_length']}, "
@@ -931,7 +943,8 @@ def brief() -> dict[str, Any]:
                              '<read into="buf" count="n" mode="line"/> reads stdin into bytes '
                              'or <read into="buf" count="n" arg="1"/> copies argv[1], <print> '
                              'prints text or bytes with a trailing newline by default, <print '
-                             'stream="stderr">... uses stderr, and <halt code="N"/> sets the exit code'),
+                             'stream="stderr">... uses stderr, and <halt/> or '
+                             '<halt code="N|u64 expr"/> exits at any point (low 8 bits)'),
             "kernel": ('<kernel arch="x86_64"><onboot>...</onboot></kernel> (<print> text and '
                        'newline="false" allowed; bytes, <read> and <input> refused)'),
             "user": 'target user, a final <print> then <halt code="N"/> (newline="false" refused)',

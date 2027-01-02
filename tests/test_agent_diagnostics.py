@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler.diagnostics import brief, check, check_with_c, render_brief  # noqa: E402
+from compiler.diagnostics import brief, check, check_with_c, describe, render_brief  # noqa: E402
 from compiler.language import MAX_ARRAY_LENGTH, MAX_LOOP_TIMES, MAX_RUNTIME_STEPS  # noqa: E402
 from compiler.native_x86 import compile_source  # noqa: E402
 
@@ -425,6 +425,70 @@ class RepairHintDiagnostics(unittest.TestCase):
                  '  </main>\n'
                  '</program>\n')
         self.assertTrue(check(fixed, target="linux", file="fixed.html")["ok"])
+
+
+class HaltCapabilityNotes(unittest.TestCase):
+    """#624: Linux early/runtime <halt> vs literal-only Ring3/browser/kernel."""
+
+    def test_halt_capability_distinguishes_linux_from_literal_only_targets(self):
+        halt = describe()["capabilities"]["halt_code"]
+        self.assertEqual(halt["targets"], ["linux", "user"])
+        self.assertEqual(halt["range"], "0..255")
+        for block in ("if", "else", "while", "repeat", "for", "switch",
+                      "function"):
+            self.assertIn(block, halt["linux_early_in"])
+        self.assertEqual(halt["linux_expression_type"], "u64")
+        self.assertIn("v & 0xFF", halt["linux_expression_exit"])
+        self.assertEqual(halt["linux_constant_out_of_range"], "compile error")
+        self.assertEqual(halt["literals_only_targets"], ["user", "browser"])
+        self.assertIn("final top-level", halt["literals_only_position"])
+
+    def test_halt_notes_brief_and_llms_follow_the_capability(self):
+        halt = describe()["capabilities"]["halt_code"]
+        notes = " ".join(describe()["notes"])
+        for expected in (halt["linux_expression_type"],
+                         halt["linux_expression_exit"],
+                         halt["linux_constant_out_of_range"],
+                         "HK101_TAG", "HK211_TARGET"):
+            self.assertIn(expected, notes)
+        brief_text = render_brief(brief())
+        for expected in (halt["linux_expression_exit"],
+                         halt["linux_constant_out_of_range"]):
+            self.assertIn(expected, brief_text)
+        summary = (ROOT / "site" / "llms.txt").read_text(encoding="utf-8")
+        halt_line = next(line for line in summary.splitlines()
+                         if line.startswith("- `<halt code"))
+        for expected in (halt["linux_expression_exit"],
+                         halt["linux_constant_out_of_range"],
+                         halt["literals_only_position"]):
+            self.assertIn(expected, halt_line)
+
+    def test_wording_matches_compiler_boundaries(self):
+        nested = ('<program><main><print value="1"/>'
+                  '<if test="1 == 1"><halt code="2"/></if>'
+                  '<halt/></main></program>')
+        runtime = ('<program><main><let name="e" value="44"/>'
+                   '<print value="1"/><halt code="e"/></main></program>')
+        self.assertTrue(check(nested, target="linux", file="halt.html")["ok"])
+        self.assertTrue(check(runtime, target="linux", file="halt.html")["ok"])
+        user_nested = check(nested, target="user", file="halt.html")
+        self.assertFalse(user_nested["ok"])
+        self.assertEqual(user_nested["diagnostics"][0]["code"], "HK101_TAG")
+        user_runtime = check(runtime, target="user", file="halt.html")
+        self.assertFalse(user_runtime["ok"])
+        self.assertEqual(user_runtime["diagnostics"][0]["code"], "HK100_COMPILE")
+        kernel_code = check('<kernel><onboot><print value="1"/>'
+                            '<halt code="3"/></onboot></kernel>',
+                            target="kernel", file="halt.html")
+        self.assertFalse(kernel_code["ok"])
+        self.assertEqual(kernel_code["diagnostics"][0]["code"], "HK211_TARGET")
+        for source in ('<program><main><print value="1"/>'
+                       '<halt code="256"/></main></program>',
+                       '<program><main><print value="1"/>'
+                       '<halt code="200 + 100"/></main></program>'):
+            constant = check(source, target="linux", file="halt.html")
+            self.assertFalse(constant["ok"])
+            self.assertEqual(constant["diagnostics"][0]["code"], "HK100_COMPILE")
 
 
 if __name__ == "__main__":
