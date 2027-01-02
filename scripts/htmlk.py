@@ -414,13 +414,18 @@ def main() -> int:
                     target=args.target, json_mode=args.json, file=str(args.out))
             source = read_source(args.source, args.target)
             libraries = []
+            # The display path each library is reported under: the file path
+            # as given, or the @stdlib/<name>.html token for a shipped module.
+            library_paths: list[str] = []
             for path in args.library:
                 try:
                     if path.startswith("@"):
-                        absolute, _display = modules.resolve_stdlib_token(path)
+                        absolute, display = modules.resolve_stdlib_token(path)
                         libraries.append(read_source(str(absolute), args.target))
                     else:
+                        display = path
                         libraries.append(read_source(path, args.target))
+                    library_paths.append(display)
                 except modules.ModuleError as error:
                     return result_error(error, target=args.target,
                                         json_mode=args.json, file=path,
@@ -429,7 +434,8 @@ def main() -> int:
                     return result_error(library_source_error(error, path),
                                         target=args.target, json_mode=args.json,
                                         file=path, source=source)
-            combined = bundle(source, libraries, target=args.target)
+            combined = bundle(source, libraries, target=args.target,
+                              paths=[args.source, *library_paths])
             with tempfile.TemporaryDirectory(prefix="htmlk-bundle-") as temp:
                 artifact = Path(temp) / "bundle.html"
                 artifact.write_bytes(combined.encode("utf-8"))

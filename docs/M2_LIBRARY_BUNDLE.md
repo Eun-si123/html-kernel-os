@@ -32,11 +32,12 @@ A merged HTMLK source is an ordinary program, compatible with native Linux,
 Ring3 HKEX, kernel ISO (with a kernel root) and the existing browser editor
 subject to its independent source limit. For source-attested HKEX, use
 the **bundled file**, not the unbundled entrypoint, as the proof input.
-Source references in compiler diagnostics refer to the combined file; richer
-per-file diagnostics remain open **for bundled files**, while the separate
-`<import>` path (M2-UX19) resolves relative dependencies and reports every
-diagnostic in the file it came from. Namespaces, module visibility and
-separate compilation remain open for both.
+Diagnostics are per file, exactly as on the separate `<import>` path
+(M2-UX19): a library error reports that library's own path, line, column and
+source line (a `--library @stdlib/<name>.html` token stays the token as the
+path), and an application error keeps the application's own line. The
+failure JSON keeps the application file's own SHA-256 as `source_sha256`.
+Namespaces, module visibility and separate compilation remain open for both.
 
 `bundle` and `<import>` are alternatives, not layers: a bundle rewrites the
 application into one self-contained file, while an import is resolved by
@@ -56,7 +57,8 @@ byte-for-byte. Changing only the library square function yields real kernel
 and Ring3 CPU output 27 instead of 25, with two kernel boots, two Ring3 ISO
 boots and four user executions with frame reclamation. Negative checks cover
 duplicate functions, recursion, missing library, extra roots, invalid tags,
-incomplete comments, symlinks, existing outputs and source limits. Also
+incomplete comments, per-file diagnostic locations, symlinks, existing
+outputs and source limits. Also
 fixes the canonical parser's comment-position bookkeeping for CR and Unicode
 line separators (HTMLParser tracks LF). Exact PR CI and public browser
 verification are separate; hardware not tested.
