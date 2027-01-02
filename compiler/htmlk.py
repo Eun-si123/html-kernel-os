@@ -62,12 +62,13 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     contains_read_bytes = False
     contains_read_trunc = False
     contains_stderr_numeric = False
+    contains_bytes_offset = False
     needs_dynamic_halt = False
 
     def scan(nodes: list[Node]) -> None:
         nonlocal contains_numeric_print, contains_arrays, contains_input, contains_arg_input
         nonlocal contains_read, contains_stderr_numeric
-        nonlocal contains_read_bytes, contains_read_trunc
+        nonlocal contains_read_bytes, contains_read_trunc, contains_bytes_offset
         for node in nodes:
             contains_numeric_print |= (node.tag == "print"
                                        and "value" in node.attrs
@@ -88,6 +89,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                     and node.attrs.get("mode") == "bytes")
             contains_read_trunc |= (node.tag == "read"
                                     and "truncated" in node.attrs)
+            contains_bytes_offset |= (node.tag == "print"
+                                      and "offset" in node.attrs)
             scan(node.children)
     scan(program)
     if target == "linux":
@@ -256,6 +259,17 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  return count;",
             "}",
         ]
+        if contains_bytes_offset:
+            # <print value="s" offset="k" length="n"/>: one slice guard. The
+            # offset must fit the buffer and the count must fit what is left
+            # after it, so s[offset + i] never reads past the buffer.
+            lines += [
+                "static inline uint64_t htmlk_checked_slice(uint64_t offset, uint64_t count, uint64_t length) {",
+                "  if (offset > length) htmlk_array_bounds_fault();",
+                "  if (count > length - offset) htmlk_array_bounds_fault();",
+                "  return count;",
+                "}",
+            ]
     if contains_input or contains_read:
         # <input> and <read> are Linux-only (the parser refuses them elsewhere).
         # A token is read the same way by the generated C and the direct backend:
@@ -758,39 +772,72 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
                     fail(node, "expanded function work budget exceeded")
                 return text
+
+            def checked_slice(offset_source: str, count_source: str,
+                              capacity: int) -> tuple[str, str]:
+                """Type-check one raw-bytes print slice against the buffer size."""
+                nonlocal work_done
+                called: list[str] = []
+                count = expression(count_source, node, resolve(scopes), functions=functions,
+                                   calls=called,
+                                   variable_types=resolve(type_scopes), structs=structs,
+                                   count_only=capacity, slice_offset=offset_source,
+                                   sequence=target == "linux")
+                offset = expression(offset_source, node, resolve(scopes), functions=functions,
+                                    calls=called,
+                                    variable_types=resolve(type_scopes), structs=structs,
+                                    offset_only=capacity, sequence=target == "linux")
+                work_done += multiplier * sum(costs[name] for name in called)
+                if target == "kernel" and work_done > MAX_RUNTIME_STEPS:
+                    fail(node, "expanded function work budget exceeded")
+                return offset, count
             if tag == "print":
                 newline = print_newline(node)
                 stderr = print_stream(node) == "stderr"
                 if "length" in node.attrs:
                     # Linux-only raw byte output from a declared bytes buffer:
                     # <print value="s" length="n"/> writes n bytes (0..capacity)
-                    # followed by a newline unless newline="false".
+                    # followed by a newline unless newline="false". With
+                    # offset="k" the slice s[k .. k+n) is written instead.
                     base = node.attrs.get("value", "").strip()
                     types = resolve(type_scopes)
                     capacity = bytes_length(types.get(base, "")) if base else None
                     if capacity is None:
                         fail(node, bytes_print_value_error(node.attrs.get("value", "")))
-                    count = checked_count(node.attrs["length"], capacity)
                     symbol = resolve(scopes)[base]
+                    if "offset" in node.attrs:
+                        offset, count = checked_slice(node.attrs["offset"],
+                                                      node.attrs["length"], capacity)
+                        setup = [
+                            f"{pad}  uint64_t htmlk_offset = (uint64_t)({offset});",
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_slice(htmlk_offset, "
+                            f"(uint64_t)({count}), UINT64_C({capacity}));",
+                        ]
+                        byte = f"{symbol}[htmlk_offset + htmlk_byte]"
+                    else:
+                        count = checked_count(node.attrs["length"], capacity)
+                        setup = [
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                            f"UINT64_C({capacity}));",
+                        ]
+                        byte = f"{symbol}[htmlk_byte]"
                     if stderr:
                         tail = f"\n{pad}  (void)fputc(10, stderr);" if newline else ""
                         lines.extend([
                             f"{pad}{{",
-                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
-                            f"UINT64_C({capacity}));",
+                            *setup,
                             f"{pad}  (void)fflush(stdout);",
                             f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
-                            f"++htmlk_byte) (void)fputc((int){symbol}[htmlk_byte], stderr);" + tail,
+                            f"++htmlk_byte) (void)fputc((int){byte}, stderr);" + tail,
                             f"{pad}}}",
                         ])
                     else:
                         tail = f"\n{pad}  outb(10);" if newline else ""
                         lines.extend([
                             f"{pad}{{",
-                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
-                            f"UINT64_C({capacity}));",
+                            *setup,
                             f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
-                            f"++htmlk_byte) outb({symbol}[htmlk_byte]);" + tail,
+                            f"++htmlk_byte) outb({byte});" + tail,
                             f"{pad}}}",
                         ])
                     continue
