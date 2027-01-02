@@ -266,13 +266,16 @@ existing `scripts/build_boot.py` / `scripts/test_native_*.py` path and is not
 re-proven here; the emitted machine code and data were compared byte for byte
 with the single-file program whose boot those harnesses already prove.
 
-**Boundary:** `scripts/build_boot.py` still takes one source file and regenerates
-from it, so it does not resolve imports itself. A module *Ring3* program is
-booted by building the image first (`htmlk build app.html --native --target user
---out app.hke`) and passing it to `build_boot.py --user-app-image app.hke`; a
-module *kernel* program can be built to a relocatable object
-(`--native --target kernel`) but is not yet packed into an ISO by that script.
-Conditional imports, URL imports, glob discovery, package registries, qualified
-names, versioning, visibility control, separate compilation and incremental
-module caches are not implemented, and a module is never executed or evaluated
-during resolution — it is read as UTF-8 text and spliced.
+**Boundary:** `scripts/build_boot.py` and `scripts/build_html_user_image.py`
+resolve imports themselves: a module `<kernel>` program is packed straight into
+an ISO on both kernel paths (`--kernel-native` and generated C), a module Ring3
+`<program>` boots through `build_boot.py --user-app-html app.html`, and an
+error inside a module reports that module's own file, line and column. The one
+input that must already be one self-contained file is the source-attested proof
+source (`--user-app-html-proof`): it recompiles that single snapshot byte for
+byte, so it is refused with a message to bundle it first
+(`htmlk bundle --library ...`) or pass `--user-app-image app.hke`. Conditional
+imports, URL imports, glob discovery, package registries, qualified names,
+versioning, visibility control, separate compilation and incremental module
+caches are not implemented, and a module is never executed or evaluated during
+resolution — it is read as UTF-8 text and spliced.
