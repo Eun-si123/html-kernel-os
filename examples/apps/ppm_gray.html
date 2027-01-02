@@ -1,0 +1,211 @@
+<!-- ppm_gray: convert a binary PPM (P6) image on stdin to a grey PGM (P5) on
+     stdout (Linux target). A real HTMLK program: stream stdin once in fixed
+     4096-pixel chunks, keep only static buffers, print the PGM as it goes.
+
+     Usage:
+       ppm_gray < image.ppm > image.pgm
+       python3 scripts/htmlk.py build --native examples/apps/ppm_gray.html --out /tmp/ppm_gray
+       /tmp/ppm_gray < image.ppm > image.pgm
+     Arguments are ignored: PPM and PGM carry their size in the header.
+
+     Contract (pinned by tests/test_apps_ppm_gray.py):
+       - Header: lines ending in LF or CRLF. A line whose first byte is '#'
+         is a comment and is skipped wherever it appears in the header. The
+         first non-comment line must be exactly "P6". The second must be
+         "<width> <height>": ASCII digits, one or more spaces between the
+         two numbers and nothing else on the line (no leading, trailing or
+         tab whitespace), leading zeros allowed, each number fitting u64,
+         both greater than 0. The third must be the decimal value 255; any
+         other maxval is an error because only 8-bit samples are supported.
+       - A header line longer than the 255-byte line buffer is an error
+         ("header line too long") unless it is a comment: a long comment is
+         skipped whole, its rest discarded by <read truncated=>.
+       - The raster starts at the first byte after the maxval line's LF or
+         CRLF and must be exactly width * height * 3 bytes: one r, g, b
+         triple per pixel, row-major, 8 bits per sample.
+       - Each pixel becomes one grey byte: y = (77*r + 150*g + 29*b) >> 8.
+         The weights sum to 256, so black stays 0 and white stays 255.
+       - stdout: "P5\n<width> <height>\n255\n" then width * height grey
+         bytes, written while the input is read.
+       - stderr: exactly one line "ppm_gray: <reason>" on failure, nothing
+         on success.
+       - exit status: 0 on success; 1 when the raster is short ("pixel data
+         ended early", or a leftover of one or two bytes: "truncated pixel
+         data") or long ("too many pixel bytes"); 2 for every header error
+         ("truncated header", "stdin is not a binary P6 PPM", "bad
+         width/height line", "width and height must be positive", "bad
+         maxval line", "only maxval 255 is supported", "header line too
+         long", "image too large").
+       - Pixels are converted in chunks of 4096 pixels (12288 bytes) and
+         each chunk is printed before the next is read, so after an exit-1
+         error the output header and the pixels of earlier complete chunks
+         are already on stdout; nothing is undone.
+
+     Limits: one 256-byte header line buffer, one 64-byte output header
+     buffer and one 12288-byte pixel chunk; no heap, nothing grows with the
+     image. The maxval line must end with LF or CRLF, so the PPM form that
+     puts a single space after "255" and starts the raster on the same line
+     is refused. A width * height that overflows u64 is refused ("image too
+     large"). There is no 16-bit sample support, no comment or whitespace
+     inside the raster and no multi-image stream.
+
+     Measuring: build the native binary as above, then run it once per image
+     with stdin redirected from the PPM file and stdout to /dev/null, timing
+     it with time.perf_counter around subprocess.run and sampling
+     /proc/<pid>/status VmHWM while it runs. tests/test_apps_ppm_gray.py
+     records the numbers measured on 640x480, 1920x1080 and 4000x3000. -->
+<program>
+  <import path="@stdlib/text.html"/>
+  <import path="@stdlib/fmt.html"/>
+  <main>
+    <let name="line" type="bytes" length="256"/>
+    <let name="n" type="u64" value="0"/>
+    <let name="eof" type="bool" value="false"/>
+    <let name="trunc" type="bool" value="false"/>
+    <let name="stage" type="u64" value="0"/>
+    <let name="w" type="u64" value="0"/>
+    <let name="h" type="u64" value="0"/>
+    <let name="maxv" type="u64" value="0"/>
+    <array name="acc" type="u64" length="1"/>
+    <!-- Header: three non-comment lines (magic, "W H", maxval) read through
+         a 256-byte line buffer; '#' lines are skipped at any stage. Each
+         stage block ends in <continue/> so a stage transition never falls
+         through into the next block in the same iteration. -->
+    <while test="stage &lt; 3 and eof == false" max="1000">
+      <read into="line" count="n" mode="line" eof="eof" truncated="trunc"/>
+      <if test="eof == false">
+        <let name="comment" type="bool" value="false"/>
+        <if test="n &gt; 0">
+          <if test="line[0] == 35">
+            <set name="comment" value="true"/>
+          </if>
+        </if>
+        <if test="trunc">
+          <if test="comment">
+            <continue/>
+          </if>
+          <print stream="stderr">ppm_gray: header line too long</print>
+          <halt code="2"/>
+        </if>
+        <if test="not comment">
+          <if test="stage == 0">
+            <if test="n == 2 and line[0] == 80 and line[1] == 54">
+              <set name="stage" value="1"/>
+              <continue/>
+            </if>
+            <print stream="stderr">ppm_gray: stdin is not a binary P6 PPM</print>
+            <halt code="2"/>
+          </if>
+          <if test="stage == 1">
+            <let name="sp" type="i64" value="find_byte(line, n, 32)"/>
+            <let name="okwh" type="bool" value="false"/>
+            <if test="sp &gt; 0">
+              <let name="rest" type="u64" value="u64(sp) + 1"/>
+              <while test="rest &lt; n and line[rest] == 32" max="256">
+                <set name="rest" value="rest + 1"/>
+              </while>
+              <let name="okw" type="bool" value="parse_u64_range(line, 0, u64(sp), acc)"/>
+              <if test="okw">
+                <set name="w" value="acc[0]"/>
+                <let name="okh" type="bool" value="parse_u64_range(line, rest, n, acc)"/>
+                <if test="okh">
+                  <set name="h" value="acc[0]"/>
+                  <set name="okwh" value="true"/>
+                </if>
+              </if>
+            </if>
+            <if test="not okwh">
+              <print stream="stderr">ppm_gray: bad width/height line</print>
+              <halt code="2"/>
+            </if>
+            <if test="w == 0 or h == 0">
+              <print stream="stderr">ppm_gray: width and height must be positive</print>
+              <halt code="2"/>
+            </if>
+            <set name="stage" value="2"/>
+            <continue/>
+          </if>
+          <if test="stage == 2">
+            <let name="okm" type="bool" value="parse_u64_range(line, 0, n, acc)"/>
+            <if test="not okm">
+              <print stream="stderr">ppm_gray: bad maxval line</print>
+              <halt code="2"/>
+            </if>
+            <set name="maxv" value="acc[0]"/>
+            <if test="maxv != 255">
+              <print stream="stderr">ppm_gray: only maxval 255 is supported</print>
+              <halt code="2"/>
+            </if>
+            <set name="stage" value="3"/>
+            <continue/>
+          </if>
+        </if>
+      </if>
+    </while>
+    <if test="stage != 3">
+      <print stream="stderr">ppm_gray: truncated header</print>
+      <halt code="2"/>
+    </if>
+    <!-- width and height are both nonzero here, so the division is safe. -->
+    <if test="w &gt; 18446744073709551615 / h">
+      <print stream="stderr">ppm_gray: image too large</print>
+      <halt code="2"/>
+    </if>
+    <let name="total" type="u64" value="w * h"/>
+    <!-- Output header: "P5\n<w> <h>\n255\n" assembled in a 64-byte buffer. -->
+    <let name="hdr" type="bytes" length="64"/>
+    <store name="hdr" index="0" value="80"/>
+    <store name="hdr" index="1" value="53"/>
+    <store name="hdr" index="2" value="10"/>
+    <let name="hp" type="u64" value="fmt_u64(hdr, 3, w)"/>
+    <store name="hdr" index="hp" value="32"/>
+    <set name="hp" value="hp + 1"/>
+    <set name="hp" value="fmt_u64(hdr, hp, h)"/>
+    <store name="hdr" index="hp" value="10"/>
+    <store name="hdr" index="hp + 1" value="50"/>
+    <store name="hdr" index="hp + 2" value="53"/>
+    <store name="hdr" index="hp + 3" value="53"/>
+    <store name="hdr" index="hp + 4" value="10"/>
+    <print value="hdr" length="hp + 5" newline="false"/>
+    <!-- Pixels: raw 12288-byte (4096-pixel) chunks. Each chunk is converted
+         in place (j <= i, so a grey byte never overwrites an unread sample)
+         and printed from byte 0, which is why the grey bytes are compacted
+         to the front: <print> has no start offset. -->
+    <let name="pix" type="bytes" length="12288"/>
+    <let name="want" type="u64" value="12288"/>
+    <let name="got" type="u64" value="0"/>
+    <let name="peof" type="bool" value="false"/>
+    <let name="pixels" type="u64" value="0"/>
+    <while test="peof == false" max="2147483647">
+      <read into="pix" count="got" mode="bytes" want="want" eof="peof"/>
+      <if test="peof == false">
+        <if test="got % 3 != 0">
+          <print stream="stderr">ppm_gray: truncated pixel data</print>
+          <halt code="1"/>
+        </if>
+        <if test="pixels + got / 3 &gt; total">
+          <print stream="stderr">ppm_gray: too many pixel bytes</print>
+          <halt code="1"/>
+        </if>
+        <let name="i" type="u64" value="0"/>
+        <let name="j" type="u64" value="0"/>
+        <while test="i &lt; got" max="4096">
+          <let name="r" type="u64" value="pix[i]"/>
+          <let name="g" type="u64" value="pix[i + 1]"/>
+          <let name="b" type="u64" value="pix[i + 2]"/>
+          <let name="y" type="u64" value="(77 * r + 150 * g + 29 * b) &gt;&gt; 8"/>
+          <store name="pix" index="j" value="y"/>
+          <set name="i" value="i + 3"/>
+          <set name="j" value="j + 1"/>
+        </while>
+        <print value="pix" length="j" newline="false"/>
+        <set name="pixels" value="pixels + j"/>
+      </if>
+    </while>
+    <if test="pixels != total">
+      <print stream="stderr">ppm_gray: pixel data ended early</print>
+      <halt code="1"/>
+    </if>
+    <halt/>
+  </main>
+</program>
