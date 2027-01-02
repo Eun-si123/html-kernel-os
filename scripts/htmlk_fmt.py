@@ -315,7 +315,12 @@ def format_source(source: str, *, target: str | None = None,
     # The Linux target is the most permissive parse (it accepts <input> and
     # lifts the loop/step caps), so it is the syntax gate for layout; the
     # per-target compile_html loop below still settles which targets accept it.
-    before = parse(document.text, target="linux")
+    # A syntax error in the resolved document is reported in the file and line
+    # it came from, exactly as `htmlk check` reports it.
+    try:
+        before = parse(document.text, target="linux")
+    except CompileError as error:
+        raise modules.translate(error, document) from error
     formatted = _layout(source)
     reformat = modules.prepare(formatted, path=path, fragment_ok=True)
     after = parse(reformat.text, target="linux")
@@ -333,7 +338,11 @@ def format_source(source: str, *, target: str | None = None,
             digests[name] = sha256(
                 compile_html(document.text, target=name).encode("utf-8")).hexdigest()
         except CompileError as error:
-            errors[name] = error
+            # The composed document is what compiled; the diagnostic belongs to
+            # the file the offending line really came from (the application or
+            # an imported module), so `file`, line, caret and hint all match
+            # `htmlk check` for the same source.
+            errors[name] = modules.translate(error, document)
     if not digests:
         chosen = target if target in errors else (
             REPORT_TARGET if REPORT_TARGET in errors else TARGETS[0])
@@ -515,7 +524,9 @@ def run(args: argparse.Namespace) -> int:
                                    require_program=not args.fragment,
                                    path=None if path == "-" else path)
         except (OSError, UnicodeError, ValueError, LayoutError) as error:
-            sources[path] = source
+            # Draw the caret in the bytes the diagnostic is about: an imported
+            # module's own source when the error came from there, else this one.
+            sources[path] = display_source(error, source)
             record = failure_report(source, target=args.target,
                                     file=path, error=error)
             if isinstance(error, IncompleteProgram):
