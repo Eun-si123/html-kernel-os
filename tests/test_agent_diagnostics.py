@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler.diagnostics import brief, check, check_with_c, describe, render_brief  # noqa: E402
+from compiler.diagnostics import (  # noqa: E402
+    brief, check, check_with_c, describe, render_brief, runtime_failures,
+)
 from compiler.language import MAX_ARRAY_LENGTH, MAX_LOOP_TIMES, MAX_RUNTIME_STEPS  # noqa: E402
 from compiler.native_x86 import compile_source  # noqa: E402
 
@@ -489,6 +491,219 @@ class HaltCapabilityNotes(unittest.TestCase):
             constant = check(source, target="linux", file="halt.html")
             self.assertFalse(constant["ok"])
             self.assertEqual(constant["diagnostics"][0]["code"], "HK100_COMPILE")
+
+
+class ReadBytesTruncatedNotes(unittest.TestCase):
+    """#627: read wording in describe/brief/llms matches mode="bytes" and truncated=."""
+
+    def test_describe_read_note_states_all_three_modes_and_flags(self):
+        notes = [note for note in describe()["notes"] if "<read" in note]
+        self.assertEqual(len(notes), 1, notes)
+        note = notes[0]
+        for expected in (
+                'mode="line|word|bytes"', "want=", "truncated=",
+                "0x00/LF/CR/0x80..0xFF", "default capacity", "want>capacity",
+                "OUT_OF_RANGE", "exit 67", "before reading stdin",
+                "count=0, eof=false", "drains to LF/CRLF/EOF",
+                "exact capacity is not cut", "want/count", "eof/truncated",
+                "arg= cannot be combined with mode=, eof=, want= or truncated=",
+                "MISSING_ARG", "HK211_TARGET"):
+            self.assertIn(expected, note)
+        self.assertNotIn('mode="line|word"', note)
+        # The runtime failure rows describe the new read boundary too.
+        rows = {row["marker"]: row for row in runtime_failures()}
+        eof = " ".join(rows["HTMLK_INPUT_ERROR: EOF"]["causes"])
+        self.assertNotIn('mode="line|word"', eof)
+        self.assertIn("without ok= or eof=", eof)
+        out_of_range = rows["HTMLK_INPUT_ERROR: OUT_OF_RANGE"]
+        causes = " ".join(out_of_range["causes"])
+        self.assertIn("truncated=", causes)
+        self.assertIn('mode="bytes"', causes)
+        self.assertIn("want=", causes)
+        self.assertIn("truncated=", out_of_range["fix"])
+        self.assertIn("want=", out_of_range["fix"])
+        # <read> overflow is HTMLK_INPUT_ERROR: OUT_OF_RANGE (exit 67), not ARRAY_BOUNDS.
+        bounds = " ".join(rows["HTMLK_ARRAY_BOUNDS"]["causes"])
+        self.assertNotIn("<read>", bounds)
+        self.assertEqual(describe()["capabilities"]["runtime_failures"],
+                         runtime_failures())
+        self.assertEqual(brief()["capabilities"]["runtime_failures"],
+                         runtime_failures())
+
+    def test_brief_states_modes_want_truncated_and_signature(self):
+        sheet = brief()
+        read_note = next(note for note in sheet["numbers"] if "<read" in note)
+        for expected in (
+                "mode is line|word|bytes", 'mode="bytes"', 'mode="line"', "want=",
+                "truncated=", "0x00/LF/CR/0x80..0xFF", "want>capacity",
+                "HTMLK_INPUT_ERROR: OUT_OF_RANGE", "before reading stdin",
+                "count=0, eof=false", "drains to LF/CRLF/EOF",
+                "exact capacity is not cut",
+                "want/count and eof/truncated cannot alias",
+                "mode=/eof=/want=/truncated="):
+            self.assertIn(expected, read_note)
+        self.assertIn(
+            '<read into="..." count="..." mode="..." want="..." '
+            'truncated="..." eof="..." arg="..."/>', read_note)
+        entry = sheet["entry"]["linux-native"]
+        self.assertIn('mode="line|word|bytes"', entry)
+        self.assertIn("want=", entry)
+        self.assertIn("truncated=", entry)
+        self.assertIn("mode is line|word|bytes", render_brief(sheet))
+
+    def test_llms_read_line_follows_the_capability(self):
+        summary = (ROOT / "site" / "llms.txt").read_text(encoding="utf-8")
+        line = next(row for row in summary.splitlines()
+                    if row.startswith("  - `<read>`:"))
+        for expected in (
+                'mode="bytes"', 'mode="line"', "want=", "truncated=",
+                "0x00/LF/CR/0x80..0xFF", "want>capacity",
+                "HTMLK_INPUT_ERROR: OUT_OF_RANGE", "count=0, eof=false",
+                "LF/CRLF/EOF", "exact capacity is not cut",
+                "want/count and eof/truncated cannot alias",
+                "copies argv[k]", "HK211_TARGET"):
+            self.assertIn(expected, line)
+        self.assertNotIn("cannot be combined with mode= or eof=.", line)
+        read_caps = describe()["capabilities"]["read"]
+        self.assertEqual(read_caps["modes"], ["line", "word", "bytes"])
+        self.assertEqual(read_caps["attributes"],
+                         ["arg", "count", "eof", "into", "mode",
+                          "truncated", "want"])
+
+    def test_wording_matches_accepted_and_refused_read_forms(self):
+        prelude = ('<let name="buf" type="bytes" length="8"/>'
+                   '<let name="n" type="u64" value="0"/>'
+                   '<let name="w" type="u64" value="4"/>'
+                   '<let name="d" type="bool" value="false"/>'
+                   '<let name="cut" type="bool" value="false"/>')
+        accepted = (
+            '<read into="buf" count="n" mode="bytes"/>',
+            '<read into="buf" count="n" mode="bytes" want="w"/>',
+            '<read into="buf" count="n" mode="bytes" want="w" eof="d"/>',
+            '<read into="buf" count="n" mode="line" truncated="cut"/>',
+            '<read into="buf" count="n" mode="line" eof="d" truncated="cut"/>',
+            '<read into="buf" count="n" mode="word"/>',
+        )
+        for element in accepted:
+            with self.subTest(accepted=element):
+                report = check(program(prelude + element
+                                       + '<print value="n"/><halt/>'),
+                               target="linux", file="read.html")
+                self.assertTrue(report["ok"], report["diagnostics"])
+        refused = (
+            ("want outside bytes",
+             '<read into="buf" count="n" mode="line" want="w"/>',
+             "HK102_ATTRS", 'want= is only valid with mode="bytes"'),
+            ("want with word",
+             '<read into="buf" count="n" mode="word" want="w"/>',
+             "HK102_ATTRS", 'want= is only valid with mode="bytes"'),
+            ("truncated outside line",
+             '<read into="buf" count="n" mode="bytes" truncated="cut"/>',
+             "HK102_ATTRS", 'truncated= is only valid with mode="line"'),
+            ("truncated with word",
+             '<read into="buf" count="n" mode="word" truncated="cut"/>',
+             "HK102_ATTRS", 'truncated= is only valid with mode="line"'),
+            ("want with arg",
+             '<read into="buf" count="n" arg="1" want="w"/>',
+             "HK102_ATTRS", "cannot be combined with want="),
+            ("truncated with arg",
+             '<read into="buf" count="n" arg="1" truncated="cut"/>',
+             "HK102_ATTRS", "cannot be combined with truncated="),
+            ("want aliases count",
+             '<read into="buf" count="w" mode="bytes" want="w"/>',
+             "HK102_ATTRS", "want= and count= cannot name the same variable"),
+            ("eof aliases truncated",
+             '<read into="buf" count="n" mode="line" eof="cut" truncated="cut"/>',
+             "HK102_ATTRS", "eof= and truncated= cannot name the same variable"),
+        )
+        for name, element, code, fragment in refused:
+            with self.subTest(case=name):
+                report = check(program(prelude + element
+                                       + '<print value="n"/><halt/>'),
+                               target="linux", file="read.html")
+                self.assertFalse(report["ok"])
+                diagnostic = report["diagnostics"][0]
+                self.assertEqual(diagnostic["code"], code, diagnostic)
+                self.assertIn(fragment, diagnostic["message"])
+        # Linux only: kernel and Ring3 refuse the new forms with HK211_TARGET.
+        for element in ('<read into="buf" count="n" mode="bytes" want="w"/>',
+                        '<read into="buf" count="n" mode="line" truncated="cut"/>'):
+            body = (element + '<let name="buf" type="bytes" length="4"/>'
+                    '<let name="n" type="u64" value="0"/>'
+                    '<let name="w" type="u64" value="2"/>'
+                    '<let name="cut" type="bool" value="false"/>'
+                    '<print value="n"/>')
+            for target in ("kernel", "user"):
+                with self.subTest(element=element, target=target):
+                    root_tag, entry_tag = (("kernel", "onboot")
+                                           if target == "kernel"
+                                           else ("program", "main"))
+                    source = (f"<{root_tag}><{entry_tag}>{body}<halt/>"
+                              f"</{entry_tag}></{root_tag}>")
+                    report = check(source, target=target, file="read.html")
+                    self.assertFalse(report["ok"])
+                    self.assertEqual(report["diagnostics"][0]["code"],
+                                     "HK211_TARGET")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on linux x86-64 only")
+    def test_compiled_read_matches_the_described_boundaries(self):
+        with tempfile.TemporaryDirectory(prefix="htmlk-agent-read-") as directory:
+            binary = Path(directory) / "program"
+            # mode="bytes" keeps raw bytes and want>cap fails before consuming stdin.
+            raw = program(
+                '<let name="buf" type="bytes" length="4"/>'
+                '<let name="n" type="u64" value="0"/>'
+                '<let name="w" type="u64" value="3"/>'
+                '<read into="buf" count="n" mode="bytes" want="w"/>'
+                '<print value="n"/>'
+                '<print value="buf" length="n" newline="false"/><print>|</print>'
+                '<halt/>')
+            compile_source(raw).write(binary)
+            good = subprocess.run([str(binary)], input=b"\x00A\xffB",
+                                  capture_output=True, timeout=10)
+            self.assertEqual((good.returncode, good.stdout, good.stderr),
+                             (0, b"3\n\x00A\xff|\n", b""))
+            over = program(
+                '<let name="buf" type="bytes" length="4"/>'
+                '<let name="n" type="u64" value="0"/>'
+                '<let name="w" type="u64" value="5"/>'
+                '<read into="buf" count="n" mode="bytes" want="w"/>'
+                '<print value="n"/><halt/>')
+            compile_source(over).write(binary)
+            failed = subprocess.run([str(binary)], input=b"abcde",
+                                    capture_output=True, timeout=10)
+            self.assertEqual((failed.returncode, failed.stderr),
+                             (67, b"HTMLK_INPUT_ERROR: OUT_OF_RANGE\n"))
+            # truncated="cut" fills the buffer, sets the flag and drains to the next line.
+            cut = program(
+                '<let name="buf" type="bytes" length="4"/>'
+                '<let name="n" type="u64" value="0"/>'
+                '<let name="cut" type="bool" value="false"/>'
+                '<read into="buf" count="n" mode="line" truncated="cut"/>'
+                '<print value="n"/>'
+                '<if test="cut"><print value="1"/><else><print value="0"/></else></if>'
+                '<print value="buf" length="n" newline="false"/><print>|</print>'
+                '<read into="buf" count="n" mode="line" truncated="cut"/>'
+                '<print value="n"/>'
+                '<if test="cut"><print value="1"/><else><print value="0"/></else></if>'
+                '<print value="buf" length="n" newline="false"/><print>|</print>'
+                '<halt/>')
+            compile_source(cut).write(binary)
+            cut_run = subprocess.run([str(binary)], input=b"abcdef\r\nok\n",
+                                     capture_output=True, timeout=10)
+            self.assertEqual((cut_run.returncode, cut_run.stdout, cut_run.stderr),
+                             (0, b"4\n1\nabcd|\n2\n0\nok|\n", b""))
+            # Without truncated= an over-capacity line still exits 67 OUT_OF_RANGE.
+            legacy = program(
+                '<let name="buf" type="bytes" length="4"/>'
+                '<let name="n" type="u64" value="0"/>'
+                '<read into="buf" count="n" mode="line"/>'
+                '<print value="n"/><halt/>')
+            compile_source(legacy).write(binary)
+            strict = subprocess.run([str(binary)], input=b"abcde\n",
+                                    capture_output=True, timeout=10)
+            self.assertEqual((strict.returncode, strict.stderr),
+                             (67, b"HTMLK_INPUT_ERROR: OUT_OF_RANGE\n"))
 
 
 if __name__ == "__main__":
