@@ -469,9 +469,9 @@ class AttributeTypoDiagnosticsTest(unittest.TestCase):
         self.assertEqual(diagnostic["code"], "HK102_ATTRS")
         self.assertEqual(
             diagnostic["hint"],
-            "Did you mean 'value'? Allowed attributes: length, newline, stream, "
-            "value. Use documented names and quoted values; value semantics are "
-            "target-specific.")
+            "Did you mean 'value'? Allowed attributes: length, newline, offset, "
+            "stream, value. Use documented names and quoted values; value semantics "
+            "are target-specific.")
 
     def test_far_attribute_name_keeps_the_plain_allowed_list(self):
         diagnostic = self.diagnose(program(
