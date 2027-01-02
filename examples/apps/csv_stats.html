@@ -1,0 +1,174 @@
+<!-- csv_stats: streaming column statistics over CSV on stdin (Linux target).
+     A real HTMLK program: read stdin once, keep no per-row state, print one
+     fixed summary.
+
+     Usage:
+       csv_stats [column] < file.csv
+       python3 scripts/htmlk.py run --native examples/apps/csv_stats.html [column] < file.csv
+       python3 scripts/htmlk.py build --native examples/apps/csv_stats.html --out /tmp/csv_stats
+
+     Contract (pinned by tests/test_apps_csv_stats.py):
+       - stdin is read as lines through a 4096-byte line buffer. LF ends a
+         line, CRLF ends a line without either byte kept, a lone CR stays a
+         data byte, and a final unterminated line still counts as a line.
+       - Line 1 is a header and is skipped. Every later line is one row.
+       - Fields are separated by ',' with no quoting or escaping: a field is
+         the byte run between commas (or the line edge). The requested field
+         is the column-th one, 1-based. It must exist and be one or more ASCII
+         digits '0'..'9' with no spaces and no sign, and its value must fit in
+         u64; leading zeros are accepted ("007" is 7).
+       - column comes from the first argument and defaults to 2. An argument
+         that is not a decimal u64 (missing, letters, a sign, out of range)
+         keeps the default. column 0 is a usage error: stderr gets
+         "usage: csv_stats [column] < file.csv" and the exit code is 2.
+       - A line longer than the 4096-byte buffer is cut: the rest of that
+         line is discarded, the row counts as both cut and bad, and its column
+         is never parsed. A line of exactly 4096 bytes is not cut.
+       - stdout, one name=value per line, always in this order:
+           rows=N  data lines seen, header excluded
+           good=N  rows whose column parsed as u64
+           bad=N   rows that did not, cut lines included
+           cut=N   rows cut at the 4096-byte line buffer
+           sum=N   sum of the good values
+           min=N   smallest good value, 0 when good is 0
+           max=N   largest good value, 0 when good is 0
+           mean=N  sum / good rounded down, printed only when good is nonzero
+       - stderr: "bad line <n>" for the first 3 bad rows only, where the header
+         is line 1; later bad rows are counted but not named.
+       - exit status: 0 when bad is 0, 1 when bad is more than 0, 2 for the
+         usage error.
+
+     Limits: one 4096-byte line buffer and one 1-element u64 array; nothing
+     grows with the input. sum is plain u64 arithmetic, so a total past
+     18446744073709551615 wraps silently and mean divides the wrapped sum;
+     min and max are unaffected. A row asking for a column past its last
+     field is bad, not empty.
+
+     Measuring: build the native binary as above and run it under os.wait4
+     (wall time, ru_utime, ru_maxrss); examples/apps/README.md records one
+     such run on 47.3 MB and 1,000,000 mixed rows. -->
+<program>
+  <import path="@stdlib/text.html"/>
+  <struct name="Span">
+    <field name="start" type="u64"/>
+    <field name="end" type="u64"/>
+  </struct>
+  <function name="field_at" params="buf:bytes,len:u64,want:u64" returns="Span">
+    <!-- Bytes buf[start..end) of field want (0-based) on one line.
+         Field 0 starts at byte 0; each comma ends the field before it and
+         starts the next one. A field that is absent (fewer fields than want)
+         or empty after a trailing comma comes back as an empty range
+         (start == end), so parse_u64_range refuses it instead of reading a
+         neighbouring field's tail. -->
+    <let name="p" type="Span"/>
+    <set name="p.start" value="0"/>
+    <set name="p.end" value="len"/>
+    <let name="i" type="u64" value="0"/>
+    <let name="k" type="u64" value="0"/>
+    <while test="i &lt; len">
+      <if test="buf[i] == 44">
+        <if test="k == want">
+          <set name="p.end" value="i"/>
+          <return value="p"/>
+        </if>
+        <set name="k" value="k + 1"/>
+        <set name="p.start" value="i + 1"/>
+      </if>
+      <set name="i" value="i + 1"/>
+    </while>
+    <if test="k &lt; want">
+      <set name="p.start" value="len"/>
+    </if>
+    <return value="p"/>
+  </function>
+  <main>
+    <let name="buf" type="bytes" length="4096"/>
+    <let name="n" type="u64" value="0"/>
+    <let name="done" type="bool" value="false"/>
+    <let name="trunc" type="bool" value="false"/>
+    <let name="col" type="u64" value="2"/>
+    <let name="has" type="bool" value="false"/>
+    <input name="argcol" type="u64" arg="1" ok="has"/>
+    <if test="has">
+      <set name="col" value="argcol"/>
+    </if>
+    <if test="col == 0">
+      <print stream="stderr">usage: csv_stats [column] &lt; file.csv</print>
+      <halt code="2"/>
+    </if>
+    <array name="acc" type="u64" length="1"/>
+    <let name="lines" type="u64" value="0"/>
+    <let name="rows" type="u64" value="0"/>
+    <let name="good" type="u64" value="0"/>
+    <let name="bad" type="u64" value="0"/>
+    <let name="cut" type="u64" value="0"/>
+    <let name="sum" type="u64" value="0"/>
+    <let name="min" type="u64" value="0"/>
+    <let name="max" type="u64" value="0"/>
+    <let name="shown" type="u64" value="0"/>
+    <while test="done == false">
+      <read into="buf" count="n" mode="line" eof="done" truncated="trunc"/>
+      <if test="done == false">
+        <set name="lines" value="lines + 1"/>
+        <if test="lines &gt; 1">
+          <set name="rows" value="rows + 1"/>
+          <let name="ok" type="bool" value="false"/>
+          <if test="trunc">
+            <set name="cut" value="cut + 1"/>
+            <else>
+              <let name="sp" type="Span" value="field_at(buf, n, col - 1)"/>
+              <set name="ok" value="parse_u64_range(buf, sp.start, sp.end, acc)"/>
+              <if test="ok">
+                <let name="v" type="u64" value="acc[0]"/>
+                <set name="good" value="good + 1"/>
+                <set name="sum" value="sum + v"/>
+                <if test="good == 1">
+                  <set name="min" value="v"/>
+                  <set name="max" value="v"/>
+                  <else>
+                    <if test="v &lt; min">
+                      <set name="min" value="v"/>
+                    </if>
+                    <if test="v &gt; max">
+                      <set name="max" value="v"/>
+                    </if>
+                  </else>
+                </if>
+              </if>
+            </else>
+          </if>
+          <if test="not ok">
+            <set name="bad" value="bad + 1"/>
+            <if test="shown &lt; 3">
+              <set name="shown" value="shown + 1"/>
+              <print stream="stderr" newline="false">bad line </print>
+              <print stream="stderr" value="lines"/>
+            </if>
+          </if>
+        </if>
+      </if>
+    </while>
+    <print newline="false">rows=</print>
+    <print value="rows"/>
+    <print newline="false">good=</print>
+    <print value="good"/>
+    <print newline="false">bad=</print>
+    <print value="bad"/>
+    <print newline="false">cut=</print>
+    <print value="cut"/>
+    <print newline="false">sum=</print>
+    <print value="sum"/>
+    <print newline="false">min=</print>
+    <print value="min"/>
+    <print newline="false">max=</print>
+    <print value="max"/>
+    <if test="good &gt; 0">
+      <print newline="false">mean=</print>
+      <print value="sum / good"/>
+    </if>
+    <if test="bad &gt; 0">
+      <halt code="1"/>
+    </if>
+    <halt/>
+  </main>
+</program>
