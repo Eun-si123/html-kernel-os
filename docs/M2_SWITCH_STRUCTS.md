@@ -102,7 +102,12 @@ a backend to disagree about.
 The subject is evaluated **exactly once**. When it is a bare variable or an
 integer literal it is compared directly; anything else (a call, arithmetic, a
 field) is bound to one temporary `<let>` named `htmlk_switch_N` in front of the
-chain, so `switch expr="f(3) + 1"` costs one call, as in C and Zig. The
+chain, so `switch expr="f(3) + 1"` costs one call, as in C and Zig. The whole
+`expr` attribute text is measured against the shared 256 UTF-8 byte expression
+bound (`MAX_EXPRESSION_BYTES`), spaces included, before that fast path, so a
+padded subject over the bound is refused with
+`expression must contain 1..256 UTF-8 bytes` (`HK100_COMPILE`) like every other
+attribute expression. The
 temporary is an ordinary statement in the same block: it is counted against
 `ast_nodes`, appears in the typed IR, and no user name in that block is shadowed
 (the compiler picks the first free `htmlk_switch_N`).
@@ -131,6 +136,7 @@ diagnostic (`HK202_TYPE`), and a negative case needs a signed subject.
 | a bare `bool` switch subject (`<switch expr="flag">`) | `HK202_TYPE` | positioned at the first `<case>` of the lowered comparison: `comparison operands must be integers, not boolean`; the hint says `<switch>` matches integer `<case value="N">` literals and names the same `<if>/<else>` form |
 | a computed `bool` switch subject (`<switch expr="flag == true">`) | `HK202_TYPE` | the subject is stored in a synthetic `<let>` positioned at the `<switch>` tag, so `expected number expression, got boolean` reports there with the general comparison-as-condition hint, not at the first `<case>` |
 | more than 64 cases on kernel/Ring3, or more than 4,096 on Linux | `HK110_SWITCH` | `a <switch> supports at most 64 <case> elements, which also bounds the lowered branch depth` (Linux: `a <switch> supports at most 4096 <case> elements, which also bounds the lowered branch depth`) |
+| a `<switch expr>` over 256 UTF-8 bytes | `HK100_COMPILE` | positioned at the `<switch>` tag: `expression must contain 1..256 UTF-8 bytes`; the whole attribute text counts, spaces included, so a padded bare literal or name is refused like any other attribute expression |
 | `<case>`/`<default>` outside a switch | `HK101_TAG` | `<case> is not allowed under <onboot>` |
 | `<else>`/`<elseif>` after a switch | `HK108_CHAIN` | `an <else> cannot continue a <switch>; put at most one final <default> inside that switch` |
 | native Ring3 frame or code page overflow | `HK212_NATIVE_SCOPE` | The diagnostic gives the requested bytes and page limit. |
