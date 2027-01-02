@@ -348,3 +348,252 @@ class DocumentAndOracleTests(unittest.TestCase):
         self.assertEqual(oracle(b"P6\n1 1\n255\n" + bytes(6)),
                          (1, b"P5\n1 1\n255\n", ERR_TOO_MANY))
 
+
+# --- the program against the oracle -----------------------------------------
+
+class AppCaseMixin:
+    """Run cases on the native build, and on the generated-C build if gcc exists."""
+
+    native: Path
+    generated_c: Path | None
+
+    def check(self, stdin: bytes, args: list[str] | None = None) -> None:
+        args = list(args or [])
+        want = oracle(stdin)
+        self.assertEqual(run_binary(self.native, args, stdin), want)
+        if self.generated_c is not None:
+            self.assertEqual(run_binary(self.generated_c, args, stdin), want)
+
+
+@unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+class AppBehaviorTests(unittest.TestCase, AppCaseMixin):
+    """stdout, stderr and exit status match the oracle for every case."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="htmlk-apps-ppm-")
+        work, source = Path(cls._tmp.name), app_source()
+        cls.native = build_native(source, work)
+        cls.generated_c = build_c(source, work) if GCC else None
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_four_by_two_and_odd_shaped_images(self):
+        raster = bytes(range(24))
+        self.assertEqual(oracle(ppm(4, 2, raster)),
+                         (0, b"P5\n4 2\n255\n" + grey(raster), b""))
+        self.check(ppm(4, 2, raster))
+        for width, height in ((1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (1, 3),
+                              (5, 3), (17, 13), (64, 1), (1, 64)):
+            data = ppm(width, height, pattern(width, height, width * 100 + height))
+            with self.subTest(size=(width, height)):
+                self.check(data)
+
+    def test_grey_levels_and_primary_colours_hit_the_weights(self):
+        data = ppm(16, 16, grey_pixels())
+        self.assertEqual(oracle(data)[1], b"P5\n16 16\n255\n" + bytes(range(256)))
+        self.check(data)
+        data = ppm(4, 1, bytes((255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255)))
+        self.assertEqual(oracle(data)[1],
+                         b"P5\n4 1\n255\n" + bytes((76, 149, 28, 255)))
+        self.check(data)
+
+    def test_header_variants_comments_crlf_spaces_and_leading_zeros(self):
+        raster = pattern(3, 2, 11)
+        for header in (b"# leading\nP6\n3 2\n255\n",
+                       b"P6\n# after magic\n3 2\n255\n",
+                       b"P6\n3 2\n# after size\n255\n",
+                       b"P6\n3 2\n255\n",
+                       b"#\n#\nP6\n#\n3 2\n#\n255\n#\n",
+                       b"P6\r\n3 2\r\n255\r\n", b"P6\n3 2\r\n255\n",
+                       b"P6\r\n3 2\n255\r\n", b"P6\r\n# c\r\n3 2\r\n255\r\n",
+                       b"P6\n3   2\n255\n", b"P6\n03 002\n255\n",
+                       b"P6\n3 2\n0255\n", b"P6\n0003 0002\n00255\n"):
+            with self.subTest(header=header):
+                self.check(header + raster)
+        # The raster starts after the maxval line: a '#' byte there is data.
+        self.check(b"P6\n1 1\n255\n#")
+
+    def test_header_errors_exit_two_with_one_stderr_line(self):
+        cases = [
+            b"", b"P3\n2 1\n255\n1 2 3 4 5 6\n", b"p6\n2 1\n255\n" + bytes(6),
+            b"P6 \n2 1\n255\n" + bytes(6), b"P6\n", b"P6\n2 1\n",
+            b"# only comments\n# here\n", b"P6\n\n2 1\n255\n" + bytes(6),
+            b"P6\n2\t1\n255\n" + bytes(6), b"P6\n 2 1\n255\n" + bytes(6),
+            b"P6\n2 1 \n255\n" + bytes(6), b"P6\n2\n255\n" + bytes(6),
+            b"P6\n2 1 0\n255\n" + bytes(6), b"P6\na 1\n255\n" + bytes(6),
+            b"P6\n0 1\n255\n" + bytes(6), b"P6\n1 0\n255\n" + bytes(6),
+            b"P6\n2 1\n\n" + bytes(6), b"P6\n2 1\nabc\n" + bytes(6),
+            b"P6\n2 1\n255 \n" + bytes(6), b"P6\n2 1\n100\n" + bytes(6),
+            b"P6\n2 1\n256\n" + bytes(6), b"P6\n2 1\n65535\n" + bytes(12),
+            b"P6\n2 1\n0\n" + bytes(6), b"P6\n" + b"2" * 300 + b" 1\n255\n" + bytes(6),
+        ]
+        for data in cases:
+            with self.subTest(stdin=data[:48]):
+                result = run_binary(self.native, [], data)
+                self.assertEqual(result, oracle(data))
+                self.assertEqual(result[:2], (2, b""))
+                self.assertIn(result[2], ALL_ERRORS)
+                if self.generated_c is not None:
+                    self.assertEqual(run_binary(self.generated_c, [], data), result)
+
+    def test_long_comment_lines_are_skipped_but_a_long_header_line_is_refused(self):
+        raster = pattern(2, 1, 14)
+        long_comment = b"#" + b"c" * 300
+        self.check(b"P6\n" + long_comment + b"\n2 1\n255\n" + raster)
+        self.check(b"P6\n2 1\n" + long_comment + b"\n255\n" + raster)
+        for data in (b"P6\n" + b"2" * 300 + b" 1\n255\n" + bytes(6),
+                     b"P6\n" + b"9" * (LINE_BYTES + 1) + b"\n2 1\n255\n"):
+            self.assertEqual(run_binary(self.native, [], data), (2, b"", ERR_LONG_LINE))
+        exact = b"P6\n" + b"0" * LINE_BYTES + b"\n255\n" + bytes(6)
+        self.assertEqual(oracle(exact), (2, b"", ERR_BAD_DIMS))
+        self.check(exact)
+
+    def test_a_size_whose_product_overflows_u64_is_refused(self):
+        for size in (b"18446744073709551615 2", b"4294967296 4294967296",
+                     b"9223372036854775808 3"):
+            data = b"P6\n" + size + b"\n255\n"
+            with self.subTest(size=size):
+                self.assertEqual(oracle(data), (2, b"", ERR_TOO_LARGE))
+                self.check(data)
+        # A product that fits u64 is accepted even when huge: the empty raster
+        # then fails on pixel data, after the output header.
+        data = b"P6\n4294967295 2\n255\n"
+        self.assertEqual(oracle(data), (1, b"P5\n4294967295 2\n255\n", ERR_ENDED_EARLY))
+        self.check(data)
+
+    def test_short_and_long_rasters_are_refused(self):
+        # 2x2 pixels is 12 bytes: 0..11 is short, 13..14 leaves a leftover
+        # byte or two, 15 and up carries a whole extra pixel.
+        for tail in (0, 1, 2, 3, 6, 9, 11, 13, 14, 15, 16, 24):
+            data = b"P6\n2 2\n255\n" + bytes(tail)
+            with self.subTest(raster=tail):
+                result = run_binary(self.native, [], data)
+                self.assertEqual(result, oracle(data))
+                self.assertEqual(result[0], 1)
+        # A leftover byte stops the chunk before any pixel of it is printed;
+        # a whole short pixel is printed and then the stream ends early.
+        for tail, want in ((13, (1, b"P5\n2 2\n255\n", ERR_TRUNCATED_PIXELS)),
+                           (3, (1, b"P5\n2 2\n255\n\x00", ERR_ENDED_EARLY)),
+                           (15, (1, b"P5\n2 2\n255\n", ERR_TOO_MANY))):
+            self.assertEqual(oracle(b"P6\n2 2\n255\n" + bytes(tail)), want)
+
+    def test_the_4096_pixel_chunk_boundary_streams_and_keeps_partial_output(self):
+        width, height = 64, 64                       # exactly 4096 pixels
+        raster = pattern(width, height, 15)
+        self.check(ppm(width, height, raster))       # exactly one full chunk
+        self.assertEqual(oracle(ppm(width, height, raster))[0], 0)
+        # A second chunk that fails leaves the first chunk's grey bytes out.
+        for extra, err in ((b"\x01", ERR_TRUNCATED_PIXELS),
+                           (b"\x01\x02", ERR_TRUNCATED_PIXELS),
+                           (b"\x01\x02\x03", ERR_TOO_MANY)):
+            data = ppm(width, height, raster + extra)
+            with self.subTest(extra=len(extra)):
+                want = oracle(data)
+                self.assertEqual((want[0], want[2]), (1, err))
+                self.assertEqual(len(want[1]), len(b"P5\n64 64\n255\n") + CHUNK_PIXELS)
+                self.check(data)
+        # One pixel short in the only chunk prints the header and the rest.
+        short = ppm(width, height, raster[:-3])
+        self.assertEqual(oracle(short), (1, b"P5\n64 64\n255\n" + grey(raster[:-3]),
+                                         ERR_ENDED_EARLY))
+        self.check(short)
+
+    def test_640x480_and_1920x1080_match_the_oracle_byte_for_byte(self):
+        for width, height, seed in ((640, 480, 17), (1920, 1080, 18)):
+            data = ppm(width, height, pattern(width, height, seed))
+            want = oracle(data)
+            header = b"P5\n%d %d\n255\n" % (width, height)
+            self.assertEqual(want[0], 0)
+            self.assertEqual(len(want[1]), len(header) + width * height)
+            with self.subTest(size=(width, height)):
+                self.assertEqual(run_binary(self.native, [], data), want)
+                if self.generated_c is not None:
+                    self.assertEqual(run_binary(self.generated_c, [], data), want)
+
+    def test_4000x3000_image_matches_the_oracle_on_a_sample(self):
+        width, height = 4000, 3000
+        raster = pattern(width, height, 19)
+        data = ppm(width, height, raster)
+        rc, out, err = run_binary(self.native, [], data)
+        self.assertEqual((rc, err), (0, b""))
+        header = b"P5\n4000 3000\n255\n"
+        self.assertEqual(out[:len(header)], header)
+        self.assertEqual(len(out), len(header) + width * height)
+        rng = random.Random(4000)
+        picks = [0, 1, 4095, 4096, width * height - 1]
+        picks += [rng.randrange(width * height) for _ in range(3000)]
+        body = out[len(header):]
+        for index in picks:
+            want = luma(raster[3 * index], raster[3 * index + 1], raster[3 * index + 2])
+            if body[index] != want:
+                self.fail("pixel %d: %d != %d" % (index, body[index], want))
+        if self.generated_c is not None:
+            self.assertEqual(run_binary(self.generated_c, [], data), (rc, out, err))
+
+    def test_changing_the_input_changes_the_output(self):
+        first = ppm(2, 1, bytes((1, 2, 3, 4, 5, 6)))
+        second = ppm(2, 1, bytes((1, 2, 3, 4, 5, 60)))     # 4 -> 10
+        third = ppm(1, 2, bytes((1, 2, 3, 4, 5, 6)))
+        outputs = [oracle(data) for data in (first, second, third)]
+        self.assertEqual(len(set(outputs)), 3)
+        for data in (first, second, third):
+            self.check(data)
+        # Arguments never change the result: the image carries its own size.
+        for args in (["--help"], ["-o", "out.pgm"], ["extra"], [""]):
+            with self.subTest(args=args):
+                self.assertEqual(run_binary(self.native, args, first),
+                                 oracle(first))
+
+
+# --- the repository CLI on the saved file -----------------------------------
+
+class CliTests(unittest.TestCase):
+    """check, fmt --check and run all work on the saved program path."""
+
+    SAMPLE = ppm(4, 2, bytes(range(24)))
+
+    def test_check_and_fmt_check_accept_the_program(self):
+        for extra in ((), ("--native",)):
+            with self.subTest(flags=extra):
+                result = cli("check", APP.relative_to(ROOT), *extra, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertTrue(report["ok"])
+                self.assertEqual([item["file"] for item in report["modules"]],
+                                 list(EXPECTED_IMPORTS))
+                self.assertNotIn(str(ROOT.resolve()),
+                                 result.stdout.decode("utf-8"))
+        result = cli("fmt", "--check", APP.relative_to(ROOT))
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+        self.assertIn(b"already formatted", result.stdout)
+
+    def test_run_native_matches_the_oracle_on_small_images_and_errors(self):
+        cases = [self.SAMPLE, ppm(1, 1, bytes((255, 255, 255))),
+                 ppm(16, 16, grey_pixels()),
+                 b"P6\n# c\r\n3 2\r\n255\r\n" + pattern(3, 2, 21), b"",
+                 b"P3\n1 1\n255\n1 2 3\n", b"P6\n1 1\n100\n" + bytes(3),
+                 b"P6\n1 1\n255\n" + bytes(2), b"P6\n1 1\n255\n" + bytes(6),
+                 b"P6\n2 2\n255\n" + bytes(3)]
+        for stdin in cases:
+            with self.subTest(stdin=stdin[:40]):
+                result = cli("run", APP.relative_to(ROOT), "--native", stdin=stdin)
+                self.assertEqual(result_of(result), oracle(stdin))
+
+    @unittest.skipUnless(HOST and GCC, "generated-C run needs gcc on x86-64 Linux")
+    def test_run_and_run_native_agree_byte_for_byte(self):
+        cases = [self.SAMPLE, ppm(2, 2, pattern(2, 2, 22)), ppm(2, 1, pattern(2, 1, 23)),
+                 b"P6\n2 2\n255\n" + bytes(6), b"P6\n1 1\n255\n" + bytes(6),
+                 b"P6\n1 1\n100\n" + bytes(3)]
+        for stdin in cases:
+            with self.subTest(stdin=stdin[:40]):
+                native = cli("run", APP.relative_to(ROOT), "--native", stdin=stdin)
+                generated = cli("run", APP.relative_to(ROOT), stdin=stdin)
+                self.assertEqual(result_of(generated), result_of(native))
+                self.assertEqual(result_of(native), oracle(stdin))
+
+
+if __name__ == "__main__":
+    unittest.main()
