@@ -94,7 +94,8 @@ if __package__:
         MAX_DEFAULT_DEPTH, MAX_DEPTH_ERROR, MAX_DEPTH_LINUX_ONLY, MAX_ELSEIF_CLAUSES,
         MAX_FUNCTIONS,
         MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH, MAX_LINUX_ARRAY_DECLS, MAX_LINUX_LOOP_TIMES,
-        MAX_LOOP_TIMES, MAX_NODES, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES,
+        MAX_LOOP_TIMES, MAX_NODES, MAX_OUTPUT_BYTES, MAX_PRINT_TEXT_BYTES,
+        MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES,
         MAX_STACK_BUDGET, MAX_STRUCTS, MAX_STRUCT_DEPTH, MAX_STRUCT_FIELDS,
         MAX_SWITCH_CASES, NAME, NUMBER_NOT_BOOL, Node, PRINT_NEWLINE_ERROR,
         PRINT_NEWLINE_USER_ERROR, PRINT_TEXT_ATTR_ERROR, Program, READ_ARG_EOF_ERROR,
@@ -120,7 +121,8 @@ else:
         MAX_DEFAULT_DEPTH, MAX_DEPTH_ERROR, MAX_DEPTH_LINUX_ONLY, MAX_ELSEIF_CLAUSES,
         MAX_FUNCTIONS,
         MAX_FUNCTION_ARGS, MAX_FUNCTION_DEPTH, MAX_LINUX_ARRAY_DECLS, MAX_LINUX_LOOP_TIMES,
-        MAX_LOOP_TIMES, MAX_NODES, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES,
+        MAX_LOOP_TIMES, MAX_NODES, MAX_OUTPUT_BYTES, MAX_PRINT_TEXT_BYTES,
+        MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES,
         MAX_STACK_BUDGET, MAX_STRUCTS, MAX_STRUCT_DEPTH, MAX_STRUCT_FIELDS,
         MAX_SWITCH_CASES, NAME, NUMBER_NOT_BOOL, Node, PRINT_NEWLINE_ERROR,
         PRINT_NEWLINE_USER_ERROR, PRINT_TEXT_ATTR_ERROR, Program, READ_ARG_EOF_ERROR,
@@ -131,6 +133,15 @@ else:
         fail, fail_at, flatten_structs, source_size_error, struct_comparison,
         struct_value_as_number, validate_name,
     )
+
+
+# Shared attribute-expression bounds enforced by parse_expression_ast() below
+# and by compiler/ir.py _lower_struct_value() on every target. describe()
+# publishes them as limits.expression_bytes and limits.expression_ast_nodes,
+# and tests/test_describe_limit_notes.py pins the parser boundary to them.
+MAX_EXPRESSION_BYTES = 256
+MAX_EXPRESSION_AST_NODES = 64
+
 
 @deep_recursion
 def parse(source: str, *, target: str = "kernel") -> Program:
@@ -149,14 +160,14 @@ def parse_expression_ast(node: Node, source: str, *,
                          statement_call: bool = False,
                          byte_store: bool = False) -> ast.Expression:
     """Parse one expression source under the shared size and AST limits."""
-    if not source or len(source.encode("utf-8")) > 256:
-        fail(node, "expression must contain 1..256 UTF-8 bytes")
+    if not source or len(source.encode("utf-8")) > MAX_EXPRESSION_BYTES:
+        fail(node, f"expression must contain 1..{MAX_EXPRESSION_BYTES} UTF-8 bytes")
     try:
         tree = ast.parse(source, mode="eval")
     except SyntaxError as exc:
         fail(node, f"invalid expression {source!r}: {exc.msg}")
-    if sum(1 for _ in ast.walk(tree)) > 64:
-        fail(node, "expression too complex (over 64 AST nodes)")
+    if sum(1 for _ in ast.walk(tree)) > MAX_EXPRESSION_AST_NODES:
+        fail(node, f"expression too complex (over {MAX_EXPRESSION_AST_NODES} AST nodes)")
     if statement_call and not (isinstance(tree.body, ast.Call)
                                and isinstance(tree.body.func, ast.Name)
                                and not tree.body.keywords):

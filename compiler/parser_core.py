@@ -75,6 +75,12 @@ BOOL_ORDER_ERROR = ("bool values are compared with == and != only: < and > "
 MAX_SOURCE_BYTES = 131072
 MAX_NODES = 1024
 MAX_OUTPUT_BYTES = 16384
+# The Kernel/Ring3/browser <print> text byte cap. The Linux target swaps in
+# numeric_types.MAX_LINUX_PRINT_TEXT_BYTES in the same check below; describe()
+# publishes this constant as limits.print_text_bytes and
+# tests/test_describe_limit_notes.py pins the parser boundary to it, so the
+# published limit cannot drift from what compiles.
+MAX_PRINT_TEXT_BYTES = 4096
 MAX_RUNTIME_STEPS = 20000
 MAX_LOOP_TIMES = 64
 #: Linux and Ring3 lift the flat 64-iteration cap and the 20,000-step work
@@ -1125,8 +1131,9 @@ class KernelParser(HTMLParser):
                 if value:
                     fail(node, "<print value=\"...\"/> cannot contain text")
             elif not value or len(value.encode("utf-8")) > self.limit(
-                    4096, MAX_LINUX_PRINT_TEXT_BYTES):
-                fail(node, f"<print> must contain 1..{self.limit(4096, MAX_LINUX_PRINT_TEXT_BYTES)} UTF-8 bytes")
+                    MAX_PRINT_TEXT_BYTES, MAX_LINUX_PRINT_TEXT_BYTES):
+                fail(node, "<print> must contain 1..{} UTF-8 bytes".format(
+                    self.limit(MAX_PRINT_TEXT_BYTES, MAX_LINUX_PRINT_TEXT_BYTES)))
             self.saw_print = True
         elif node.text:
             fail(node, f"text is only permitted inside <print>, not <{tag}>")

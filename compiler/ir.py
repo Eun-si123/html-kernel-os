@@ -65,6 +65,7 @@ if __package__:
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, MAX_LINUX_STRUCT_DEPTH,
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
+        MAX_EXPRESSION_BYTES, MAX_EXPRESSION_AST_NODES,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
@@ -89,6 +90,7 @@ else:
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, MAX_LINUX_STRUCT_DEPTH,
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
+        MAX_EXPRESSION_BYTES, MAX_EXPRESSION_AST_NODES,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
         bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
@@ -519,14 +521,14 @@ class _Lowerer(_ExpressionLowering):
         The bounds are the ones every expression is checked against, so a struct
         value cannot smuggle in a larger expression tree than a scalar can.
         """
-        if not source or len(source.encode("utf-8")) > 256:
-            fail(node, "expression must contain 1..256 UTF-8 bytes")
+        if not source or len(source.encode("utf-8")) > MAX_EXPRESSION_BYTES:
+            fail(node, f"expression must contain 1..{MAX_EXPRESSION_BYTES} UTF-8 bytes")
         try:
             tree = ast.parse(source, mode="eval")
         except SyntaxError as exc:
             fail(node, f"invalid expression {source!r}: {exc.msg}")
-        if sum(1 for _ in ast.walk(tree)) > 64:
-            fail(node, "expression too complex (over 64 AST nodes)")
+        if sum(1 for _ in ast.walk(tree)) > MAX_EXPRESSION_AST_NODES:
+            fail(node, f"expression too complex (over {MAX_EXPRESSION_AST_NODES} AST nodes)")
         with self._sequenced(tree.body):
             return self._struct_value(tree.body, node, required)
 

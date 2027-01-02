@@ -270,10 +270,11 @@ buffer capacity writes `HTMLK_INPUT_ERROR: OUT_OF_RANGE\n` and exits 67.
 `arg=` cannot be combined with `mode=` or `eof=`. The kernel and Ring3 targets
 refuse `<read>` with `HK211_TARGET` (`<read> is only supported on the Linux target`).
 `<struct>` declarations are siblings of the entrypoint, exactly like
-`<function>`: each holds 1..8 `<field name="f" type="u32|u64|i32|i64"/>`
-children, and a `<let>` naming that type declares a zero-initialised struct
-value. `<let>` therefore requires either `value=` or a declared struct `type=`;
-the value forms are unchanged.
+`<function>`: each holds 1..8 `<field name="f" type="..."/>` children whose
+`type` is `u32`, `u64`, `i32`, `i64`, `bool`, or the name of a declared
+`<struct>` (a by-value nested field), and a `<let>` naming that type declares
+a zero-initialised struct value. `<let>` therefore requires either `value=` or
+a declared struct `type=`; the value forms are unchanged.
 
 ## Character references (entities)
 
