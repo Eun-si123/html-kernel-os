@@ -201,6 +201,9 @@ jobs:
       - name: Differential fuzz (direct x86-64 vs generated C)
         timeout-minutes: 15
         run: python scripts/test_native_fuzz.py --cases 200 --seed 20261214
+      - name: Differential frame order (direct x86-64)
+        timeout-minutes: 5
+        run: python scripts/test_native_frame_order.py
       - name: Native QEMU boot checks (parallel, P=3)
         shell: bash
         run: |
