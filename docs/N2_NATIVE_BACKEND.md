@@ -9200,7 +9200,9 @@ generated C 64 programs — 0 hash differences (expected-error entries also
 unchanged).
 - `python3 scripts/check_docs.py` — OK; `python3 .agents/check_standards.py .`
 — PASS; `git diff --check` — clean.
-- CI: filled after the exact-head run.
+- CI (run [53323018766](https://github.com/Eun-si123/html-kernel-os/actions/runs/53323018766),
+  head `3228734`): 17 checks — 12 passed, 5 skipped, 0 failed, including
+  **Full compiler, kernel, and site validation** (pass, 14m39s).
 
 ### 91.2 Not claimed
 
