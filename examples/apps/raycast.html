@@ -1,0 +1,283 @@
+<!-- Linux-only: a fixed-point (Q16.16) ray caster (raycast v1).
+     Renders one fixed 160x90 scene and writes a binary P6 PPM image to
+     stdout: a checkerboard ground plane (y = 0), three coloured spheres, one
+     directional light and hard shadow rays. No arguments, no stdin.
+
+       raycast > out.ppm
+       python3 scripts/htmlk.py build examples/apps/raycast.html --native --out /tmp/raycast
+       /tmp/raycast > out.ppm
+
+     Every coordinate is an i64 in Q16.16 (1.0 = 65536); the language has no
+     float type. Division truncates toward zero, and the checkerboard floor
+     adjusts negative coordinates by hand.
+
+     Contract (pinned by tests/test_apps_raycast.py):
+       - stdout: "P6\n160 90\n255\n" (14 bytes) then 160 * 90 * 3 = 43,200
+         raster bytes, row-major, one r g b triple per pixel, 8 bits per
+         sample: 43,214 bytes in all. Each 480-byte row is printed as soon as
+         it is rendered, from its own row buffer.
+       - stderr: nothing. exit status: 0. Arguments are ignored.
+       - camera: origin (0, 1.4, -2.5) = (0, 91750, -163840), looking +z.
+         Pixel (px, py) casts direction (sx, sy, 65536) with
+         sx = (2*px + 1 - 160) * 65536 / 160 and
+         sy = (89 - 2*py) * 65536 / 160 (90 degree horizontal field of view).
+       - light: one directional light, unit direction toward the light
+         (26149, 55567, -22880), about (0.4, 0.85, -0.35). Ambient 0.25
+         (16384) plus Lambert 0.75 (49152): intensity is
+         16384 + max(n . L, 0) * 49152 / 65536, and a colour is
+         base * intensity / 65536.
+       - scene: spheres (-85197, 58982, 144179) r 58982 rgb (220, 60, 60),
+         (58982, 39322, 104858) r 39322 rgb (60, 200, 80) and
+         (6554, 22938, 58982) r 22938 rgb (70, 110, 230); plane y = 0, a
+         1-unit checkerboard of base 70 (even) or 220 (odd) grey whose parity
+         is (floor(x) + floor(z)) & 1; sky (no hit) is (30 + up, 45 + up,
+         70 + 2 * up) with up = 89 - py. A ray that finds nothing nearer than
+         t = 40 (2621440) is sky. Shadows are hard: any sphere hit by the
+         shadow ray from the surface, offset by normal / 1024, zeroes the
+         Lambert term.
+       - a sphere hit is the smaller root of the quadratic, with the Q32.32
+         dot products shifted down to Q16.16 before squaring and the root
+         taken with isqrt_u64; the plane hit is t = -oy * 65536 / sy. A
+         sphere normal is (p - c) * 65536 / r.
+       - the output is deterministic: tests pin its sha256 and a few pixels.
+
+     Limits: fixed resolution and scene (no arguments, no stdin), one 16-byte
+     header buffer and one 480-byte row buffer, no heap; Linux only (the
+     kernel and user targets refuse bytes buffers).
+
+     Measuring: build the native binary as above, then run it once per image
+     with stdout redirected to a file, timing it with time.perf_counter
+     around subprocess.run and sampling /proc/<pid>/status VmHWM while it
+     runs. tests/test_apps_raycast.py records the numbers measured on
+     2027-01-03 on an x86-64 Linux VM. -->
+<program>
+  <import path="@stdlib/math.html"/>
+  <struct name="Sphere">
+    <field name="cx" type="i64"/>
+    <field name="cy" type="i64"/>
+    <field name="cz" type="i64"/>
+    <field name="r" type="i64"/>
+    <field name="cr" type="u64"/>
+    <field name="cg" type="u64"/>
+    <field name="cb" type="u64"/>
+  </struct>
+  <struct name="Ray">
+    <field name="ox" type="i64"/>
+    <field name="oy" type="i64"/>
+    <field name="oz" type="i64"/>
+    <field name="dx" type="i64"/>
+    <field name="dy" type="i64"/>
+    <field name="dz" type="i64"/>
+  </struct>
+  <!-- Nearest positive ray parameter t (Q16.16) where the ray meets the
+       sphere, or -1. All products stay inside i64: the Q32.32 dot products
+       are shifted down to Q16.16 before squaring, so b16*b16 and 4*a16*c16
+       are at most about 1e12. -->
+  <function name="hit_sphere" params="s:Sphere,r:Ray" returns="i64">
+    <let name="ocx" type="i64" value="r.ox - s.cx"/>
+    <let name="ocy" type="i64" value="r.oy - s.cy"/>
+    <let name="ocz" type="i64" value="r.oz - s.cz"/>
+    <let name="a" type="i64" value="r.dx * r.dx + r.dy * r.dy + r.dz * r.dz"/>
+    <let name="b" type="i64" value="2 * (ocx * r.dx + ocy * r.dy + ocz * r.dz)"/>
+    <let name="c" type="i64" value="ocx * ocx + ocy * ocy + ocz * ocz - s.r * s.r"/>
+    <let name="a16" type="i64" value="a / 65536"/>
+    <let name="b16" type="i64" value="b / 65536"/>
+    <let name="c16" type="i64" value="c / 65536"/>
+    <let name="disc" type="i64" value="b16 * b16 - 4 * a16 * c16"/>
+    <if test="disc &lt; 0">
+      <return value="-1"/>
+    </if>
+    <let name="sq" type="i64" value="i64(isqrt_u64(u64(disc)))"/>
+    <let name="num" type="i64" value="(0 - b16 - sq) * 65536"/>
+    <return value="num / (2 * a16)"/>
+  </function>
+  <main>
+    <let name="W" type="u64" value="160"/>
+    <let name="H" type="u64" value="90"/>
+    <let name="TMAX" type="i64" value="2621440"/>
+    <let name="Lx" type="i64" value="26149"/>
+    <let name="Ly" type="i64" value="55567"/>
+    <let name="Lz" type="i64" value="-22880"/>
+    <let name="CAMX" type="i64" value="0"/>
+    <let name="CAMY" type="i64" value="91750"/>
+    <let name="CAMZ" type="i64" value="-163840"/>
+    <array name="sph" type="Sphere" length="3"/>
+    <set name="sph[0].cx" value="-85197"/>
+    <set name="sph[0].cy" value="58982"/>
+    <set name="sph[0].cz" value="144179"/>
+    <set name="sph[0].r" value="58982"/>
+    <set name="sph[0].cr" value="220"/>
+    <set name="sph[0].cg" value="60"/>
+    <set name="sph[0].cb" value="60"/>
+    <set name="sph[1].cx" value="58982"/>
+    <set name="sph[1].cy" value="39322"/>
+    <set name="sph[1].cz" value="104858"/>
+    <set name="sph[1].r" value="39322"/>
+    <set name="sph[1].cr" value="60"/>
+    <set name="sph[1].cg" value="200"/>
+    <set name="sph[1].cb" value="80"/>
+    <set name="sph[2].cx" value="6554"/>
+    <set name="sph[2].cy" value="22938"/>
+    <set name="sph[2].cz" value="58982"/>
+    <set name="sph[2].r" value="22938"/>
+    <set name="sph[2].cr" value="70"/>
+    <set name="sph[2].cg" value="110"/>
+    <set name="sph[2].cb" value="230"/>
+    <!-- "P6\n160 90\n255\n" -->
+    <let name="hdr" type="bytes" length="16"/>
+    <store name="hdr" index="0" value="80"/>
+    <store name="hdr" index="1" value="54"/>
+    <store name="hdr" index="2" value="10"/>
+    <store name="hdr" index="3" value="49"/>
+    <store name="hdr" index="4" value="54"/>
+    <store name="hdr" index="5" value="48"/>
+    <store name="hdr" index="6" value="32"/>
+    <store name="hdr" index="7" value="57"/>
+    <store name="hdr" index="8" value="48"/>
+    <store name="hdr" index="9" value="10"/>
+    <store name="hdr" index="10" value="50"/>
+    <store name="hdr" index="11" value="53"/>
+    <store name="hdr" index="12" value="53"/>
+    <store name="hdr" index="13" value="10"/>
+    <print value="hdr" length="14" newline="false"/>
+    <let name="row" type="bytes" length="480"/>
+    <let name="py" type="u64" value="0"/>
+    <while test="py &lt; H" max="90">
+      <let name="px" type="u64" value="0"/>
+      <let name="pos" type="u64" value="0"/>
+      <let name="ty" type="i64" value="i64(H) - 1 - i64(2 * py)"/>
+      <let name="sy" type="i64" value="ty * 65536 / i64(W)"/>
+      <while test="px &lt; W" max="160">
+        <let name="tx" type="i64" value="i64(2 * px) + 1 - i64(W)"/>
+        <let name="sx" type="i64" value="tx * 65536 / i64(W)"/>
+        <let name="ray" type="Ray"/>
+        <set name="ray.ox" value="CAMX"/>
+        <set name="ray.oy" value="CAMY"/>
+        <set name="ray.oz" value="CAMZ"/>
+        <set name="ray.dx" value="sx"/>
+        <set name="ray.dy" value="sy"/>
+        <set name="ray.dz" value="65536"/>
+        <let name="best" type="i64" value="TMAX"/>
+        <let name="kind" type="u64" value="0"/>
+        <let name="idx" type="u64" value="0"/>
+        <if test="sy &lt; 0">
+          <let name="tp" type="i64" value="(0 - CAMY) * 65536 / sy"/>
+          <if test="tp &gt; 0">
+            <if test="tp &lt; best">
+              <set name="best" value="tp"/>
+              <set name="kind" value="1"/>
+            </if>
+          </if>
+        </if>
+        <let name="i" type="u64" value="0"/>
+        <while test="i &lt; 3" max="3">
+          <let name="sp" type="Sphere" value="sph[i]"/>
+          <let name="t" type="i64" value="hit_sphere(sp, ray)"/>
+          <if test="t &gt; 0">
+            <if test="t &lt; best">
+              <set name="best" value="t"/>
+              <set name="kind" value="2"/>
+              <set name="idx" value="i"/>
+            </if>
+          </if>
+          <set name="i" value="i + 1"/>
+        </while>
+        <let name="rr" type="u64" value="0"/>
+        <let name="gg" type="u64" value="0"/>
+        <let name="bb" type="u64" value="0"/>
+        <if test="kind == 0">
+          <let name="up" type="u64" value="H - 1 - py"/>
+          <set name="rr" value="30 + up"/>
+          <set name="gg" value="45 + up"/>
+          <set name="bb" value="70 + 2 * up"/>
+        </if>
+        <if test="kind == 1">
+          <let name="pxw" type="i64" value="CAMX + best * sx / 65536"/>
+          <let name="pzw" type="i64" value="CAMZ + best"/>
+          <let name="fx" type="i64" value="pxw / 65536"/>
+          <if test="pxw &lt; 0">
+            <if test="pxw != fx * 65536">
+              <set name="fx" value="fx - 1"/>
+            </if>
+          </if>
+          <let name="fz" type="i64" value="pzw / 65536"/>
+          <if test="pzw &lt; 0">
+            <if test="pzw != fz * 65536">
+              <set name="fz" value="fz - 1"/>
+            </if>
+          </if>
+          <let name="par" type="u64" value="u64(fx + fz) &amp; 1"/>
+          <let name="lam" type="i64" value="Ly"/>
+          <let name="sray" type="Ray"/>
+          <set name="sray.ox" value="pxw"/>
+          <set name="sray.oy" value="64"/>
+          <set name="sray.oz" value="pzw"/>
+          <set name="sray.dx" value="Lx"/>
+          <set name="sray.dy" value="Ly"/>
+          <set name="sray.dz" value="Lz"/>
+          <let name="j" type="u64" value="0"/>
+          <while test="j &lt; 3" max="3">
+            <let name="sp2" type="Sphere" value="sph[j]"/>
+            <let name="ts" type="i64" value="hit_sphere(sp2, sray)"/>
+            <if test="ts &gt; 0">
+              <set name="lam" value="0"/>
+            </if>
+            <set name="j" value="j + 1"/>
+          </while>
+          <let name="inten" type="u64" value="16384 + u64(lam * 49152 / 65536)"/>
+          <let name="base" type="u64" value="70"/>
+          <if test="par == 1">
+            <set name="base" value="220"/>
+          </if>
+          <set name="rr" value="base * inten / 65536"/>
+          <set name="gg" value="rr"/>
+          <set name="bb" value="rr"/>
+        </if>
+        <if test="kind == 2">
+          <let name="sp3" type="Sphere" value="sph[idx]"/>
+          <let name="hx" type="i64" value="CAMX + best * sx / 65536"/>
+          <let name="hy" type="i64" value="CAMY + best * sy / 65536"/>
+          <let name="hz" type="i64" value="CAMZ + best"/>
+          <let name="nx" type="i64" value="(hx - sp3.cx) * 65536 / sp3.r"/>
+          <let name="ny" type="i64" value="(hy - sp3.cy) * 65536 / sp3.r"/>
+          <let name="nz" type="i64" value="(hz - sp3.cz) * 65536 / sp3.r"/>
+          <let name="dot" type="i64" value="(nx * Lx + ny * Ly + nz * Lz) / 65536"/>
+          <let name="lam" type="i64" value="0"/>
+          <if test="dot &gt; 0">
+            <set name="lam" value="dot"/>
+          </if>
+          <if test="lam &gt; 0">
+            <let name="sray2" type="Ray"/>
+            <set name="sray2.ox" value="hx + nx / 1024"/>
+            <set name="sray2.oy" value="hy + ny / 1024"/>
+            <set name="sray2.oz" value="hz + nz / 1024"/>
+            <set name="sray2.dx" value="Lx"/>
+            <set name="sray2.dy" value="Ly"/>
+            <set name="sray2.dz" value="Lz"/>
+            <let name="j2" type="u64" value="0"/>
+            <while test="j2 &lt; 3" max="3">
+              <let name="sp4" type="Sphere" value="sph[j2]"/>
+              <let name="ts2" type="i64" value="hit_sphere(sp4, sray2)"/>
+              <if test="ts2 &gt; 0">
+                <set name="lam" value="0"/>
+              </if>
+              <set name="j2" value="j2 + 1"/>
+            </while>
+          </if>
+          <let name="inten2" type="u64" value="16384 + u64(lam * 49152 / 65536)"/>
+          <set name="rr" value="sp3.cr * inten2 / 65536"/>
+          <set name="gg" value="sp3.cg * inten2 / 65536"/>
+          <set name="bb" value="sp3.cb * inten2 / 65536"/>
+        </if>
+        <store name="row" index="pos" value="rr"/>
+        <store name="row" index="pos + 1" value="gg"/>
+        <store name="row" index="pos + 2" value="bb"/>
+        <set name="pos" value="pos + 3"/>
+        <set name="px" value="px + 1"/>
+      </while>
+      <print value="row" length="480" newline="false"/>
+      <set name="py" value="py + 1"/>
+    </while>
+    <halt/>
+  </main>
+</program>
