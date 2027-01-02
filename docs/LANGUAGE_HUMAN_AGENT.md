@@ -266,7 +266,7 @@ target names. `capabilities.privileges` is read from the typed IR's
 `compiler/ir.py` `PRIVILEGES` table (per-target `ring`, `abi`, `io`,
 `report_budget`, `text_byte_limit`), and `capabilities.print.inside_function_forms`
 keeps the `<function>` rule exact: text and numeric `<print>` are refused
-there, while Linux allows the raw-`bytes` `<print value="buf" length="n"/>`.
+there, while Linux allows the raw-`bytes` `<print value="buf" length="n"/>` (and the optional `offset=` slice start).
 Other semantic constraints **still require a real compile**;
 this schema is discoverability, **not** an exhaustive language-server
 definition or a promise that any tag arrangement is valid.
