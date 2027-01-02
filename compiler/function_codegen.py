@@ -170,6 +170,20 @@ def compile_functions(functions: dict[str, FunctionDef],
                     calls_by_node.setdefault(id(node), Counter()).update(called)
                     return text
 
+                def checked_slice(offset_source: str, count_source: str,
+                                  capacity: int) -> tuple[str, str]:
+                    """One raw-bytes print slice under the buffer's capacity rule."""
+                    called: list[str] = []
+                    count = expression(count_source, node, resolve(), functions=functions,
+                                       calls=called, variable_types=resolve_types(),
+                                       structs=structs, count_only=capacity,
+                                       slice_offset=offset_source, sequence=linux)
+                    offset = expression(offset_source, node, resolve(), functions=functions,
+                                        calls=called, variable_types=resolve_types(),
+                                        structs=structs, offset_only=capacity, sequence=linux)
+                    calls_by_node.setdefault(id(node), Counter()).update(called)
+                    return offset, count
+
                 if node.tag == "print":
                     if "length" not in node.attrs:  # pragma: no cover - parser gate
                         fail(node, "<print> text and numeric output is not allowed "
@@ -182,29 +196,42 @@ def compile_functions(functions: dict[str, FunctionDef],
                         fail(node, bytes_print_value_error(node.attrs.get("value", "")))
                     ref = bytes_is_ref(kind)
                     capacity = DYNAMIC_LENGTH if ref else bytes_length(kind)
-                    count = checked_count(node.attrs["length"], capacity)
                     symbol = resolve()[base]
                     data = f"{symbol}.data" if ref else symbol
                     limit = f"{symbol}.len" if ref else f"UINT64_C({capacity})"
+                    if "offset" in node.attrs:
+                        offset, count = checked_slice(node.attrs["offset"],
+                                                      node.attrs["length"], capacity)
+                        setup = [
+                            f"{pad}  uint64_t htmlk_offset = (uint64_t)({offset});",
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_slice(htmlk_offset, "
+                            f"(uint64_t)({count}), {limit});",
+                        ]
+                        byte = f"{data}[htmlk_offset + htmlk_byte]"
+                    else:
+                        count = checked_count(node.attrs["length"], capacity)
+                        setup = [
+                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
+                            f"{limit});",
+                        ]
+                        byte = f"{data}[htmlk_byte]"
                     if print_stream(node) == "stderr":
                         tail = f"\n{pad}  (void)fputc(10, stderr);" if newline else ""
                         code.extend([
                             f"{pad}{{",
-                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
-                            f"{limit});",
+                            *setup,
                             f"{pad}  (void)fflush(stdout);",
                             f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
-                            f"++htmlk_byte) (void)fputc((int){data}[htmlk_byte], stderr);" + tail,
+                            f"++htmlk_byte) (void)fputc((int){byte}, stderr);" + tail,
                             f"{pad}}}",
                         ])
                     else:
                         tail = f"\n{pad}  outb(10);" if newline else ""
                         code.extend([
                             f"{pad}{{",
-                            f"{pad}  uint64_t htmlk_bytes = htmlk_checked_count((uint64_t)({count}), "
-                            f"{limit});",
+                            *setup,
                             f"{pad}  for (uint64_t htmlk_byte = 0; htmlk_byte < htmlk_bytes; "
-                            f"++htmlk_byte) outb({data}[htmlk_byte]);" + tail,
+                            f"++htmlk_byte) outb({byte});" + tail,
                             f"{pad}}}",
                         ])
                 elif node.tag == "let":
