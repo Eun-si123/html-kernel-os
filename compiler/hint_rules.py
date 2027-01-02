@@ -833,6 +833,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'Raw byte output names the buffer in value= and gives the count in '
             'length=: <print value="s" length="n"/>. Use a plain <print value="x"/> '
             'for one number and <print value="s" length="s_len"/> for n raw bytes.')
+    if "<print offset=...> needs length=" in message:
+        return "HK102_ATTRS", (
+            'offset= is the start byte of a bytes slice and only pairs with length=: '
+            'write <print value="s" offset="k" length="n"/> to print the n bytes '
+            'starting at byte k of the buffer s. A text print takes no offset=, and '
+            'offset= without length= is refused.')
     if "<print length=...> needs the name of a declared bytes buffer" in message:
         return "HK202_TYPE", (
             'The value= of a bytes print must be the bare name of a declared bytes '
@@ -945,6 +951,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'non-negative integer literal from 0 to the buffer capacity: pass a '
             'u64 variable n or a literal such as length="5"; negative numbers, '
             'booleans and signed values are refused.')
+    if "bytes print offset must be u32/u64 or a non-negative integer literal" in message:
+        return "HK202_TYPE", (
+            'The offset= of <print value="s" offset="k" length="n"/> is the start '
+            'byte of the slice: pass a u32/u64 value or a non-negative integer '
+            'literal from 0 to the buffer capacity; negative numbers, booleans and '
+            'signed values are refused.')
     if "bytes index" in message and "out of bounds for length" in message:
         return "HK301_BOUNDS", (
             'A bytes buffer of length N has valid indexes 0..N-1: read s[0] for the '
@@ -956,6 +968,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'A bytes print length must be 0..N for a buffer of capacity N: 0 writes '
             'nothing and N writes the whole buffer. The same out-of-range count '
             'exits 66 with HTMLK_ARRAY_BOUNDS at run time when it is not a literal.')
+    if "bytes print offset" in message and "out of bounds for length" in message:
+        return "HK301_BOUNDS", (
+            'A bytes print slice must stay inside the buffer: for a buffer of '
+            'capacity N, <print value="s" offset="k" length="n"/> needs '
+            'k + n <= N. The same out-of-range offset or length exits 66 with '
+            'HTMLK_ARRAY_BOUNDS at run time when it is not a literal.')
     if "requires an indexed element" in message:
         quoted = re.search(r"array '([^']*)'", message)
         name = quoted.group(1) if quoted else "a"

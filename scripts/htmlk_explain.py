@@ -468,7 +468,7 @@ CATALOG: tuple[Entry, ...] = (
             source='<program>\n  <main>\n    <print value="42" colour="red"/>\n'
                    '    <halt/>\n  </main>\n</program>\n',
             produces=Observed("HK102_ATTRS", 3, 5,
-                              'Allowed attributes: length, newline, stream, value. Use documented '
+                              'Allowed attributes: length, newline, offset, stream, value. Use documented '
                               'names and quoted values; value semantics are target-specific.')),
         fixed=Example(
             kind="source",

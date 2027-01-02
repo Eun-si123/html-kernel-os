@@ -63,7 +63,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<let>` | `count`, `length`, `name`, `text`, `type`, `value` | `name` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<main>` | — | — | `program` |
 | `<onboot>` | — | — | `kernel` |
-| `<print>` | `length`, `newline`, `stream`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while`; `function` only for bytes <print value="buf" length="n"/> (text/numeric <print> belong in <main>/<onboot>) |
+| `<print>` | `length`, `newline`, `offset`, `stream`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while`; `function` only for bytes <print value="buf" length="n"/> (text/numeric <print> belong in <main>/<onboot>) |
 | `<program>` | `arch` | — | document root |
 | `<read>` | `arg`, `count`, `eof`, `into`, `mode`, `truncated`, `want` | `count`, `into` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
@@ -218,7 +218,13 @@ literal integer constant outside `0..255` (for example `256`, `300`, `-1` or the
 folded sign chain `-(-256)`) is refused at compile time; and
 `<print value="s" length="n"/>` writes `n` raw
 bytes (`n` is `u32`/`u64` or a non-negative literal, `0..N`) followed by a
-newline unless `newline="false"` is written. An index at or above `N` or a
+newline unless `newline="false"` is written, and the optional
+`offset="k"` writes the slice `s[k .. k+n)` (`k` follows the same
+`u32`/`u64`-or-literal rule; `k + n <= N`, so a constant slice is
+`HK301_BOUNDS` and a runtime one exits 66 with `HTMLK_ARRAY_BOUNDS`). `offset=`
+only pairs with `length=` on a bytes buffer: `offset=` without `length=`, or on
+a text/numeric `<print>`, is refused with `HK102_ATTRS`. Omitting `offset=`
+keeps offset 0 and the unchanged output. An index at or above `N` or a
 length above `N` writes `HTMLK_ARRAY_BOUNDS\n` to stderr and exits 66 on both
 generated C and the direct x86-64 backend; a literal out-of-range index or
 length is refused at compile time. The kernel and Ring3 targets refuse bytes
@@ -227,7 +233,8 @@ only supported on the Linux target`).
 
 Every `<print>` form appends a trailing LF by default (`newline="true"`): the
 numeric `<print value="expr"/>`, the text body `<print>hello</print>` and the
-raw bytes `<print value="s" length="n"/>`. `newline="false"` omits that LF on
+raw bytes `<print value="s" length="n"/>` (and its slice
+`<print value="s" offset="k" length="n"/>`). `newline="false"` omits that LF on
 the Linux and kernel targets, for example
 `<print newline="false">words: </print><print value="words"/>` or
 `<print value="buf" length="n" newline="false"/>`. `newline=` accepts exactly
@@ -464,7 +471,7 @@ whole. No invalid input is accepted silently — each case raises
 | bytes text literal mistakes | `text="가나다"` on `length="8"`, `text="a\rb"`, `text="a\0"`, `text="abc\"`, `value="65" text="a"`, `text="a"` on a non-`bytes` `<let>` | positioned `bytes text encodes to 9 UTF-8 bytes, which exceeds length 8; …` (`HK301_BOUNDS`) / `bytes text has unsupported escape '\r'; supported escapes are \n, \t, \\ and \"` / `bytes text has unsupported escape '\0'; …` / `bytes text ends with a lone backslash; …` / `a bytes buffer cannot take both value= and text=; …` / `text= is only valid with type="bytes"; …` (each `HK102_ATTRS`) |
 | bytes text `count=` mistakes | `<let type="bytes" text="hi" count="n"/>` without `text` or on a scalar, `count="1n"`, `count="n"` undeclared / a `u32` / the buffer itself, `count=` on `kernel`/`user` | positioned `bytes count= needs a text="..." literal to count; …` / `count= is only valid with type="bytes" and text="..."; …` / `<let> count= must be the plain name of a declared u64 variable (got '1n'); …` / `<let> count= names 'n', which is not declared here; …` / `<let> count= must name a declared u64 variable; 'n' is u32, not u64` / `<let> count= cannot name the bytes buffer 's' itself; …` (each `HK102_ATTRS`/`HK202_TYPE`) / `bytes count= is only supported on the Linux target` (`HK211_TARGET`) |
 | `<print>` newline / `text=` mistakes | `newline="yes"`, `<print newline="false">x</print>` on `user`, `<print text="hi"/>` | positioned `newline must be "true" or "false" (got 'yes')` (`HK102_ATTRS`) / `<print newline="false"> is not supported on the Ring3 user target; …` (`HK211_TARGET`) / `<print> has no text= attribute: write <print>text</print>, or <print newline="false">text</print> to omit the trailing newline` (`HK102_ATTRS`) |
-| bytes read/write/print mistakes | `<print value="s"/>`, `<print value="12" length="4"/>`, `<set name="s[0]" value="1"/>`, `s[5]` on `length="4"`, `<print value="s" length="5"/>` on `length="4"` | positioned `bytes buffer 's' requires an indexed byte; use s[index] or <print value="s" length="n"/>` / `<print length=...> needs the name of a declared bytes buffer in value= (got '12'); …` / `bytes buffer 's' holds raw bytes, not a scalar or struct: …` / `bytes index 5 out of bounds for length 4 (valid indexes are 0..3)` / `bytes length 5 out of bounds for length 4 (valid lengths are 0..4)` |
+| bytes read/write/print mistakes | `<print value="s"/>`, `<print value="12" length="4"/>`, `<set name="s[0]" value="1"/>`, `s[5]` on `length="4"`, `<print value="s" length="5"/>` on `length="4"`, `<print value="s" offset="1" length="4"/>` on `length="4"`, `<print value="s" offset="9" length="1"/>`, `<print offset="1">hi</print>` | positioned `bytes buffer 's' requires an indexed byte; use s[index] or <print value="s" length="n"/>` / `<print length=...> needs the name of a declared bytes buffer in value= (got '12'); …` / `bytes buffer 's' holds raw bytes, not a scalar or struct: …` / `bytes index 5 out of bounds for length 4 (valid indexes are 0..3)` / `bytes length 5 out of bounds for length 4 (valid lengths are 0..4)` / `bytes print offset 1 with length 4 out of bounds for length 4 (offset + length must be at most 4)` / `bytes print offset 9 out of bounds for length 4 (valid offsets are 0..4)` / `<print offset=...> needs length=: write <print value="s" offset="k" length="n"/>` |
 | bytes literal store out of range | `<store name="s" index="0" value="300"/>`, `value="256"`, `value="-1"`, `value="-(-256)"` on a bytes buffer | positioned `bytes store literal value must be in 0..255 (got 300); …` (`HK301_BOUNDS`); a runtime `u64` value keeps the low 8 bits instead |
 | `<read>` declaration or target mistakes | `<read into="buf" count="n" mode="line"/>` without the buffer/count declarations, `count=` naming a `u32`, `mode="token"`, `want=` outside `mode="bytes"`, `truncated=` outside `mode="line"`, `want`/`count` or `eof`/`truncated` alias, `<read .../>` on `kernel`/`user` | positioned `<read> into= names 'buf', which is not declared here; declare <let name="buf" type="bytes" length="64"/> before it` / `<read> count= must name a declared u64 variable; 'n' is u32, not u64` / `<read> mode must be "line", "word" or "bytes" (got 'token')` / `<read> want= is only valid with mode="bytes"` / `<read> truncated= is only valid with mode="line"` / `<read> want= and count= cannot name the same variable 'n'` / `<read> is only supported on the Linux target` (`HK211_TARGET`) |
 | Text limit | `<print>` with 4097 bytes on `kernel`/`user`, 1,048,577 bytes on Linux | positioned `<print> must contain 1..4096 UTF-8 bytes` (Linux: `1..1048576`) |

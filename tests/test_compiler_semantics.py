@@ -71,6 +71,9 @@ SURFACE: list[tuple[str, str, str]] = [
     ("bytes text literal (Linux only)",
      program('<let name="s" type="bytes" length="8" text="hi"/>'
              '<print value="s" length="2"/><halt/>'), "linux"),
+    ("bytes print slice with offset (Linux only)",
+     program('<let name="s" type="bytes" length="8" text="hi"/>'
+             '<print value="s" offset="1" length="1"/><halt/>'), "linux"),
     ("bytes text literal with count (Linux only)",
      program('<let name="n" type="u64" value="0"/>'
              '<let name="s" type="bytes" length="8" text="hi" count="n"/>'
@@ -681,7 +684,8 @@ class StructuralPositionTests(unittest.TestCase):
                 cwd=ROOT, capture_output=True, text=True, timeout=60)
             diagnostic, = json.loads(result.stdout)["diagnostics"]
             self.assertEqual(diagnostic["code"], "HK102_ATTRS")
-            self.assertIn("Allowed attributes: length, newline, stream, value", diagnostic["hint"])
+            self.assertIn("Allowed attributes: length, newline, offset, stream, value",
+                          diagnostic["hint"])
             self.assertIn("bare name has no value", diagnostic["hint"])
 
 

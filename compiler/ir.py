@@ -60,14 +60,16 @@ if __package__:
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
         ARRAY_INDEX_TYPE_ERROR, VOID_TYPE, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
         STRUCT_CALL_STATEMENT_ERROR, RETURN_VALUE_REQUIRED_ERROR, HALT_CODE_TARGET_ERROR,
-        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_OFFSET_TYPE_ERROR, BYTES_REF,
+        BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, MAX_LINUX_STRUCT_DEPTH,
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         MAX_EXPRESSION_BYTES, MAX_EXPRESSION_AST_NODES,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
-        bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
+        bytes_length_out_of_bounds, bytes_offset_out_of_bounds, bytes_print_value_error,
+        bytes_set_error, bytes_slice_out_of_bounds,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
@@ -85,14 +87,16 @@ else:
         BOOL_LITERALS, BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_INDEX_TYPE_ERROR,
         ARRAY_INDEX_TYPE_ERROR, VOID_TYPE, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
         STRUCT_CALL_STATEMENT_ERROR, RETURN_VALUE_REQUIRED_ERROR, HALT_CODE_TARGET_ERROR,
-        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF, BYTES_STORE_LITERAL_ERROR,
+        BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_OFFSET_TYPE_ERROR, BYTES_REF,
+        BYTES_STORE_LITERAL_ERROR,
         BYTES_TYPE, CONDITIONS, CompileError, FIELD_ACCESS_ERROR, FunctionDef,
         function_costs, MAX_OUTPUT_BYTES, MAX_RUNTIME_STEPS, MAX_SOURCE_BYTES, MAX_LINUX_SOURCE_BYTES, Node,
         NUMBER_NOT_BOOL, Program, READ_LINUX_ONLY, READ_MODES, MAX_STRUCT_DEPTH, MAX_LINUX_STRUCT_DEPTH,
         INPUT_ARG_LIMIT, SCALAR_TYPES, UINT64_MAX,
         MAX_EXPRESSION_BYTES, MAX_EXPRESSION_AST_NODES,
         array_code, array_is_ref, bytes_code, bytes_index_out_of_bounds, bytes_is_ref,
-        bytes_length_out_of_bounds, bytes_print_value_error, bytes_set_error,
+        bytes_length_out_of_bounds, bytes_offset_out_of_bounds, bytes_print_value_error,
+        bytes_set_error, bytes_slice_out_of_bounds,
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
@@ -843,16 +847,39 @@ class _Lowerer(_ExpressionLowering):
                 if length.type not in (Type.U32, Type.U64):
                     fail(node, BYTES_LENGTH_TYPE_ERROR)
                 constant = self._constant(length)
+                offset: ExprIR | None = None
+                offset_constant: int | None = None
+                if "offset" in node.attrs:
+                    offset = self._lower_bytes_operand(node.attrs["offset"], node,
+                                                       BYTES_LENGTH_KINDS,
+                                                       BYTES_OFFSET_TYPE_ERROR)
+                    if offset.type not in (Type.U32, Type.U64):
+                        fail(node, BYTES_OFFSET_TYPE_ERROR)
+                    offset_constant = self._constant(offset)
                 capacity = buffer.type.length
                 if capacity is None:
                     bounds = BoundsRule.RUNTIME_CHECKED
-                else:
+                elif offset is None:
                     if constant is not None and not 0 <= constant <= capacity:
                         fail(node, bytes_length_out_of_bounds(constant, capacity))
                     bounds = (BoundsRule.STATIC_IN_RANGE if constant is not None
                               else BoundsRule.RUNTIME_CHECKED)
+                elif offset_constant is not None:
+                    if not 0 <= offset_constant <= capacity:
+                        fail(node, bytes_offset_out_of_bounds(offset_constant, capacity))
+                    if constant is not None:
+                        if not 0 <= constant <= capacity - offset_constant:
+                            fail(node, bytes_slice_out_of_bounds(
+                                offset_constant, constant, capacity))
+                        bounds = BoundsRule.STATIC_IN_RANGE
+                    else:
+                        bounds = BoundsRule.RUNTIME_CHECKED
+                else:
+                    if constant is not None and not 0 <= constant <= capacity:
+                        fail(node, bytes_length_out_of_bounds(constant, capacity))
+                    bounds = BoundsRule.RUNTIME_CHECKED
                 return PrintBytesIR(pos, scope, weight, buffer, length, bounds,
-                                    FaultRule.ARRAY_BOUNDS, newline, stderr)
+                                    FaultRule.ARRAY_BOUNDS, newline, stderr, offset)
             if "value" in node.attrs:
                 value = self._lower_expr(node.attrs["value"], node)
                 return PrintValueIR(pos, scope, weight, value,

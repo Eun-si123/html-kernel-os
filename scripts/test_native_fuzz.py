@@ -1949,7 +1949,8 @@ def coverage(ir, source: str) -> dict[str, int]:
         if isinstance(node, PrintValueIR):
             return (node.value,)
         if isinstance(node, PrintBytesIR):
-            return (node.length,)
+            return ((node.offset, node.length) if node.offset is not None
+                    else (node.length,))
         if isinstance(node, (LetIR, SetIR, ReturnIR, CallStmtIR)):
             return (node.value,) if node.value is not None else ()
         if isinstance(node, SetFieldIR):
