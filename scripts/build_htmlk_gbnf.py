@@ -153,6 +153,10 @@ VALUES = {
     "count": "ident",
     "mode": "ident",
     "eof": "ident",
+    # <read mode="bytes" want="limit"> and <read mode="line" truncated="cut">
+    # each name a pre-declared u64 / bool variable (Linux only).
+    "want": "ident",
+    "truncated": "ident",
     "newline": "newlineval",
     "stream": "streamval",
     "text": "attrtext",

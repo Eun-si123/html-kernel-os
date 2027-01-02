@@ -621,39 +621,86 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'argv[k]: build with --target linux. Declare the buffer first '
             '(<let name="buf" type="bytes" length="64"/>), a u64 count variable '
             'and optionally a bool eof flag, then write <read into="buf" '
-            'count="n" mode="line|word" eof="done"/> or <read into="buf" '
+            'count="n" mode="line|word|bytes" eof="done"/> or <read into="buf" '
             'count="n" arg="1"/>. The kernel and Ring3 targets have no stdin or '
             'argv channel and refuse <read> by name.')
     if "<read> mode must be" in message:
         return "HK202_TYPE", (
             'mode= chooses how many bytes one <read> takes: mode="line" reads one '
-            'line (strips the trailing LF or CRLF) and mode="word" skips ASCII '
-            'whitespace and reads one word. Any other spelling is refused at compile '
-            'time; write mode="line" or mode="word", or arg="k" to copy argv[k].')
+            'line (strips the trailing LF or CRLF, optional truncated= bool flag '
+            'cuts an over-capacity line), mode="word" skips ASCII whitespace and '
+            'reads one word, and mode="bytes" reads up to want= raw bytes with LF '
+            'and CR kept. Any other spelling is refused at compile time; write '
+            'mode="line", mode="word" or mode="bytes", or arg="k" to copy argv[k].')
+    if "<read> want= is only valid with mode=\"bytes\"" in message:
+        return "HK102_ATTRS", (
+            'want= limits how many raw bytes mode="bytes" reads: write <read '
+            'into="buf" count="n" mode="bytes" want="limit"/> with a declared u64 '
+            'variable, or omit want= to read up to the buffer capacity.')
+    if "<read> truncated= is only valid with mode=\"line\"" in message:
+        return "HK102_ATTRS", (
+            'truncated= flags an over-capacity line on mode="line": write <read '
+            'into="buf" count="n" mode="line" truncated="cut"/> with a declared '
+            'bool variable; the rest of the line is discarded instead of exit 67.')
+    if "<read> want= and count= cannot name the same variable" in message:
+        return "HK102_ATTRS", (
+            'want= and count= need two different declared u64 variables: one holds '
+            'the requested length and the other receives the stored byte count. '
+            'Write <let name="want" type="u64" value="8"/> and <let name="n" '
+            'type="u64" value="0"/> before <read into="buf" count="n" '
+            'mode="bytes" want="want"/>.')
+    if "<read> eof= and truncated= cannot name the same variable" in message:
+        return "HK102_ATTRS", (
+            'eof= and truncated= need two different declared bool variables: eof= '
+            'reports end of input and truncated= reports a cut line. Declare both '
+            '<let type="bool" value="false"/> before <read into="buf" count="n" '
+            'mode="line" eof="done" truncated="cut"/>.')
+    if "<read> want= names" in message:
+        return "HK202_TYPE", (
+            'want= names a u64 variable declared earlier in the same or an enclosing '
+            'scope, which holds the maximum number of raw bytes to read: <let '
+            'name="want" type="u64" value="8"/> before <read into="buf" count="n" '
+            'mode="bytes" want="want"/>.')
+    if "<read> want= must name a declared u64" in message:
+        return "HK202_TYPE", (
+            'want= must name a declared u64 variable (u32, i64, bool or bytes are '
+            'refused): <let name="want" type="u64" value="8"/> then <read '
+            'into="buf" count="n" mode="bytes" want="want"/>.')
+    if "<read> truncated= names" in message:
+        return "HK202_TYPE", (
+            'truncated= names a bool variable declared earlier in the same or an '
+            'enclosing scope, set true when an over-capacity line was cut: <let '
+            'name="cut" type="bool" value="false"/> before <read into="buf" '
+            'count="n" mode="line" truncated="cut"/>.')
+    if "<read> truncated= must name a declared bool" in message:
+        return "HK202_TYPE", (
+            'truncated= must name a declared bool variable (u64 and other types '
+            'are refused): <let name="cut" type="bool" value="false"/> then '
+            '<read into="buf" count="n" mode="line" truncated="cut"/>.')
     if "<read> arg must be" in message:
         return "HK102_ATTRS", (
             'arg= is a literal command-line argument position starting at 1: '
             'arg="1" copies argv[1] into the bytes buffer. Write positive decimal '
             'digits only (no 0, sign, name or expression); omit arg= to read from '
-            'stdin with mode="line" or mode="word".')
+            'stdin with mode="line", mode="word" or mode="bytes".')
     if "<read> arg= reads argv[k] directly and cannot be combined" in message:
         return "HK102_ATTRS", (
-            'arg= copies one argv[k] directly into the buffer and takes no mode= or '
-            'eof=: write <read into="buf" count="n" arg="1"/> alone, or read stdin '
-            'with <read into="buf" count="n" mode="line|word" eof="done"/> '
-            'without arg=.')
+            'arg= copies one argv[k] directly into the buffer and takes no mode=, '
+            'eof=, want= or truncated=: write <read into="buf" count="n" arg="1"/> '
+            'alone, or read stdin with <read into="buf" count="n" '
+            'mode="line|word|bytes" eof="done"/> without arg=.')
     if "<read> needs mode=" in message:
         return "HK102_ATTRS", (
-            'Write mode="line" or mode="word" to read stdin into the bytes buffer, '
-            'or arg="1" to copy argv[1]: <read into="buf" count="n" mode="line"/> '
-            'or <read into="buf" count="n" arg="1"/>. into= and count= are always '
-            'required.')
+            'Write mode="line", mode="word" or mode="bytes" to read stdin into '
+            'the bytes buffer, or arg="1" to copy argv[1]: <read into="buf" '
+            'count="n" mode="line"/> or <read into="buf" count="n" arg="1"/>. '
+            'into= and count= are always required.')
     if "<read>" in message and "must be the plain name of a declared variable" in message:
         return "HK202_TYPE", (
-            'into=, count= and eof= take bare declared variable names (no brackets, '
-            'expressions or quotes): <read into="buf" count="n" mode="line" '
-            'eof="done"/>. Declare the bytes buffer, a u64 count and a bool eof flag '
-            'before the element.')
+            'into=, count=, eof=, want= and truncated= take bare declared variable '
+            'names (no brackets, expressions or quotes): <read into="buf" '
+            'count="n" mode="line" eof="done"/>. Declare the bytes buffer, a u64 '
+            'count and any bool eof or truncated flag before the element.')
     if "<read> into=" in message:
         return "HK202_TYPE", (
             'into= names a bytes buffer declared earlier in the same or an enclosing '
@@ -685,11 +732,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
     if "invalid attributes on <read>" in message:
         return "HK102_ATTRS", (
             '<read> takes into= (a declared bytes buffer), count= (a declared u64 '
-            'variable), plus either mode="line" or mode="word" (with optional eof=, '
-            'a declared bool variable) or arg="k" (copy argv[k]): <read '
-            'into="buf" count="n" mode="line" eof="done"/> or <read '
-            'into="buf" count="n" arg="1"/>. into= and count= are always required, '
-            'and arg= cannot be combined with mode= or eof=.')
+            'variable), plus either mode="line|word|bytes" (line adds optional '
+            'truncated= bool, bytes adds optional want= u64; both accept optional '
+            'eof= bool) or arg="k" (copy argv[k]): <read into="buf" count="n" '
+            'mode="line" eof="done"/> or <read into="buf" count="n" arg="1"/>. '
+            'into= and count= are always required, and arg= cannot be combined '
+            'with mode=, eof=, want= or truncated=.')
     if "<read> arg= needs a positive decimal integer literal" in message:
         return "HK102_ATTRS", (
             'Write <read into="buf" count="n" arg="1"/> with a positive decimal '
@@ -704,8 +752,9 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK202_TYPE", (
             '<input> reads one number token, not text. For a bytes buffer declare '
             '<let name="buf" type="bytes" length="64"/> and a count variable '
-            '<let name="n" type="u64" value="0"/> first, then read one line or word '
-            'with <read into="buf" count="n" mode="line|word"/>.')
+            '<let name="n" type="u64" value="0"/> first, then read one line, word or '
+            'raw bytes with <read into="buf" count="n" mode="line|word|bytes"/> '
+            'or copy argv[k] with arg="k".')
     if "bytes is only supported on the Linux target" in message:
         return "HK211_TARGET", (
             'A bytes buffer is fixed-length stack byte storage for Linux processes: '

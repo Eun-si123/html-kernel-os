@@ -1357,8 +1357,11 @@ def _input_family(rows: list[RuntimeFailure]) -> RuntimeFailure:
         fix=("Pass the input the program reads (stdin tokens, or argv[k] with "
              "arg=\"k\", 1-based), add ok=\"flag\" to <input> or eof=\"done\" "
              "to <read> so a failed read stores 0 and sets the flag false instead "
-             "of exiting 67, and enlarge the bytes buffer when a <read> line, "
-             "word or argument is longer than its capacity."),
+             "of exiting 67, enlarge the bytes buffer when a <read> line, word "
+             "or argument is longer than its capacity, or add truncated=\"cut\" "
+             "to mode=\"line\" to cut over-capacity lines at capacity and keep "
+             "reading the following lines; mode=\"bytes\" with want= reads an "
+             "exact raw chunk and rejects want > capacity."),
         related_hk=parts[0].related_hk, docs=parts[0].docs,
         variants=tuple(part.marker for part in parts))
 

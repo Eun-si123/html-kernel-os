@@ -591,7 +591,7 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("<input> reads one numeric token and cannot read a bytes buffer",
                       diagnostic["message"])
         self.assertIn("<read into=", diagnostic["hint"])
-        self.assertIn('mode="line|word"', diagnostic["hint"])
+        self.assertIn('mode="line|word|bytes"', diagnostic["hint"])
         for build in (lambda: compile_html(source, target="linux"),
                       lambda: lower(source, target="linux")):
             with self.assertRaisesRegex(CompileError, "cannot read a bytes buffer"):
@@ -644,13 +644,13 @@ class RefusalTests(unittest.TestCase):
              '<let name="buf" type="bytes" length="4"/>'
              '<let name="n" type="u64" value="0"/>'
              '<read into="buf" count="n" mode="token"/><print value="n"/>',
-             '<read> mode must be "line" or "word" (got \'token\')',
+             '<read> mode must be "line", "word" or "bytes" (got \'token\')',
              "HK202_TYPE"),
             ("mode-missing",
              '<let name="buf" type="bytes" length="4"/>'
              '<let name="n" type="u64" value="0"/>'
              '<read into="buf" count="n"/><print value="n"/>',
-             '<read> needs mode="line|word" or arg="k"',
+             '<read> needs mode="line|word|bytes" or arg="k"',
              "HK102_ATTRS"),
             ("into-expression",
              '<let name="buf" type="bytes" length="4"/>'

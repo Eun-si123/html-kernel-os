@@ -267,8 +267,8 @@ def compile_functions(functions: dict[str, FunctionDef],
                 elif node.tag == "read":
                     if not linux:  # pragma: no cover - parser gate
                         fail(node, READ_LINUX_ONLY)
-                    capacity, count_name, eof_name = check_read_targets(
-                        node, resolve_types())
+                    capacity, count_name, eof_name, want_name, truncated_name = \
+                        check_read_targets(node, resolve_types())
                     variables = resolve()
                     into = variables[node.attrs["into"]]
                     if bytes_is_ref(resolve_types()[node.attrs["into"]]):
@@ -282,13 +282,25 @@ def compile_functions(functions: dict[str, FunctionDef],
                     else:
                         mode = node.attrs["mode"]
                         if mode not in READ_MODES:  # pragma: no cover - parser gate
-                            fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
-                        helper = ("htmlk_read_line" if mode == "line"
-                                  else "htmlk_read_word")
+                            fail(node, f'<read> mode must be "line", "word" or "bytes" '
+                                       f'(got {mode!r})')
                         done_arg = (f"&{variables[eof_name]}"
                                     if eof_name is not None else "NULL")
-                        code.append(f"{pad}{variables[count_name]} = {helper}("
-                                    f"{data}, {limit}, {done_arg});")
+                        if mode == "bytes":
+                            want_arg = (variables[want_name]
+                                        if want_name is not None else limit)
+                            code.append(f"{pad}{variables[count_name]} = "
+                                        f"htmlk_read_bytes({data}, {limit}, "
+                                        f"{want_arg}, {done_arg});")
+                        elif mode == "line" and truncated_name is not None:
+                            code.append(f"{pad}{variables[count_name]} = "
+                                        f"htmlk_read_line_trunc({data}, {limit}, "
+                                        f"{done_arg}, &{variables[truncated_name]});")
+                        else:
+                            helper = ("htmlk_read_line" if mode == "line"
+                                      else "htmlk_read_word")
+                            code.append(f"{pad}{variables[count_name]} = {helper}("
+                                        f"{data}, {limit}, {done_arg});")
                 elif node.tag == "input":
                     name = validate_name(node)
                     if name in scopes[-1]:

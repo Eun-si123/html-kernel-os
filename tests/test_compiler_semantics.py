@@ -142,6 +142,20 @@ SURFACE: list[tuple[str, str, str]] = [
              '<let name="n" type="u64" value="0"/>'
              '<read into="buf" count="n" mode="word"/>'
              '<print value="n"/><halt/>'), "linux"),
+    ("read raw bytes with want (Linux only)",
+     program('<let name="buf" type="bytes" length="8"/>'
+             '<let name="n" type="u64" value="0"/>'
+             '<let name="want" type="u64" value="4"/>'
+             '<let name="done" type="bool" value="false"/>'
+             '<read into="buf" count="n" mode="bytes" want="want" eof="done"/>'
+             '<print value="n"/><halt/>'), "linux"),
+    ("read a truncated line with truncated flag (Linux only)",
+     program('<let name="buf" type="bytes" length="8"/>'
+             '<let name="n" type="u64" value="0"/>'
+             '<let name="done" type="bool" value="false"/>'
+             '<let name="cut" type="bool" value="false"/>'
+             '<read into="buf" count="n" mode="line" eof="done" truncated="cut"/>'
+             '<print value="n"/><halt/>'), "linux"),
     ("read argv[k] into a bytes buffer (Linux only)",
      program('<let name="buf" type="bytes" length="8"/>'
              '<let name="n" type="u64" value="0"/>'
