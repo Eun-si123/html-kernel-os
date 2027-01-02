@@ -31,15 +31,105 @@ HTML_RING3_UNTIMED_USAGE = (
     "--user-untimed-bounded needs --user-app-html and excludes --user-timeout "
     "and the --user-app-html-proof backends")
 
+PROOF_IMPORT_REFUSED = (
+    "--user-app-html-proof recompiles one snapshot file byte-exactly and "
+    "cannot resolve <import>: bundle it into one file first "
+    "(htmlk bundle --library ...) or pass --user-app-image")
+
+
+def _compiler_modules():
+    """Import `compiler.modules` with the repository root on sys.path."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from compiler import modules
+    return modules
+
+
+def _module_message(source: Path, error: Exception, document=None) -> str:
+    """Name the file and line a module diagnostic really came from.
+
+    `modules.translate` maps a composed-document position back to the file it
+    was spliced from, so a builder never reports a line of its own snapshot.
+    """
+    if document is not None:
+        error = _compiler_modules().translate(error, document)
+    file = getattr(error, "file", None) or str(source)
+    return f"{file}: {error}"
+
+
+def composed_source(source: Path):
+    """The resolved document when `source` uses `<import>`, else None.
+
+    Only a source that actually imports a module takes the module route: an
+    import-free file returns None, so every existing builder command line and
+    its artifact bytes stay exactly what they were.
+    """
+    modules = _compiler_modules()
+    text = source.read_text(encoding="utf-8")
+    try:
+        document = modules.prepare(text, path=str(source))
+    except modules.CompileError as error:  # missing file, cycle, duplicate name
+        raise ValueError(_module_message(source, error)) from None
+    if document.text == text and not document.resolved:
+        return None
+    return document
+
+
+def kernel_native_command(source: Path, out: Path, *, test_exit: bool) -> list[str]:
+    """The N4 kernel backend command: `compiler/native_x86.py --target kernel`.
+
+    A module program is handed over as its resolved snapshot; an import-free
+    source is passed exactly as it came, so its command line and its object
+    bytes are what this builder always produced.
+    """
+    command = [sys.executable, str(ROOT / "compiler/native_x86.py"),
+               str(source), "--target", "kernel", "--out", str(out)]
+    if test_exit:
+        command.append("--qemu-test-exit")
+    return command
+
+
+def kernel_c_source(source: Path, document) -> str:
+    """Generated C for a resolved kernel document, in the application's terms."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from compiler.htmlk import compile_html
+    from compiler.language import CompileError
+    try:
+        return compile_html(document.text, target="kernel")
+    except CompileError as error:
+        raise ValueError(_module_message(source, error, document)) from None
+
+
+def check_kernel_native_source(source: Path, document) -> None:
+    """Lower a resolved kernel document before the native backend sees it.
+
+    The backend runs on a snapshot file, so a front-end error has to surface
+    here, against the application file and line it really came from.
+    """
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from compiler.ir import lower
+    from compiler.language import CompileError
+    try:
+        lower(document.text, target="kernel")
+    except CompileError as error:
+        raise ValueError(_module_message(source, error, document)) from None
+
 
 def untimed_bounded_check(source: Path) -> None:
     """An untimed HTML Ring3 build must prove termination statically."""
     sys.path.insert(0, str(ROOT))
     from compiler.language import CompileError
     from compiler.numeric_types import check_untimed_user
+    document = composed_source(source)
+    text = source.read_text(encoding="utf-8") if document is None else document.text
     try:
-        check_untimed_user(source.read_text(encoding="utf-8"))
+        check_untimed_user(text)
     except CompileError as error:
+        if document is not None:
+            raise ValueError("--user-untimed-bounded: "
+                             + _module_message(source, error, document)) from None
         raise ValueError(f"--user-untimed-bounded: {error}") from None
 
 def run(*args: str, cwd: Path | None = None) -> None:
@@ -219,6 +309,12 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
             raise ValueError("HTML proof must be a real non-symlink regular file")
         if user_app_image.is_symlink() or not user_app_image.is_file():
             raise ValueError("HTML proof image must be a real non-symlink regular file")
+        # The proof recompiles this one file byte-exactly, so it has to be the
+        # whole program: an <import> is refused here, before anything is fetched.
+        with user_app_html_proof.open("rb") as handle:
+            head = handle.read(131073).decode("utf-8", errors="replace")
+        if _compiler_modules().scan(head).imports:
+            raise ValueError(PROOF_IMPORT_REFUSED)
     if user_app_native_proof and user_app_html_proof is None:
         raise ValueError("native Ring3 proof requires --user-app-html-proof source and --user-app-image")
     if user_app_native_proof and not (interactive_run and user_fault_recover and
@@ -318,20 +414,25 @@ def build(source: Path, out: Path, cache: Path, work_root: Path, test_exit: bool
         entry_obj = build_dir / "entry.o"
         kernel = build_dir / "kernel.elf"
         iso_root = build_dir / "iso_root"
+        composed = composed_source(source)
         if kernel_native:
             # N4: the HTMLK kernel program is a relocatable ELF64 object written
             # byte by byte by the in-repository backend. No C compiler and no
             # assembler ever see this source; GCC compiles only boot/ below.
-            native_command = [
-                sys.executable, ROOT / "compiler/native_x86.py",
-                str(source.resolve()), "--target", "kernel",
-                "--out", str(generated_obj),
-            ]
-            if test_exit:
-                native_command.append("--qemu-test-exit")
-            run(*native_command)
+            native_source = source.resolve()
+            if composed is not None:
+                # A module program is resolved first: the backend compiles the
+                # resolved document from a snapshot, and a front-end error was
+                # already reported against the file and line it came from.
+                check_kernel_native_source(source, composed)
+                native_source = build_dir / "composed-source.html"
+                native_source.write_text(composed.text, encoding="utf-8")
+            run(*kernel_native_command(native_source, generated_obj,
+                                       test_exit=test_exit))
             run("readelf", "-h", generated_obj)
             run("readelf", "-s", generated_obj)
+        elif composed is not None:
+            generated.write_text(kernel_c_source(source, composed), encoding="utf-8")
         else:
             run(sys.executable, ROOT / "compiler/htmlk.py", source.resolve(), "--out", generated)
         # Deterministic guest ISA: hosted GCC may target BMI2 (SHLX),
