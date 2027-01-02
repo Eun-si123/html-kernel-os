@@ -392,7 +392,7 @@ python3 scripts/htmlk.py new --out hello.html        # 'hello' is the default
 ```
 
 `starters` reports schema-version-1 JSON to agents and a short table to humans:
-for each of the six shipped templates it gives `id`, `title`, `summary`,
+for each of the seven shipped templates it gives `id`, `title`, `summary`,
 `targets`, `path`, `source_bytes`, `source_sha256` and the exact
 `expected_values` it prints, so an agent can check a run's output instead of
 guessing it. `new` writes the shipped bytes of `examples/starters/<id>.html`
@@ -411,6 +411,7 @@ kernel ISO comes from `scripts/build_boot.py`, never from `htmlk.py`.
 | `total` | linux, user | `12` |
 | `helper` | linux, user | `6` |
 | `kernel` | kernel, linux, user | `3 3 3 3` |
+| `stdlib` | linux, user | `12` |
 
 Every command now reports a failure through **one** version-1 document and
 **one** human renderer (`scripts/htmlk_report.py`), so `run`, `build`, `bundle`
