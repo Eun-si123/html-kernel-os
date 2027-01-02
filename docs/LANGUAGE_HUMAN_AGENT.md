@@ -845,8 +845,11 @@ dividing by the gcd before multiplying), `isqrt_u64` (floor square root,
 built one root bit at a time from a candidate at most 2^32 - 1) and
 `mul_mod_u64` ((a * b) mod m by doubling, never forming the product, so
 nothing wraps; m must not be 0). Modular exponentiation is not included: a
-u64 exponent loop over a u64 multiply loop exceeds the non-Linux 20,000-step
-work estimate. `bits64.html` lives in its own file because
+u64 exponent loop over a u64 multiply loop exceeds the 20,000-step static work
+budget still enforced on ring0 `kernel`, the browser `/live/` guest and
+explicit `--user-untimed-bounded` images; default Ring3 (bounded by the x2APIC
+CPU-time limit) and Linux dropped it on 2026-12-31. `bits64.html` lives in its
+own file because
 `bits.html` is at the Ring3 4 KiB code-page cap (`prime-flags.html` uses 4038 of
 4064 bytes), so extra exports there would push existing Ring3 programs over it.
 They name once what the language forces on every caller instead of repeating it:
@@ -890,7 +893,7 @@ python3 scripts/htmlk.py run   build/library-app.html --native             # 64 
 ```
 
 `examples/stdlib/library-app.html` is the same library with no import, because it
-is the app a bundle needs; the bundle is 3072 bytes at this revision, under the
+is the app a bundle needs; the bundle is 3368 bytes at this revision, under the
 `/live/` editor's 4096-byte input, so that document also compiles in the browser
 workbench.
 
