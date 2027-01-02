@@ -137,7 +137,7 @@ def render() -> str:
     function_caps = caps["functions"]
     index_caps = caps["indexes"]
     halt_caps = caps["halt_code"]
-    read_order = ("into", "count", "arg", "mode", "eof")
+    read_order = ("into", "count", "mode", "want", "truncated", "eof", "arg")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"]
                      if name not in read_order])
@@ -168,13 +168,26 @@ def render() -> str:
          f"encoded UTF-8 byte length in a declared {bytes_caps['count_variable_type']} "
          "variable). Read s[i] as 0..255, write <store name=\"s\" index=\"i\" "
          "value=\"v\"/>."),
-        (f"  - `<read>`: <read {read_signature}/> fills a bytes buffer from stdin "
+        (f"  - `<read>`: <read {read_signature}/> reads stdin into a bytes buffer "
          f"with mode=, or copies argv[k] into it with arg= (attributes: "
          f"{_attributes(read_caps['attributes'])}; required: "
          f"{_attributes(read_caps['required_attributes'])}; modes: "
          f"{'|'.join(read_caps['modes'])}; count= receives the byte count and "
-         "optional eof= names a bool set true on EOF; arg= from 1 to 2147483647 "
-         "cannot be combined with mode= or eof=)."),
+         "optional eof= names a bool set true on EOF before any content byte; "
+         "mode=\"bytes\" copies up to want= raw bytes unchanged (0x00/LF/CR/"
+         "0x80..0xFF; want= is a declared u64, default the buffer capacity; "
+         "want>capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67 before "
+         "consuming stdin; want=0 reads nothing with count=0, eof=false; a partial "
+         "read returns count<want, eof=false and the next read reports EOF); "
+         "mode=\"line\" takes an optional truncated= (declared bool) that fills "
+         "capacity, sets it true and discards the rest through LF/CRLF/EOF so the "
+         "next read starts on the next line (exact capacity is not cut; without "
+         "truncated= an over-capacity line writes HTMLK_INPUT_ERROR: OUT_OF_RANGE "
+         "and exits 67); want= is mode=\"bytes\" only and truncated= mode=\"line\" "
+         "only, both are refused with arg= or mode=\"word\", want/count and "
+         "eof/truncated cannot alias; arg= from 1 to 2147483647 copies argv[k] and "
+         "cannot be combined with mode=, eof=, want= or truncated=; kernel and "
+         "Ring3 refuse <read> with HK211_TARGET)."),
         (f"  - `<input>`: <input {input_signature}/> reads one integer token from "
          f"stdin or argv[k] with arg= (types: {'|'.join(input_caps['types'])}; "
          f"required: {_attributes(input_caps['required_attributes'])}; optional "

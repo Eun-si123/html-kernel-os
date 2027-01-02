@@ -286,8 +286,8 @@ RUNTIME_FAILURES: tuple[dict[str, Any], ...] = (
         "causes": (
             "a computed array, struct-array or bytes index is at or above the "
             "length, or a signed i32/i64 index is negative",
-            "a bytes <print> length or <read> content exceeded the buffer "
-            "capacity, or a reference parameter was indexed past its capacity",
+            "a bytes <print> length exceeded the buffer capacity, or a "
+            "reference parameter was indexed past its capacity",
         ),
         "fix": (
             "Check the index before the access with a condition "
@@ -331,8 +331,8 @@ RUNTIME_FAILURES: tuple[dict[str, Any], ...] = (
         "kernel_evidence": None,
         "evidence": "tested",
         "causes": (
-            "<input .../> or <read ... mode=\"line|word\"/> without ok= or eof= "
-            "reached the end of stdin before a token or content byte (an empty "
+            "<input .../> or <read .../> without ok= or eof= reached the end "
+            "of stdin before a token or content byte (an empty "
             "pipe, /dev/null, or fewer tokens than reads)",
         ),
         "fix": (
@@ -398,14 +398,14 @@ RUNTIME_FAILURES: tuple[dict[str, Any], ...] = (
             "(u32/u64 reject a sign, bool accepts only 0 or 1, i32 is "
             "-2147483648..2147483647, i64 is -9223372036854775808.."
             "9223372036854775807)",
-            "a <read> line, word or argv[k] is longer than the bytes buffer "
-            "capacity",
+            "a <read> line without truncated=, word, argv[k] or mode=\"bytes\" "
+            "want= exceeds the bytes buffer capacity",
         ),
         "fix": (
             "Match the declared type to the value's range (for example "
             "type=\"u64\" instead of \"u32\"), add ok=\"flag\" to <input> so an "
             "out-of-range token stores 0 and sets flag false, or enlarge the "
-            "bytes buffer capacity for <read>."
+            "bytes buffer capacity, add truncated=, or lower want= for <read>."
         ),
         "related_hk": ("HK211_TARGET",),
         "docs": ("docs/M2_LANGUAGE_CONTRACT.md", "docs/M2_SYNTAX_BOUNDARY.md",
@@ -730,7 +730,7 @@ def describe() -> dict[str, Any]:
             "The Linux target is an ordinary process, so the small Kernel/Ring3 counts do not apply there: up to 1000000 nodes, 64 element nesting levels, 65536 functions with non-recursive call chains up to 4096 deep, 65536 structs of up to 4096 slots nested 32 deep, 4096 switch cases, 65536 arrays and bytes buffers, and 1 MiB of <print> text. Real memory limits remain: top-level numeric arrays in <main> share 1 GiB of static storage (up to 134217728 elements each), stack arrays (in a function, a nested block or of structs) hold up to 65536 elements, every frame on the deepest non-recursive call path from <main> must fit 2 MiB together, and recursion keeps its own 4 MiB budget. Over-limit counts and memory ceilings are located HK301_BOUNDS errors, except the Linux <switch> 4096-case ceiling (HK110_SWITCH), a struct nested past 32 levels (HK202_TYPE), and <print> text over 1 MiB or <repeat>/<for>/<while max> over 2147483647 iterations (HK100_COMPILE).",
             "On the Linux target only, <let name=\"s\" type=\"bytes\" length=\"N\"/> declares a fixed-length stack byte buffer (N a decimal literal 1..65536, at most 65536 buffers within the stack budget; zero-initialised, or initialised by text=\"...\" with the escapes \\n, \\t, \\\\ and \\\" only; encoded UTF-8 bytes must fit in N, tail bytes stay zero). s[i] reads one unsigned byte 0..255 as u64, <store name=\"s\" index=\"i\" value=\"v\"/> writes the low 8 bits of a u64 value or expression (v mod 256), and <print value=\"s\" length=\"n\"/> writes n raw bytes (n u32/u64 or literal, 0..N) plus a newline unless newline=\"false\". A literal value= stored into a bytes buffer must be 0..255: 256 or -1 is a compile error, while a runtime value keeps its low 8 bits. An index at or above N or a length above N writes HTMLK_ARRAY_BOUNDS to stderr and exits 66 (a literal out-of-range index or length is refused at compile time). An optional count=\"n\" on a text literal names a pre-declared u64 variable that receives the literal's encoded UTF-8 byte count (\"\" gives 0, \"합계: \" gives 8): <let name=\"n\" type=\"u64\" value=\"0\"/><let name=\"s\" type=\"bytes\" length=\"16\" text=\"hello\" count=\"n\"/> stores 5 in n. count= needs text= and type=\"bytes\", and its target must be a declared u64 variable other than the buffer. Kernel and Ring3 refuse bytes with HK211_TARGET.",
             "On the Linux target only, <print> accepts optional stream=\"stdout|stderr\" (default \"stdout\"): stream=\"stderr\" flushes buffered stdout first, then writes that print's text, number or bytes to stderr, so interleaved stdout/stderr bytes match between generated C and the direct x86-64 backend. Kernel and Ring3 refuse stream=\"stderr\" with HK211_TARGET. Every <print> appends a trailing LF by default (newline=\"true\"): numeric <print value=\"x\"/>, text <print>hello</print> and raw bytes <print value=\"s\" length=\"n\"/> alike. newline=\"false\" omits the LF on Linux and kernel (<print newline=\"false\">words: </print><print value=\"n\"/>); any other newline value is a compile error, and the Ring3 user target refuses newline=\"false\" with HK211_TARGET because its reports are line-oriented. <print> has no text= attribute: write <print>hello</print>. On Linux and kernel, UTF-8 text in a <print> body is emitted verbatim as UTF-8 bytes; the Ring3/browser target keeps its printable-ASCII restriction.",
-            "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word\" eof=\"done\"/> fills a declared bytes buffer from stdin: into= is the buffer, count= a declared u64 variable receiving the stored byte count, mode= is required ('line' strips the trailing LF or CRLF, 'word' skips ASCII whitespace and reads one word), and eof= is an optional declared bool variable set true on EOF before any content byte (count=0) or false after a line/word. Without eof= an immediate EOF writes HTMLK_INPUT_ERROR: EOF to stderr and exits 67; input exceeding the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. Instead of mode=, <read into=\"buf\" count=\"n\" arg=\"k\"/> copies the raw bytes of argv[k] (a 1-based decimal literal 1..2147483647, matching <input arg=\"k\"/>) into the buffer and stores its byte count in count=; a missing argv[k] writes HTMLK_INPUT_ERROR: MISSING_ARG to stderr and exits 67, and argv[k] longer than the buffer capacity writes HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. arg= cannot be combined with mode= or eof=. Every outcome is identical in generated C and the direct x86-64 backend. Kernel and Ring3 refuse <read> with HK211_TARGET.",
+            "On the Linux target only, <read into=\"buf\" count=\"n\" mode=\"line|word|bytes\" eof=\"done\"/> reads stdin into a declared bytes buffer: into= is the buffer, count= a declared u64 takes the byte count, mode= is required ('line' strips trailing LF/CRLF, 'word' skips ASCII whitespace, 'bytes' copies up to want= raw bytes keeping 0x00/LF/CR/0x80..0xFF); eof= (optional declared bool) is true on EOF before any content byte (count=0), else immediate EOF fails with EOF. Failures write HTMLK_INPUT_ERROR: <REASON> to stderr and exit 67: OUT_OF_RANGE when input exceeds capacity (a line without truncated=, a word, argv[k], or want>capacity, checked before reading stdin). want= (declared u64, default capacity; mode=\"bytes\" only, refused with arg=) caps bytes per read; want=0 reads nothing (count=0, eof=false); a short read gives count<want, eof=false, then EOF. truncated= (declared bool; mode=\"line\" only, refused with arg=) fills capacity, sets it true and drains to LF/CRLF/EOF so the next read starts on the next line; exact capacity is not cut. want/count and eof/truncated cannot alias. Instead of mode=, <read into=\"buf\" count=\"n\" arg=\"k\"/> copies argv[k] raw bytes (1-based 1..2147483647, as <input arg=\"k\"/>) into buf, length into count=; missing argv[k] is error MISSING_ARG. arg= cannot be combined with mode=, eof=, want= or truncated=. Generated C and direct x86-64 match. Kernel and Ring3 refuse <read> with HK211_TARGET.",
             "Calls are written <call value=\"fn(a, b)\"/>; a function with returns=\"void\" produces no value and is only called this way, while a scalar-returning function's result may also be discarded by <call>. Struct-returning calls stay bound with <let>. A returns=\"void\" function may write a bare <return/> (no value=) to return early; <return value=\"...\"/> is refused there and a bare <return/> is refused in a value-returning function.",
             "On Linux, <halt/> and <halt code=\"N\"/> work at the final top level or early inside <if>/<else>, <while>, <repeat>, <for>/<switch> cases and <function>: buffered stdout flushes first, then the process exits with N (0 if omitted), or 1 if that fails. Linux code= is a decimal literal 0..255 or any canonical u64 expression, exiting with its low 8 bits (v & 0xFF); u32 needs an explicit u64(x) cast, and a constant outside 0..255 is a compile error. Ring3 user and browser accept only a final top-level literal <halt code=\"N\"/> (Ring3 reports N to the kernel) and refuse nested <halt> (HK101_TAG); kernel refuses code= with HK211_TARGET.",
             "Linux functions accept up to 6 parameters (System V registers rdi, rsi, rdx, rcx, r8, r9); kernel and Ring3 keep the 4-parameter limit.",
@@ -836,7 +836,7 @@ def brief() -> dict[str, Any]:
     input_caps = caps["input"]
     print_caps = caps["print"]
     scalars = "/".join(caps["scalar_types"])
-    read_order = ("into", "count", "arg", "mode", "eof")
+    read_order = ("into", "count", "mode", "want", "truncated", "eof", "arg")
     read_names = ([name for name in read_order if name in read_caps["attributes"]]
                   + [name for name in read_caps["attributes"] if name not in read_order])
     read_signature = " ".join(f'{name}="..."' for name in read_names)
@@ -909,10 +909,22 @@ def brief() -> dict[str, Any]:
              f"{_escape_grammar(bytes_caps['text_escapes'])}; count=\"n\" stores its encoded "
              f"UTF-8 byte length in a declared {bytes_caps['count_variable_type']}. Read s[i] "
              "(0..255) and write <store name=\"s\" index=\"i\" value=\"v\"/>."),
-            (f"Linux only: <read {read_signature}/> fills a bytes buffer from stdin "
+            (f"Linux only: <read {read_signature}/> reads stdin into a bytes buffer "
              f"(required: {required_read}; mode is {'|'.join(read_caps['modes'])}; "
-             "count= receives the byte count; optional eof= names a bool set true on EOF; "
-             "arg=\"k\" copies argv[k] instead and cannot be combined with mode=/eof=)."),
+             "count= receives the byte count; optional eof= names a declared bool set "
+             "true on EOF before any content byte). mode=\"bytes\" copies up to want= "
+             "raw bytes unchanged (0x00/LF/CR/0x80..0xFF; want= is an optional declared "
+             "u64, default the buffer capacity; want>capacity writes HTMLK_INPUT_ERROR: "
+             "OUT_OF_RANGE and exits 67 before reading stdin; want=0 reads nothing with "
+             "count=0, eof=false; a partial read returns count<want, eof=false and the "
+             "next read reports EOF). mode=\"line\" takes optional truncated= (a "
+             "declared bool): an over-capacity line fills capacity, sets it true and "
+             "drains to LF/CRLF/EOF so the next read starts on the next line (exact "
+             "capacity is not cut); without truncated= an over-capacity line writes "
+             "HTMLK_INPUT_ERROR: OUT_OF_RANGE and exits 67. want= is refused outside "
+             "mode=\"bytes\", truncated= outside mode=\"line\", and both with arg= or "
+             "mode=\"word\"; want/count and eof/truncated cannot alias. arg=\"k\" "
+             "copies argv[k] instead and cannot be combined with mode=/eof=/want=/truncated=)."),
             (f"Linux only: <input name=\"n\" type=\"{input_types}\" arg=\"k\"/> reads one "
              "integer token from stdin, or argv[k] with arg= (attributes: "
              f"{', '.join(input_caps['attributes'])})."),
@@ -940,8 +952,10 @@ def brief() -> dict[str, Any]:
             "linux-native": (f'<program><main>...</main></program>, ending with <print> then <halt/>; '
                              f'on Linux <while> needs no max= and loops accept up to {limits["linux_loop_max"]}, '
                              'static output is uncapped, <input name="n" type="u64" arg="1"/> reads argv[1], '
-                             '<read into="buf" count="n" mode="line"/> reads stdin into bytes '
-                             'or <read into="buf" count="n" arg="1"/> copies argv[1], <print> '
+                             '<read into="buf" count="n" mode="line|word|bytes"/> reads stdin '
+                             'into bytes (mode="bytes" optional want= raw chunk; mode="line" optional '
+                             'truncated= cut flag), or <read into="buf" count="n" arg="1"/> copies '
+                             'argv[1], <print> '
                              'prints text or bytes with a trailing newline by default, <print '
                              'stream="stderr">... uses stderr, and <halt/> or '
                              '<halt code="N|u64 expr"/> exits at any point (low 8 bits)'),
