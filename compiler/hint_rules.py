@@ -15,7 +15,7 @@ import re
 
 from . import modules
 from .language import (
-    ALLOWED, CHILDREN, SCALAR_TYPES,
+    ALLOWED, CHILDREN, SCALAR_TYPES, TAG_ALIASES, UINT64_MAX,
     ARRAY_INDEX_TYPE_ERROR, CALL_STATEMENT_ERROR,
     STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR,
     MAX_ARRAY_DECLS, MAX_ARRAY_LENGTH, MAX_BYTES_DECLS, MAX_BYTES_LENGTH,
@@ -322,12 +322,17 @@ def _function_names(source: str | None) -> list[str]:
     return sorted(scan.function_names) if scan is not None else []
 
 
+def _canonical_tag(tag: str) -> str:
+    """Resolve a documented spelling alias (<elif>, <main>, <program>)."""
+    return TAG_ALIASES.get(tag, tag)
+
+
 def _unknown_attr_suggestion(tag: str, message: str) -> str:
     """'Did you mean ...? ' for a misspelled attribute, or empty when far."""
     listed = UNKNOWN_ATTR.search(message)
     if not listed:
         return ""
-    allowed = sorted(ALLOWED.get(tag, set()))
+    allowed = sorted(ALLOWED.get(_canonical_tag(tag), set()))
     for unknown in re.findall(r"'([^']*)'", listed.group(1)):
         close = get_close_matches(unknown, allowed, n=1, cutoff=0.6)
         if close:
@@ -730,14 +735,29 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'declared bool variable name, never an expression or brackets; without '
             'ok= a failed read exits 67 with HTMLK_INPUT_ERROR.')
     if "invalid attributes on <read>" in message:
+        suggestion = _unknown_attr_suggestion("read", message)
+        unknown = UNKNOWN_ATTR.search(message)
+        words = re.findall(r"'([^']*)'", unknown.group(1)) if unknown else []
+        cap = ""
+        if any(w in ("limit", "max_bytes", "max", "size", "length", "len", "n")
+               for w in words):
+            cap = ('To cap the raw bytes mode="bytes" reads, use want="w" with a '
+                   'declared u64 variable: <read into="buf" count="n" mode="bytes" '
+                   'want="w"/>. ')
+        elif any(w in ("truncate", "truncated_flag", "cut") for w in words):
+            cap = ('To flag a cut line use truncated="cut" with a declared bool '
+                   'variable on mode="line": <read into="buf" count="n" mode="line" '
+                   'truncated="cut"/>. ')
         return "HK102_ATTRS", (
+            f"{suggestion}{cap}"
             '<read> takes into= (a declared bytes buffer), count= (a declared u64 '
             'variable), plus either mode="line|word|bytes" (line adds optional '
             'truncated= bool, bytes adds optional want= u64; both accept optional '
             'eof= bool) or arg="k" (copy argv[k]): <read into="buf" count="n" '
-            'mode="line" eof="done"/> or <read into="buf" count="n" arg="1"/>. '
-            'into= and count= are always required, and arg= cannot be combined '
-            'with mode=, eof=, want= or truncated=.')
+            'mode="line" eof="done"/>, <read into="buf" count="n" mode="bytes" '
+            'want="w"/> or <read into="buf" count="n" arg="1"/>. into= and '
+            'count= are always required, and arg= cannot be combined with mode=, '
+            'eof=, want= or truncated=.')
     if "<read> arg= needs a positive decimal integer literal" in message:
         return "HK102_ATTRS", (
             'Write <read into="buf" count="n" arg="1"/> with a positive decimal '
@@ -1257,37 +1277,112 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK102_ATTRS", (
             'Write an array element with <store name="a" index="i" value="..."/>; <set> '
             'assigns a whole variable or one struct field (p.x), never an indexed element.')
+    if (" is not allowed under <print>" in message and message.startswith("<")
+            and message.count("<") > 2):
+        return "HK100_COMPILE", (
+            "Raw '<' followed by a letter inside <print> starts a tag. Write &lt; "
+            "instead (<print>a &lt;b</print>) or put a space after '<' "
+            "(<print>a < b</print>).")
     tag = BAD_TAG.search(message)
     if tag:
         name = tag.group(1)
-        if name in CHILDREN:
-            # The tag exists but not under this parent. Never suggest the tag
-            # the reader already wrote; point at the unclosed parent instead.
-            parent = message.rsplit(" under ", 1)[-1].strip().strip("<>")
+        parent = message.rsplit(" under ", 1)[-1].strip().strip("<>")
+        unquoted = None
+        if parent in CHILDREN and ctx.source:
+            lines = ctx.source.splitlines()
+            segment = ""
+            for number in (ctx.line, ctx.line - 1 if ctx.line else None):
+                if number and 1 <= number <= len(lines):
+                    opening = re.search(
+                        rf"<{re.escape(parent)}\b[^>]*>", lines[number - 1])
+                    if opening:
+                        segment += opening.group(0)
+            if segment:
+                # Blank quoted values first so an expression such as a == b
+                # inside value="..." is never mistaken for an unquoted attribute.
+                bare = re.sub(r'"[^"]*"', '""', segment)
+                unquoted = re.search(
+                    r"(?<![\w-])[A-Za-z_][\w-]*=\s*[^\"'\s/>]", bare)
+        if unquoted:
             return "HK101_TAG", (
-                f"<{name}> is a real HTMLK tag, but it cannot sit inside <{parent}>. "
-                f"If you wrote <{parent} ...> and meant it to be empty, close it with "
-                f"'/>' (<{parent} .../>) — not '>' alone — or add </{parent}> before "
-                f"<{name}>; otherwise use only tags allowed under <{parent}>.")
+                f"An attribute value on this line is unquoted "
+                f"(`{unquoted.group(0).strip()}`): HTMLK needs double quotes "
+                'around every value, as in <let name="n" value="3"/>. Without '
+                'them a value runs to the next > and the following tag is read '
+                f'inside <{parent}>.')
+        if name in CHILDREN:
+            if name == "halt" and parent in (
+                    "if", "else", "elseif", "elif", "while", "repeat", "for",
+                    "switch", "function"):
+                if ctx.target == "kernel":
+                    return "HK101_TAG", (
+                        'The kernel target has no early <halt>: keep one <halt/> at '
+                        'the end of <onboot>. Early exit inside blocks is Linux only '
+                        '(--target linux).')
+                return "HK101_TAG", (
+                    'On the Ring3 user and browser targets <halt> is allowed only '
+                    'once at the end of <main>, after the last top-level <print>: '
+                    '<print .../> then <halt/> (or <halt code="N"/>). For early exit '
+                    'inside blocks or functions build with --target linux.')
+            if name == "return" and parent in ("main", "onboot"):
+                return "HK101_TAG", (
+                    '<return> belongs only inside <function>. In <main>/<onboot> end '
+                    'with <halt/>; on Linux <halt/> also exits early inside blocks.')
+            if name == "function" and parent in ("main", "onboot"):
+                return "HK101_TAG", (
+                    f'Declare <function> at the document root beside (not inside) '
+                    f'<{parent}>: move it before or after the whole '
+                    f'<{parent}>...</{parent}> block.')
+            return "HK101_TAG", (
+                f'<{name}> cannot sit inside <{parent}>: move it under a parent tag '
+                f'allowed for <{name}> (htmlk describe lists parents), or add '
+                f'</{parent}> before <{name}> — or write <{parent} .../> with ' "/'>' if "
+                f'<{parent}> was meant to be empty.')
         close = get_close_matches(name, sorted(CHILDREN), n=1, cutoff=0.65)
         hint = (f"Did you mean <{close[0]}>?" if close else
                 "Use only documented HTML Kernel tags and valid parent elements.")
         return "HK101_TAG", hint
     attrs = MISSING_VALUE.search(message)
     if attrs:
-        allowed = ", ".join(sorted(ALLOWED.get(attrs.group(1), set())))
+        tag_name = _canonical_tag(attrs.group(1))
+        allowed = ", ".join(sorted(ALLOWED.get(tag_name, set())))
+        if tag_name == "elseif":
+            return "HK102_ATTRS", (
+                'Write <elseif test="..."> (alias <elif>): one quoted test= '
+                'condition is required, and <else> is the only branch tag with no '
+                'attributes.')
         return "HK102_ATTRS", (f"Allowed attributes: {allowed or '(none)'}. "
                               'Write every attribute as name="value"; a bare name has no value.')
     attrs = BAD_ATTRS.search(message)
     if attrs:
-        if (attrs.group(1) == "while" and "missing=['max']" in message
+        tag = attrs.group(1)
+        tag_name = _canonical_tag(tag)
+        if tag == "else" and "unknown=['if'" in message:
+            return "HK102_ATTRS", (
+                'HTMLK has no <else if>: continue the chain with <elseif test="..."> '
+                '(alias <elif>), inside the <if> before </if> or after </if> at the '
+                'same level. <else> takes no attributes and closes the chain.')
+        if tag_name == "elseif" and "missing=['test']" in message:
+            suggestion = _unknown_attr_suggestion(tag_name, message)
+            return "HK102_ATTRS", (
+                f'{suggestion}Each <elseif test="..."> (alias <elif>) needs one '
+                'quoted test= condition, for example <elseif test="x == 2">. '
+                'Allowed attributes: test.')
+        if tag_name == "for" and ("'(" in message or ";'" in message
+                                   or "missing=['from', 'name', 'to']" in message):
+            return "HK102_ATTRS", (
+                'Write <for name="i" from="0" to="9"> with inclusive unsigned '
+                'decimal literal bounds: name= is the loop variable and from=/to= '
+                'are literals, for example <for name="i" from="0" to="2"> runs '
+                'i = 0, 1, 2. C-style "for (i = 0; ...)" headers are not HTMLK.')
+        if (tag == "while" and "missing=['max']" in message
                 and "unknown=[]" in message):
             return "HK102_ATTRS", (
                 'The kernel target and the browser /live/ guest need max="N" on <while> '
                 '(1..64 iterations): <while test="x &lt; 3" max="64">. On Linux and '
                 'Ring3 max= is optional, so the same loop compiles there without it.')
-        allowed = ", ".join(sorted(ALLOWED.get(attrs.group(1), set())))
-        suggestion = _unknown_attr_suggestion(attrs.group(1), message)
+        allowed = ", ".join(sorted(ALLOWED.get(tag_name, set())))
+        suggestion = _unknown_attr_suggestion(tag, message)
         return "HK102_ATTRS", (f"{suggestion}Allowed attributes: {allowed or '(none)'}. "
                               "Use documented names and quoted values; value semantics are target-specific.")
     if "<let> requires value= or a struct type=" in message or "requires value=; only a declared" in message:
@@ -1328,6 +1423,16 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             'Use <halt/> on kernel, or <halt code="7"/> (0..255) on Linux and '
             '--target user.')
     if "halt code must be a decimal integer" in message:
+        if ctx.target == "kernel":
+            return "HK211_TARGET", (
+                'The kernel target has no exit status and refuses <halt code=...>: '
+                'write bare <halt/> at the end of <onboot>.')
+        if ctx.target == "user":
+            return "HK100_COMPILE", (
+                'The Ring3 user target takes only a literal <halt code="7"/> '
+                '(0..255) as its final top-level statement, with no variable or '
+                'expression. For a u64 expression such as <halt code="errors"/> '
+                'build with --target linux (exits with the low 8 bits).')
         return "HK100_COMPILE", (
             'Write <halt code="7"/> with an ASCII decimal literal 0..255. On Linux '
             'you can also pass a u64 expression such as <halt code="errors"/>; its '
@@ -1365,6 +1470,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             "with --target linux.")
     if "source exceeds" in message or "too many" in message or "exceeds" in message:
         return "HK301_BOUNDS", "Reduce input size, nesting, loop count, or static output budget."
+    if message == "integer literal outside u64 range":
+        return "HK202_TYPE", (
+            f'A literal fits the declared type when it is 0..{UINT64_MAX} for u64 '
+            '(2^64 - 1); i64 tops out at 9223372036854775807. Write a value at or '
+            'below that maximum — an explicit u64(...)/i64(...) conversion cannot '
+            'widen an out-of-range literal; for a negative number declare i64/i32.')
     if "outside" in message and "range" in message:
         return "HK202_TYPE", (
             "Use a literal that fits the declared type, or an explicit "
@@ -1424,6 +1535,12 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
             return "HK100_COMPILE", (
                 'Declare a named <function name="..." params="..." returns="..."> '
                 'at the document root instead of lambda.')
+        if name == "Constant":
+            return "HK100_COMPILE", (
+                'Only integer literals and lowercase true/false are values: write '
+                '<let name="done" type="bool" value="false"/> (not False/True), '
+                'put text inside <print>...</print>, and note HTMLK has no float or '
+                'None literal.')
         return "HK100_COMPILE", (
             'Write one of the documented expression forms: integers, variables, '
             'a[i], p.field, arithmetic + - * / % & | ^ << >>, comparisons == != < <= '

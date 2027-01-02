@@ -69,6 +69,8 @@ STACK_OVERFLOW_EXIT = 68
 # syntax: <Name>". Each is replaced by what the reader actually wrote; a class
 # name that is not listed falls back to plain language too.
 AST_SYNTAX_PLAIN = {
+    "Constant": ("only integer literals and lowercase true/false are values; text "
+                 "goes in <print>...</print> and there is no float or None literal"),
     "Compare": ("chained comparison is not supported; compare two values at a "
                 "time and join them with and, e.g. a < b and b < c"),
     "IfExp": "conditional expression (a if c else b) is not supported; use <if>",
