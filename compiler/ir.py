@@ -71,8 +71,8 @@ if __package__:
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
-        described_kind, estimate_bounds, fail, literal_constant_u64, parse,
-        parse_expression_ast, print_newline, print_stream, print_text_payload,
+        described_kind, estimate_bounds, fail, halt_code_literal, literal_constant_u64,
+        parse, parse_expression_ast, print_newline, print_stream, print_text_payload,
         set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
@@ -96,8 +96,8 @@ else:
         bytes_text_literal, bytes_used_as_number, check_bytes_count_target, check_input_ok,
         is_bytes_kind, value_kind_text,
         check_read_targets, comparison_symbol,
-        described_kind, estimate_bounds, fail, literal_constant_u64, parse,
-        parse_expression_ast, print_newline, print_stream, print_text_payload,
+        described_kind, estimate_bounds, fail, halt_code_literal, literal_constant_u64,
+        parse, parse_expression_ast, print_newline, print_stream, print_text_payload,
         set_target,
         leaf_not_struct_error, struct_code, struct_comparison, struct_details,
         struct_path_error,
@@ -1138,8 +1138,18 @@ class _Lowerer(_ExpressionLowering):
                                                    if self._return_type else None))
             return ReturnIR(pos, scope, weight, value)
         if tag == "halt":
-            code = int(node.attrs["code"]) if "code" in node.attrs else None
-            return HaltIR(pos, scope, weight, code)
+            text = node.attrs.get("code")
+            if text is None:
+                return HaltIR(pos, scope, weight, None)
+            if halt_code_literal(text):
+                return HaltIR(pos, scope, weight, int(text))
+            # Linux only: the parser lets a non-literal code= through and the
+            # one typed expression checker owns syntax, type and the 0..255
+            # literal bound (u64 value; exit status = v & 0xFF).
+            if self.target is not Target.LINUX:  # pragma: no cover - parser gate
+                fail(node, "halt code must be a decimal integer between 0 and 255")
+            expr = self._lower_expr(text, node, expected=Type.U64, halt_code=True)
+            return HaltIR(pos, scope, weight, None, expr)
         fail(node, f"compiler does not implement <{tag}>")
 
     def _block(self, nodes: list[Node], weight: int) -> tuple[StmtIR, ...]:

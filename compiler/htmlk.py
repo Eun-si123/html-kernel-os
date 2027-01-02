@@ -14,7 +14,7 @@ if __package__:
                            c_declaration, check_bytes_count_target, check_input_ok,
                            check_read_targets,
                            element_code, expression, fail,
-                           HALT_CODE_TARGET_ERROR,
+                           HALT_CODE_TARGET_ERROR, halt_code_literal,
                            nested_member_helpers, parse, print_newline, print_stream,
                            print_text_payload,
                            scatter_name, set_target, struct_code, struct_details,
@@ -32,7 +32,7 @@ else:
                           c_declaration, check_bytes_count_target, check_input_ok,
                           check_read_targets,
                           element_code, expression, fail,
-                          HALT_CODE_TARGET_ERROR,
+                          HALT_CODE_TARGET_ERROR, halt_code_literal,
                           nested_member_helpers, parse, print_newline, print_stream,
                           print_text_payload,
                           scatter_name, set_target, struct_code, struct_details,
@@ -60,6 +60,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     contains_arg_input = False
     contains_read = False
     contains_stderr_numeric = False
+    needs_dynamic_halt = False
 
     def scan(nodes: list[Node]) -> None:
         nonlocal contains_numeric_print, contains_arrays, contains_input, contains_arg_input
@@ -82,6 +83,22 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             contains_read |= node.tag == "read"
             scan(node.children)
     scan(program)
+    if target == "linux":
+        # The dynamic exit helper is emitted only when a Linux program uses a
+        # nested <halt> or a runtime <halt code="expr"/>; legacy programs keep
+        # their generated C byte for byte.
+        def halt_scan(nodes: list[Node], top_level: bool) -> None:
+            nonlocal needs_dynamic_halt
+            for position, node in enumerate(nodes):
+                if node.tag == "halt":
+                    text = node.attrs.get("code")
+                    literal = text is None or halt_code_literal(text)
+                    if not top_level or position != len(nodes) - 1 or not literal:
+                        needs_dynamic_halt = True
+                halt_scan(node.children, False)
+        halt_scan(program, True)
+        for fn in functions.values():
+            halt_scan(fn.body, False)
     if target == "user":
         # One M2 grammar and typed expression checker across all targets.
         # M5-F2: bounded ASCII literal text is lowered into code-page RO
@@ -182,6 +199,14 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             "  exit(65);",
             "}",
         ]
+        if needs_dynamic_halt:
+            lines += [
+                "static inline __attribute__((noreturn)) void htmlk_halt(uint64_t code) {",
+                "  int status = (int)(code & UINT64_C(255));",
+                "  if (fflush(stdout) == EOF || ferror(stdout)) status = 1;",
+                "  exit(status);",
+                "}",
+            ]
     if target == "user":
         lines += [
             "static inline __attribute__((noreturn)) void htmlk_divide_by_zero(void) {",
@@ -585,6 +610,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                         struct_expected: str | None = None,
                         evaluations: int = 1,
                         byte_store: bool = False,
+                        halt_code: bool = False,
                         statement_call: bool = False,
                         called_out: list[str] | None = None,
                         effect_out: list[bool] | None = None) -> str:
@@ -595,6 +621,7 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                                     variable_types=resolve(type_scopes), expected_type=expected_type,
                                     type_out=type_out, structs=structs,
                                     struct_expected=struct_expected, byte_store=byte_store,
+                                    halt_code=halt_code,
                                     sequence=target == "linux", statement_call=statement_call,
                                     effect_out=effect_out)
                 if called_out is not None:
@@ -1086,8 +1113,18 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             elif tag == "continue":
                 lines.append(f"{pad}continue;")
             elif tag == "halt":
-                # The parser enforces that halt is the final top-level statement.
-                break
+                if not needs_dynamic_halt:
+                    # Legacy top-level final halt: the tail returns its literal
+                    # code unchanged (byte-identical generated C).
+                    break
+                text = node.attrs.get("code")
+                if text is None:
+                    value = "UINT64_C(0)"
+                elif halt_code_literal(text):
+                    value = f"UINT64_C({int(text)})"
+                else:
+                    value = checked(text, expected_type="u64", halt_code=True)
+                lines.append(f"{pad}htmlk_halt((uint64_t)({value}));")
             else:
                 fail(node, f"compiler does not implement <{tag}>")
     statements(program)
@@ -1106,12 +1143,17 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
         '  for (;;) __asm__ volatile ("hlt");',
         ]
     elif target == "linux":
-        code = (program[-1].attrs.get("code")
-                if program and program[-1].tag == "halt" else None)
-        if code is not None:
-            lines += [f"  return fflush(stdout) == EOF || ferror(stdout) ? 1 : {int(code)};"]
+        if needs_dynamic_halt:
+            # Every <halt> exits through htmlk_halt; this return only satisfies
+            # main's fallthrough path (a program without a top-level <halt>).
+            lines += ["  return 0;"]
         else:
-            lines += ["  return fflush(stdout) == EOF || ferror(stdout) ? 1 : 0;"]
+            code = (program[-1].attrs.get("code")
+                    if program and program[-1].tag == "halt" else None)
+            if code is not None:
+                lines += [f"  return fflush(stdout) == EOF || ferror(stdout) ? 1 : {int(code)};"]
+            else:
+                lines += ["  return fflush(stdout) == EOF || ferror(stdout) ? 1 : 0;"]
     else:
         exit_code = int(program[-1].attrs.get("code", "0"))
         lines += [

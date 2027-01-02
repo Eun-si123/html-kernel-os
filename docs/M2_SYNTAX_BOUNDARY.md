@@ -56,7 +56,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<field>` | `name`, `type` | `name`, `type` | `struct` |
 | `<for>` | `from`, `name`, `to` | `from`, `name`, `to` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<function>` | `max_depth`, `name`, `params`, `returns` | `name`, `params`, `returns` | `kernel`, `program` |
-| `<halt>` | `code` | — | `onboot` |
+| `<halt>` | `code` | — | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<if>` | `test` | `test` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<input>` | `arg`, `name`, `ok`, `type` | `name`, `type` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<kernel>` | `arch` | — | document root |

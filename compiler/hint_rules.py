@@ -1278,6 +1278,11 @@ def _hint_for(message: str, ctx: _SourceContext) -> tuple[str, str | None]:
         return "HK211_TARGET", (
             'Use <halt/> on kernel, or <halt code="7"/> (0..255) on Linux and '
             '--target user.')
+    if "halt code must be a decimal integer" in message:
+        return "HK100_COMPILE", (
+            'Write <halt code="7"/> with an ASCII decimal literal 0..255. On Linux '
+            'you can also pass a u64 expression such as <halt code="errors"/>; its '
+            'low 8 bits (v mod 256) become the exit status (cast a u32 with u64(x)).')
     if "cannot be a symlink" in message:
         return "HK003_FILE", "Pass the real file path; htmlk never follows a symlink."
     if "is already exported by" in message or "already defined" in message:

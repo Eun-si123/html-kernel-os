@@ -31,13 +31,32 @@ class HtmlUserExitStatusTests(unittest.TestCase):
         self.assertIn('ferror(stdout) ? 1 : 0', compile_html(BASE, target='linux'))
 
     def test_out_of_range_or_noncanonical_numeric_attributes_rejected(self):
+        # Ring3 user keeps the literal-only rule: every non-literal value is
+        # refused with the same message.
         for value in ('-1','256','999','1000','0x10','1+1','1.0',
                       '+1',' 7','7 ','', '７','1e0'):
-            with self.subTest(value=value):
-                for target in ('user', 'linux'):
-                    with self.assertRaisesRegex(CompileError,'halt code'):
-                        compile_html(BASE.replace('<halt/>',f'<halt code="{value}"/>'),
-                                     target=target)
+            with self.subTest(target='user', value=value):
+                with self.assertRaisesRegex(CompileError,'halt code'):
+                    compile_html(BASE.replace('<halt/>',f'<halt code="{value}"/>'),
+                                 target='user')
+        # Linux accepts a canonical constant expression inside 0..255 and
+        # rejects a constant outside it at compile time.
+        for value in ('0x10', '1+1', '+1', '7 '):
+            with self.subTest(target='linux', value=value):
+                output = compile_html(
+                    BASE.replace('<halt/>', f'<halt code="{value}"/>'), target='linux')
+                self.assertIn('htmlk_halt((uint64_t)(', output)
+        for value in ('-1', '256', '999', '1000', '200+100'):
+            with self.subTest(target='linux', value=value):
+                with self.assertRaisesRegex(CompileError, 'halt code must be a decimal integer'):
+                    compile_html(BASE.replace('<halt/>',f'<halt code="{value}"/>'),
+                                 target='linux')
+        # Linux delegates syntax and type to the canonical expression checker.
+        for value in ('1.0', ' 7', '', '７', '1e0'):
+            with self.subTest(target='linux', value=value):
+                with self.assertRaises(CompileError):
+                    compile_html(BASE.replace('<halt/>',f'<halt code="{value}"/>'),
+                                 target='linux')
         with self.assertRaises(CompileError):
             parse(BASE.replace('<halt/>','<halt code="1" code="2"/>'))
         with self.assertRaises(CompileError):

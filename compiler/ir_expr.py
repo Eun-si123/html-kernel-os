@@ -630,6 +630,9 @@ class CallStmtIR(StmtIR):
 @dataclass(frozen=True)
 class HaltIR(StmtIR):
     code: int | None
+    #: Linux runtime exit expression (u64; status = v & 0xFF), or None for the
+    #: legacy literal/no-code forms.
+    code_expr: ExprIR | None = None
 
 
 @dataclass(frozen=True)
@@ -681,6 +684,9 @@ class ProgramIR:
             elif isinstance(node, (LetIR, SetIR, ReturnIR, CallStmtIR)):
                 if node.value is not None:
                     yield from walk_expr(node.value)
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None:
+                    yield from walk_expr(node.code_expr)
             elif isinstance(node, SetFieldIR):
                 yield from walk_expr(node.value)
             elif isinstance(node, ArraySetFieldIR):
@@ -824,9 +830,10 @@ class _ExpressionLowering:
     # -- expressions ----------------------------------------------------
     def _lower_expr(self, source: str, node: Node, *, boolean: bool = False,
                     expected: str | Type | None = None,
-                    byte_store: bool = False, statement_call: bool = False) -> ExprIR:
+                    byte_store: bool = False, statement_call: bool = False,
+                    halt_code: bool = False) -> ExprIR:
         tree = parse_expression_ast(node, source, statement_call=statement_call,
-                                    byte_store=byte_store)
+                                    byte_store=byte_store, halt_code=halt_code)
         expected_type = expected if isinstance(expected, Type) else (
             Type(expected) if expected is not None else None)
         if (expected_type is not None and expected_type is not Type.BOOL

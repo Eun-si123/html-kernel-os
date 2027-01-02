@@ -20,6 +20,7 @@ if __package__:
         MAX_LINUX_FUNCTION_ARGS, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
         STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR, RETURN_VALUE_REQUIRED_ERROR,
         PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, HALT_CODE_TARGET_ERROR,
+        HALT_CODE_LITERAL_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
         MAX_NESTING, MAX_LINUX_NODES, MAX_LINUX_NESTING, MAX_LINUX_STRUCTS,
         MAX_LINUX_STRUCT_FIELDS, MAX_LINUX_STRUCT_DEPTH, MAX_LINUX_SWITCH_CASES,
@@ -52,6 +53,7 @@ else:
         MAX_LINUX_FUNCTION_ARGS, CALL_STATEMENT_ERROR, VOID_VALUE_ERROR,
         STRUCT_CALL_STATEMENT_ERROR, VOID_RETURN_ERROR, RETURN_VALUE_REQUIRED_ERROR,
         PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, HALT_CODE_TARGET_ERROR,
+        HALT_CODE_LITERAL_ERROR,
         width, c_type, literal_macro, estimate_bounds, apply_linux_recursion,
         MAX_NESTING, MAX_LINUX_NODES, MAX_LINUX_NESTING, MAX_LINUX_STRUCTS,
         MAX_LINUX_STRUCT_FIELDS, MAX_LINUX_STRUCT_DEPTH, MAX_LINUX_SWITCH_CASES,
@@ -103,8 +105,8 @@ if __package__:
         READ_MODE_REQUIRED_ERROR, REQUIRED, SCALAR_TYPES, SIMPLE_SWITCH_EXPR, StructDef,
         TAG_ALIASES, TAG_NODE_TAGS, UINT32_MAX, UINT64_MAX, case_literal,
         check_nested_helper_names, check_struct_uses, comparison_symbol, described_kind,
-        fail, fail_at, flatten_structs, source_size_error, struct_comparison,
-        struct_value_as_number, validate_name,
+        fail, fail_at, flatten_structs, halt_code_literal, source_size_error,
+        struct_comparison, struct_value_as_number, validate_name,
     )
 else:
     from parser_core import (
@@ -130,8 +132,8 @@ else:
         READ_MODE_REQUIRED_ERROR, REQUIRED, SCALAR_TYPES, SIMPLE_SWITCH_EXPR, StructDef,
         TAG_ALIASES, TAG_NODE_TAGS, UINT32_MAX, UINT64_MAX, case_literal,
         check_nested_helper_names, check_struct_uses, comparison_symbol, described_kind,
-        fail, fail_at, flatten_structs, source_size_error, struct_comparison,
-        struct_value_as_number, validate_name,
+        fail, fail_at, flatten_structs, halt_code_literal, source_size_error,
+        struct_comparison, struct_value_as_number, validate_name,
     )
 
 
@@ -158,7 +160,8 @@ def parse(source: str, *, target: str = "kernel") -> Program:
 
 def parse_expression_ast(node: Node, source: str, *,
                          statement_call: bool = False,
-                         byte_store: bool = False) -> ast.Expression:
+                         byte_store: bool = False,
+                         halt_code: bool = False) -> ast.Expression:
     """Parse one expression source under the shared size and AST limits."""
     if not source or len(source.encode("utf-8")) > MAX_EXPRESSION_BYTES:
         fail(node, f"expression must contain 1..{MAX_EXPRESSION_BYTES} UTF-8 bytes")
@@ -178,6 +181,12 @@ def parse_expression_ast(node: Node, source: str, *,
         constant = literal_constant_u64(tree.body)
         if constant is not None and not 0 <= constant <= 255:
             fail(node, BYTES_STORE_LITERAL_ERROR.format(value=constant))
+    if halt_code:
+        # Same rule as a bytes store: a constant <halt code="..."/> literal
+        # must be 0..255; a runtime u64 expression exits with v mod 256.
+        constant = literal_constant_u64(tree.body)
+        if constant is not None and not 0 <= constant <= 255:
+            fail(node, HALT_CODE_LITERAL_ERROR.format(value=constant))
     return tree
 
 
@@ -216,12 +225,13 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                index_label: str = "array",
                count_only: int | None = None,
                byte_store: bool = False,
+               halt_code: bool = False,
                sequence: bool = False,
                statement_call: bool = False,
                effect_out: list[bool] | None = None) -> str:
     """Typecheck/emit one expression as C11 with explicit wrap and conversions."""
     tree = parse_expression_ast(node, source, statement_call=statement_call,
-                               byte_store=byte_store)
+                               byte_store=byte_store, halt_code=halt_code)
     if expected_type is not None and expected_type not in SCALAR_TYPES:
         fail(node, f"unsupported expression type {expected_type!r}")
     types = variable_types or {}

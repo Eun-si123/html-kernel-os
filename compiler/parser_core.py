@@ -28,7 +28,7 @@ if __package__:
         MAX_LINUX_STRUCT_FIELDS, MAX_LINUX_SWITCH_CASES, MAX_NESTING,
         PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, RETURN_VALUE_REQUIRED_ERROR,
         VOID_RETURN_ERROR, VOID_TYPE, apply_linux_recursion, estimate_bounds,
-        linux_limit, linux_stack_array_error, linux_static_error,
+        halt_code_literal, linux_limit, linux_stack_array_error, linux_static_error,
     )
     from .value_types import (
         SET_NAME_ERROR, bytes_text_size, gather_name, input_ok_name_error,
@@ -44,7 +44,7 @@ else:
         MAX_LINUX_STRUCT_FIELDS, MAX_LINUX_SWITCH_CASES, MAX_NESTING,
         PRINT_STREAM_ERROR, PRINT_STREAM_LINUX_ONLY, RETURN_VALUE_REQUIRED_ERROR,
         VOID_RETURN_ERROR, VOID_TYPE, apply_linux_recursion, estimate_bounds,
-        linux_limit, linux_stack_array_error, linux_static_error,
+        halt_code_literal, linux_limit, linux_stack_array_error, linux_static_error,
     )
     from value_types import (
         SET_NAME_ERROR, bytes_text_size, gather_name, input_ok_name_error,
@@ -216,6 +216,10 @@ CHILDREN["for"] = set(CHILDREN["repeat"])
 for parents in CHILDREN.values():
     if "repeat" in parents:
         parents.add("for")
+# Linux-only: <halt> is accepted in every statement position (<if>/<else>,
+# loops, <switch> cases, <function> bodies) so it can end the process early.
+# The other targets keep the legacy onboot-only placement (checked below).
+CHILDREN["halt"] = set(CHILDREN["print"])
 # A flat branch chain: <elseif> continues the nearest preceding </if> or
 # </elseif>; both forms lower into the existing <if>/<else> statement tree.
 CHILDREN["elseif"] = set(CHILDREN["if"])
@@ -575,6 +579,10 @@ class KernelParser(HTMLParser):
         elif (tag == "onboot" and source_parent == "program") or (
                 table_tag not in CHILDREN or parent not in CHILDREN[table_tag]):
             fail(node, f"<{tag}> is not allowed under <{source_parent}>")
+        if tag == "halt" and self.target != "linux" and parent != "onboot":
+            # Only Linux runs <halt> inside blocks/functions; ring3/browser and
+            # kernel keep the legacy top-level placement and HK101_TAG message.
+            fail(node, f"<{tag}> is not allowed under <{source_parent}>")
         branch = bool(self.stack) and self.stack[-1].tag in {"if", "elseif"}
         if branch and self.stack[-1].children and self.stack[-1].children[-1].inner:
             if tag not in {"elseif", "elif", "else"}:
@@ -919,11 +927,13 @@ class KernelParser(HTMLParser):
         elif tag == "halt" and "code" in pairs:
             # M5-F4: bounded numeric Ring3 user exit status, shared by Linux.
             # The kernel target rejects the attribute, never silently ignores.
+            # On Linux only, a non-literal value is a canonical u64 expression
+            # checked by the one typed frontend (exit status = v & 0xFF).
             value = pairs["code"]
-            if not (value.isascii() and value.isdecimal() and
-                    len(value) <= 3 and 0 <= int(value) <= 255):
-                fail(node, "halt code must be a decimal integer between 0 and 255")
-            if self.target == "kernel":
+            if not halt_code_literal(value):
+                if self.target != "linux":
+                    fail(node, "halt code must be a decimal integer between 0 and 255")
+            elif self.target == "kernel":
                 fail(node, HALT_CODE_TARGET_ERROR)
         elif tag == "for":
             validate_name(node)
@@ -1196,7 +1206,12 @@ class KernelParser(HTMLParser):
                 fail(node, f"at most {function_limit} functions are supported"
                            f"{self.linux_hint()}")
         elif tag == "halt":
-            self.halted = True
+            # Only a top-level unconditional halt ends the reachable program.
+            # A nested <halt/> (Linux) lets the enclosing block carry on.
+            below = self.stack[-1] if self.stack else None
+            if below is not None and (below.tag == "onboot"
+                    or (below.source_tag == "program" and self.implicit_main)):
+                self.halted = True
         if tag == "switch":
             node = self._lower_switch(node)
         target = self.chain_target.pop(id(node), None)
