@@ -2748,6 +2748,535 @@ def _nested_let_homes(statements: tuple, occupied: set[int],
     return homes
 
 
+def _rcx_safe_operand(expr: ExprIR, binding_id: int,
+                      registers: dict[int, int]) -> bool:
+    """A leaf operand an RCX-homed counter may share an operation with (N2.83).
+
+    A literal must fit the sign-extended imm32 every ALU/compare immediate
+    uses, because a wider one can force a scratch load through RCX. A variable
+    must have a register home (the RCX binding itself counts), because a slot
+    leaf is what ``_apply_leaf_op`` and ``_emit_compare_operands`` fall back to
+    loading through RCX when the other side is already in a register.
+    """
+    if isinstance(expr, LiteralIR):
+        return _CodeGen._signed_imm32(expr) is not None
+    if isinstance(expr, VarIR):
+        return expr.binding.id == binding_id or expr.binding.id in registers
+    return False
+
+
+def _rcx_safe_expr(expr: ExprIR, binding_id: int, registers: dict[int, int],
+                   bounded_shifts: frozenset[int],
+                   bss_arrays: frozenset[int]) -> bool:
+    """True when evaluating ``expr`` into RAX never writes RCX (N2.83).
+
+    Only the shapes a bitset loop needs are accepted: a leaf, a static ``.bss``
+    word load with a safe index, a power-of-two divide or remainder (strength
+    reduced to a shift or mask), a mask ``AND``, and a bounded 64-bit shift
+    whose count is ``binding_id % 64`` or ``& 63`` -- the shift that reads the
+    RCX home as its count. Every other expression keeps its general lowering,
+    which may use RCX as scratch, and is refused here.
+    """
+    if isinstance(expr, LiteralIR):
+        return True
+    if isinstance(expr, VarIR):
+        return expr.binding.id == binding_id or expr.binding.id in registers
+    if isinstance(expr, ArrayLoadIR):
+        array_type = expr.array.type
+        return (expr.array.id in bss_arrays
+                and isinstance(array_type, ArrayType)
+                and array_type.length is not None
+                and isinstance(array_type.element, Type)
+                and expr.bounds in (BoundsRule.RUNTIME_CHECKED,
+                                    BoundsRule.STATIC_IN_RANGE)
+                and _rcx_safe_expr(expr.index, binding_id, registers,
+                                   bounded_shifts, bss_arrays))
+    if not isinstance(expr, BinaryIR):
+        return False
+    left, right = expr.left, expr.right
+    if expr.op in (BinaryOp.SHL, BinaryOp.SHR):
+        if not (expr.type.width == 64 and id(expr) in bounded_shifts
+                and _bounded_shift_counter(expr) == binding_id):
+            return False
+        return _rcx_safe_expr(left, binding_id, registers,
+                              bounded_shifts, bss_arrays)
+    if expr.op in (BinaryOp.DIV, BinaryOp.MOD):
+        # Only a power-of-two literal divisor, which `_reduced_binary` turns
+        # into a shift or mask; any other divisor takes the magic-reciprocal
+        # path, which loads RCX with the reciprocal or the remainder scratch.
+        if not isinstance(right, LiteralIR):
+            return False
+        divisor = right.value
+        if divisor < 1 or divisor & (divisor - 1) != 0:
+            return False
+        return _rcx_safe_expr(left, binding_id, registers,
+                              bounded_shifts, bss_arrays)
+    if expr.op is BinaryOp.AND:
+        if not isinstance(right, LiteralIR) or _CodeGen._signed_imm32(right) is None:
+            return False
+        return _rcx_safe_expr(left, binding_id, registers,
+                              bounded_shifts, bss_arrays)
+    return False
+
+
+def _bounded_shift_counter(expr: ExprIR) -> int | None:
+    """The binding id a bounded 64-bit shift takes as its count, else None (N2.83).
+
+    The structural shape is the one N2.73/N2.75 prove below 64:
+    ``x << (v % 64)`` or ``x >> (v & 63)`` on an unsigned 64-bit count. The
+    caller separately requires the shift's own id to be in the proven
+    ``bounded_shifts`` set; only x86's ``CL`` count can consume ``v`` directly.
+    """
+    if not isinstance(expr, BinaryIR):
+        return None
+    if expr.op not in (BinaryOp.SHL, BinaryOp.SHR) or expr.type.width != 64:
+        return None
+    right = expr.right
+    if (isinstance(right, BinaryIR) and right.type is Type.U64
+            and isinstance(right.left, VarIR)
+            and isinstance(right.right, LiteralIR)):
+        if right.op is BinaryOp.MOD and right.right.value == 64:
+            return right.left.binding.id
+        if right.op is BinaryOp.AND and right.right.value == 63:
+            return right.left.binding.id
+    return None
+
+
+def _rcx_safe_test(expr: ExprIR, binding_id: int, registers: dict[int, int],
+                   bounded_shifts: frozenset[int],
+                   bss_arrays: frozenset[int]) -> bool:
+    """True when emitting a compare test never writes RCX (N2.83)."""
+    if not isinstance(expr, CompareIR):
+        return False
+    left, right = expr.left, expr.right
+    if isinstance(right, LiteralIR) and _CodeGen._signed_imm32(right) is None:
+        return False
+    if isinstance(left, BinaryIR):
+        # The masked test ``(x & mask) op lit``: ``_emit_masked_test`` loads
+        # the masked side into RAX (or names its home) and runs TEST, and the
+        # fallback is AND then compare. Neither writes RCX once the masked side
+        # and the mask are safe; any other binary left side is refused.
+        if left.op is not BinaryOp.AND:
+            return False
+        if not (isinstance(left.right, LiteralIR)
+                and _CodeGen._signed_imm32(left.right) is not None):
+            return False
+        return (_rcx_safe_expr(left.left, binding_id, registers,
+                               bounded_shifts, bss_arrays)
+                and _rcx_safe_operand(right, binding_id, registers))
+    if isinstance(left, LiteralIR):
+        return _rcx_safe_operand(right, binding_id, registers)
+    if isinstance(left, VarIR):
+        return (_rcx_safe_operand(left, binding_id, registers)
+                and _rcx_safe_operand(right, binding_id, registers))
+    return False
+
+
+def _rcx_safe_product(value: ExprIR, binding_id: int,
+                      registers: dict[int, int]) -> bool:
+    """A 64-bit product of register homes and imm32 literals (N2.83).
+
+    Lowered into a destination home as ``LEA dst, [a + a*2]`` / ``SHL`` (3, 5,
+    9 and powers of two) or ``MOV dst, a; IMUL dst, b`` / ``IMUL dst, dst, k``,
+    and through ``IMUL RAX, b; MOV dst, RAX`` when RAX forwards the left. None
+    of those names RCX as scratch.
+    """
+    if (not isinstance(value, BinaryIR) or value.op is not BinaryOp.MUL
+            or value.type not in (Type.U64, Type.I64)):
+        return False
+
+    def factor(operand: ExprIR) -> bool:
+        if isinstance(operand, VarIR):
+            return operand.binding.id == binding_id or operand.binding.id in registers
+        return (isinstance(operand, LiteralIR)
+                and _CodeGen._signed_imm32(operand) is not None)
+
+    return factor(value.left) and factor(value.right)
+
+
+def _rcx_safe_let_value(value: ExprIR, binding_id: int,
+                        registers: dict[int, int]) -> bool:
+    """Value shapes a ``<let>`` may give its RCX home (N2.83).
+
+    The value is written into RCX itself, so only forms whose destination-form
+    lowering never borrows RCX as scratch are accepted: a literal or a
+    register-homed variable (``_emit_leaf_let``) and an RCX-safe product.
+    """
+    if isinstance(value, (LiteralIR, VarIR)):
+        return True
+    return _rcx_safe_product(value, binding_id, registers)
+
+
+def _rcx_safe_counter_update(value: ExprIR, binding_id: int,
+                             registers: dict[int, int]) -> bool:
+    """``v = v +/- lit/home`` as ``_emit_scalar_update`` lowers it in RCX (N2.83)."""
+    if (not isinstance(value, BinaryIR) or value.type not in (Type.U64, Type.I64)
+            or value.op not in (BinaryOp.ADD, BinaryOp.SUB)):
+        return False
+    if not (isinstance(value.left, VarIR)
+            and value.left.binding.id == binding_id):
+        return False
+    rhs = value.right
+    if isinstance(rhs, LiteralIR):
+        immediate = _CodeGen._signed_imm32(rhs)
+        return immediate is not None and immediate != 0
+    if isinstance(rhs, VarIR):
+        return rhs.binding.id == binding_id or rhs.binding.id in registers
+    return False
+
+
+def _rcx_safe_scalar_update(node: SetIR, value: ExprIR, binding_id: int,
+                            registers: dict[int, int]) -> bool:
+    """``x = x op lit/home`` on a binding other than the RCX one (N2.83).
+
+    These are the immediate and register arms of ``_emit_scalar_update``: the
+    update lands in ``x``'s own home (or slot) and the right operand is a
+    literal imm32 or a register home, so RCX is at most read as that operand.
+    """
+    if not isinstance(node.binding.type, Type) or node.binding.type not in (Type.U64, Type.I64):
+        return False
+    if (not isinstance(value, BinaryIR) or value.type != node.binding.type
+            or value.op not in (BinaryOp.ADD, BinaryOp.SUB, BinaryOp.AND,
+                                BinaryOp.OR, BinaryOp.XOR)):
+        return False
+    if not (isinstance(value.left, VarIR)
+            and value.left.binding.id == node.binding.id):
+        return False
+    rhs = value.right
+    if isinstance(rhs, LiteralIR):
+        immediate = _CodeGen._signed_imm32(rhs)
+        return immediate is not None and immediate != 0
+    if isinstance(rhs, VarIR):
+        return rhs.binding.id == binding_id or rhs.binding.id in registers
+    return False
+
+
+def _rcx_safe_bss_rmw(node: StoreIR, binding_id: int, registers: dict[int, int],
+                      taken: set[int], bounded_shifts: frozenset[int],
+                      bss_arrays: frozenset[int]) -> bool:
+    """``a[i] = a[i] op y`` on a static ``.bss`` word array, as N2.78 lowers it.
+
+    The read-modify-write path of ``_emit_flat_read_modify_write`` is taken only
+    when the store index equals the load's index, the value is a commutative
+    binary ALU operation over that load, the whole value is call-free, and one
+    of its own scratch candidates (R10, R9, R11, R8, RSI, RDI -- never RCX) is
+    free. Its index and ``y`` evaluation are then the only code emitted, so
+    both must be RCX-safe; a subtraction is refused because its right side
+    goes through ``_emit_right_operand``, which loads RCX.
+    """
+    if not isinstance(node, StoreIR):
+        return False
+    array_type = node.array.type
+    if node.array.id not in bss_arrays:
+        return False
+    if not isinstance(array_type, ArrayType) or array_type.length is None:
+        return False
+    if node.bounds not in (BoundsRule.RUNTIME_CHECKED, BoundsRule.STATIC_IN_RANGE):
+        return False
+    # `_emit_store` resolves a literal index in a statically in-range bounds
+    # rule first (`_static_element` -> the "bss" element branch) and never
+    # reaches the read-modify-write path; that branch loads the value with
+    # the general expression lowering, which may put a non-homed static
+    # element into RCX (caught by the fuzz case `a[0] = a[0] & (1 << k)`).
+    if node.bounds is BoundsRule.STATIC_IN_RANGE and isinstance(node.index, LiteralIR):
+        return False
+    expr = node.value
+    if (not isinstance(expr, BinaryIR) or expr.type not in (Type.U64, Type.I64)
+            or expr.op not in _BINARY_ALU or expr.op not in _COMMUTATIVE_OPERATORS):
+        return False
+    load_left = (isinstance(expr.left, ArrayLoadIR)
+                 and _CodeGen._flat_read_modify_load(node, expr.left))
+    load_right = (isinstance(expr.right, ArrayLoadIR)
+                  and _CodeGen._flat_read_modify_load(node, expr.right))
+    if not load_left and not load_right:
+        return False
+    if not _call_free_expr(expr):
+        return False
+    if not any(reg not in taken for reg in (R10, R9, R11, R8, RSI, RDI)):
+        return False
+    other = expr.right if load_left else expr.left
+    return (_rcx_safe_expr(other, binding_id, registers, bounded_shifts, bss_arrays)
+            and _rcx_safe_expr(node.index, binding_id, registers,
+                               bounded_shifts, bss_arrays))
+
+
+def _rcx_safe_statement(node, binding_id: int, registers: dict[int, int],
+                        taken: set[int], bounded_shifts: frozenset[int],
+                        bss_arrays: frozenset[int]) -> bool:
+    """True when emitting ``node``'s own code never clobbers an RCX home (N2.83)."""
+    if isinstance(node, (BreakIR, ContinueIR)):
+        return True
+    if isinstance(node, IfIR):
+        if not _rcx_safe_test(node.test, binding_id, registers,
+                              bounded_shifts, bss_arrays):
+            return False
+        # A two-arm select parks values in R8/RDX and lets the test use RAX
+        # and RCX freely, so that shape is refused outright.
+        if (len(node.body) == 1 and len(node.alternative) == 1
+                and isinstance(node.body[0], SetIR)
+                and isinstance(node.alternative[0], SetIR)
+                and node.body[0].binding.id == node.alternative[0].binding.id):
+            return False
+        # `_emit_cond_increment_pair` folds a bit-tested counter/sum pair into
+        # `AND RAX, delta`; it loads delta through RCX unless delta is a
+        # register home, and the fold is refused here when it would.
+        if (not node.alternative and len(node.body) == 2
+                and isinstance(node.body[0], SetIR) and isinstance(node.body[1], SetIR)):
+            first, second = node.body
+            v0, v1 = first.value, second.value
+            if (isinstance(v0, BinaryIR) and v0.op is BinaryOp.ADD
+                    and isinstance(v0.left, VarIR)
+                    and v0.left.binding.id == first.binding.id
+                    and isinstance(v0.right, LiteralIR) and v0.right.value == 1
+                    and isinstance(v1, BinaryIR) and v1.op is BinaryOp.ADD
+                    and isinstance(v1.left, VarIR)
+                    and v1.left.binding.id == second.binding.id
+                    and first.binding.id != second.binding.id
+                    and isinstance(first.binding.type, Type)
+                    and first.binding.type in (Type.U64, Type.I64)
+                    and isinstance(second.binding.type, Type)
+                    and second.binding.type in (Type.U64, Type.I64)):
+                delta = v1.right
+                if not (isinstance(delta, VarIR)
+                        and (delta.binding.id == binding_id
+                             or delta.binding.id in registers)):
+                    return False
+        return True
+    if isinstance(node, WhileIR):
+        return (node.max_iterations is None
+                and _rcx_safe_test(node.test, binding_id, registers,
+                                   bounded_shifts, bss_arrays))
+    if isinstance(node, LetIR):
+        if node.binding.id == binding_id:
+            return _rcx_safe_let_value(node.value, binding_id, registers)
+        # Another let in the region: a literal or variable store into its own
+        # home or slot only moves the value between registers, and a product
+        # takes the destination-home form above, so neither writes RCX.
+        return (isinstance(node.value, (LiteralIR, VarIR))
+                or _rcx_safe_product(node.value, binding_id, registers))
+    if isinstance(node, SetIR):
+        value = node.value
+        if not isinstance(value, BinaryIR):
+            return False
+        if node.binding.id == binding_id:
+            return _rcx_safe_counter_update(value, binding_id, registers)
+        return _rcx_safe_scalar_update(node, value, binding_id, registers)
+    if isinstance(node, StoreIR):
+        return _rcx_safe_bss_rmw(node, binding_id, registers, taken,
+                                 bounded_shifts, bss_arrays)
+    # RepeatIR, prints, calls, reads, declarations and every other shape
+    # keep the normal allocation.
+    return False
+
+
+def _rcx_region_safe(statements: tuple, positions: dict[int, int],
+                     start: int, end: int, binding_id: int,
+                     registers: dict[int, int], taken: set[int],
+                     bounded_shifts: frozenset[int],
+                     bss_arrays: frozenset[int]) -> bool:
+    """Walk every statement whose pre-order position lies in ``[start, end]``."""
+    ok = True
+
+    def walk(nodes) -> None:
+        nonlocal ok
+        for node in nodes:
+            if not ok:
+                return
+            position = positions.get(id(node))
+            if position is not None and start <= position <= end:
+                if not _rcx_safe_statement(node, binding_id, registers, taken,
+                                           bounded_shifts, bss_arrays):
+                    ok = False
+                    return
+            if isinstance(node, IfIR):
+                walk(node.body)
+                walk(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                walk(node.body)
+
+    walk(statements)
+    return ok
+
+
+def _shift_counter_homes(statements: tuple, registers: dict[int, int], taken: set[int],
+                         bounded_shifts: frozenset[int],
+                         bss_arrays: frozenset[int]) -> dict[int, int]:
+    """Home one bounded-shift counter scalar in RCX (N2.83).
+
+    A loop that shifts by ``v % 64`` must put the count in CL, so with ``v`` in
+    a stack slot or a callee-saved home every shift copies it into RCX first
+    (``MOV RCX, v``). A bitset loop such as the sieve marking and counting
+    loops runs that copy once per iteration in the middle of a seven- or
+    twelve-instruction body. When ``v`` itself lives in RCX the copy disappears:
+    ``Frame.load(RCX, v)`` emits nothing and ``SHL/SHR RAX, CL`` reads the home
+    directly, and ``CMP RCX, home`` / ``ADD RCX, home`` / ``INC RCX`` keep the
+    counter there across the whole loop.
+
+    RCX is this backend's most heavily used scratch register, so the home is
+    granted only to a scalar ``<let>`` whose whole live interval (declaration
+    through last read or write, extended over every loop it stays live across)
+    is proven free of every emitter that writes RCX for its own use. Only the
+    statement and expression shapes the bitset loops need are accepted (see
+    ``_rcx_safe_statement`` and ``_rcx_safe_expr``); anything else refuses the
+    binding and keeps the normal allocation. The interval must contain a loop
+    and at least one bounded shift that uses the binding as its count, and the
+    binding must be read at least twice. A binding that already has a register
+    home is moved to RCX (its old register is left unused); a slot binding
+    takes RCX in place of its slot. Bindings whose regions never overlap may
+    share RCX (a marking counter dies before a counting counter starts);
+    overlapping candidates are taken in read-weight then declaration order.
+    """
+    if RCX in taken:
+        return {}
+    positions: dict[int, int] = {}
+    subtree_end: dict[int, int] = {}
+    total = 0
+
+    def number(nodes) -> None:
+        nonlocal total
+        for node in nodes:
+            position = total
+            total += 1
+            positions[id(node)] = position
+            if isinstance(node, IfIR):
+                number(node.body)
+                number(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                number(node.body)
+            subtree_end[id(node)] = total - 1
+
+    number(statements)
+    starts: dict[int, int] = {}
+    loop_positions: list[int] = []
+
+    def collect(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, (RepeatIR, WhileIR)):
+                loop_positions.append(positions[id(node)])
+            if isinstance(node, LetIR) and isinstance(node.binding.type, Type):
+                position = positions[id(node)]
+                if node.binding.id not in starts or position < starts[node.binding.id]:
+                    starts[node.binding.id] = position
+            if isinstance(node, IfIR):
+                collect(node.body)
+                collect(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                collect(node.body)
+
+    collect(statements)
+    if not starts:
+        return {}
+    ends = dict(starts)
+    reads: dict[int, int] = {}
+    shift_uses: dict[int, list[int]] = {}
+
+    def note_expr(expr: ExprIR, weight: int, position: int) -> None:
+        if id(expr) in bounded_shifts:
+            count_id = _bounded_shift_counter(expr)
+            if count_id is not None and count_id in starts:
+                shift_uses.setdefault(count_id, []).append(position)
+        if isinstance(expr, VarIR) and expr.binding.id in starts:
+            key = expr.binding.id
+            reads[key] = reads.get(key, 0) + weight
+            ends[key] = max(ends[key], position)
+        for child in expr.children():
+            note_expr(child, weight, position)
+
+    def note_node(node) -> None:
+        if not isinstance(node, StmtIR):
+            for key in ends:
+                ends[key] = total
+            return
+        position = positions[id(node)]
+        weight = max(1, node.weight)
+        if isinstance(node, (PrintValueIR, LetIR, SetIR, SetFieldIR, ReturnIR, CallStmtIR)):
+            if node.value is not None:
+                note_expr(node.value, weight, position)
+            if isinstance(node, SetIR) and node.binding.id in ends:
+                ends[node.binding.id] = max(ends[node.binding.id], position)
+        elif isinstance(node, PrintBytesIR):
+            note_expr(node.length, weight, position)
+        elif isinstance(node, InputIR):
+            if node.ok is not None and node.ok.id in ends:
+                ends[node.ok.id] = max(ends[node.ok.id], position)
+        elif isinstance(node, ArrayDeclIR):
+            if node.count is not None and node.count.id in ends:
+                ends[node.count.id] = max(ends[node.count.id], position)
+        elif isinstance(node, ReadIR):
+            for binding_id in (node.count.id,
+                               node.eof.id if node.eof is not None else None):
+                if binding_id in ends:
+                    ends[binding_id] = max(ends[binding_id], position)
+        elif isinstance(node, (StoreIR, ArraySetFieldIR)):
+            note_expr(node.index, weight, position)
+            note_expr(node.value, weight, position)
+        elif isinstance(node, IfIR):
+            note_expr(node.test, weight, position)
+            for child in node.body:
+                note_node(child)
+            for child in node.alternative:
+                note_node(child)
+        elif isinstance(node, (RepeatIR, WhileIR)):
+            if isinstance(node, WhileIR):
+                note_expr(node.test, weight, position)
+            for child in node.body:
+                note_node(child)
+        elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
+                                   BreakIR, ContinueIR, HaltIR)):
+            for key in ends:
+                ends[key] = total
+
+    for node in statements:
+        note_node(node)
+
+    loops: list[tuple[int, int]] = []
+
+    def collect_loops(nodes) -> None:
+        for node in nodes:
+            if isinstance(node, IfIR):
+                collect_loops(node.body)
+                collect_loops(node.alternative)
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                loops.append((positions[id(node)], subtree_end[id(node)]))
+                collect_loops(node.body)
+
+    collect_loops(statements)
+    changed = True
+    while changed:
+        changed = False
+        for key, start in starts.items():
+            end = ends[key]
+            for loop_start, loop_end in loops:
+                if start <= loop_start <= end and end < loop_end:
+                    end = loop_end
+                    changed = True
+            ends[key] = end
+
+    order = sorted(starts, key=lambda bid: (-reads.get(bid, 0), starts[bid]))
+    accepted: dict[int, int] = {}
+    regions: list[tuple[int, int]] = []
+    for binding_id in order:
+        if reads.get(binding_id, 0) < 2:
+            continue
+        start, end = starts[binding_id], ends[binding_id]
+        if not any(start <= lp <= end for lp in loop_positions):
+            continue
+        if not any(start <= pos <= end for pos in shift_uses.get(binding_id, ())):
+            continue
+        # Two bodies may share RCX when their live regions never overlap: the
+        # bitset sieve's marking counter dies before its counting counter is
+        # declared. A binding referenced inside an accepted region extends
+        # its own region there, so overlap also rejects cross-references.
+        if any(not (end < s0 or start > e0) for s0, e0 in regions):
+            continue
+        if not _rcx_region_safe(statements, positions, start, end, binding_id,
+                                registers, taken, bounded_shifts, bss_arrays):
+            continue
+        accepted[binding_id] = RCX
+        regions.append((start, end))
+    return accepted
+
+
 def _array_element_homes(
         statements: tuple, taken: set[int],
         pool: tuple[int, ...] = ARRAY_REGISTERS,
@@ -3596,7 +4125,9 @@ def _make_frame(statements: tuple, params: tuple = (),
                 compact_layout: bool = False,
                 avoid: frozenset[int] = frozenset(),
                 static_arrays: frozenset[int] = frozenset(),
-                readonly_arrays: frozenset[int] = frozenset()) -> _Frame:
+                readonly_arrays: frozenset[int] = frozenset(),
+                bss_arrays: frozenset[int] = frozenset(),
+                bounded_shifts: frozenset[int] = frozenset()) -> _Frame:
     """Reserve a slot per binding and per bounded loop.
 
     By default the slots follow source order. ``compact_layout`` assigns the
@@ -3612,6 +4143,12 @@ def _make_frame(statements: tuple, params: tuple = (),
     callee-saved one, which removes the frame's own push/pop for a function
     that emits no call (N2.12). Every pool is threaded through the same
     analyses, so a body that does not qualify is allocated exactly as before.
+
+    ``bss_arrays`` and ``bounded_shifts`` are the code generator's static
+    ``.bss`` array ids and proven-bounded shift expression ids; together they
+    let ``_shift_counter_homes`` place one shift-count scalar in RCX when its
+    whole live interval is proven RCX-safe (N2.83). Both default to empty, so
+    a caller that does not pass them keeps the previous allocation.
     """
     if register_locals and call_free:
         # A call-free function may keep values in caller-saved registers; the
@@ -3768,6 +4305,20 @@ def _make_frame(statements: tuple, params: tuple = (),
         if nested:
             registers = dict(registers)
             registers.update(nested)
+        # N2.83: one bounded-shift counter scalar may live in RCX when its
+        # whole live interval is proven free of every other RCX writer.
+        taken_regs = set(registers.values()) | set((counters or {}).values())
+        for homes in (elements or {}).values():
+            taken_regs.update(reg for reg in homes if reg is not None)
+        taken_regs.update((constants or {}).values())
+        for pair in (views or {}).values():
+            taken_regs.update(pair)
+        taken_regs.update(avoid)
+        shift_homes = _shift_counter_homes(statements, registers, taken_regs,
+                                           bounded_shifts, bss_arrays)
+        if shift_homes:
+            registers = dict(registers)
+            registers.update(shift_homes)
     slots: dict[int, int] = {}
     temps: dict[int, int] = {}
     top = 0
@@ -7744,7 +8295,9 @@ class _CodeGen:
                             compact_layout=self._optimize_operands,
                             avoid=self._reserved,
                             static_arrays=frozenset(self._static_arrays),
-                            readonly_arrays=self._readonly_arrays)
+                            readonly_arrays=self._readonly_arrays,
+                            bss_arrays=frozenset(self._static_arrays),
+                            bounded_shifts=self._bounded_shifts)
         self.frame_bytes += frame.size
         asm.bind(self._entry_label)
         if self._arg_input:
@@ -7923,7 +8476,9 @@ class _CodeGen:
                             struct_return=struct_return,
                             compact_layout=self._optimize_operands,
                             avoid=self._reserved,
-                            readonly_arrays=self._readonly_arrays)
+                            readonly_arrays=self._readonly_arrays,
+                            bss_arrays=frozenset(self._static_arrays),
+                            bounded_shifts=self._bounded_shifts)
         self.frame_bytes += frame.size
         if len(function.params) > len(ARGUMENT_REGISTERS):  # pragma: no cover
             raise NativeBackendError(
@@ -11460,8 +12015,13 @@ class _CodeGen:
         # so evaluating it after the shift's left side keeps fault and call
         # order unchanged.
         if (bounded_shift_shape
-                and not self._is_forwarded_leaf(expr.right.left, frame)
+                and (self._homed_operand(expr.right.left, frame) == RCX
+                     or not self._is_forwarded_leaf(expr.right.left, frame))
                 and self._emit_leaf(expr.right.left, frame, RCX)):
+            # An N2.83 count home in RCX is already the shift instruction's
+            # count register: Frame.load emits nothing, and the load is skipped
+            # even when RAX forwards the same value, because there is no copy
+            # to avoid and no general-path RCX scratch to fall back to.
             self._emit_shift(expr)
             self._normalize_binary(expr)
             return
