@@ -461,6 +461,9 @@ class PrintBytesIR(StmtIR):
     other <print>, the default appends a trailing LF; newline="false" omits it.
     "stderr" selects stream="stderr" (Linux only): buffered stdout is flushed
     before the bytes reach file descriptor 2.
+    ``offset`` (optional) is the u32/u64 start byte of the slice
+    ``buf[offset .. offset+length)``; when it is None the slice starts at byte
+    0. An out-of-range offset faults exactly like an out-of-range length.
     """
 
     buffer: Binding
@@ -469,6 +472,7 @@ class PrintBytesIR(StmtIR):
     fault: FaultRule
     newline: bool = True
     stderr: bool = False
+    offset: ExprIR | None = None
 
 
 @dataclass(frozen=True)
@@ -692,6 +696,8 @@ class ProgramIR:
             if isinstance(node, PrintValueIR):
                 yield from walk_expr(node.value)
             elif isinstance(node, PrintBytesIR):
+                if node.offset is not None:
+                    yield from walk_expr(node.offset)
                 yield from walk_expr(node.length)
             elif isinstance(node, (LetIR, SetIR, ReturnIR, CallStmtIR)):
                 if node.value is not None:
