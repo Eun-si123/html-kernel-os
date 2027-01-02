@@ -1,0 +1,87 @@
+<!-- HTMLK standard-library module: Linux decimal formatting and hex decode
+     helpers over bytes slices.
+     Linux only: a parameter spelled buf:bytes receives the caller's buffer by
+     reference (zero copy) and its capacity travels with it, so every store is
+     checked against the caller's real buffer and an out-of-range write ends
+     the process with exit 66 (HTMLK_ARRAY_BOUNDS).
+     Import it from any saved program as <import path="@stdlib/fmt.html"/>.
+     Every function takes an explicit position or slice because a module has
+     no <struct> to return and a bytes buffer is fixed-length storage, not a
+     sized view. -->
+<function name="fmt_u64" params="buf:bytes,pos:u64,value:u64" returns="u64">
+  <!-- Write value as unsigned decimal (no leading zeros; 0 is "0") into
+       buf[pos..] and return the position just past the last digit. The
+       division loop runs at most 20 times (u64 max has 20 digits). A full
+       buffer reaches the runtime bounds check (exit 66). -->
+  <if test="value == 0">
+    <store name="buf" index="pos" value="48"/>
+    <return value="pos + 1"/>
+  </if>
+  <let name="div" type="u64" value="1"/>
+  <while test="div &lt;= value / 10" max="64">
+    <set name="div" value="div * 10"/>
+  </while>
+  <let name="v" type="u64" value="value"/>
+  <let name="p" type="u64" value="pos"/>
+  <while test="div &gt; 0" max="64">
+    <let name="d" type="u64" value="v / div"/>
+    <store name="buf" index="p" value="48 + d"/>
+    <set name="p" value="p + 1"/>
+    <set name="v" value="v - d * div"/>
+    <set name="div" value="div / 10"/>
+  </while>
+  <return value="p"/>
+</function>
+<function name="hex_decode" params="src:bytes,start:u64,len:u64,out:bytes" returns="i64">
+  <!-- Decode len hex characters src[start..start+len) (both cases '0'..'9',
+       'a'..'f', 'A'..'F') into out[0..len/2) and return the byte count.
+       len == 0 returns 0; an odd len, a non-hex character or a slice whose
+       start + len wraps u64 returns -1 (bytes already written are not
+       promised). A source read or out write past the real capacity reaches
+       the runtime bounds check (exit 66). -->
+  <if test="len == 0">
+    <return value="i64(0)"/>
+  </if>
+  <if test="len % 2 == 1">
+    <return value="i64(-1)"/>
+  </if>
+  <if test="start &gt; 18446744073709551615 - len">
+    <return value="i64(-1)"/>
+  </if>
+  <let name="i" type="u64" value="0"/>
+  <let name="k" type="u64" value="0"/>
+  <while test="i &lt; len" max="65537">
+    <let name="c" type="u64" value="src[start + i]"/>
+    <let name="hi" type="u64" value="16"/>
+    <if test="c &gt;= 48 and c &lt;= 57">
+      <set name="hi" value="c - 48"/>
+    </if>
+    <if test="c &gt;= 97 and c &lt;= 102">
+      <set name="hi" value="c - 87"/>
+    </if>
+    <if test="c &gt;= 65 and c &lt;= 70">
+      <set name="hi" value="c - 55"/>
+    </if>
+    <if test="hi &gt; 15">
+      <return value="i64(-1)"/>
+    </if>
+    <let name="c2" type="u64" value="src[start + i + 1]"/>
+    <let name="lo" type="u64" value="16"/>
+    <if test="c2 &gt;= 48 and c2 &lt;= 57">
+      <set name="lo" value="c2 - 48"/>
+    </if>
+    <if test="c2 &gt;= 97 and c2 &lt;= 102">
+      <set name="lo" value="c2 - 87"/>
+    </if>
+    <if test="c2 &gt;= 65 and c2 &lt;= 70">
+      <set name="lo" value="c2 - 55"/>
+    </if>
+    <if test="lo &gt; 15">
+      <return value="i64(-1)"/>
+    </if>
+    <store name="out" index="k" value="hi * 16 + lo"/>
+    <set name="k" value="k + 1"/>
+    <set name="i" value="i + 2"/>
+  </while>
+  <return value="i64(k)"/>
+</function>

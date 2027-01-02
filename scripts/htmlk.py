@@ -276,7 +276,7 @@ def main() -> int:
                      "scripts/build_boot.py --test-exit")
     bundler = sub.add_parser("bundle", help="Combine explicitly selected function libraries into one checked HTMLK source")
     bundler.add_argument("source", help="UTF-8 HTMLK application or kernel source")
-    bundler.add_argument("--library", action="append", required=True, help="Explicit HTMLK function-fragment file; repeat up to eight times")
+    bundler.add_argument("--library", action="append", required=True, help="Explicit HTMLK function-fragment file or @stdlib/<name>.html; repeat up to eight times")
     bundler.add_argument("--target", choices=("kernel", "linux", "user"), default="linux")
     bundler.add_argument("--out", required=True, type=Path, help="New self-contained HTMLK source file (no overwrite)")
     bundler.add_argument("--json", action="store_true")
@@ -407,7 +407,15 @@ def main() -> int:
             libraries = []
             for path in args.library:
                 try:
-                    libraries.append(read_source(path, args.target))
+                    if path.startswith("@"):
+                        absolute, _display = modules.resolve_stdlib_token(path)
+                        libraries.append(read_source(str(absolute), args.target))
+                    else:
+                        libraries.append(read_source(path, args.target))
+                except modules.ModuleError as error:
+                    return result_error(error, target=args.target,
+                                        json_mode=args.json, file=path,
+                                        source=source)
                 except (OSError, UnicodeError, ValueError) as error:
                     return result_error(library_source_error(error, path),
                                         target=args.target, json_mode=args.json,
