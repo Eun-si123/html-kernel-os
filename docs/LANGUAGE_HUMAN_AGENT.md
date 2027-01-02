@@ -323,11 +323,13 @@ private temporary directory, runs that generated **Linux process** with
 closed stdin, a bounded 10-second timeout and maximum 16-KiB captured output;
 then removes the generated temporary files. Standard output is native CPU
 output. `--json` reports code-generated SHA-256, actual stdout/stderr and
-exit code. This is **not an operating-system sandbox**; do not use as an
-untrusted-code execution service. `run` does not boot QEMU or execute
-privileged kernel code. The kernel target remains handled separately by the
-real ISO builder. No root permission, host system disk configuration or
-external network access is required for the CLI itself.
+exit code, plus `stdout_b64` (the exact stdout bytes in base64) and the
+child's own `elapsed_ms`, `cpu_ms` and `max_rss_kb`. This is **not an
+operating-system sandbox**; do not use as an untrusted-code execution service.
+`run` does not boot QEMU or execute privileged kernel code. The kernel target
+remains handled separately by the real ISO builder. No root permission, host
+system disk configuration or external network access is required for the CLI
+itself.
 
 The `build --target linux|user` command emits a real executable ELF or a
 checked relocation-free HKEX binary, respectively. Existing destinations
@@ -712,9 +714,18 @@ byte by byte here.
 `build` and `run` now report the same keys on both paths, so an agent does not
 branch on the backend to read a result: `schema_version`, `ok`, `target` and,
 on `build`, `artifact`, `bytes`, `sha256`; on `run`, `exit_code`, `stdout`,
-`stderr`. Both add `codegen` (`native` or `generated-c`), `backend` (the direct
-backend id, `null` on the C path) and `generated_c_sha256` (`null` whenever no
-C was generated — an explicit `null`, not a missing key). `native` carries what
+`stderr`. `run` also reports the run itself: `stdout_b64` is standard base64
+of the exact stdout bytes, so binary output survives the JSON round trip
+(`stdout` stays the lossy UTF-8 decode, as `stderr` does); `elapsed_ms` is the
+child's wall time from spawn to reap and `cpu_ms` its user+system CPU time
+(both rounded to 0.001 ms); `max_rss_kb` is its own peak resident set in KiB,
+sampled from `/proc/<pid>/status` `VmHWM` after it has exec'd — `null` when
+the program finished before the first post-exec sample, because Linux counts
+the forked parent's pages in a child's `ru_maxrss` and that number is not the
+program's. Both add `codegen` (`native` or `generated-c`), `backend` (the
+direct backend id, `null` on the C path) and `generated_c_sha256` (`null`
+whenever no C was generated — an explicit `null`, not a missing key). `native`
+carries what
 identifies the exact image: `source_sha256`, `artifact_sha256`, `bytes`,
 `backend`, plus `entry`/`text_bytes`/`data_bytes` for Linux,
 `code_bytes`/`code_checksum` (FNV-1a) for HKEX, and

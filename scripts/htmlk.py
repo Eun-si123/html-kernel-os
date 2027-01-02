@@ -16,6 +16,7 @@ executable. It either succeeds or fails closed: a command that was asked for
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -24,6 +25,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -167,6 +170,124 @@ def native_artifact(source: str, *, target: str, tempdir: Path,
         artifact.chmod(0o755)
     return artifact, {"codegen": "native", "backend": facts["backend"],
                       "generated_c_sha256": None, "native": facts}
+
+
+def run_linux_process(command: list[str], *, cwd: str, timeout: float,
+                      measure: bool = True) -> dict:
+    """Run one Linux userspace child and report that child's own usage.
+
+    Inherited stdin and bounded pipes behave as the earlier ``subprocess.run``
+    call did. ``os.wait4`` returns the resource usage of *this* child, so
+    ``elapsed_ms`` and ``cpu_ms`` describe the program that ran and not this
+    CLI. Output past ``MAX_RUN_OUTPUT`` is drained and dropped rather than
+    blocking the child on a full pipe; the caller keeps its 16 KiB result-cap
+    error and the timeout error unchanged.
+
+    ``max_rss_kb`` is the child's own peak resident set (``VmHWM``), sampled
+    from ``/proc/<pid>/status`` once the child has exec'd a different image
+    (``/proc/<pid>/exe`` is no longer ours), because Linux counts the forked
+    parent's pages in the child's ``ru_maxrss``: a 100 KiB program under this
+    CLI measured 65 MiB there. A program that finishes before the first
+    post-exec sample leaves ``max_rss_kb`` as ``None``; ``measure=False``
+    skips sampling entirely for the plain, non-JSON path.
+    """
+    started = time.monotonic()
+    child = subprocess.Popen(command, cwd=cwd, stdin=None,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    captured = {"stdout": bytearray(), "stderr": bytearray()}
+    keep = MAX_RUN_OUTPUT + 1
+
+    def drain(stream, key):
+        try:
+            while True:
+                block = stream.read(65536)
+                if not block:
+                    break
+                room = keep - len(captured[key])
+                if room > 0:
+                    captured[key] += block[:room]
+        finally:
+            stream.close()
+
+    readers = [
+        threading.Thread(target=drain, args=(child.stdout, "stdout"),
+                         daemon=True),
+        threading.Thread(target=drain, args=(child.stderr, "stderr"),
+                         daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    peak_rss_kb: int | None = None
+    stop_probe = threading.Event()
+    probe = None
+    if measure:
+        own_exe = os.path.realpath("/proc/self/exe")
+        seen = {"kb": None}
+
+        def sample_rss():
+            status_path = f"/proc/{child.pid}/status"
+            exe_path = f"/proc/{child.pid}/exe"
+            while not stop_probe.is_set():
+                try:
+                    exe = os.path.realpath(os.readlink(exe_path))
+                except OSError:
+                    return
+                try:
+                    with open(status_path, "rb") as status:
+                        data = status.read()
+                except OSError:
+                    return
+                hwm = None
+                for line in data.splitlines():
+                    if line.startswith(b"VmHWM:"):
+                        hwm = int(line.split()[1])
+                        break
+                if hwm is None:  # a zombie has no mm left to measure
+                    return
+                if exe != own_exe and (seen["kb"] is None or hwm > seen["kb"]):
+                    seen["kb"] = hwm
+                time.sleep(0.001)
+
+        probe = threading.Thread(target=sample_rss, daemon=True)
+        probe.start()
+    expired = threading.Event()
+    reaped = threading.Event()
+
+    def on_timeout():
+        if reaped.is_set():
+            return
+        expired.set()
+        try:
+            child.kill()
+        except OSError:  # the child exited between the check and the signal
+            pass
+
+    watchdog = threading.Timer(timeout, on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        _, status, usage = os.wait4(child.pid, 0)
+    finally:
+        reaped.set()
+        watchdog.cancel()
+    elapsed_ms = round((time.monotonic() - started) * 1000, 3)
+    child.returncode = os.waitstatus_to_exitcode(status)
+    stop_probe.set()
+    if probe is not None:
+        probe.join(timeout=1)
+        peak_rss_kb = seen["kb"]
+    for reader in readers:
+        reader.join()
+    stdout, stderr = bytes(captured["stdout"]), bytes(captured["stderr"])
+    if expired.is_set():
+        raise subprocess.TimeoutExpired(command, timeout, output=stdout,
+                                        stderr=stderr)
+    return {
+        "returncode": child.returncode, "stdout": stdout, "stderr": stderr,
+        "elapsed_ms": elapsed_ms,
+        "cpu_ms": round((usage.ru_utime + usage.ru_stime) * 1000, 3),
+        "max_rss_kb": peak_rss_kb,
+    }
 
 
 def library_source_error(error: Exception, path: str) -> Exception:
@@ -524,11 +645,11 @@ def main() -> int:
             # stdin is inherited (stdin=None) so `echo 5 | htmlk.py run ...`
             # reaches the program's <input>; an empty or closed stdin still
             # gives the program a clean EOF. stdout/stderr stay bounded pipes.
-            done = subprocess.run([str(artifact), *args.program_args], cwd=root,
-                                  stdin=None, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=RUN_TIMEOUT,
-                                  check=False)
-            if len(done.stdout) > MAX_RUN_OUTPUT or len(done.stderr) > MAX_RUN_OUTPUT:
+            done = run_linux_process([str(artifact), *args.program_args],
+                                     cwd=root, timeout=RUN_TIMEOUT,
+                                     measure=args.json)
+            if (len(done["stdout"]) > MAX_RUN_OUTPUT
+                    or len(done["stderr"]) > MAX_RUN_OUTPUT):
                 raise RuntimeError(
                     "Linux program output exceeded the 16 KiB (16384-byte) `run` "
                     "result cap. Build the binary and run it directly instead: "
@@ -537,16 +658,20 @@ def main() -> int:
                     "PROGRAM directly to see the full output.")
             if args.json:
                 print(json.dumps({
-                    "schema_version": 1, "ok": done.returncode == 0,
-                    "target": "linux", "exit_code": done.returncode,
-                    "stdout": done.stdout.decode("utf-8", errors="replace"),
-                    "stderr": done.stderr.decode("utf-8", errors="replace"),
+                    "schema_version": 1, "ok": done["returncode"] == 0,
+                    "target": "linux", "exit_code": done["returncode"],
+                    "stdout": done["stdout"].decode("utf-8", errors="replace"),
+                    "stderr": done["stderr"].decode("utf-8", errors="replace"),
+                    "stdout_b64": base64.b64encode(done["stdout"]).decode("ascii"),
+                    "elapsed_ms": done["elapsed_ms"],
+                    "cpu_ms": done["cpu_ms"],
+                    "max_rss_kb": done["max_rss_kb"],
                     **codegen, **module_facts(document),
                 }, ensure_ascii=False, sort_keys=True))
             else:
-                sys.stdout.buffer.write(done.stdout)
-                sys.stderr.buffer.write(done.stderr)
-            return done.returncode if done.returncode >= 0 else 1
+                sys.stdout.buffer.write(done["stdout"])
+                sys.stderr.buffer.write(done["stderr"])
+            return done["returncode"] if done["returncode"] >= 0 else 1
     except (OSError, UnicodeError, ValueError, RuntimeError,
             subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
         if document is not None and isinstance(e, CompileError):
