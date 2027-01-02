@@ -15,7 +15,15 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from compiler import modules  # noqa: E402
 from compiler.htmlk import compile_html  # noqa: E402
+from compiler.language import CompileError  # noqa: E402
+
+
+def _located(error: Exception, source: Path) -> str:
+    """A diagnostic that names the module file it really came from."""
+    file = getattr(error, "file", None) or str(source)
+    return f"{file}: {error}"
 
 
 def run(*args: str | Path) -> str:
@@ -40,7 +48,16 @@ def assert_safe_relocations(readelf_output: str) -> None:
 def build(source: Path, output: Path) -> bytes:
     if source.is_symlink() or not source.is_file() or source.stat().st_size > 131072:
         raise ValueError("user HTML source must be a real regular file <=128 KiB")
-    c_text = compile_html(source.read_text(encoding="utf-8"), target="user")
+    try:
+        document = modules.prepare(source.read_text(encoding="utf-8"), path=str(source))
+    except CompileError as error:
+        raise ValueError(_located(error, source)) from None
+    try:
+        c_text = compile_html(document.text, target="user")
+    except CompileError as error:
+        if document.resolved:
+            raise ValueError(_located(modules.translate(error, document), source)) from None
+        raise
     with tempfile.TemporaryDirectory(prefix="htmlk-html-user-") as root:
         directory = Path(root)
         generated = directory / "user.c"

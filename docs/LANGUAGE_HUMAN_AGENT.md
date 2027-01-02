@@ -838,6 +838,11 @@ Rules an agent can rely on without reading the resolver:
 - **No file, no import.** An editor buffer, stdin or the browser workbench has
   no directory to resolve against and is refused with `HK230_IMPORT` instead of
   silently compiling a program that ignores its imports.
+- **Boot images too.** `scripts/build_boot.py` resolves imports for a module
+  `<kernel>` on both kernel paths (`--kernel-native` and generated C) and for a
+  module Ring3 `<program>` through `--user-app-html app.html`, so a module
+  program goes straight into an ISO; only `--user-app-html-proof` needs one
+  self-contained file (bundle it with `htmlk bundle --library ...`).
 
 `python3 -m unittest tests.test_modules -q` is the contract as tests: nested,
 repeated and diamond imports, generated C and native code identical to the
