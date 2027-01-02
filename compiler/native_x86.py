@@ -7226,7 +7226,6 @@ def _proven_array_bounds(statements: tuple,
                     node = _replace_ir(node, body=body)
                 out.append(node)
             elif isinstance(node, WhileIR):
-                test = rewrite_expr(node.test, current)
                 wrote = _written_bindings(node.body)
                 stored = _stored_array_bindings(node.body)
                 loop_wrote = wrote | stored
@@ -7235,7 +7234,7 @@ def _proven_array_bounds(statements: tuple,
                 _drop_relation_facts(stable, loop_wrote)
                 derived_cap = _loop_test_iteration_cap(node, stable, current)
                 head_ranges, exit_ranges = _loop_invariant_ranges(
-                    node.body, current, loop_wrote, test,
+                    node.body, current, loop_wrote, node.test,
                     _loop_iteration_cap(node, stable, current), frozenset(stored))
                 if derived_cap is None and head_ranges:
                     # The test's bound may be a binding the body writes (an
@@ -7244,7 +7243,7 @@ def _proven_array_bounds(statements: tuple,
                     # (a circular argument), so it is re-derived without the
                     # counter's iteration cap.
                     free_head, _ = _loop_invariant_ranges(
-                        node.body, current, loop_wrote, test, None,
+                        node.body, current, loop_wrote, node.test, None,
                         frozenset(stored))
                     if free_head:
                         derived_cap = _loop_test_iteration_cap(
@@ -7275,13 +7274,19 @@ def _proven_array_bounds(statements: tuple,
                          if key not in loop_wrote}
                 _drop_relation_facts(inner, loop_wrote)
                 inner.update(head_ranges)
-                inner.update(_test_relation_facts(test, inner))
                 if id(node) in versioned_fast_loops:
                     # N2.79: the entry guard narrowed the loop's stable bound;
                     # the loop test itself now caps the written variable at the
                     # loop head even when it had no entry interval to settle from.
-                    inner = _merge_facts(inner, _head_test_facts(test, inner, wrote))
+                    inner = _merge_facts(inner, _head_test_facts(node.test, inner, wrote))
                 inner = _apply_implications(inner, impls)
+                # N2.83: the guard is evaluated at every loop head -- at entry
+                # and after each body write -- so it may use only the facts
+                # that hold there. Rewriting it with the pre-loop ``current``
+                # facts pinned an array/bytes index written by the body to its
+                # entry value (a literal index with a static bounds rule).
+                test = rewrite_expr(node.test, inner)
+                inner.update(_test_relation_facts(test, inner))
                 body = rewrite(node.body, inner, None, tuple(impls))
                 for binding_id in loop_wrote:
                     current.pop(binding_id, None)
