@@ -1,0 +1,486 @@
+<!-- Linux-only: streaming CSV/log analyzer (logstats v1).
+     Reads "timestamp,level,service,latency_ms,status" lines from stdin and
+     prints a deterministic summary plus per-service totals in first-seen order.
+       logstats <max_bad> < input.csv
+     max_bad (argv[1]) is the allowed number of malformed + truncated lines.
+     Exit codes: 0 ok, 2 bad > max_bad (the summary is still printed first),
+     3 more than 64 distinct services (stdout stays empty), 64 missing or
+     invalid argv[1]. Strict CSV: exactly 5 comma-separated fields, no quotes,
+     trimming or escaping; the optional header counts only as the first line;
+     lines over 4096 bytes are truncated (counted, never parsed); latency is
+     0..86400000 ms; service names are 1..32 bytes of [A-Za-z0-9_.-].
+     Static buffers only, so memory use does not grow with the input.
+     See examples/apps/README.md for the schema, commands and known limits. -->
+<program>
+  <import path="@stdlib/text.html"/>
+  <import path="@stdlib/fmt.html"/>
+  <import path="@stdlib/numeric.html"/>
+  <struct name="Svc">
+    <field name="used" type="u64"/>
+    <field name="hash" type="u64"/>
+    <field name="off" type="u64"/>
+    <field name="len" type="u64"/>
+    <field name="req" type="u64"/>
+    <field name="err5" type="u64"/>
+    <field name="err4" type="u64"/>
+    <field name="sum" type="u64"/>
+  </struct>
+  <function name="hash32" params="b:bytes,start:u64,len:u64" returns="u64">
+    <!-- FNV-1a 32-bit over b[start..start+len), kept in a u64 with the low 32 bits masked. -->
+    <let name="h" type="u64" value="2166136261"/>
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; len" max="33">
+      <set name="h" value="(h ^ b[start + i]) * 16777619"/>
+      <set name="h" value="h &amp; 4294967295"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <return value="h"/>
+  </function>
+  <function name="svc_byte_ok" params="c:u64" returns="bool">
+    <!-- Allowed service characters: A-Z a-z 0-9 _ . - -->
+    <return value="(c &gt;= 48 and c &lt;= 57) or (c &gt;= 65 and c &lt;= 90) or (c &gt;= 97 and c &lt;= 122) or c == 95 or c == 46 or c == 45"/>
+  </function>
+  <function name="bucket_upper" params="bk:u64" returns="u64">
+    <!-- Upper bound in ms of latency bucket bk (0..370). -->
+    <if test="bk &lt; 100">
+      <return value="(bk + 1) * 10 - 1"/>
+    </if>
+    <if test="bk &lt; 190">
+      <return value="1099 + (bk - 100) * 100"/>
+    </if>
+    <if test="bk &lt; 280">
+      <return value="10999 + (bk - 190) * 1000"/>
+    </if>
+    <if test="bk &lt; 370">
+      <return value="109999 + (bk - 280) * 10000"/>
+    </if>
+    <return value="86400000"/>
+  </function>
+  <function name="put_kv" params="dst:bytes,pos:u64,key:bytes,klen:u64,val:u64" returns="u64">
+    <!-- Append key, decimal val and LF at dst[pos..]; return the new position. -->
+    <set name="pos" value="append_slice(dst, pos, key, 0, klen)"/>
+    <set name="pos" value="fmt_u64(dst, pos, val)"/>
+    <store name="dst" index="pos" value="10"/>
+    <return value="pos + 1"/>
+  </function>
+  <main>
+    <!-- usage: argv[1] must be an unsigned decimal integer -->
+    <let name="has" type="bool" value="false"/>
+    <input name="limit" type="u64" arg="1" ok="has"/>
+    <if test="not has">
+      <print stream="stderr">usage: logstats &lt;max_bad></print>
+      <halt code="64"/>
+    </if>
+    <!-- buffers and static tables -->
+    <let name="line" type="bytes" length="4096"/>
+    <let name="arena" type="bytes" length="4096"/>
+    <let name="out" type="bytes" length="16384"/>
+    <let name="errbuf" type="bytes" length="512"/>
+    <array name="svc" type="Svc" length="128"/>
+    <array name="ord_slots" type="u64" length="64"/>
+    <array name="hist" type="u64" length="371"/>
+    <array name="level_cnt" type="u64" length="4"/>
+    <array name="stcnt" type="u64" length="6"/>
+    <array name="pv" type="u64" length="1"/>
+    <!-- literals -->
+    <let name="hdr" type="bytes" length="41" text="timestamp,level,service,latency_ms,status"/>
+    <let name="l_DEBUG" type="bytes" length="5" text="DEBUG"/>
+    <let name="l_INFO" type="bytes" length="4" text="INFO"/>
+    <let name="l_WARN" type="bytes" length="4" text="WARN"/>
+    <let name="l_ERROR" type="bytes" length="5" text="ERROR"/>
+    <let name="k_log" type="bytes" length="11" text="logstats v1"/>
+    <let name="k_header" type="bytes" length="7" text="header="/>
+    <let name="k_rows" type="bytes" length="5" text="rows="/>
+    <let name="k_valid" type="bytes" length="6" text="valid="/>
+    <let name="k_blank" type="bytes" length="6" text="blank="/>
+    <let name="k_mal" type="bytes" length="10" text="malformed="/>
+    <let name="k_trunc" type="bytes" length="10" text="truncated="/>
+    <let name="k_bad" type="bytes" length="4" text="bad="/>
+    <let name="k_ldebug" type="bytes" length="12" text="level_DEBUG="/>
+    <let name="k_linfo" type="bytes" length="11" text="level_INFO="/>
+    <let name="k_lwarn" type="bytes" length="11" text="level_WARN="/>
+    <let name="k_lerror" type="bytes" length="12" text="level_ERROR="/>
+    <let name="k_s1" type="bytes" length="11" text="status_1xx="/>
+    <let name="k_s2" type="bytes" length="11" text="status_2xx="/>
+    <let name="k_s3" type="bytes" length="11" text="status_3xx="/>
+    <let name="k_s4" type="bytes" length="11" text="status_4xx="/>
+    <let name="k_s5" type="bytes" length="11" text="status_5xx="/>
+    <let name="k_lmin" type="bytes" length="11" text="lat_min_ms="/>
+    <let name="k_lmax" type="bytes" length="11" text="lat_max_ms="/>
+    <let name="k_lsum" type="bytes" length="11" text="lat_sum_ms="/>
+    <let name="k_lavg" type="bytes" length="11" text="lat_avg_us="/>
+    <let name="k_p50" type="bytes" length="18" text="lat_p50_bucket_ms="/>
+    <let name="k_p90" type="bytes" length="18" text="lat_p90_bucket_ms="/>
+    <let name="k_p99" type="bytes" length="18" text="lat_p99_bucket_ms="/>
+    <let name="k_svcs" type="bytes" length="9" text="services="/>
+    <let name="k_svc" type="bytes" length="4" text="svc="/>
+    <let name="k_req" type="bytes" length="5" text=" req="/>
+    <let name="k_e5" type="bytes" length="8" text=" err5xx="/>
+    <let name="k_e4" type="bytes" length="8" text=" err4xx="/>
+    <let name="k_ssum" type="bytes" length="8" text=" sum_ms="/>
+    <let name="k_ebad" type="bytes" length="14" text="logstats: bad="/>
+    <let name="k_elim" type="bytes" length="7" text=" limit="/>
+    <!-- counters and working variables -->
+    <let name="eof" type="bool" value="false"/>
+    <let name="cut" type="bool" value="false"/>
+    <let name="first" type="u64" value="0"/>
+    <let name="header" type="u64" value="0"/>
+    <let name="rows" type="u64" value="0"/>
+    <let name="valid" type="u64" value="0"/>
+    <let name="blank" type="u64" value="0"/>
+    <let name="malformed" type="u64" value="0"/>
+    <let name="truncated" type="u64" value="0"/>
+    <let name="bad" type="u64" value="0"/>
+    <let name="services" type="u64" value="0"/>
+    <let name="apos" type="u64" value="0"/>
+    <let name="opos" type="u64" value="0"/>
+    <let name="epos" type="u64" value="0"/>
+    <let name="n" type="u64" value="0"/>
+    <let name="lat_min" type="u64" value="0"/>
+    <let name="lat_max" type="u64" value="0"/>
+    <let name="lat_sum" type="u64" value="0"/>
+    <let name="lat_avg" type="u64" value="0"/>
+    <let name="p50" type="u64" value="0"/>
+    <let name="p90" type="u64" value="0"/>
+    <let name="p99" type="u64" value="0"/>
+    <let name="r50" type="u64" value="0"/>
+    <let name="r90" type="u64" value="0"/>
+    <let name="r99" type="u64" value="0"/>
+    <let name="cum" type="u64" value="0"/>
+    <let name="k" type="u64" value="0"/>
+    <let name="ci" type="u64" value="0"/>
+    <let name="so" type="u64" value="0"/>
+    <let name="ordj" type="u64" value="0"/>
+    <let name="f1s" type="u64" value="0"/>
+    <let name="f1e" type="u64" value="0"/>
+    <let name="f2s" type="u64" value="0"/>
+    <let name="f2e" type="u64" value="0"/>
+    <let name="f3s" type="u64" value="0"/>
+    <let name="f3e" type="u64" value="0"/>
+    <let name="f4s" type="u64" value="0"/>
+    <let name="f4e" type="u64" value="0"/>
+    <let name="f5s" type="u64" value="0"/>
+    <let name="f5e" type="u64" value="0"/>
+    <let name="l1" type="u64" value="0"/>
+    <let name="l2" type="u64" value="0"/>
+    <let name="l3" type="u64" value="0"/>
+    <let name="l4" type="u64" value="0"/>
+    <let name="l5" type="u64" value="0"/>
+    <let name="li" type="u64" value="99"/>
+    <let name="lat" type="u64" value="0"/>
+    <let name="st" type="u64" value="0"/>
+    <let name="sc" type="u64" value="0"/>
+    <let name="bnk" type="u64" value="0"/>
+    <let name="sh" type="u64" value="0"/>
+    <let name="slot" type="u64" value="0"/>
+    <let name="probes" type="u64" value="0"/>
+    <let name="c1" type="i64" value="i64(0)"/>
+    <let name="c2" type="i64" value="i64(0)"/>
+    <let name="c3" type="i64" value="i64(0)"/>
+    <let name="c4" type="i64" value="i64(0)"/>
+    <let name="is_header" type="bool" value="false"/>
+    <let name="blankflag" type="bool" value="false"/>
+    <let name="okrow" type="bool" value="false"/>
+    <let name="ts_ok" type="bool" value="false"/>
+    <let name="lat_ok" type="bool" value="false"/>
+    <let name="st_ok" type="bool" value="false"/>
+    <let name="svcok" type="bool" value="false"/>
+    <let name="found" type="bool" value="false"/>
+    <let name="done" type="bool" value="false"/>
+    <read into="line" count="n" mode="line" eof="eof" truncated="cut"/>
+    <while test="not eof">
+      <!-- optional header only as the very first physical line -->
+      <set name="is_header" value="false"/>
+      <if test="first == 0 and not cut">
+        <if test="n == 41 and bytes_eq(line, 0, 41, hdr, 0, 41)">
+          <set name="is_header" value="true"/>
+          <set name="header" value="1"/>
+        </if>
+      </if>
+      <set name="first" value="1"/>
+      <if test="not is_header">
+        <if test="cut">
+          <set name="rows" value="rows + 1"/>
+          <set name="truncated" value="truncated + 1"/>
+        </if>
+        <if test="not cut">
+          <!-- blank = empty or only space/tab -->
+          <set name="blankflag" value="true"/>
+          <if test="n != 0">
+            <if test="line[0] != 32 and line[0] != 9">
+              <set name="blankflag" value="false"/>
+            </if>
+            <if test="line[0] == 32 or line[0] == 9">
+              <set name="ci" value="1"/>
+              <while test="ci &lt; n" max="4097">
+                <if test="line[ci] != 32 and line[ci] != 9">
+                  <set name="blankflag" value="false"/>
+                </if>
+                <set name="ci" value="ci + 1"/>
+              </while>
+            </if>
+          </if>
+          <if test="blankflag">
+            <set name="rows" value="rows + 1"/>
+            <set name="blank" value="blank + 1"/>
+          </if>
+          <if test="not blankflag">
+            <set name="rows" value="rows + 1"/>
+            <set name="okrow" value="true"/>
+            <set name="f1s" value="0"/>
+            <!-- find the four commas one guarded step at a time -->
+            <set name="c1" value="find_byte_from(line, 0, n, 44)"/>
+            <if test="c1 &lt; 0">
+              <set name="okrow" value="false"/>
+            </if>
+            <if test="okrow">
+              <set name="f1e" value="u64(c1)"/>
+              <set name="c2" value="find_byte_from(line, f1e + 1, n, 44)"/>
+              <if test="c2 &lt; 0">
+                <set name="okrow" value="false"/>
+              </if>
+            </if>
+            <if test="okrow">
+              <set name="f2s" value="f1e + 1"/>
+              <set name="f2e" value="u64(c2)"/>
+              <set name="c3" value="find_byte_from(line, f2e + 1, n, 44)"/>
+              <if test="c3 &lt; 0">
+                <set name="okrow" value="false"/>
+              </if>
+            </if>
+            <if test="okrow">
+              <set name="f3s" value="f2e + 1"/>
+              <set name="f3e" value="u64(c3)"/>
+              <set name="c4" value="find_byte_from(line, f3e + 1, n, 44)"/>
+              <if test="c4 &lt; 0">
+                <set name="okrow" value="false"/>
+              </if>
+            </if>
+            <if test="okrow">
+              <set name="f4s" value="f3e + 1"/>
+              <set name="f4e" value="u64(c4)"/>
+              <set name="f5s" value="f4e + 1"/>
+              <set name="f5e" value="n"/>
+              <if test="find_byte_from(line, f4e + 1, n, 44) &gt;= 0">
+                <set name="okrow" value="false"/>
+              </if>
+            </if>
+            <if test="okrow">
+              <set name="l1" value="f1e - f1s"/>
+              <set name="l2" value="f2e - f2s"/>
+              <set name="l3" value="f3e - f3s"/>
+              <set name="l4" value="f4e - f4s"/>
+              <set name="l5" value="f5e - f5s"/>
+              <!-- timestamp: 1..20 decimal digits, u64 -->
+              <set name="ts_ok" value="parse_u64_range(line, f1s, f1e, pv)"/>
+              <if test="l1 &lt; 1 or l1 &gt; 20 or not ts_ok">
+                <set name="okrow" value="false"/>
+              </if>
+              <!-- level: DEBUG / INFO / WARN / ERROR -->
+              <set name="li" value="99"/>
+              <if test="l2 == 5 and bytes_eq(line, f2s, 5, l_DEBUG, 0, 5)">
+                <set name="li" value="0"/>
+              </if>
+              <elseif test="l2 == 4 and bytes_eq(line, f2s, 4, l_INFO, 0, 4)">
+                <set name="li" value="1"/>
+              </elseif>
+              <elseif test="l2 == 4 and bytes_eq(line, f2s, 4, l_WARN, 0, 4)">
+                <set name="li" value="2"/>
+              </elseif>
+              <elseif test="l2 == 5 and bytes_eq(line, f2s, 5, l_ERROR, 0, 5)">
+                <set name="li" value="3"/>
+              </elseif>
+              <if test="li == 99">
+                <set name="okrow" value="false"/>
+              </if>
+              <!-- service: 1..32 bytes of [A-Za-z0-9_.-] -->
+              <if test="l3 &lt; 1 or l3 &gt; 32">
+                <set name="okrow" value="false"/>
+              </if>
+              <set name="svcok" value="true"/>
+              <set name="ci" value="0"/>
+              <while test="ci &lt; l3 and ci &lt; 32" max="32">
+                <if test="not svc_byte_ok(line[f3s + ci])">
+                  <set name="svcok" value="false"/>
+                </if>
+                <set name="ci" value="ci + 1"/>
+              </while>
+              <if test="not svcok">
+                <set name="okrow" value="false"/>
+              </if>
+              <!-- latency_ms: 1..20 digits, value <= 86,400,000 -->
+              <set name="lat_ok" value="parse_u64_range(line, f4s, f4e, pv)"/>
+              <set name="lat" value="pv[0]"/>
+              <if test="l4 &lt; 1 or l4 &gt; 20 or not lat_ok or lat &gt; 86400000">
+                <set name="okrow" value="false"/>
+              </if>
+              <!-- status: exactly 3 digits, 100..599 -->
+              <set name="st_ok" value="parse_u64_range(line, f5s, f5e, pv)"/>
+              <set name="st" value="pv[0]"/>
+              <if test="l5 != 3 or not st_ok or st &lt; 100 or st &gt; 599">
+                <set name="okrow" value="false"/>
+              </if>
+            </if>
+            <if test="not okrow">
+              <set name="malformed" value="malformed + 1"/>
+            </if>
+            <if test="okrow">
+              <set name="valid" value="valid + 1"/>
+              <store name="level_cnt" index="li" value="level_cnt[li] + 1"/>
+              <set name="sc" value="st / 100"/>
+              <store name="stcnt" index="sc" value="stcnt[sc] + 1"/>
+              <if test="valid == 1 or lat &lt; lat_min">
+                <set name="lat_min" value="lat"/>
+              </if>
+              <if test="valid == 1 or lat &gt; lat_max">
+                <set name="lat_max" value="lat"/>
+              </if>
+              <set name="lat_sum" value="sat_add_u(lat_sum, lat)"/>
+              <!-- latency bucket -->
+              <if test="lat &lt; 1000">
+                <set name="bnk" value="lat / 10"/>
+              </if>
+              <elseif test="lat &lt; 10000">
+                <set name="bnk" value="100 + (lat - 1000) / 100"/>
+              </elseif>
+              <elseif test="lat &lt; 100000">
+                <set name="bnk" value="190 + (lat - 10000) / 1000"/>
+              </elseif>
+              <elseif test="lat &lt; 1000000">
+                <set name="bnk" value="280 + (lat - 100000) / 10000"/>
+              </elseif>
+              <else>
+                <set name="bnk" value="370"/>
+              </else>
+              <store name="hist" index="bnk" value="hist[bnk] + 1"/>
+              <!-- service open-addressing lookup: 128 slots, 64 distinct names max -->
+              <set name="sh" value="hash32(line, f3s, l3)"/>
+              <set name="slot" value="sh % 128"/>
+              <set name="found" value="false"/>
+              <set name="done" value="false"/>
+              <set name="probes" value="0"/>
+              <while test="not done and probes &lt; 128" max="128">
+                <if test="svc[slot].used == 0">
+                  <set name="done" value="true"/>
+                </if>
+                <if test="not done">
+                  <if test="svc[slot].hash == sh and svc[slot].len == l3 and bytes_eq(arena, svc[slot].off, l3, line, f3s, l3)">
+                    <set name="found" value="true"/>
+                    <set name="done" value="true"/>
+                  </if>
+                </if>
+                <if test="not done">
+                  <set name="slot" value="(slot + 1) % 128"/>
+                  <set name="probes" value="probes + 1"/>
+                </if>
+              </while>
+              <if test="not found and services == 64">
+                <print stream="stderr">logstats: too many distinct services (max 64)</print>
+                <halt code="3"/>
+              </if>
+              <if test="not found">
+                <set name="svc[slot].used" value="1"/>
+                <set name="svc[slot].hash" value="sh"/>
+                <set name="svc[slot].off" value="apos"/>
+                <set name="svc[slot].len" value="l3"/>
+                <set name="apos" value="append_slice(arena, apos, line, f3s, l3)"/>
+                <store name="ord_slots" index="services" value="slot"/>
+                <set name="services" value="services + 1"/>
+              </if>
+              <set name="svc[slot].req" value="svc[slot].req + 1"/>
+              <if test="st &gt;= 500">
+                <set name="svc[slot].err5" value="svc[slot].err5 + 1"/>
+              </if>
+              <if test="st &gt;= 400 and st &lt; 500">
+                <set name="svc[slot].err4" value="svc[slot].err4 + 1"/>
+              </if>
+              <set name="svc[slot].sum" value="sat_add_u(svc[slot].sum, lat)"/>
+            </if>
+          </if>
+        </if>
+      </if>
+      <read into="line" count="n" mode="line" eof="eof" truncated="cut"/>
+    </while>
+    <!-- derived values -->
+    <set name="bad" value="malformed + truncated"/>
+    <if test="valid &gt; 0">
+      <set name="lat_avg" value="(lat_sum / valid) * 1000 + ((lat_sum % valid) * 1000) / valid"/>
+      <set name="r50" value="(valid + 1) / 2"/>
+      <set name="r90" value="valid - valid / 10"/>
+      <set name="r99" value="valid - valid / 100"/>
+      <set name="cum" value="0"/>
+      <set name="k" value="0"/>
+      <while test="k &lt; 371" max="371">
+        <set name="cum" value="cum + hist[k]"/>
+        <if test="p50 == 0 and cum &gt;= r50">
+          <set name="p50" value="bucket_upper(k)"/>
+        </if>
+        <if test="p90 == 0 and cum &gt;= r90">
+          <set name="p90" value="bucket_upper(k)"/>
+        </if>
+        <if test="p99 == 0 and cum &gt;= r99">
+          <set name="p99" value="bucket_upper(k)"/>
+        </if>
+        <set name="k" value="k + 1"/>
+      </while>
+    </if>
+    <!-- stdout summary -->
+    <set name="opos" value="append_slice(out, opos, k_log, 0, 11)"/>
+    <store name="out" index="opos" value="10"/>
+    <set name="opos" value="opos + 1"/>
+    <set name="opos" value="put_kv(out, opos, k_header, 7, header)"/>
+    <set name="opos" value="put_kv(out, opos, k_rows, 5, rows)"/>
+    <set name="opos" value="put_kv(out, opos, k_valid, 6, valid)"/>
+    <set name="opos" value="put_kv(out, opos, k_blank, 6, blank)"/>
+    <set name="opos" value="put_kv(out, opos, k_mal, 10, malformed)"/>
+    <set name="opos" value="put_kv(out, opos, k_trunc, 10, truncated)"/>
+    <set name="opos" value="put_kv(out, opos, k_bad, 4, bad)"/>
+    <set name="opos" value="put_kv(out, opos, k_ldebug, 12, level_cnt[0])"/>
+    <set name="opos" value="put_kv(out, opos, k_linfo, 11, level_cnt[1])"/>
+    <set name="opos" value="put_kv(out, opos, k_lwarn, 11, level_cnt[2])"/>
+    <set name="opos" value="put_kv(out, opos, k_lerror, 12, level_cnt[3])"/>
+    <set name="opos" value="put_kv(out, opos, k_s1, 11, stcnt[1])"/>
+    <set name="opos" value="put_kv(out, opos, k_s2, 11, stcnt[2])"/>
+    <set name="opos" value="put_kv(out, opos, k_s3, 11, stcnt[3])"/>
+    <set name="opos" value="put_kv(out, opos, k_s4, 11, stcnt[4])"/>
+    <set name="opos" value="put_kv(out, opos, k_s5, 11, stcnt[5])"/>
+    <set name="opos" value="put_kv(out, opos, k_lmin, 11, lat_min)"/>
+    <set name="opos" value="put_kv(out, opos, k_lmax, 11, lat_max)"/>
+    <set name="opos" value="put_kv(out, opos, k_lsum, 11, lat_sum)"/>
+    <set name="opos" value="put_kv(out, opos, k_lavg, 11, lat_avg)"/>
+    <set name="opos" value="put_kv(out, opos, k_p50, 18, p50)"/>
+    <set name="opos" value="put_kv(out, opos, k_p90, 18, p90)"/>
+    <set name="opos" value="put_kv(out, opos, k_p99, 18, p99)"/>
+    <set name="opos" value="put_kv(out, opos, k_svcs, 9, services)"/>
+    <!-- per-service lines in first-seen order -->
+    <set name="ordj" value="0"/>
+    <while test="ordj &lt; services" max="64">
+      <set name="so" value="ord_slots[ordj]"/>
+      <set name="opos" value="append_slice(out, opos, k_svc, 0, 4)"/>
+      <set name="opos" value="append_slice(out, opos, arena, svc[so].off, svc[so].len)"/>
+      <set name="opos" value="append_slice(out, opos, k_req, 0, 5)"/>
+      <set name="opos" value="fmt_u64(out, opos, svc[so].req)"/>
+      <set name="opos" value="append_slice(out, opos, k_e5, 0, 8)"/>
+      <set name="opos" value="fmt_u64(out, opos, svc[so].err5)"/>
+      <set name="opos" value="append_slice(out, opos, k_e4, 0, 8)"/>
+      <set name="opos" value="fmt_u64(out, opos, svc[so].err4)"/>
+      <set name="opos" value="append_slice(out, opos, k_ssum, 0, 8)"/>
+      <set name="opos" value="fmt_u64(out, opos, svc[so].sum)"/>
+      <store name="out" index="opos" value="10"/>
+      <set name="opos" value="opos + 1"/>
+      <set name="ordj" value="ordj + 1"/>
+    </while>
+    <print value="out" length="opos" newline="false"/>
+    <if test="bad &gt; limit">
+      <set name="epos" value="append_slice(errbuf, epos, k_ebad, 0, 14)"/>
+      <set name="epos" value="fmt_u64(errbuf, epos, bad)"/>
+      <set name="epos" value="append_slice(errbuf, epos, k_elim, 0, 7)"/>
+      <set name="epos" value="fmt_u64(errbuf, epos, limit)"/>
+      <store name="errbuf" index="epos" value="10"/>
+      <set name="epos" value="epos + 1"/>
+      <print stream="stderr" value="errbuf" length="epos" newline="false"/>
+      <halt code="2"/>
+    </if>
+    <halt/>
+  </main>
+</program>

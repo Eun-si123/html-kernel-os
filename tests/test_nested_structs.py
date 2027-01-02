@@ -41,7 +41,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compiler import diagnostics, native_x86
+from compiler import diagnostics, modules, native_x86
 from compiler.htmlk import CompileError, compile_html
 from compiler.ir import lower
 from compiler.language import (MAX_STRUCT_DEPTH, MAX_STRUCT_FIELDS, parse,
@@ -458,8 +458,14 @@ class NestedDocumentTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             if "<struct " not in text:
                 continue
+            target = "kernel"
+            if "<import" in text:
+                # Resolve imports first: bare parse() refuses <import> by design,
+                # and the Linux-target stdlib helpers may use Linux loop bounds.
+                text = modules.prepare(text, path=str(path)).text
+                target = "linux"
             with self.subTest(example=path.name):
-                program = parse(text)
+                program = parse(text, target=target)
                 for name in program.structs:
                     self.assertTrue(program.structs[name].leaves)
 
