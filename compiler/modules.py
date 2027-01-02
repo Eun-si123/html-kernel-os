@@ -62,6 +62,14 @@ MAX_MODULES = 256
 MAX_MODULE_DEPTH = 32
 MAX_PATH_BYTES = 1024
 MODULE_SUFFIX = ".html"
+#: A shipped standard-library module is named ``@stdlib/<name>.html``: one
+#: flat file name (letters, digits, ``_`` or ``-``) inside the single
+#: ``examples/stdlib`` directory beside this compiler.  The root is derived
+#: from this file's own location, so resolution is deterministic and never
+#: reads the working directory, an environment variable or the network.
+STDLIB_PREFIX = "@stdlib/"
+STDLIB_ROOT = Path(__file__).resolve().parent.parent / "examples" / "stdlib"
+_STDLIB_NAME = re.compile(r"[A-Za-z0-9_-]+\.html\Z")
 ROOT_TAGS = ("kernel", "program")
 DECLARATIONS = ("function", "import")
 # A UTF-8 BOM (U+FEFF, the bytes EF BB BF) is valid UTF-8 but not HTMLK source:
@@ -216,6 +224,7 @@ class _State:
     project_root: str                 # absolute directory of the program file
     seen: dict[str, bool]             # absolute module path -> loaded
     chain: list[str]                  # absolute paths, program first (for cycles)
+    chain_names: list[str]            # display names for cycle messages
     files: list[FileEntry]
     modules: list[str]                # display paths, in expansion order
     symbols: dict[str, tuple[str, int, int]]
@@ -374,20 +383,31 @@ def _validate(scan_result: Scan, text: str, display: str,
             _fail(text, display, decl,
                   f"an <import> path must be at most {MAX_PATH_BYTES} bytes",
                   IMPORT_ERROR, "Use a short relative path.")
-        if not path.endswith(MODULE_SUFFIX):
-            _fail(text, display, decl,
-                  f"module path {path!r} must end with {MODULE_SUFFIX}",
-                  IMPORT_ERROR,
-                  "A module is an HTML Kernel source file: .html")
-        if os.path.isabs(path) or path.startswith(("/", "\\", "~")) or _DRIVE.match(path):
-            _fail(text, display, decl,
-                  f"module path {path!r} must be relative to the importing file",
-                  PATH_ERROR,
-                  'Write ./lib/math.html; absolute and home paths are refused.')
-        if "\\" in path:
-            _fail(text, display, decl,
-                  f"module path {path!r} must use forward slashes",
-                  PATH_ERROR, "Write ./lib/math.html.")
+        if path.startswith("@"):
+            if (not path.startswith(STDLIB_PREFIX)
+                    or not _STDLIB_NAME.fullmatch(path[len(STDLIB_PREFIX):])):
+                _fail(text, display, decl,
+                      f"module path {path!r} is refused: only "
+                      "@stdlib/<name>.html (one plain file name) is supported",
+                      PATH_ERROR,
+                      "Import a shipped module as @stdlib/<name>.html (for "
+                      "example @stdlib/math.html): no other @ prefix, no '..', "
+                      "no subdirectory and no other extension.")
+        else:
+            if not path.endswith(MODULE_SUFFIX):
+                _fail(text, display, decl,
+                      f"module path {path!r} must end with {MODULE_SUFFIX}",
+                      IMPORT_ERROR,
+                      "A module is an HTML Kernel source file: .html")
+            if os.path.isabs(path) or path.startswith(("/", "\\", "~")) or _DRIVE.match(path):
+                _fail(text, display, decl,
+                      f"module path {path!r} must be relative to the importing file",
+                      PATH_ERROR,
+                      'Write ./lib/math.html; absolute and home paths are refused.')
+            if "\\" in path:
+                _fail(text, display, decl,
+                      f"module path {path!r} must use forward slashes",
+                      PATH_ERROR, "Write ./lib/math.html.")
         if fragment:
             if decl.depth != 0:
                 _fail(text, display, decl,
@@ -409,6 +429,81 @@ def _validate(scan_result: Scan, text: str, display: str,
                 hint = ("Move the import out of <onboot>/<main> and out of any "
                         "function.")
             _fail(text, display, decl, message, IMPORT_ERROR, hint)
+
+
+def _stdlib_file(token: str, name: str) -> str:
+    """Resolve one validated ``@stdlib/<name>.html`` token to its real file."""
+    root = os.fspath(STDLIB_ROOT)
+    root = os.path.abspath(root)
+    if os.path.islink(root) or os.path.realpath(root) != root:
+        raise ModuleError(
+            "the standard library directory is (or passes through) a "
+            "symbolic link", code=PATH_ERROR,
+            hint="Use the real examples/stdlib directory; htmlk never follows "
+                 "a link.")
+    if not os.path.isdir(root):
+        raise ModuleError(
+            "the standard library directory is missing or not a directory",
+            code=PATH_ERROR,
+            hint="Run htmlk from a checkout that ships examples/stdlib.")
+    target = os.path.normpath(os.path.join(root, name))
+    try:
+        common = os.path.commonpath([root, target])
+    except ValueError:  # different drives
+        common = ""
+    if common != root or os.path.dirname(target) != root:
+        raise ModuleError(
+            f"module {token!r} is refused: @stdlib names one file directly "
+            "under examples/stdlib", code=PATH_ERROR,
+            hint="Write @stdlib/<name>.html with a plain file name.")
+    if os.path.islink(target) or os.path.realpath(target) != target:
+        raise ModuleError(
+            f"standard-library module {token!r} is (or passes through) a "
+            "symbolic link", code=PATH_ERROR,
+            hint="Use the real file path; htmlk never follows a link.")
+    if not os.path.exists(target):
+        raise ModuleError(
+            f"standard-library module {token!r} does not exist",
+            code=PATH_ERROR,
+            hint="Name a shipped module in examples/stdlib as "
+                 "@stdlib/<name>.html.")
+    if not os.path.isfile(target):
+        raise ModuleError(
+            f"standard-library module {token!r} is not a regular file",
+            code=PATH_ERROR,
+            hint="An import names one readable .html source file.")
+    return target
+
+
+def _stdlib_target(decl: ImportDecl, text: str, display: str,
+                   path: str) -> tuple[str, str]:
+    """Resolve one ``@stdlib/<name>.html`` import: (absolute, display)."""
+    name = path[len(STDLIB_PREFIX):]
+    token = STDLIB_PREFIX + name
+    try:
+        target = _stdlib_file(token, name)
+    except ModuleError as error:
+        _fail(text, display, decl, str(error), PATH_ERROR,
+              error.hint or "Use @stdlib/<name>.html for a shipped module.")
+    return target, token
+
+
+def resolve_stdlib_token(token: str) -> tuple[str, str]:
+    """Resolve a ``bundle --library @stdlib/<name>.html`` token.
+
+    Returns ``(absolute path, display name)``; the display name stays
+    ``@stdlib/<name>.html`` so an absolute path never reaches CLI output.
+    """
+    path = token.strip()
+    if (not path.startswith(STDLIB_PREFIX)
+            or not _STDLIB_NAME.fullmatch(path[len(STDLIB_PREFIX):])):
+        raise ModuleError(
+            f"module path {path!r} is refused: only @stdlib/<name>.html "
+            "(one plain file name) is supported", code=PATH_ERROR,
+            hint="Use @stdlib/<name>.html for a shipped module, for example "
+                 "@stdlib/math.html.")
+    target = _stdlib_file(path, path[len(STDLIB_PREFIX):])
+    return target, path
 
 
 def _target(decl: ImportDecl, text: str, display: str, state: _State) -> str:
@@ -527,8 +622,13 @@ def _compose(text: str, display: str, *, fragment: bool, depth: int,
 def _expand(decl: ImportDecl, text: str, display: str, depth: int,
             state: _State) -> list[_Line]:
     """Load one module once, in document order, with every bound enforced."""
-    target = _target(decl, text, display, state)
-    chain = [_display(item) for item in state.chain] + [_display(target)]
+    path = (decl.path or "").strip()
+    if path.startswith("@"):
+        target, module_display = _stdlib_target(decl, text, display, path)
+    else:
+        target = _target(decl, text, display, state)
+        module_display = _display(target)
+    chain = state.chain_names + [module_display]
     if target in state.chain:
         cycle = " -> ".join(chain)
         _fail(text, display, decl, f"circular module import: {cycle}",
@@ -549,7 +649,6 @@ def _expand(decl: ImportDecl, text: str, display: str, depth: int,
         remaining=MAX_SOURCE_BYTES - state.raw_bytes,
         loaded=state.raw_bytes)
     state.raw_bytes += module_bytes
-    module_display = _display(target)
     checked = scan(module_text)
     if checked.roots:
         _fail(text, display, decl,
@@ -573,11 +672,13 @@ def _expand(decl: ImportDecl, text: str, display: str, depth: int,
     state.modules.append(module_display)
     _SOURCES[module_display] = module_text
     state.chain.append(target)
+    state.chain_names.append(module_display)
     try:
         body = _compose(module_text, module_display, fragment=True,
                         depth=depth + 1, state=state)
     finally:
         state.chain.pop()
+        state.chain_names.pop()
     for name, line, column in checked.functions:
         if not name:
             continue  # the canonical parser reports the invalid name itself
@@ -627,8 +728,9 @@ def prepare(source: str, *, path: str | Path | None = None,
             hint="Run htmlk on a saved file, so a relative import has a directory.",
             source_text=source, line=first.line, column=first.column)
     data = source.encode("utf-8")
-    state = _State(project_root, {}, [app_absolute] if usable else [], [], [], {},
-                   {}, len(data) if usable else 0)
+    state = _State(project_root, {}, [app_absolute] if usable else [],
+                   [display] if usable else [], [], [], {}, {},
+                   len(data) if usable else 0)
     if usable:
         state.files.append(FileEntry(display, app_absolute,
                                      sha256(data).hexdigest(), len(data),

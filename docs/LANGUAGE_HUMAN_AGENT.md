@@ -817,6 +817,13 @@ Rules an agent can rely on without reading the resolver:
   program file's directory. Absolute and home paths, `..` escapes, symlinks,
   directories, missing files and non-UTF-8 bytes are `HK232_PATH`. The loader
   reads only what the declarations name; it never searches, globs or downloads.
+  The one exception is a shipped module: `path="@stdlib/<name>.html"` resolves
+  against the single `examples/stdlib/` directory beside the compiler, with a
+  flat `[A-Za-z0-9_-]+\.html` file name only — no `..`, no subdirectory, no
+  other `@` prefix, no symlink and no extension other than `.html` (all
+  `HK232_PATH`). Results and diagnostics keep the display name
+  `@stdlib/<name>.html` and never expose the absolute path; a source without a
+  real file path still cannot import (`HK230_IMPORT`).
 - **One namespace.** Module functions and application functions share the one
   function namespace, so a duplicate name is `HK233_SYMBOL` — not a silent
   shadow. Qualified names, versioning and visibility are not implemented.
@@ -877,15 +884,28 @@ with `HK211_TARGET`:
   sorted slice (`is_sorted_u64` checks that precondition and `sort_u64_inplace`
   produces it).
 - `examples/stdlib/text.html`: `bytes_eq`, `find_byte`, `find_last_byte`,
-  `count_byte`, `is_ascii_digit`, `is_ascii_space`, `to_upper_inplace` and
-  `parse_u64` over `bytes` slices.
+  `count_byte`, `is_ascii_digit`, `is_ascii_space`, `to_upper_inplace`,
+  `parse_u64`, `find_byte_from` (first index in `buf[start..end)` or -1),
+  `parse_u64_range` (strict decimal over a sub-slice into `out[0]`, false on
+  empty, non-digit or overflow without touching `out[0]`) and `append_slice`
+  (copy `src[sstart..sstart+slen)` to `dst[dpos..]`, returning the new
+  position; a slice that would wrap u64 copies nothing and returns
+  `18446744073709551615`) over `bytes` slices.
+- `examples/stdlib/fmt.html`: `fmt_u64` (write a `u64` as decimal into
+  `buf[pos..]`, returning the position after the last digit; `0` is "0", at
+  most 20 digits) and `hex_decode` (decode `len` hex digits from
+  `src[start..start+len)` into `out[0..len/2)`, returning the byte count or -1
+  on odd length, a non-hex character or a wrapping slice).
 
 Each module has a runnable stdin driver beside it (`array-app.html`,
 `text-app.html`, `bits64-app.html`, `math-app.html`), and
 `tests/test_stdlib_array.py`, `tests/test_stdlib_text.py`,
 `tests/test_stdlib_bits.py` and `tests/test_stdlib_math.py` compare every export
 and demo with an independent Python oracle and the direct Linux ELF against
-host-gcc generated C. `tests/test_stdlib_math.py` also runs its exports as
+host-gcc generated C. `tests/test_stdlib_import.py` covers `@stdlib/<name>.html`
+resolution, `bundle --library @stdlib/<name>.html`, path-traversal refusals and
+the `text.html`/`fmt.html` helpers from a program outside the repository.
+`tests/test_stdlib_math.py` also runs its exports as
 Ring3 HKEX under Unicorn and checks the generated C for Linux and Ring3 plus
 the direct kernel object.
 
@@ -894,6 +914,8 @@ python3 scripts/htmlk.py run   examples/stdlib/prime-flags.html --native  # 31 1
 python3 scripts/htmlk.py check examples/stdlib/prime-flags.html --json     # ok + the two resolved modules
 python3 scripts/htmlk.py bundle examples/stdlib/library-app.html \
   --library examples/stdlib/bits.html --target user --out build/library-app.html
+python3 scripts/htmlk.py bundle app.html --library @stdlib/math.html \
+  --target user --out build/app.html
 python3 scripts/htmlk.py run   build/library-app.html --native             # 64 1 2 100 "library ok"
 ```
 
@@ -902,13 +924,18 @@ is the app a bundle needs; the bundle is 3368 bytes at this revision, under the
 `/live/` editor's 4096-byte input, so that document also compiles in the browser
 workbench.
 
-Where a library can live follows from path confinement: a module path must stay
-inside the program's own directory tree, so `examples/stdlib/*.html` is
-importable by `examples/*.html` and by programs under `examples/stdlib/`, but
-not by a program in `examples/algorithms/` (`..` escapes are refused). Those
-programs, and the browser workbench (one in-memory document, no file system),
-use `bundle --library` instead — see the `library_bundle` row of
-[TARGET_PARITY.md](TARGET_PARITY.md). `python3 -m unittest tests.test_stdlib -q`
+Where a library can live follows from path confinement: a relative module path
+must stay inside the program's own directory tree, so a program in
+`examples/algorithms/` cannot import `examples/stdlib` by `..`. A saved program
+anywhere instead names a shipped module as `@stdlib/<name>.html` (for example
+`<import path="@stdlib/math.html"/>`), which resolves only against the one flat
+`examples/stdlib/*.html` directory beside the compiler; `@stdlib/../x.html`,
+`@stdlib/sub/x.html` and `@other/x.html` are `HK232_PATH`. Programs that bundle
+rather than import, and the browser workbench (one in-memory document, no file
+system), use `bundle --library` — a local path or `@stdlib/<name>.html` — see
+the `library_bundle` row of [TARGET_PARITY.md](TARGET_PARITY.md). A program
+bundle refuses `<import>` (`HK230_IMPORT`): bundle it with an import-free
+application. `python3 -m unittest tests.test_stdlib -q`
 runs every exported function on the direct Linux ELF and as a Ring3 HKEX on the
 kernel's page layout, comparing each value with an independently derived one.
 

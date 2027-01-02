@@ -11,7 +11,11 @@ Capacity travels with the caller's buffer. The exports are:
   * ``count_byte`` -- occurrences of one byte in a slice;
   * ``to_upper_inplace`` -- void function with a bare early ``<return/>``;
   * ``parse_u64`` -- strict unsigned decimal parse into an ``out:u64[]`` slot,
-    returning bool so overflow and invalid input are reported, not wrapped.
+    returning bool so overflow and invalid input are reported, not wrapped;
+  * ``find_byte_from`` -- first index in ``buf[start..end)`` or -1;
+  * ``parse_u64_range`` -- ``parse_u64`` over a sub-slice ``buf[start..end)``;
+  * ``append_slice`` -- copy a source sub-slice into a destination buffer and
+    return the next position (u64-max wrap guard copies nothing).
 
 ``examples/stdlib/text-app.html`` is the runnable driver: it reads one line
 from stdin and prints the query results. Every case below is checked against
@@ -81,6 +85,9 @@ EXPECTED_EXPORTS = [
     "count_byte",
     "to_upper_inplace",
     "parse_u64",
+    "find_byte_from",
+    "parse_u64_range",
+    "append_slice",
 ]
 
 #: Representative call spelling for every export, kept next to the tests that
@@ -94,6 +101,9 @@ COVERED_CALLS = [
     "count_byte(abc, 6, 97)",
     "to_upper_inplace(mixed, 5)",
     "parse_u64(num42, 2, out)",
+    "find_byte_from(abc, 0, 6, 97)",
+    "parse_u64_range(num42, 0, 2, out)",
+    "append_slice(pad, 0, abc, 0, 3)",
 ]
 
 

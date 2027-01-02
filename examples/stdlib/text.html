@@ -8,8 +8,8 @@
      Loops are bounded at 65537, one step past the largest 65536-byte buffer, so
      a length above the caller's capacity always reaches the runtime bounds
      check instead of stopping silently at the loop bound.
-     Import it from a program in this directory tree:
-     <import path="./text.html"/>. -->
+     Import it from any saved program as <import path="@stdlib/text.html"/>,
+     or from a copy beside the program as <import path="./text.html"/>. -->
 <function name="is_ascii_digit" params="c:u64" returns="bool">
   <!-- 1 when c is the ASCII code of a decimal digit '0'..'9'. -->
   <return value="c &gt;= 48 and c &lt;= 57"/>
@@ -122,4 +122,72 @@
   </while>
   <store name="out" index="0" value="acc"/>
   <return value="true"/>
+</function>
+<function name="find_byte_from" params="buf:bytes,start:u64,end:u64,needle:u64" returns="i64">
+  <!-- First index in buf[start..end) holding needle, or -1 when absent.
+       start >= end returns -1 without touching the buffer; an end past the
+       buffer capacity reaches the runtime bounds check (exit 66). -->
+  <if test="start &gt;= end">
+    <return value="i64(-1)"/>
+  </if>
+  <let name="i" type="u64" value="start"/>
+  <while test="i &lt; end" max="65537">
+    <if test="buf[i] == needle">
+      <return value="i64(i)"/>
+    </if>
+    <set name="i" value="i + 1"/>
+  </while>
+  <return value="i64(-1)"/>
+</function>
+<function name="parse_u64_range" params="buf:bytes,start:u64,end:u64,out:u64[]" returns="bool">
+  <!-- Parse buf[start..end) as unsigned decimal into out[0].
+       Same strict contract as parse_u64(buf, len, out): every byte is a
+       digit '0'..'9', the value fits u64 and leading zeros are allowed; an
+       empty or reversed range, a non-digit or an overflow returns false
+       and leaves out[0] untouched. -->
+  <if test="start &gt;= end">
+    <return value="false"/>
+  </if>
+  <let name="i" type="u64" value="start"/>
+  <let name="acc" type="u64" value="0"/>
+  <while test="i &lt; end" max="65537">
+    <let name="c" type="u64" value="buf[i]"/>
+    <if test="c &lt; 48 or c &gt; 57">
+      <return value="false"/>
+    </if>
+    <let name="digit" type="u64" value="c - 48"/>
+    <if test="acc &gt; 1844674407370955161">
+      <return value="false"/>
+    </if>
+    <if test="acc == 1844674407370955161 and digit &gt; 5">
+      <return value="false"/>
+    </if>
+    <set name="acc" value="acc * 10 + digit"/>
+    <set name="i" value="i + 1"/>
+  </while>
+  <store name="out" index="0" value="acc"/>
+  <return value="true"/>
+</function>
+<function name="append_slice" params="dst:bytes,dpos:u64,src:bytes,sstart:u64,slen:u64" returns="u64">
+  <!-- Copy src[sstart..sstart+slen) to dst[dpos..] and return the new
+       position dpos + slen. A destination or source slice whose start +
+       length wraps u64 copies nothing and returns 18446744073709551615,
+       so the caller's next store or print hits the bounds check instead of
+       aliasing to a low index. A real index past either capacity reaches
+       the runtime bounds check (exit 66). -->
+  <if test="slen == 0">
+    <return value="dpos"/>
+  </if>
+  <if test="dpos &gt; 18446744073709551615 - slen">
+    <return value="18446744073709551615"/>
+  </if>
+  <if test="sstart &gt; 18446744073709551615 - slen">
+    <return value="18446744073709551615"/>
+  </if>
+  <let name="i" type="u64" value="0"/>
+  <while test="i &lt; slen" max="65537">
+    <store name="dst" index="dpos + i" value="src[sstart + i]"/>
+    <set name="i" value="i + 1"/>
+  </while>
+  <return value="dpos + slen"/>
 </function>

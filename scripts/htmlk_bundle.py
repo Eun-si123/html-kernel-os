@@ -43,7 +43,9 @@ def bundle(source: str, libraries: list[str], *, target: str) -> str:
         raise CompileError(
             "bundle writes one self-contained file from explicit --library "
             "arguments; this application declares <import>, which htmlk check, "
-            "build, run and fmt resolve directly from the saved file")
+            "build, run and fmt resolve directly from the saved file. For a "
+            "shipped module, pass --library @stdlib/<name>.html with an "
+            "import-free application.")
     app = RootPosition(source, target)
     app.feed(source)
     app.close()
