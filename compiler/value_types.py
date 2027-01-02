@@ -192,6 +192,26 @@ def read_eof_not_bool(name: str, kind: str) -> str:
             f"{value_kind_text(kind)}, not bool")
 
 
+def read_want_undeclared(name: str) -> str:
+    return (f"<read> want= names {name!r}, which is not declared here; declare "
+            f'<let name="{name}" type="u64" value="0"/> before it')
+
+
+def read_want_not_u64(name: str, kind: str) -> str:
+    return (f"<read> want= must name a declared u64 variable; {name!r} is "
+            f"{value_kind_text(kind)}, not u64")
+
+
+def read_truncated_undeclared(name: str) -> str:
+    return (f"<read> truncated= names {name!r}, which is not declared here; "
+            f'declare <let name="{name}" type="bool" value="false"/> before it')
+
+
+def read_truncated_not_bool(name: str, kind: str) -> str:
+    return (f"<read> truncated= must name a declared bool variable; {name!r} "
+            f"is {value_kind_text(kind)}, not bool")
+
+
 def input_ok_name_error(value: str) -> str:
     return (f"<input> ok= must be the plain name of a declared bool variable "
             f"(got {value!r}); write ok=\"flag\", not an expression")
@@ -236,7 +256,7 @@ def check_bytes_count_target(node: Node, types: dict[str, str], buffer_name: str
     return count
 
 
-def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str | None]:
+def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int | None, str, str | None, str | None, str | None]:
     """Validate one <read>'s names against a scope table; return its targets."""
     lang = _language_module()
     into = node.attrs["into"]
@@ -256,7 +276,19 @@ def check_read_targets(node: Node, types: dict[str, str]) -> tuple[int, str, str
             lang.fail(node, read_eof_undeclared(eof))
         if types[eof] != "bool":
             lang.fail(node, read_eof_not_bool(eof, types[eof]))
-    return capacity, count, eof
+    want = node.attrs.get("want")
+    if want is not None:
+        if want not in types:
+            lang.fail(node, read_want_undeclared(want))
+        if types[want] != "u64":
+            lang.fail(node, read_want_not_u64(want, types[want]))
+    truncated = node.attrs.get("truncated")
+    if truncated is not None:
+        if truncated not in types:
+            lang.fail(node, read_truncated_undeclared(truncated))
+        if types[truncated] != "bool":
+            lang.fail(node, read_truncated_not_bool(truncated, types[truncated]))
+    return capacity, count, eof, want, truncated
 
 
 def literal_constant_u64(item: ast.AST) -> int | None:

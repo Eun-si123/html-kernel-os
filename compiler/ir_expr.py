@@ -497,16 +497,26 @@ class InputIR(StmtIR):
 
 @dataclass(frozen=True)
 class ReadIR(StmtIR):
-    """``<read into="buf" count="n" mode="line|word" eof="done"/>``.
+    """``<read into="buf" count="n" mode="line|word|bytes" eof="done"/>``.
 
-    Linux only. Reads one line (trailing LF or CRLF stripped) or one ASCII
-    whitespace-separated word from stdin into the pre-declared bytes buffer
-    ``buffer``, then writes the number of stored bytes into the u64 variable
-    ``count``. When ``eof`` names a bool variable, an EOF before any content
-    byte sets it true with count 0; without it that EOF is the exit-67
-    ``HTMLK_INPUT_ERROR: EOF`` failure shared with <input>. Input that does
-    not fit the buffer's capacity is always exit 67 with
-    ``HTMLK_INPUT_ERROR: OUT_OF_RANGE``.
+    Linux only. Reads one line (trailing LF or CRLF stripped), one ASCII
+    whitespace-separated word, or up to ``want`` raw bytes of stdin into the
+    pre-declared bytes buffer ``buffer``, then writes the number of stored
+    bytes into the u64 variable ``count``. When ``eof`` names a bool variable,
+    an EOF before any content byte sets it true with count 0; without it that
+    EOF is the exit-67 ``HTMLK_INPUT_ERROR: EOF`` failure shared with <input>.
+    Input that does not fit the buffer's capacity is always exit 67 with
+    ``HTMLK_INPUT_ERROR: OUT_OF_RANGE``, except for mode="line" with a
+    ``truncated`` bool binding: the buffer is filled to capacity, the flag is
+    set true and the rest of the line is discarded through its LF/CRLF/EOF.
+
+    mode="bytes" stores every raw stdin byte unchanged (0x00, LF, CR and
+    0x80..0xFF included) up to ``want`` bytes; without ``want`` the limit is
+    the buffer capacity. want=0 reads no byte and reports count=0, eof=false;
+    want greater than the runtime capacity exits 67 with OUT_OF_RANGE before
+    consuming stdin; a partial read before EOF returns count<want, eof=false
+    and the next read starts at EOF. The bytes at count..capacity are left
+    untouched.
 
     ``<read into="buf" count="n" arg="k"/>`` instead copies the raw bytes of
     argv[k] (the 1-based literal ``arg``, ``mode`` is None) into ``buffer`` and
@@ -519,6 +529,8 @@ class ReadIR(StmtIR):
     count: Binding
     mode: str | None
     eof: Binding | None
+    want: Binding | None = None
+    truncated: Binding | None = None
     arg: int | None = None
 
 

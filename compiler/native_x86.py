@@ -263,7 +263,8 @@ HELPER_ORDER = ("out_byte", "write_fd", "flush_stdout", "out_bytes", "stdin_getc
                 "fault_divide_by_zero", "fault_array_bounds", "fault_stack_overflow",
                 "abort_syscall", "fault_input_eof", "fault_input_missing_arg",
                 "fault_input_invalid_token", "fault_input_out_of_range",
-                "input_stdin", "input_arg", "read_line", "read_word", "read_arg")
+                "input_stdin", "input_arg", "read_line", "read_word", "read_arg",
+                "read_line_trunc", "read_bytes")
 
 
 class NativeBackendError(CompileError):
@@ -2512,10 +2513,15 @@ def _register_locals(statements: tuple, params: tuple = (),
                 if node.count is not None and node.count.id in ends:
                     ends[node.count.id] = max(ends[node.count.id], position)
             elif isinstance(node, ReadIR):
-                # <read> writes the count and optional eof variables, so their
-                # homes stay reserved through this statement.
+                # <read> reads the optional want variable and writes count, eof
+                # and truncated, so their homes stay reserved through this
+                # statement.
+                if node.want is not None and node.want.id in starts:
+                    reads[node.want.id] = reads.get(node.want.id, 0) + weight
                 for binding_id in (node.count.id,
-                                   node.eof.id if node.eof is not None else None):
+                                   node.eof.id if node.eof is not None else None,
+                                   node.truncated.id if node.truncated is not None else None,
+                                   node.want.id if node.want is not None else None):
                     if binding_id in ends:
                         ends[binding_id] = max(ends[binding_id], position)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -2668,8 +2674,12 @@ def _nested_let_homes(statements: tuple, occupied: set[int],
             if node.count is not None and node.count.id in ends:
                 ends[node.count.id] = max(ends[node.count.id], position)
         elif isinstance(node, ReadIR):
+            if node.want is not None and node.want.id in starts:
+                reads[node.want.id] = reads.get(node.want.id, 0) + weight
             for binding_id in (node.count.id,
-                               node.eof.id if node.eof is not None else None):
+                               node.eof.id if node.eof is not None else None,
+                               node.truncated.id if node.truncated is not None else None,
+                               node.want.id if node.want is not None else None):
                 if binding_id in ends:
                     ends[binding_id] = max(ends[binding_id], position)
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -3214,8 +3224,12 @@ def _shift_counter_homes(statements: tuple, registers: dict[int, int], taken: se
             if node.count is not None and node.count.id in ends:
                 ends[node.count.id] = max(ends[node.count.id], position)
         elif isinstance(node, ReadIR):
+            if node.want is not None and node.want.id in starts:
+                reads[node.want.id] = reads.get(node.want.id, 0) + weight
             for binding_id in (node.count.id,
-                               node.eof.id if node.eof is not None else None):
+                               node.eof.id if node.eof is not None else None,
+                               node.truncated.id if node.truncated is not None else None,
+                               node.want.id if node.want is not None else None):
                 if binding_id in ends:
                     ends[binding_id] = max(ends[binding_id], position)
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -3487,7 +3501,10 @@ def _loop_variable_homes(statements: tuple, taken: set[int],
                     return True
             elif isinstance(node, ReadIR):
                 if (node.buffer.id == binding_id or node.count.id == binding_id
-                        or (node.eof is not None and node.eof.id == binding_id)):
+                        or (node.eof is not None and node.eof.id == binding_id)
+                        or (node.want is not None and node.want.id == binding_id)
+                        or (node.truncated is not None
+                            and node.truncated.id == binding_id)):
                     return True
             elif isinstance(node, SetIR):
                 if node.binding.id == binding_id or expr_reads(node.value, binding_id):
@@ -3544,7 +3561,9 @@ def _loop_variable_homes(statements: tuple, taken: set[int],
                 found.append(node)
             elif isinstance(node, ReadIR) and (
                     node.count.id == binding_id
-                    or (node.eof is not None and node.eof.id == binding_id)):
+                    or (node.eof is not None and node.eof.id == binding_id)
+                    or (node.truncated is not None
+                        and node.truncated.id == binding_id)):
                 found.append(node)
             elif isinstance(node, ArrayDeclIR) and (
                     node.binding.id == binding_id
@@ -3991,6 +4010,10 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
                 note(node.count.id)            # the count store
                 if node.eof is not None:
                     note(node.eof.id)          # the eof flag store
+                if node.truncated is not None:
+                    note(node.truncated.id)    # the truncated flag store
+                if node.want is not None:
+                    note(node.want.id)         # the want length read
             elif isinstance(node, (SetIR, SetFieldIR)):
                 note(node.binding.id)          # the store
                 note_expr(node.value)
@@ -4124,6 +4147,8 @@ def _binding_written(nodes, binding_id: int) -> bool:
             if node.count.id == binding_id:
                 return True
             if node.eof is not None and node.eof.id == binding_id:
+                return True
+            if node.truncated is not None and node.truncated.id == binding_id:
                 return True
         elif isinstance(node, IfIR):
             if (_binding_written(node.body, binding_id)
@@ -4993,7 +5018,10 @@ def _redundant_loop_counters(statements: tuple, unguarded: frozenset[int] = froz
                 if node.binding.id == binding_id or (node.ok is not None and node.ok.id == binding_id):
                     total += 1
             elif isinstance(node, ReadIR):
-                if node.count.id == binding_id or (node.eof is not None and node.eof.id == binding_id):
+                if (node.count.id == binding_id
+                        or (node.eof is not None and node.eof.id == binding_id)
+                        or (node.truncated is not None
+                            and node.truncated.id == binding_id)):
                     total += 1
             elif isinstance(node, ArrayDeclIR):
                 if node.count is not None and node.count.id == binding_id:
@@ -5029,6 +5057,8 @@ def _redundant_loop_counters(statements: tuple, unguarded: frozenset[int] = froz
                 result.add(node.count.id)
                 if node.eof is not None:
                     result.add(node.eof.id)
+                if node.truncated is not None:
+                    result.add(node.truncated.id)
             elif isinstance(node, ArrayDeclIR):
                 if node.count is not None:
                     result.add(node.count.id)
@@ -5688,6 +5718,10 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
                 item = getattr(node, attr, None)
                 if isinstance(item, ExprIR):
                     read_anywhere.update(reads(item))
+            # <read want="limit"/> reads a bound variable through a Binding,
+            # not an ExprIR, so its earlier store must not look dead.
+            if isinstance(node, ReadIR) and node.want is not None:
+                read_anywhere.add(node.want.id)
             if isinstance(node, RepeatIR) and node.index is not None:
                 read_anywhere.add(node.index.id)
             for attr in ("body", "alternative"):
@@ -5793,6 +5827,8 @@ def _written_bindings(statements: tuple) -> set[int]:
                 written.add(node.count.id)
                 if node.eof is not None:
                     written.add(node.eof.id)
+                if node.truncated is not None:
+                    written.add(node.truncated.id)
             elif isinstance(node, IfIR):
                 walk(node.body)
                 walk(node.alternative)
@@ -6256,7 +6292,9 @@ def _loop_counter_advance(body: tuple, binding_id: int) -> ExprIR | None:
             if isinstance(node, InputIR) and node.ok is not None and node.ok.id == binding_id:
                 return True
             if isinstance(node, ReadIR) and (node.count.id == binding_id
-                    or (node.eof is not None and node.eof.id == binding_id)):
+                    or (node.eof is not None and node.eof.id == binding_id)
+                    or (node.truncated is not None
+                        and node.truncated.id == binding_id)):
                 return True
             if isinstance(node, ArrayDeclIR) and node.count is not None and node.count.id == binding_id:
                 return True
@@ -6457,7 +6495,9 @@ def _halving_search_cap(node, low_id: int, high_id: int,
             if isinstance(item, InputIR) and item.ok is not None and item.ok.id in (low_id, high_id):
                 return True
             if isinstance(item, ReadIR) and (item.count.id in (low_id, high_id)
-                    or (item.eof is not None and item.eof.id in (low_id, high_id))):
+                    or (item.eof is not None and item.eof.id in (low_id, high_id))
+                    or (item.truncated is not None
+                        and item.truncated.id in (low_id, high_id))):
                 return True
             if isinstance(item, ArrayDeclIR) and item.count is not None and item.count.id in (low_id, high_id):
                 return True
@@ -6496,7 +6536,9 @@ def _halving_search_cap(node, low_id: int, high_id: int,
                 if (isinstance(item, InputIR) and item.ok is not None and item.ok.id in (low_id, high_id)):
                     return False
                 if isinstance(item, ReadIR) and (item.count.id in (low_id, high_id)
-                        or (item.eof is not None and item.eof.id in (low_id, high_id))):
+                        or (item.eof is not None and item.eof.id in (low_id, high_id))
+                        or (item.truncated is not None
+                            and item.truncated.id in (low_id, high_id))):
                     return False
                 if isinstance(item, ArrayDeclIR) and item.count is not None and item.count.id in (low_id, high_id):
                     return False
@@ -6790,6 +6832,8 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                 unknown.add(node.count.id)
                 if node.eof is not None:
                     unknown.add(node.eof.id)
+                if node.truncated is not None:
+                    unknown.add(node.truncated.id)
             elif isinstance(node, ArrayDeclIR):
                 if node.count is not None:
                     unknown.add(node.count.id)
@@ -6935,12 +6979,15 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
                                 local.pop(node.ok.id, None)
                                 _drop_relation_facts(local, {node.ok.id})
                         elif isinstance(node, ReadIR):
+                            written_ids = {node.count.id}
                             local.pop(node.count.id, None)
                             if node.eof is not None:
                                 local.pop(node.eof.id, None)
-                            _drop_relation_facts(
-                                local, {node.count.id}
-                                | ({node.eof.id} if node.eof is not None else set()))
+                                written_ids.add(node.eof.id)
+                            if node.truncated is not None:
+                                local.pop(node.truncated.id, None)
+                                written_ids.add(node.truncated.id)
+                            _drop_relation_facts(local, written_ids)
                         elif isinstance(node, ArrayDeclIR):
                             if node.count is not None:
                                 local.pop(node.count.id, None)
@@ -7938,8 +7985,8 @@ def _proven_array_bounds(statements: tuple,
                     impls = _filter_implications(impls, {node.ok.id})
                 out.append(node)
             elif isinstance(node, ReadIR):
-                # <read> overwrites count and eof with runtime values, so no
-                # earlier interval fact about them survives it.
+                # <read> overwrites count, eof and truncated with runtime
+                # values, so no earlier interval fact about them survives it.
                 current.pop(node.count.id, None)
                 _drop_relation_facts(current, {node.count.id})
                 impls = _filter_implications(impls, {node.count.id})
@@ -7947,6 +7994,10 @@ def _proven_array_bounds(statements: tuple,
                     current.pop(node.eof.id, None)
                     _drop_relation_facts(current, {node.eof.id})
                     impls = _filter_implications(impls, {node.eof.id})
+                if node.truncated is not None:
+                    current.pop(node.truncated.id, None)
+                    _drop_relation_facts(current, {node.truncated.id})
+                    impls = _filter_implications(impls, {node.truncated.id})
                 out.append(node)
             elif isinstance(node, ArrayDeclIR):
                 # A bytes let with count="n" overwrites its target with the
@@ -8222,6 +8273,8 @@ class _CodeGen:
                     "read_line": self._emit_read_line,
                     "read_word": self._emit_read_word,
                     "read_arg": self._emit_read_arg,
+                    "read_line_trunc": self._emit_read_line_trunc,
+                    "read_bytes": self._emit_read_bytes,
                 })
         self._data: list[bytes] = []
         self._data_index: dict[bytes, int] = {}
@@ -9438,10 +9491,37 @@ class _CodeGen:
         else:
             asm.lea(RDI, disp)
             asm.mov_ri(RSI, node.buffer.type.length, bits=32)
+        if node.mode == "bytes":
+            # read_bytes(rdi=buf, rsi=cap, rdx=want, rcx=allow_eof)
+            #   -> RAX=count, RDX=done.
+            if node.want is not None:
+                frame.load(asm, RDX, node.want.id)
+            elif node.buffer.type.length is None:
+                asm.mov_load(RDX, disp + 8)
+            else:
+                asm.mov_ri(RDX, node.buffer.type.length, bits=32)
+            if node.eof is not None:
+                asm.mov_ri(RCX, 1, bits=32)
+            else:
+                asm.alu_rr(_ALU["xor"], RCX, RCX)
+            asm.call(self._helper("read_bytes"))
+            if node.eof is not None:
+                frame.store_from(asm, node.eof.id, RDX)
+            frame.store(asm, node.count.id)
+            return
         if node.eof is not None:
             asm.mov_ri(RDX, 1, bits=32)
         else:
             asm.alu_rr(_ALU["xor"], RDX, RDX)
+        if node.mode == "line" and node.truncated is not None:
+            # read_line_trunc(rdi=buf, rsi=cap, rdx=allow_eof)
+            #   -> RAX=count, RDX=done, RCX=truncated.
+            asm.call(self._helper("read_line_trunc"))
+            if node.eof is not None:
+                frame.store_from(asm, node.eof.id, RDX)
+            frame.store_from(asm, node.truncated.id, RCX)
+            frame.store(asm, node.count.id)
+            return
         asm.call(self._helper("read_line" if node.mode == "line" else "read_word"))
         if node.eof is not None:
             frame.store_from(asm, node.eof.id, RDX)
@@ -14522,6 +14602,186 @@ class _CodeGen:
         asm.ret()
         asm.bind(out_of_range)
         asm.call(self._helper("fault_input_out_of_range"))
+        asm.ud2()
+
+    def _emit_read_bytes(self) -> None:
+        """read_bytes(rdi=buf, rsi=cap, rdx=want, rcx=allow_eof)
+        -> RAX=count, RDX=done.
+
+        The same contract as htmlk_read_bytes() in the generated C: flush
+        buffered stdout, reject want > cap (unsigned) with OUT_OF_RANGE exit 67
+        before consuming stdin, read nothing for want == 0 (done=false), then
+        copy up to want raw stdin bytes unchanged (0x00, LF, CR, 0x80..0xFF
+        included). EOF before any byte is done=true (allow_eof) or the exit-67
+        EOF failure; a partial read returns count<want with done=false.
+
+        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] want, [rbp-32] allow_eof.
+        R8 = n (preserved by stdin_getc), all other state is reloaded from the
+        slots because stdin_getc clobbers RAX/RSI/RDI/RDX/RCX/R11.
+        """
+        asm = self.asm
+        getc = self._helper("stdin_getc")
+        loop, at_eof, finish, zero = (asm.label(), asm.label(),
+                                      asm.label(), asm.label())
+        fault_eof, out_of_range = asm.label(), asm.label()
+        asm.enter_frame(48)
+        asm.mov_store(-8, RDI)
+        asm.mov_store(-16, RSI)
+        asm.mov_store(-24, RDX)
+        asm.mov_store(-32, RCX)
+        asm.call(self._helper("flush_stdout"))
+        asm.mov_load(RAX, -24)                 # want
+        asm.mov_load(R9, -16)                  # cap
+        asm.alu_rr(_ALU["cmp"], RAX, R9)
+        asm.jcc(CONDITIONS["a"], out_of_range)
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["e"], zero)
+        self._zero_reg_gated(R8)       # n = 0
+        asm.bind(loop)
+        asm.call(getc)
+        asm.cmp_ri32(RAX, -1)
+        asm.jcc(CONDITIONS["e"], at_eof)
+        asm.mov_load(RDX, -8)
+        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+        asm.mov_byte_reg(RDX, RAX)
+        asm.inc_rr(R8)
+        asm.mov_load(RAX, -24)
+        asm.alu_rr(_ALU["cmp"], R8, RAX)
+        asm.jcc(CONDITIONS["b"], loop)
+        asm.jmp(finish)
+        asm.bind(at_eof)
+        asm.alu_rr(_ALU["test"], R8, R8)
+        asm.jcc(CONDITIONS["ne"], finish)
+        asm.mov_load(RAX, -32)                 # allow_eof
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["e"], fault_eof)
+        self._zero_reg_gated(RAX)      # count = 0
+        asm.mov_ri(RDX, 1, bits=32)            # done = true
+        asm.leave()
+        asm.ret()
+        asm.bind(zero)
+        self._zero_reg_gated(RAX)      # count = 0
+        self._zero_reg_gated(RDX)      # done = false
+        asm.leave()
+        asm.ret()
+        asm.bind(finish)
+        asm.mov_rr(RAX, R8)
+        self._zero_reg_gated(RDX)      # done = false
+        asm.leave()
+        asm.ret()
+        asm.bind(fault_eof)
+        asm.call(self._helper("fault_input_eof"))
+        asm.ud2()
+        asm.bind(out_of_range)
+        asm.call(self._helper("fault_input_out_of_range"))
+        asm.ud2()
+
+    def _emit_read_line_trunc(self) -> None:
+        """read_line_trunc(rdi=buf, rsi=cap, rdx=allow_eof)
+        -> RAX=count, RDX=done, RCX=truncated.
+
+        The same state machine as htmlk_read_line_trunc() in the generated C:
+        LF ends a line, CR immediately before LF is stripped, any other CR is
+        content (with a one-byte lookahead), and EOF ends the line. A content
+        byte when n == cap fills the buffer to cap, sets truncated=1 and
+        discards the rest of the line through its LF/CRLF/EOF so the next read
+        starts at the next line. A line of exactly cap bytes followed by
+        LF/CRLF/EOF keeps truncated=0. EOF before any byte sets done=1 with
+        allow_eof or exits 67 with HTMLK_INPUT_ERROR: EOF.
+
+        Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof,
+        [rbp-32] cut. R8 = n, R9 = pending byte, R10 = pending flag (all three
+        preserved by stdin_getc; RAX/RCX/RDX/RSI/RDI/R11 are reloaded).
+        """
+        asm = self.asm
+        getc = self._helper("stdin_getc")
+        loop, have_pending, have_char = asm.label(), asm.label(), asm.label()
+        at_cr, at_eof, finish = asm.label(), asm.label(), asm.label()
+        cr_continue, cr_mark_cut, mark_cut, fault_eof = (
+            asm.label(), asm.label(), asm.label(), asm.label())
+        asm.enter_frame(48)
+        asm.mov_store(-8, RDI)
+        asm.mov_store(-16, RSI)
+        asm.mov_store(-24, RDX)
+        self._zero_reg_gated(RAX)
+        asm.mov_store(-32, RAX)                # cut = 0
+        asm.call(self._helper("flush_stdout"))
+        self._zero_reg_gated(R8)       # n = 0
+        self._zero_reg_gated(R10)      # no pending byte
+        asm.bind(loop)
+        asm.alu_rr(_ALU["test"], R10, R10)
+        asm.jcc(CONDITIONS["ne"], have_pending)
+        asm.call(getc)
+        asm.jmp(have_char)
+        asm.bind(have_pending)
+        asm.mov_rr(RAX, R9)
+        self._zero_reg_gated(R10)
+        asm.bind(have_char)
+        asm.cmp_ri32(RAX, -1)                  # EOF
+        asm.jcc(CONDITIONS["e"], at_eof)
+        asm.cmp_ri32(RAX, 10)                  # LF ends the line
+        asm.jcc(CONDITIONS["e"], finish)
+        asm.cmp_ri32(RAX, 13)                  # CR needs a one-byte lookahead
+        asm.jcc(CONDITIONS["e"], at_cr)
+        asm.mov_load(RDX, -32)                 # cut?
+        asm.alu_rr(_ALU["test"], RDX, RDX)
+        asm.jcc(CONDITIONS["ne"], loop)        # discard the rest of the line
+        asm.mov_load(RCX, -16)                 # cap
+        asm.alu_rr(_ALU["cmp"], R8, RCX)
+        asm.jcc(CONDITIONS["ae"], mark_cut)
+        asm.mov_load(RDX, -8)
+        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+        asm.mov_byte_reg(RDX, RAX)
+        asm.inc_rr(R8)
+        asm.jmp(loop)
+        asm.bind(mark_cut)
+        asm.mov_ri(RDX, 1, bits=32)
+        asm.mov_store(-32, RDX)                # cut = 1
+        asm.jmp(loop)
+        asm.bind(at_cr)
+        asm.call(getc)
+        asm.cmp_ri32(RAX, 10)
+        asm.jcc(CONDITIONS["e"], finish)       # CRLF is stripped
+        asm.mov_load(RDX, -32)                 # cut?
+        asm.alu_rr(_ALU["test"], RDX, RDX)
+        asm.jcc(CONDITIONS["ne"], cr_continue)  # discard CR and lookahead
+        asm.mov_load(RCX, -16)                 # cap
+        asm.alu_rr(_ALU["cmp"], R8, RCX)
+        asm.jcc(CONDITIONS["ae"], cr_mark_cut)
+        asm.mov_load(RDX, -8)
+        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+        asm.mov_ri(R9, 13, bits=32)
+        asm.mov_byte_reg(RDX, R9)
+        asm.inc_rr(R8)
+        asm.jmp(cr_continue)
+        asm.bind(cr_mark_cut)
+        asm.mov_ri(RDX, 1, bits=32)
+        asm.mov_store(-32, RDX)                # cut = 1
+        asm.bind(cr_continue)
+        asm.cmp_ri32(RAX, -1)
+        asm.jcc(CONDITIONS["e"], finish)
+        asm.mov_rr(R9, RAX)
+        asm.mov_ri(R10, 1, bits=32)
+        asm.jmp(loop)
+        asm.bind(at_eof)
+        asm.alu_rr(_ALU["test"], R8, R8)
+        asm.jcc(CONDITIONS["ne"], finish)
+        asm.mov_load(RAX, -24)                 # allow_eof
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["e"], fault_eof)
+        self._zero_reg_gated(RAX)      # count = 0
+        asm.mov_ri(RDX, 1, bits=32)            # done = true
+        self._zero_reg_gated(RCX)      # truncated = false
+        asm.leave()
+        asm.ret()
+        asm.bind(finish)
+        asm.mov_rr(RAX, R8)
+        self._zero_reg_gated(RDX)      # done = false
+        asm.mov_load(RCX, -32)                 # truncated = cut
+        asm.leave()
+        asm.ret()
+        asm.bind(fault_eof)
+        asm.call(self._helper("fault_input_eof"))
         asm.ud2()
 
     def _emit_abort_syscall(self) -> None:

@@ -389,7 +389,7 @@ class RejectionTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         diagnostic = report["diagnostics"][0]
         self.assertEqual(diagnostic["code"], "HK102_ATTRS", diagnostic)
-        self.assertIn('<read> needs mode="line|word" or arg="k"', diagnostic["message"])
+        self.assertIn('<read> needs mode="line|word|bytes" or arg="k"', diagnostic["message"])
         self.assertTrue(diagnostic["hint"])
         for build in (lambda: compile_html(source, target="linux"),
                       lambda: lower(source, target="linux")):

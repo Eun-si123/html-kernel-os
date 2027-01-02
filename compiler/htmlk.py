@@ -59,12 +59,15 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
     contains_input = False
     contains_arg_input = False
     contains_read = False
+    contains_read_bytes = False
+    contains_read_trunc = False
     contains_stderr_numeric = False
     needs_dynamic_halt = False
 
     def scan(nodes: list[Node]) -> None:
         nonlocal contains_numeric_print, contains_arrays, contains_input, contains_arg_input
         nonlocal contains_read, contains_stderr_numeric
+        nonlocal contains_read_bytes, contains_read_trunc
         for node in nodes:
             contains_numeric_print |= (node.tag == "print"
                                        and "value" in node.attrs
@@ -81,6 +84,10 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             contains_arg_input |= ((node.tag == "input" or node.tag == "read")
                                    and "arg" in node.attrs)
             contains_read |= node.tag == "read"
+            contains_read_bytes |= (node.tag == "read"
+                                    and node.attrs.get("mode") == "bytes")
+            contains_read_trunc |= (node.tag == "read"
+                                    and "truncated" in node.attrs)
             scan(node.children)
     scan(program)
     if target == "linux":
@@ -440,6 +447,91 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                     '  if (length > cap) htmlk_input_error("OUT_OF_RANGE");',
                     "  for (uint64_t i = 0; i < length; ++i) buf[i] = (uint8_t)p[i];",
                     "  return length;",
+                    "}",
+                ]
+            if contains_read_bytes:
+                # <read into="buf" count="n" mode="bytes" want="limit"/>: copy
+                # up to want raw stdin bytes into the buffer unchanged (NUL, LF,
+                # CR and 0x80..0xFF included). want > cap exits 67 with
+                # OUT_OF_RANGE before consuming stdin; want == 0 reads nothing
+                # and reports done=false. EOF before any byte is done=true with
+                # eof= or the exit-67 EOF failure; a partial read is done=false.
+                lines += [
+                    "static inline uint64_t htmlk_read_bytes(uint8_t *buf, uint64_t cap, uint64_t want, uint64_t *done) {",
+                    "  uint64_t n = 0;",
+                    "  int c;",
+                    "  (void)fflush(stdout);",
+                    '  if (want > cap) htmlk_input_error("OUT_OF_RANGE");',
+                    "  if (want == 0) {",
+                    "    if (done != NULL) *done = UINT64_C(0);",
+                    "    return 0;",
+                    "  }",
+                    "  while (n < want) {",
+                    "    c = getchar();",
+                    "    if (c == EOF) {",
+                    "      if (n == 0) {",
+                    "        if (done != NULL) { *done = UINT64_C(1); return 0; }",
+                    '        htmlk_input_error("EOF");',
+                    "      }",
+                    "      break;",
+                    "    }",
+                    "    buf[n++] = (uint8_t)c;",
+                    "  }",
+                    "  if (done != NULL) *done = UINT64_C(0);",
+                    "  return n;",
+                    "}",
+                ]
+            if contains_read_trunc:
+                # <read into="buf" count="n" mode="line" truncated="cut"/>: the
+                # same line state machine as htmlk_read_line, but a content byte
+                # beyond cap fills the buffer to cap, sets *truncated=1 and
+                # discards the rest of the line through its LF/CRLF/EOF so the
+                # next read starts on the next line. A line of exactly cap bytes
+                # followed by LF/CRLF/EOF is not truncated.
+                lines += [
+                    "static inline uint64_t htmlk_read_line_trunc(uint8_t *buf, uint64_t cap, uint64_t *done, uint64_t *truncated) {",
+                    "  uint64_t n = 0;",
+                    "  uint64_t cut = 0;",
+                    "  int pushed = -1;",
+                    "  int c;",
+                    "  (void)fflush(stdout);",
+                    "  for (;;) {",
+                    "    if (pushed >= 0) {",
+                    "      c = pushed; pushed = -1;",
+                    "    } else {",
+                    "      c = getchar();",
+                    "    }",
+                    "    if (c == EOF) {",
+                    "      if (n == 0) {",
+                    "        if (done != NULL) {",
+                    "          *done = UINT64_C(1);",
+                    "          if (truncated != NULL) *truncated = UINT64_C(0);",
+                    "          return 0;",
+                    "        }",
+                    '        htmlk_input_error("EOF");',
+                    "      }",
+                    "      break;",
+                    "    }",
+                    "    if (c == 10) break;",
+                    "    if (c == 13) {",
+                    "      int next = getchar();",
+                    "      if (next == 10) break;",
+                    "      if (!cut) {",
+                    "        if (n >= cap) cut = 1;",
+                    "        else buf[n++] = (uint8_t)13;",
+                    "      }",
+                    "      if (next == EOF) break;",
+                    "      pushed = next;",
+                    "      continue;",
+                    "    }",
+                    "    if (!cut) {",
+                    "      if (n >= cap) cut = 1;",
+                    "      else buf[n++] = (uint8_t)c;",
+                    "    }",
+                    "  }",
+                    "  if (done != NULL) *done = UINT64_C(0);",
+                    "  if (truncated != NULL) *truncated = cut;",
+                    "  return n;",
                     "}",
                 ]
     lines.extend(c_helpers())
@@ -814,8 +906,8 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
             elif tag == "read":
                 if target != "linux":  # pragma: no cover - parser gate
                     fail(node, READ_LINUX_ONLY)
-                capacity, count_name, eof_name = check_read_targets(
-                    node, resolve(type_scopes))
+                capacity, count_name, eof_name, want_name, truncated_name = \
+                    check_read_targets(node, resolve(type_scopes))
                 assert capacity is not None
                 symbols = resolve(scopes)
                 if "arg" in node.attrs:  # pragma: no cover - eof absent by parser gate
@@ -827,13 +919,26 @@ def compile_html(source: str, *, target: str = "kernel") -> str:
                 else:
                     mode = node.attrs["mode"]
                     if mode not in READ_MODES:  # pragma: no cover - parser gate
-                        fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
-                    helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
+                        fail(node, f'<read> mode must be "line", "word" or "bytes" '
+                                   f'(got {mode!r})')
                     done_arg = (f"&{symbols[eof_name]}" if eof_name is not None
                                 else "NULL")
-                    lines.append(f"{pad}{symbols[count_name]} = {helper}("
-                                 f"{symbols[node.attrs['into']]}, "
-                                 f"UINT64_C({capacity}), {done_arg});")
+                    if mode == "bytes":
+                        want_arg = (symbols[want_name] if want_name is not None
+                                    else f"UINT64_C({capacity})")
+                        lines.append(f"{pad}{symbols[count_name]} = htmlk_read_bytes("
+                                     f"{symbols[node.attrs['into']]}, "
+                                     f"UINT64_C({capacity}), {want_arg}, {done_arg});")
+                    elif mode == "line" and truncated_name is not None:
+                        lines.append(f"{pad}{symbols[count_name]} = htmlk_read_line_trunc("
+                                     f"{symbols[node.attrs['into']]}, "
+                                     f"UINT64_C({capacity}), {done_arg}, "
+                                     f"&{symbols[truncated_name]});")
+                    else:
+                        helper = "htmlk_read_line" if mode == "line" else "htmlk_read_word"
+                        lines.append(f"{pad}{symbols[count_name]} = {helper}("
+                                     f"{symbols[node.attrs['into']]}, "
+                                     f"UINT64_C({capacity}), {done_arg});")
             elif tag == "input":
                 name = validate_name(node)
                 if name in scopes[-1]:

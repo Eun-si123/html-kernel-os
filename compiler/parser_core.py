@@ -101,13 +101,17 @@ INPUT_ARG_LIMIT = 2147483647
 #: Optional <input ok="flag"/> names a declared bool set true on a successful
 #: token and false on any failure (x becomes 0) instead of exiting 67.
 
-#: <read> reads one line or one whitespace-separated word of stdin, or copies
-#: argv[k] (arg="k") into a bytes buffer (Linux only). EOF before any content
-#: byte is either done=true (when eof= names a bool variable) or this shared
-#: input failure; arg= reads argv[k] directly and cannot take mode= or eof=.
+#: <read> reads one line, one whitespace-separated word, or up to want= raw
+#: bytes of stdin, or copies argv[k] (arg="k") into a bytes buffer (Linux
+#: only). EOF before any content byte is either done=true (when eof= names a
+#: bool variable) or this shared input failure; arg= reads argv[k] directly and
+#: cannot take mode=, eof=, want= or truncated=. mode="bytes" adds an optional
+#: want= (declared u64, default the buffer capacity) raw byte limit, and
+#: mode="line" adds an optional truncated= (declared bool) flag that discards
+#: the rest of an over-capacity line instead of exiting 67.
 READ_LINUX_ONLY = "<read> is only supported on the Linux target"
-READ_MODES = ("line", "word")
-READ_MODE_ERROR = '<read> mode must be "line" or "word" (got {value!r})'
+READ_MODES = ("line", "word", "bytes")
+READ_MODE_ERROR = '<read> mode must be "line", "word" or "bytes" (got {value!r})'
 READ_ARG_ERROR = ("<read> arg must be a positive decimal integer argv index "
                   "from 1 to 2147483647 (got {value!r}); argv[0] is the "
                   "program name and is not accepted")
@@ -115,10 +119,28 @@ READ_ARG_MODE_ERROR = ('<read> arg= reads argv[k] directly and cannot be combine
                        'with mode=; write <read into="buf" count="n" arg="1"/>')
 READ_ARG_EOF_ERROR = ('<read> arg= reads argv[k] directly and cannot be combined '
                       'with eof=; write <read into="buf" count="n" arg="1"/>')
-READ_MODE_REQUIRED_ERROR = ('<read> needs mode="line|word" or arg="k": write '
-                            '<read into="buf" count="n" mode="line"/> to read '
-                            'stdin, or <read into="buf" count="n" arg="1"/> to '
-                            'copy argv[1]')
+READ_ARG_WANT_ERROR = ('<read> arg= reads argv[k] directly and cannot be combined '
+                       'with want=; write <read into="buf" count="n" mode="bytes" '
+                       'want="limit"/> to read raw bytes from stdin')
+READ_ARG_TRUNCATED_ERROR = ('<read> arg= reads argv[k] directly and cannot be '
+                            'combined with truncated=; write <read into="buf" '
+                            'count="n" mode="line" truncated="cut"/> to read '
+                            'stdin')
+READ_WANT_MODE_ERROR = ('<read> want= is only valid with mode="bytes"; write '
+                        '<read into="buf" count="n" mode="bytes" '
+                        'want="limit"/>')
+READ_TRUNCATED_MODE_ERROR = ('<read> truncated= is only valid with '
+                             'mode="line"; write <read into="buf" count="n" '
+                             'mode="line" truncated="cut"/>')
+READ_WANT_COUNT_ALIAS_ERROR = ("<read> want= and count= cannot name the same "
+                               "variable {name!r}; declare two u64 variables")
+READ_EOF_TRUNCATED_ALIAS_ERROR = ("<read> eof= and truncated= cannot name the "
+                                   "same variable {name!r}; declare two bool "
+                                   "variables")
+READ_MODE_REQUIRED_ERROR = ('<read> needs mode="line|word|bytes" or arg="k": '
+                            'write <read into="buf" count="n" mode="line"/> to '
+                            'read stdin, or <read into="buf" count="n" arg="1"/> '
+                            'to copy argv[1]')
 INPUT_BYTES_ERROR = ("<input> reads one numeric token and cannot read a bytes "
                      'buffer: declare <let name="buf" type="bytes" length="64"/> '
                      'and read text with <read into="buf" count="n" '
@@ -246,7 +268,8 @@ ALLOWED = {"kernel": {"arch"}, "onboot": set(),
            "elseif": {"test"},
            "switch": {"expr"}, "case": {"value"}, "default": set(),
            "input": {"name", "type", "arg", "ok"},
-           "read": {"into", "count", "mode", "eof", "arg"}, "call": {"value"},
+           "read": {"into", "count", "mode", "eof", "arg", "want", "truncated"},
+           "call": {"value"},
            "else": set(), "break": set(), "continue": set()}
 REQUIRED = {"let": {"name"}, "set": {"name", "value"},
             "struct": {"name"}, "field": {"name", "type"},
@@ -896,6 +919,10 @@ class KernelParser(HTMLParser):
                     fail(node, READ_ARG_MODE_ERROR)
                 if "eof" in pairs:
                     fail(node, READ_ARG_EOF_ERROR)
+                if "want" in pairs:
+                    fail(node, READ_ARG_WANT_ERROR)
+                if "truncated" in pairs:
+                    fail(node, READ_ARG_TRUNCATED_ERROR)
                 arg = pairs["arg"]
                 if (not re.fullmatch(r"[1-9][0-9]{0,9}", arg)
                         or int(arg) > INPUT_ARG_LIMIT):
@@ -906,12 +933,22 @@ class KernelParser(HTMLParser):
                 mode = pairs["mode"]
                 if mode not in READ_MODES:
                     fail(node, READ_MODE_ERROR.format(value=mode))
-            for attr in ("into", "count", "eof"):
+                if mode != "bytes" and "want" in pairs:
+                    fail(node, READ_WANT_MODE_ERROR)
+                if mode != "line" and "truncated" in pairs:
+                    fail(node, READ_TRUNCATED_MODE_ERROR)
+            for attr in ("into", "count", "eof", "want", "truncated"):
                 if attr in pairs:
                     value = pairs[attr]
                     if (not NAME.fullmatch(value) or keyword.iskeyword(value)
                             or value in BOOL_LITERALS):
                         fail(node, read_attr_name_error(attr, value))
+            if ("want" in pairs and "count" in pairs
+                    and pairs["want"] == pairs["count"]):
+                fail(node, READ_WANT_COUNT_ALIAS_ERROR.format(name=pairs["want"]))
+            if ("eof" in pairs and "truncated" in pairs
+                    and pairs["eof"] == pairs["truncated"]):
+                fail(node, READ_EOF_TRUNCATED_ALIAS_ERROR.format(name=pairs["eof"]))
         elif tag in {"set", "store"}:
             if tag == "store":
                 validate_name(node)

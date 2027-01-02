@@ -919,20 +919,28 @@ class _Lowerer(_ExpressionLowering):
             arg_text = node.attrs.get("arg")
             if arg_text is not None:
                 if ("mode" in node.attrs or "eof" in node.attrs
+                        or "want" in node.attrs or "truncated" in node.attrs
                         or not re.fullmatch(r"[1-9][0-9]{0,9}", arg_text)
                         or int(arg_text) > INPUT_ARG_LIMIT):  # pragma: no cover
                     fail(node, "<read> arg= needs a positive decimal integer "
-                               "literal and cannot be combined with mode= or eof=")
+                               "literal and cannot be combined with mode=, "
+                               "eof=, want= or truncated=")
                 mode = None
                 eof_name = None
+                want_name = None
+                truncated_name = None
             else:
                 mode = node.attrs["mode"]
                 if mode not in READ_MODES:  # pragma: no cover - parser gate
-                    fail(node, f'<read> mode must be "line" or "word" (got {mode!r})')
+                    fail(node, f'<read> mode must be "line", "word" or "bytes" '
+                               f'(got {mode!r})')
                 eof_name = node.attrs.get("eof")
+                want_name = node.attrs.get("want")
+                truncated_name = node.attrs.get("truncated")
             named = {node.attrs["into"], node.attrs["count"]}
-            if eof_name is not None:
-                named.add(eof_name)
+            for extra_name in (eof_name, want_name, truncated_name):
+                if extra_name is not None:
+                    named.add(extra_name)
             visible: dict[str, str] = {}
             for name in named:
                 binding = self._lookup(name)
@@ -943,9 +951,13 @@ class _Lowerer(_ExpressionLowering):
             buffer = self._lookup(node.attrs["into"])
             count = self._lookup(node.attrs["count"])
             eof = self._lookup(eof_name) if eof_name is not None else None
+            want = self._lookup(want_name) if want_name is not None else None
+            truncated = (self._lookup(truncated_name)
+                         if truncated_name is not None else None)
             assert buffer is not None and count is not None
             return ReadIR(pos, scope, weight, buffer, count, mode, eof,
-                          int(arg_text) if arg_text is not None else None)
+                          want, truncated,
+                          arg=int(arg_text) if arg_text is not None else None)
         if tag == "array":
             name = validate_name(node)
             declared = node.attrs["type"]

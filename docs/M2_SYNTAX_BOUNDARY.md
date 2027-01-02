@@ -65,7 +65,7 @@ Attributes are decoded like HTML attributes, so a character reference such as
 | `<onboot>` | — | — | `kernel` |
 | `<print>` | `length`, `newline`, `stream`, `value` | — | `else`, `for`, `if`, `onboot`, `repeat`, `while`; `function` only for bytes <print value="buf" length="n"/> (text/numeric <print> belong in <main>/<onboot>) |
 | `<program>` | `arch` | — | document root |
-| `<read>` | `arg`, `count`, `eof`, `into`, `mode` | `count`, `into` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
+| `<read>` | `arg`, `count`, `eof`, `into`, `mode`, `truncated`, `want` | `count`, `into` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<repeat>` | `times` | `times` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
 | `<return>` | `value` | — | `else`, `for`, `function`, `if`, `repeat`, `while` |
 | `<set>` | `name`, `value` | `name`, `value` | `else`, `for`, `function`, `if`, `onboot`, `repeat`, `while` |
@@ -253,24 +253,36 @@ top-level `<halt code="N"/>` (decimal literal 0..255) sets the exit status:
 Linux flushes stdout first and exits with N (or 1 when that stdout write fails);
 kernel refuses `code=` with `HK211_TARGET`.
 
-On the Linux target only, `<read into="buf" count="n" mode="line|word" eof="done"/>`
-reads text from stdin into a declared `bytes` buffer. `into=` is a declared
+On the Linux target only, `<read into="buf" count="n" mode="line|word|bytes" eof="done"/>`
+reads from stdin into a declared `bytes` buffer. `into=` is a declared
 `bytes` buffer, `count=` a declared `u64` variable that receives the number of
 stored bytes, `mode=` (`"line"` reads one line, dropping the
 trailing LF or CRLF; `"word"` skips ASCII whitespace `0x20`/`0x09..0x0D` and
-reads one word) and `eof=` is an optional declared `bool` variable set `true`
-when stdin ends before any content byte (`count=0`) and `false` after any line
-or word. Without `eof=` that EOF writes `HTMLK_INPUT_ERROR: EOF\n` to stderr and
-exits 67; input that exceeds the buffer capacity writes
+reads one word; `"bytes"` copies up to `want=` raw stdin bytes unchanged,
+NUL/LF/CR and `0x80..0xFF` included, with the buffer capacity as the default
+limit) and `eof=` is an optional declared `bool` variable set `true`
+when stdin ends before any content byte (`count=0`) and `false` after any line,
+word or byte chunk. Without `eof=` that EOF writes `HTMLK_INPUT_ERROR: EOF\n` to
+stderr and exits 67; input that exceeds the buffer capacity writes
 `HTMLK_INPUT_ERROR: OUT_OF_RANGE\n` and exits 67, identically on generated C and
-the direct x86-64 backend.
+the direct x86-64 backend. `mode="bytes"` alone accepts the optional `want=`
+(declared `u64`; `want > capacity` fails with `OUT_OF_RANGE` before consuming
+stdin, `want=0` reads nothing with `eof=false`, and a partial read returns with
+`eof=false` before the next read reports the EOF). `mode="line"` alone accepts
+the optional `truncated=` (declared `bool`): an over-capacity line fills the
+buffer to capacity, sets it `true` and discards the rest of the line through
+its LF/CRLF/EOF so the next read starts on the next line; a line of exactly the
+capacity is not truncated, and without `truncated=` an over-capacity line still
+exits 67. `want=`, `truncated=` and `eof=` name distinct declared variables
+(`want` and `count` cannot alias, nor `eof` and `truncated`).
 Instead of `mode=`, `<read into="buf" count="n" arg="k"/>` copies the raw
 bytes of the 1-based command-line argument `argv[k]` (a positive decimal
 literal 1..2147483647, the same rule as `<input arg="k"/>`) into the buffer
 and stores its byte count in `count=`; a missing `argv[k]` writes
 `HTMLK_INPUT_ERROR: MISSING_ARG\n` and exits 67, and an argument longer than the
 buffer capacity writes `HTMLK_INPUT_ERROR: OUT_OF_RANGE\n` and exits 67.
-`arg=` cannot be combined with `mode=` or `eof=`. The kernel and Ring3 targets
+`arg=` cannot be combined with `mode=`, `eof=`, `want=` or `truncated=`.
+The kernel and Ring3 targets
 refuse `<read>` with `HK211_TARGET` (`<read> is only supported on the Linux target`).
 `<struct>` declarations are siblings of the entrypoint, exactly like
 `<function>`: each holds 1..8 `<field name="f" type="..."/>` children whose
@@ -454,7 +466,7 @@ whole. No invalid input is accepted silently — each case raises
 | `<print>` newline / `text=` mistakes | `newline="yes"`, `<print newline="false">x</print>` on `user`, `<print text="hi"/>` | positioned `newline must be "true" or "false" (got 'yes')` (`HK102_ATTRS`) / `<print newline="false"> is not supported on the Ring3 user target; …` (`HK211_TARGET`) / `<print> has no text= attribute: write <print>text</print>, or <print newline="false">text</print> to omit the trailing newline` (`HK102_ATTRS`) |
 | bytes read/write/print mistakes | `<print value="s"/>`, `<print value="12" length="4"/>`, `<set name="s[0]" value="1"/>`, `s[5]` on `length="4"`, `<print value="s" length="5"/>` on `length="4"` | positioned `bytes buffer 's' requires an indexed byte; use s[index] or <print value="s" length="n"/>` / `<print length=...> needs the name of a declared bytes buffer in value= (got '12'); …` / `bytes buffer 's' holds raw bytes, not a scalar or struct: …` / `bytes index 5 out of bounds for length 4 (valid indexes are 0..3)` / `bytes length 5 out of bounds for length 4 (valid lengths are 0..4)` |
 | bytes literal store out of range | `<store name="s" index="0" value="300"/>`, `value="256"`, `value="-1"`, `value="-(-256)"` on a bytes buffer | positioned `bytes store literal value must be in 0..255 (got 300); …` (`HK301_BOUNDS`); a runtime `u64` value keeps the low 8 bits instead |
-| `<read>` declaration or target mistakes | `<read into="buf" count="n" mode="line"/>` without the buffer/count declarations, `count=` naming a `u32`, `mode="token"`, `<read .../>` on `kernel`/`user` | positioned `<read> into= names 'buf', which is not declared here; declare <let name="buf" type="bytes" length="64"/> before it` / `<read> count= must name a declared u64 variable; 'n' is u32, not u64` / `<read> mode must be "line" or "word" (got 'token')` / `<read> is only supported on the Linux target` (`HK211_TARGET`) |
+| `<read>` declaration or target mistakes | `<read into="buf" count="n" mode="line"/>` without the buffer/count declarations, `count=` naming a `u32`, `mode="token"`, `want=` outside `mode="bytes"`, `truncated=` outside `mode="line"`, `want`/`count` or `eof`/`truncated` alias, `<read .../>` on `kernel`/`user` | positioned `<read> into= names 'buf', which is not declared here; declare <let name="buf" type="bytes" length="64"/> before it` / `<read> count= must name a declared u64 variable; 'n' is u32, not u64` / `<read> mode must be "line", "word" or "bytes" (got 'token')` / `<read> want= is only valid with mode="bytes"` / `<read> truncated= is only valid with mode="line"` / `<read> want= and count= cannot name the same variable 'n'` / `<read> is only supported on the Linux target` (`HK211_TARGET`) |
 | Text limit | `<print>` with 4097 bytes on `kernel`/`user`, 1,048,577 bytes on Linux | positioned `<print> must contain 1..4096 UTF-8 bytes` (Linux: `1..1048576`) |
 | Ring3 text report bound | `<print>가나다</print>` on `user`, or a 96-byte ASCII text line | positioned `user text output allows only printable ASCII <=95 bytes` (`HK214_USER_TEXT`); Linux and kernel accept the same UTF-8 text |
 | Expression size / complexity | 401-byte expression, 83-node expression, or a 257-byte whitespace-padded `<switch expr>` | positioned `expression must contain 1..256 UTF-8 bytes` / `expression too complex (over 64 AST nodes)`; the whole attribute text counts, spaces included, for every attribute expression including `<switch expr>` |

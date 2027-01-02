@@ -234,7 +234,7 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
         for attribute in ("length", "text", "count"):
             self.assertIn(attribute, tags["let"]["attributes"])
         self.assertEqual(set(tags["read"]["attributes"]),
-                         {"into", "count", "mode", "eof", "arg"})
+                         {"into", "count", "mode", "eof", "arg", "want", "truncated"})
         self.assertEqual(set(tags["read"]["required_attributes"]),
                          {"into", "count"})
         self.assertEqual(set(tags["input"]["attributes"]),
@@ -293,7 +293,7 @@ class CurrentCapabilityMentionsTests(unittest.TestCase):
         self.assertTrue(print_caps["stderr_flushes_stdout"])
         self.assertIn("arg", read_caps["attributes"])
         self.assertEqual(read_caps["required_attributes"], ["count", "into"])
-        self.assertEqual(read_caps["modes"], ["line", "word"])
+        self.assertEqual(read_caps["modes"], ["line", "word", "bytes"])
         for name, text in self.outputs().items():
             with self.subTest(output=name):
                 self.assertIn("<return/>", text)
