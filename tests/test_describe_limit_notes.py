@@ -35,6 +35,8 @@ The follow-up Low polish pins the remaining published surfaces:
 
 Each constant is pinned to the parser's real boundary, and changing the
 constant alone changes both what compiles and what `describe()` publishes.
+The IR struct-value check (`compiler/ir.py` `_lower_struct_value()`) is
+pinned to the same constants by struct-valued `<let>` boundary cases.
 """
 from __future__ import annotations
 
@@ -47,7 +49,9 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler import diagnostics, language, modules, parser_core  # noqa: E402
+from compiler import diagnostics, ir, language, modules, parser_core  # noqa: E402
+from compiler.htmlk import CompileError  # noqa: E402
+from compiler.ir import lower  # noqa: E402
 
 
 def note_containing(marker: str, schema: dict | None = None) -> str:
@@ -266,7 +270,11 @@ class ExpressionLimitNoteTests(unittest.TestCase):
                       report["diagnostics"][0]["message"])
 
     def test_changed_expression_constants_move_the_compiler_boundary(self):
-        """The parser and the struct-value check read the same constants."""
+        """The parser's scalar expression check reads the language constants.
+
+        The struct-value check is covered by StructValueExpressionLimitTests,
+        which also patches the IR module's by-value imports of the constants.
+        """
 
         def program(expr: str) -> str:
             return ('<program><main><let name="x" value="'
@@ -302,6 +310,88 @@ class ExpressionLimitNoteTests(unittest.TestCase):
         for key in ("expression_bytes", "expression_ast_nodes"):
             with self.subTest(limit=key):
                 self.assertIn(f"| `{key}` | {limits[key]} | {limits[key]} |", doc)
+
+
+class StructValueExpressionLimitTests(unittest.TestCase):
+    """L1: the IR struct-value check enforces the same expression bounds.
+
+    ``compiler/ir.py`` ``_lower_struct_value()`` re-checks the source text of a
+    whole struct value, and ``ir.py`` binds ``MAX_EXPRESSION_BYTES`` and
+    ``MAX_EXPRESSION_AST_NODES`` by value at import time, so the mutation test
+    patches the IR module's copies alongside the language ones.
+    """
+
+    POINT = ('<struct name="Point"><field name="x" type="i64"/>'
+             '<field name="y" type="i64"/></struct>')
+
+    def program(self, expr: str) -> str:
+        return ('<program>' + self.POINT +
+                '<function name="make" params="x:i64,y:i64" returns="Point">'
+                '<let name="p" type="Point"/><set name="p.x" value="x"/>'
+                '<set name="p.y" value="y"/><return value="p"/></function>'
+                '<main><let name="a" type="Point" value="'
+                + expr + '"/><print value="a.x"/><halt/></main></program>')
+
+    @staticmethod
+    def nodes(expr: str) -> int:
+        return sum(1 for _ in ast.walk(ast.parse(expr, mode="eval")))
+
+    def test_ir_binds_the_expression_constants_to_the_language_ones(self):
+        self.assertEqual(ir.MAX_EXPRESSION_BYTES, language.MAX_EXPRESSION_BYTES)
+        self.assertEqual(ir.MAX_EXPRESSION_AST_NODES,
+                         language.MAX_EXPRESSION_AST_NODES)
+
+    def test_struct_value_byte_limit_matches_the_compiler(self):
+        limit = language.MAX_EXPRESSION_BYTES
+        expression = "make(i64(1), i64(4))"
+        accepted = expression + " " * (limit - len(expression))
+        self.assertEqual(len(accepted.encode("utf-8")), limit)
+        lower(self.program(accepted), target="linux")
+        with self.assertRaises(CompileError) as caught:
+            lower(self.program(accepted + " "), target="linux")
+        self.assertIn(f"expression must contain 1..{limit} UTF-8 bytes",
+                      str(caught.exception))
+
+    def test_struct_value_ast_node_limit_matches_the_compiler(self):
+        limit = language.MAX_EXPRESSION_AST_NODES
+        accepted = "make(" + " + ".join(
+            ["-i64(1)", "-i64(1)"] + ["i64(1)"] * 7) + ", i64(4))"
+        refused = "make(" + " + ".join(
+            ["1", "-i64(1)"] + ["i64(1)"] * 8) + ", i64(4))"
+        self.assertEqual(self.nodes(accepted), limit)
+        self.assertEqual(self.nodes(refused), limit + 1)
+        lower(self.program(accepted), target="linux")
+        with self.assertRaises(CompileError) as caught:
+            lower(self.program(refused), target="linux")
+        self.assertIn(f"expression too complex (over {limit} AST nodes)",
+                      str(caught.exception))
+
+    def test_changed_expression_constants_move_the_struct_value_boundary(self):
+        original = (language.MAX_EXPRESSION_BYTES,
+                    language.MAX_EXPRESSION_AST_NODES,
+                    ir.MAX_EXPRESSION_BYTES, ir.MAX_EXPRESSION_AST_NODES)
+        language.MAX_EXPRESSION_BYTES, language.MAX_EXPRESSION_AST_NODES = 20, 11
+        ir.MAX_EXPRESSION_BYTES, ir.MAX_EXPRESSION_AST_NODES = 20, 11
+        try:
+            accepted = "make(-1+1, 4)"        # 13 bytes, 11 AST nodes
+            refused = "make(-1+1+1, 4)"       # 15 bytes, 14 AST nodes
+            self.assertEqual(self.nodes(accepted), 11)
+            lower(self.program(accepted), target="linux")
+            with self.assertRaises(CompileError) as caught:
+                lower(self.program(refused), target="linux")
+            self.assertIn("expression too complex (over 11 AST nodes)",
+                          str(caught.exception))
+            byte_ok = "make(1, 4)" + " " * (20 - len("make(1, 4)"))
+            self.assertEqual(len(byte_ok.encode("utf-8")), 20)
+            lower(self.program(byte_ok), target="linux")
+            with self.assertRaises(CompileError) as caught:
+                lower(self.program(byte_ok + " "), target="linux")
+            self.assertIn("expression must contain 1..20 UTF-8 bytes",
+                          str(caught.exception))
+        finally:
+            (language.MAX_EXPRESSION_BYTES,
+             language.MAX_EXPRESSION_AST_NODES,
+             ir.MAX_EXPRESSION_BYTES, ir.MAX_EXPRESSION_AST_NODES) = original
 
 
 class PrintTextLimitConstantTests(unittest.TestCase):
