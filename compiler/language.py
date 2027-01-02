@@ -34,7 +34,8 @@ if __package__:
     from .value_types import (
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
         bytes_index_out_of_bounds, bytes_is_ref, bytes_length, bytes_length_out_of_bounds,
-        bytes_print_value_error, bytes_set_error, bytes_text_literal, bytes_text_size,
+        bytes_offset_out_of_bounds, bytes_print_value_error, bytes_set_error,
+        bytes_slice_out_of_bounds, bytes_text_literal, bytes_text_size,
         bytes_used_as_number, c_declaration, check_bytes_count_target, check_input_ok,
         check_read_targets, input_ok_name_error,
         element_code, gather_name, is_bytes_kind, leaf_not_struct_error,
@@ -69,7 +70,8 @@ else:
     from value_types import (
         SET_NAME_ERROR, array_code, array_details, array_element, array_is_ref, bytes_code,
         bytes_index_out_of_bounds, bytes_is_ref, bytes_length, bytes_length_out_of_bounds,
-        bytes_print_value_error, bytes_set_error, bytes_text_literal, bytes_text_size,
+        bytes_offset_out_of_bounds, bytes_print_value_error, bytes_set_error,
+        bytes_slice_out_of_bounds, bytes_text_literal, bytes_text_size,
         bytes_used_as_number, c_declaration, check_bytes_count_target, check_input_ok,
         check_read_targets, input_ok_name_error,
         element_code, gather_name, is_bytes_kind, leaf_not_struct_error,
@@ -89,7 +91,8 @@ if __package__:
     from .parser_core import (
         ALLOWED, ARRAY_INDEX_TYPE_ERROR, ARRAY_REF_LINUX_ONLY, BOOL_LITERALS,
         BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_COUNT_LINUX_ONLY,
-        BYTES_INDEX_TYPE_ERROR, BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF,
+        BYTES_INDEX_TYPE_ERROR, BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY,
+        BYTES_OFFSET_TYPE_ERROR, BYTES_REF,
         BYTES_STORE_LITERAL_ERROR, BYTES_TEXT_ESCAPES, BYTES_TEXT_ESCAPE_ERROR,
         BYTES_TEXT_TOO_LONG, BYTES_TEXT_TRAILING, BYTES_TYPE, BYTES_VALUE_TEXT_ERROR,
         CASE_VALUE_ERROR, CHAIN_NEEDS_HEAD, CHILDREN, COMPARISON_SYMBOLS, CONDITIONS,
@@ -119,7 +122,8 @@ else:
     from parser_core import (
         ALLOWED, ARRAY_INDEX_TYPE_ERROR, ARRAY_REF_LINUX_ONLY, BOOL_LITERALS,
         BOOL_NOT_NUMBER, BOOL_ORDER_ERROR, BOOL_TYPE, BYTES_COUNT_LINUX_ONLY,
-        BYTES_INDEX_TYPE_ERROR, BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY, BYTES_REF,
+        BYTES_INDEX_TYPE_ERROR, BYTES_LENGTH_TYPE_ERROR, BYTES_LINUX_ONLY,
+        BYTES_OFFSET_TYPE_ERROR, BYTES_REF,
         BYTES_STORE_LITERAL_ERROR, BYTES_TEXT_ESCAPES, BYTES_TEXT_ESCAPE_ERROR,
         BYTES_TEXT_TOO_LONG, BYTES_TEXT_TRAILING, BYTES_TYPE, BYTES_VALUE_TEXT_ERROR,
         CASE_VALUE_ERROR, CHAIN_NEEDS_HEAD, CHILDREN, COMPARISON_SYMBOLS, CONDITIONS,
@@ -234,6 +238,8 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
                index_only: int | None = None,
                index_label: str = "array",
                count_only: int | None = None,
+               offset_only: int | None = None,
+               slice_offset: str | None = None,
                byte_store: bool = False,
                halt_code: bool = False,
                sequence: bool = False,
@@ -566,7 +572,7 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
 
     root_kind = None
     actual_type = None
-    if index_only is None and count_only is None:
+    if index_only is None and count_only is None and offset_only is None:
         root_kind = kind(tree.body)
         root_struct = struct_details(root_kind)
         if root_struct is not None:
@@ -695,6 +701,48 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
         if constant is not None and capacity >= 0 and not 0 <= constant <= capacity:
             fail(node, bytes_length_out_of_bounds(constant, capacity))
         return emitted
+
+    def checked_offset(item: ast.AST) -> str:
+        """Emit one raw-bytes print offset; its range is checked by checked_slice."""
+        offset_type = kind(item)
+        if offset_type not in unsigned | {"literal"}:
+            fail(node, BYTES_OFFSET_TYPE_ERROR)
+        preferred_offset = "u64" if offset_type == "literal" else None
+        return emit(item, preferred_offset)
+
+    def checked_slice(offset_source: str, count_item: ast.AST,
+                      capacity: int) -> str:
+        """Emit one raw-bytes print length under the buffer's slice capacity rule.
+
+        The count and the offset are classified exactly like a bytes length
+        (u32/u64 or a non-negative integer literal). A constant offset must fit
+        the buffer (0..capacity), and a constant offset with a constant count
+        must stay inside it (offset + count <= capacity). Any runtime offset or
+        count is guarded by htmlk_checked_slice at run time.
+        """
+        count_type = kind(count_item)
+        if count_type not in unsigned | {"literal"}:
+            fail(node, BYTES_LENGTH_TYPE_ERROR)
+        preferred_count = "u64" if count_type == "literal" else None
+        count_emitted = emit(count_item, preferred_count)
+        count_constant = constant_integer(count_item, preferred_count)
+        offset_item = parse_expression_ast(node, offset_source).body
+        offset_type = kind(offset_item)
+        if offset_type not in unsigned | {"literal"}:
+            fail(node, BYTES_OFFSET_TYPE_ERROR)
+        offset_constant = constant_integer(
+            offset_item, "u64" if offset_type == "literal" else None)
+        if capacity >= 0:
+            if offset_constant is not None:
+                if not 0 <= offset_constant <= capacity:
+                    fail(node, bytes_offset_out_of_bounds(offset_constant, capacity))
+                if (count_constant is not None
+                        and not 0 <= count_constant <= capacity - offset_constant):
+                    fail(node, bytes_slice_out_of_bounds(offset_constant, count_constant,
+                                                         capacity))
+            elif count_constant is not None and not 0 <= count_constant <= capacity:
+                fail(node, bytes_length_out_of_bounds(count_constant, capacity))
+        return count_emitted
 
     def side_effect(item: ast.AST) -> bool:
         if not (isinstance(item, ast.Call) and isinstance(item.func, ast.Name)
@@ -1216,9 +1264,19 @@ def expression(source: str, node: Node, variables: set[str] | dict[str, str],
             effect_out.append(effect(tree.body)[0] or constant is None or index_only < 0
                               or not 0 <= constant < index_only)
         return emitted
+    if offset_only is not None:
+        # <print value="s" offset="k" length="n"/>: the slice start, emitted as
+        # a u64; its range is checked with the count by checked_slice.
+        emitted = checked_offset(tree.body)
+        if effect_out is not None:
+            effect_out.append(effect(tree.body)[0])
+        return emitted
     if count_only is not None:
         # <print value="s" length="n"/>: the count obeys the buffer capacity.
-        emitted = checked_count(tree.body, count_only)
+        if slice_offset is not None:
+            emitted = checked_slice(slice_offset, tree.body, count_only)
+        else:
+            emitted = checked_count(tree.body, count_only)
         if effect_out is not None:
             effect_out.append(effect(tree.body)[0])
         return emitted
