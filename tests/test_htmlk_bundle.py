@@ -98,6 +98,7 @@ class BundleTests(unittest.TestCase):
             self.assertNotEqual(cli("bundle",APP,"--library",LIB,"--out",outlink).returncode,0)
             self.assertEqual(dest.read_bytes(),b"KEEP")
 
+
 class BundleDiagnosticTests(unittest.TestCase):
     """A bundled file's diagnostic names that file, its own line and its text.
 
