@@ -49,7 +49,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from compiler import diagnostics, ir, language, modules, parser_core  # noqa: E402
+from compiler import diagnostics, ir, language, modules, numeric_types, parser_core  # noqa: E402
 from compiler.htmlk import CompileError  # noqa: E402
 from compiler.ir import lower  # noqa: E402
 
@@ -443,6 +443,192 @@ class PrintTextLimitConstantTests(unittest.TestCase):
                 diagnostics.describe()["limits"]["print_text_bytes"], 16)
         finally:
             parser_core.MAX_PRINT_TEXT_BYTES = original
+
+
+class LinuxOverflowCodeNoteTests(unittest.TestCase):
+    """F2: the Linux overflow note names each ceiling's real diagnostic code.
+
+    The PR #602 review found that the `describe()` note for the Linux target
+    ended with "Each overflow is a located HK301_BOUNDS compile error." while
+    the compiler rejects several of the ceilings it lists with other codes.
+    Each test here compiles the over-limit input (patching the owning constant
+    where a full-size input is too heavy) and requires the observed code to be
+    the one the note states, so a later drift fails the test.
+    """
+
+    MARKER = "The Linux target is an ordinary process"
+
+    @staticmethod
+    def codes(source: str, target: str = "linux") -> list[str]:
+        report = diagnostics.check(source, target=target, file="overflow.html")
+        return [item["code"] for item in report["diagnostics"]]
+
+    def test_note_groups_the_ceilings_by_their_real_code(self):
+        note = note_containing(self.MARKER)
+        self.assertNotIn("Each overflow is a located HK301_BOUNDS compile error.",
+                         note)
+        self.assertIn("Over-limit counts and memory ceilings are located "
+                      "HK301_BOUNDS errors", note)
+        self.assertIn("Linux <switch> 4096-case ceiling (HK110_SWITCH)", note)
+        self.assertIn("struct nested past 32 levels (HK202_TYPE)", note)
+        self.assertIn("<print> text over 1 MiB or <repeat>/<for>/<while max> "
+                      "over 2147483647 iterations (HK100_COMPILE)", note)
+
+    def test_print_text_and_loop_ceilings_are_hk100_compile(self):
+        limit = parser_core.MAX_PRINT_TEXT_BYTES  # 4096 on kernel, 1 MiB Linux
+        linux_print = '<program><main><print>' + "a" * (1048576 + 1) + \
+            "</print></main></program>"
+        self.assertEqual(self.codes(linux_print), ["HK100_COMPILE"])
+        self.assertEqual(parser_core.MAX_LINUX_LOOP_TIMES, 2147483647)
+        self.assertEqual(self.codes(
+            '<program><main><repeat times="2147483648"><print>x</print>'
+            '</repeat></main></program>'), ["HK100_COMPILE"])
+        self.assertEqual(self.codes(
+            '<program><main><for name="i" from="0" to="2147483647">'
+            '<print>x</print></for></main></program>'), ["HK100_COMPILE"])
+        self.assertEqual(self.codes(
+            '<program><main><let name="i" type="u64" value="0"/>'
+            '<while max="2147483648" test="i &lt; 1"><print>x</print></while>'
+            '</main></program>'), ["HK100_COMPILE"])
+        # The kernel keeps the smaller 4096-byte print ceiling.
+        kernel_print = ('<kernel arch="x86_64"><onboot><print>'
+                        + "a" * (limit + 1) + "</print></onboot></kernel>")
+        self.assertEqual(self.codes(kernel_print, "kernel"), ["HK100_COMPILE"])
+
+    def test_linux_switch_case_ceiling_is_hk110_switch(self):
+        self.assertEqual(parser_core.MAX_LINUX_SWITCH_CASES, 4096)
+        cases = "".join(f'<case value="{i}"><print>{i}</print></case>'
+                        for i in range(4097))
+        source = ('<program><main><let name="x" type="u64" value="1"/>'
+                  '<switch expr="x">' + cases + "</switch></main></program>")
+        self.assertEqual(self.codes(source), ["HK110_SWITCH"])
+
+    def test_struct_nesting_ceiling_is_hk202_type(self):
+        self.assertEqual(parser_core.MAX_LINUX_STRUCT_DEPTH, 32)
+        defs = '<struct name="S0"><field name="x" type="u64"/></struct>'
+        for i in range(1, 34):
+            defs += (f'<struct name="S{i}"><field name="p" type="S{i - 1}"/>'
+                     "</struct>")
+        source = ("<program>" + defs +
+                  '<main><print value="1"/></main></program>')
+        self.assertEqual(self.codes(source), ["HK202_TYPE"])
+
+    def test_remaining_linux_ceilings_are_hk301_bounds(self):
+        def patched(module, name, value, source):
+            original = getattr(module, name)
+            setattr(module, name, value)
+            try:
+                return self.codes(source)
+            finally:
+                setattr(module, name, original)
+
+        cases = []
+
+        # element nesting past 64 levels (real input)
+        inner = ('<let name="v" type="u64" value="1"/>' + '<if test="1">' * 70
+                 + '<print value="v"/>' + "</if>" * 70)
+        cases.append(("nesting", self.codes(
+            "<program><main>" + inner + "</main></program>")))
+        # struct slots past 4096 fields (real input)
+        fields = "".join(f'<field name="f{i}" type="u64"/>' for i in range(4097))
+        cases.append(("struct slots", self.codes(
+            '<program><struct name="S">' + fields +
+            '</struct><main><print value="1"/></main></program>')))
+
+        # The count ceilings below are driven by shrinking the owning constant
+        # so the test stays fast; the message names the patched value.
+        nodes = ('<program><main><print value="1"/><print value="2"/>'
+                 "</main></program>")
+        cases.append(("nodes",
+                      patched(parser_core, "MAX_LINUX_NODES", 3, nodes)))
+
+        functions = '<program>' + "".join(
+            f'<function name="f{i}" params="" returns="u64">'
+            '<return value="1"/></function>' for i in range(3)
+        ) + '<main><print value="1"/></main></program>'
+        cases.append(("functions",
+                      patched(parser_core, "MAX_LINUX_FUNCTIONS", 2, functions)))
+
+        structs = '<program>' + "".join(
+            f'<struct name="S{i}"><field name="x" type="u64"/></struct>'
+            for i in range(3)) + '<main><print value="1"/></main></program>'
+        cases.append(("structs",
+                      patched(parser_core, "MAX_LINUX_STRUCTS", 2, structs)))
+
+        arrays = '<program><main>' + "".join(
+            f'<array name="a{i}" type="u64" length="1"/>' for i in range(3)
+        ) + '<print value="1"/></main></program>'
+        cases.append(("array declarations",
+                      patched(parser_core, "MAX_LINUX_ARRAY_DECLS", 2, arrays)))
+
+        buffers = '<program><main>' + "".join(
+            f'<let name="b{i}" type="bytes" length="4"/>' for i in range(3)
+        ) + '<print value="1"/></main></program>'
+        cases.append(("bytes declarations",
+                      patched(parser_core, "MAX_BYTES_DECLS", 2, buffers)))
+
+        big_array = ('<program><main><array name="a" type="u64" length="100"/>'
+                     '<print value="1"/></main></program>')
+        original_length = parser_core.MAX_LINUX_ARRAY_LENGTH
+        parser_core.MAX_LINUX_ARRAY_LENGTH = 1000
+        try:
+            cases.append(("static budget",
+                          patched(parser_core, "MAX_LINUX_STATIC_BYTES", 64,
+                                  big_array)))
+        finally:
+            parser_core.MAX_LINUX_ARRAY_LENGTH = original_length
+
+        local_array = ('<program><function name="f" params="" returns="u64">'
+                       '<array name="a" type="u64" length="8"/>'
+                       '<return value="1"/></function>'
+                       '<main><print value="1"/></main></program>')
+        cases.append(("stack array",
+                      patched(parser_core, "MAX_LINUX_LOCAL_ARRAY_LENGTH", 4,
+                              local_array)))
+
+        chain = ('<program>'
+                 '<function name="f2" params="" returns="u64">'
+                 '<return value="1"/></function>'
+                 '<function name="f1" params="" returns="u64">'
+                 '<return value="f2()"/></function>'
+                 '<function name="f0" params="" returns="u64">'
+                 '<return value="f1()"/></function>'
+                 '<main><let name="x" type="u64" value="f0()"/>'
+                 '<print value="x"/></main></program>')
+        cases.append(("call depth",
+                      patched(numeric_types, "MAX_LINUX_FUNCTION_DEPTH", 2,
+                              chain)))
+        cases.append(("frame path",
+                      patched(numeric_types, "MAX_LINUX_CHAIN_STACK", 8,
+                              chain)))
+
+        recursion = ('<program><function name="f" params="n:u64" returns="u64" '
+                     'max_depth="2"><if test="n &gt; 0">'
+                     '<return value="f(n - 1)"/></if>'
+                     '<return value="1"/></function>'
+                     '<main><let name="x" type="u64" value="f(2)"/>'
+                     '<print value="x"/></main></program>')
+        original_budget = (language.MAX_STACK_BUDGET,
+                           parser_core.MAX_STACK_BUDGET)
+        language.MAX_STACK_BUDGET = parser_core.MAX_STACK_BUDGET = 8
+        try:
+            cases.append(("recursion budget", self.codes(recursion)))
+        finally:
+            (language.MAX_STACK_BUDGET,
+             parser_core.MAX_STACK_BUDGET) = original_budget
+
+        for name, codes in cases:
+            with self.subTest(ceiling=name):
+                self.assertEqual(codes, ["HK301_BOUNDS"])
+
+    def test_doc_names_the_same_exceptions(self):
+        doc = (ROOT / "docs/M2_SYNTAX_BOUNDARY.md").read_text(encoding="utf-8")
+        self.assertNotIn("Each ceiling fails with a located `HK301_BOUNDS` "
+                         "(or the construct's own code)\nnaming the limit.\n", doc)
+        self.assertIn("the Linux `<switch>` 4,096-case cap is `HK110_SWITCH`",
+                      doc)
+        self.assertIn("nested past 32 levels is `HK202_TYPE`", doc)
+        self.assertIn("over 2,147,483,647 iterations is\n`HK100_COMPILE`", doc)
 
 
 if __name__ == "__main__":

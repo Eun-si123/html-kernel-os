@@ -97,7 +97,10 @@ input, and it keeps **real memory checks**: all top-level arrays share a 1 GiB
 static budget, every frame on the deepest non-recursive call path from `<main>`
 must fit in 2 MiB of stack, and recursion keeps its 4 MiB `max_depth` budget.
 Each ceiling fails with a located `HK301_BOUNDS` (or the construct's own code)
-naming the limit.
+naming the limit: the Linux `<switch>` 4,096-case cap is `HK110_SWITCH`, a struct
+nested past 32 levels is `HK202_TYPE`, and `<print>` text over 1 MiB or
+`<repeat>`/`<for>`/`<while max>` over 2,147,483,647 iterations is
+`HK100_COMPILE`.
 
 On the Linux target only, a **top-level numeric `<array>`** (a direct child of
 `<main>`/`<onboot>`) may hold **1..134,217,728 elements**, with up to
