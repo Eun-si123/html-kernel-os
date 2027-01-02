@@ -2408,24 +2408,28 @@ class LoopIndexStoreForwardTests(unittest.TestCase):
                          (0, expected, b""))
 
     def test_first_read_of_the_for_index_is_not_reloaded(self):
+        # N2.81 aliases small non-zero starts to the counter register, so pin
+        # N2.31's forward-store read on a start whose bound leaves the imm32
+        # range (2**31 - 1 + 4 > 0x7FFFFFFF) and keeps the index slot.
         source = native_program(
             '<let name="x" type="u64" value="0"/>'
-            '<for name="i" from="2" to="5">'
+            '<for name="i" from="2147483647" to="2147483650">'
             '<set name="x" value="x + i"/>'
             '</for><print value="x"/>')
         image = compile_source(source)
         self.assertEqual(image.text.count(self.STORE), 1)
         self.assertEqual(image.text.count(self.RELOAD), 0)
-        self.check(image, b"14\n")
+        self.check(image, b"8589934594\n")
 
     def test_the_stored_index_is_still_read_when_something_runs_first(self):
+        # Non-aliased start (bound above 0x7FFFFFFF) keeps the N2.31 slot path.
         source = native_program(
-            '<for name="i" from="2" to="5">'
+            '<for name="i" from="2147483647" to="2147483648">'
             '<print value="7"/><print value="i"/>'
             '</for>')
         image = compile_source(source)
         self.assertEqual(image.text.count(self.STORE), 1)
-        self.check(image, b"7\n2\n7\n3\n7\n4\n7\n5\n")
+        self.check(image, b"7\n2147483647\n7\n2147483648\n")
 
     def test_a_reassigned_index_is_used_with_its_new_value(self):
         source = native_program(
@@ -2495,9 +2499,12 @@ class LoopIndexRegisterAliasTests(unittest.TestCase):
         self.assertNotIn(self.STORE, image.text)
         self.check(image, b"6\n")
 
-    def test_a_nonzero_start_index_keeps_its_slot_store(self):
+    def test_a_nonzero_start_index_aliases_the_counter_register(self):
+        # N2.81 biases the counter to ``first`` so a small non-zero start needs
+        # no index slot either (the bound becomes first + count).
         image = compile_source(self.program(2))
-        self.assertIn(self.STORE, image.text)
+        self.assertNotIn(self.STORE, image.text)
+        self.assertIn(bytes.fromhex("6a 02 5b"), image.text)  # PUSH 2; POP home
         self.check(image, b"14\n")
 
     def test_a_reassigned_index_keeps_its_slot_and_new_value(self):
@@ -4514,11 +4521,13 @@ class HotPathTrimN270Tests(unittest.TestCase):
             self.FUNCTIONS)
         gen = generated(source)
         fused = self._function_bytes(gen, "f")
-        self.assertIn(bytes.fromhex("48 39 d0"), fused)       # CMP RAX, RDX
+        # N2.81: the dividend's home register (here RDI) is compared in place.
+        self.assertIn(bytes.fromhex("48 39 d7"), fused)       # CMP RDI, RDX
+        self.assertEqual(fused.count(bytes.fromhex("48 89 f8")), 1)  # MOV RAX, RDI only
         self.assertNotIn(bytes.fromhex("48 29 d0"), fused)    # no SUB remainder
         self.assertNotIn(bytes.fromhex("48 85 c0"), fused)    # no TEST RAX
         flipped = self._function_bytes(gen, "ne")
-        self.assertIn(bytes.fromhex("48 39 d0"), flipped)
+        self.assertIn(bytes.fromhex("48 39 d7"), flipped)
         self.assertIn(bytes.fromhex("74 05"), flipped)        # JE skips when x == q*d
         # the plain remainder keeps SUB RDX from RAX and re-reads the home
         remainder = self._function_bytes(gen, "r")
