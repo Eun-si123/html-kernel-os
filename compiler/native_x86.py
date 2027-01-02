@@ -2375,9 +2375,11 @@ def _variable_reads(statements: tuple) -> dict[int, int]:
     """Count every ``VarIR`` read of every binding in this body.
 
     A ``<set>`` writes its destination without reading it, so only expression
-    positions count. A shape this walk does not know is not an error: it simply
-    contributes no reads, and any analysis that needs completeness asks about
-    one binding whose single read is already known to be a plain ``VarIR``.
+    positions count, together with the ``Binding`` that ``<read want="..."/>``
+    reads directly (``want`` is not an ``ExprIR``). A shape this walk does not
+    know is not an error: it simply contributes no reads, and any analysis that
+    needs completeness asks about one binding whose single read is already
+    known to be a plain ``VarIR``.
     """
     counts: dict[int, int] = {}
 
@@ -2408,6 +2410,12 @@ def _variable_reads(statements: tuple) -> dict[int, int]:
             elif isinstance(node, HaltIR):
                 if node.code_expr is not None:
                     note_expr(node.code_expr)
+            elif isinstance(node, ReadIR):
+                # want= names a Binding directly (not an ExprIR), so a plain
+                # expression walk misses this read; count/eof/truncated are
+                # written by <read>, not read from it.
+                if node.want is not None:
+                    counts[node.want.id] = counts.get(node.want.id, 0) + 1
 
     note_statements(statements)
     return counts
@@ -6377,6 +6385,13 @@ def _resolve_loop_let(body: tuple, value: ExprIR) -> ExprIR:
                     writes += 1
                 elif isinstance(node, InputIR) and node.ok is not None and node.ok.id == binding_id:
                     writes += 1
+                elif isinstance(node, ReadIR) and (node.count.id == binding_id
+                        or (node.eof is not None and node.eof.id == binding_id)
+                        or (node.truncated is not None
+                            and node.truncated.id == binding_id)):
+                    writes += 1
+                elif isinstance(node, ArrayDeclIR) and node.count is not None and node.count.id == binding_id:
+                    writes += 1
                 elif isinstance(node, IfIR):
                     count(node.body)
                     count(node.alternative)
@@ -6510,6 +6525,14 @@ def _halving_search_cap(node, low_id: int, high_id: int,
     def writes_mid(nodes) -> bool:
         for item in nodes:
             if isinstance(item, SetIR) and item.binding.id in mids:
+                return True
+            if isinstance(item, InputIR) and item.ok is not None and item.ok.id in mids:
+                return True
+            if isinstance(item, ReadIR) and (item.count.id in mids
+                    or (item.eof is not None and item.eof.id in mids)
+                    or (item.truncated is not None and item.truncated.id in mids)):
+                return True
+            if isinstance(item, ArrayDeclIR) and item.count is not None and item.count.id in mids:
                 return True
             if isinstance(item, IfIR) and (writes_mid(item.body) or writes_mid(item.alternative)):
                 return True
