@@ -127,10 +127,13 @@ def _line_without_comments(source: str, number: int) -> str:
     Scans from the top of the source with the same comment rules as
     ``html.parser.HTMLParser``: ``<!--`` outside a tag opens a comment that
     ends at the next ``-->`` or ``--!>``, newlines included, while ``<!--``
-    inside a quoted attribute value stays attribute text. This is a character
-    walk rather than a tag-filter regex, so a comment opened on an earlier
-    line is still skipped on the target line (and no regex has to match a
-    multi-line comment).
+    inside a quoted attribute value stays attribute text. The abruptly closed
+    empty comments ``<!-->`` and ``<!--->`` close right where they begin. A tag
+    opened on an earlier line contributes nothing on the target line, so
+    tag-like text inside a multi-line attribute value is not read as an
+    element. This is a character walk rather than a tag-filter regex, so a
+    comment opened on an earlier line is still skipped on the target line (and
+    no regex has to match a multi-line comment).
     """
     if number < 1:
         return ""
@@ -138,6 +141,7 @@ def _line_without_comments(source: str, number: int) -> str:
     index, size = 0, len(source)
     line = 1
     in_tag = in_comment = False
+    tag_line = 0
     quote = ""
     while index < size:
         char = source[index]
@@ -164,7 +168,7 @@ def _line_without_comments(source: str, number: int) -> str:
                 quote = char
             elif char == ">":
                 in_tag = False
-            if line == number and char != "\n":
+            if line == number and char != "\n" and tag_line == number:
                 out.append(char)
             index += 1
             if char == "\n":
@@ -173,12 +177,21 @@ def _line_without_comments(source: str, number: int) -> str:
                     break
             continue
         if source.startswith("<!--", index):
+            # HTMLParser also ends an empty comment at the opening dashes:
+            # the -- of <!-- is the -- of the closing --> (<!--> and <!--->).
+            if source.startswith("<!-->", index):
+                index += 5
+                continue
+            if source.startswith("<!--->", index):
+                index += 6
+                continue
             in_comment = True
             index += 4
             continue
         if char == "<" and index + 1 < size and (
                 source[index + 1].isalpha() or source[index + 1] in "/!?"):
             in_tag = True
+            tag_line = line
         if line == number and char != "\n":
             out.append(char)
         index += 1
