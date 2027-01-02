@@ -39,6 +39,8 @@ The CI `full-validation` lane runs the same fuzzer as its own step,
 (`timeout-minutes: 15`), right after the direct-vs-GCC comparison; the
 default 1,200-case run stays a local check before an N2 slice merges.
 
+The same lane runs the frame-order differential (`cases=200 seed=20261217`, same stdout/stderr/exit status including bounds faults, weighted `.text` no larger than size-only order, no C compiler).
+
 The generator's scenes include control flow (`scene_control`): flat
 `<elseif>` chains and `<break>`/`<continue>` inside nested bounded
 `<repeat>`/`<while>` loops, so the differential run also compares loop control
