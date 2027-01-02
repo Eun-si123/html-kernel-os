@@ -1,0 +1,384 @@
+<!-- Linux-only: streaming P6 PPM image filter (ppm_filter v1).
+     Reads a binary PPM "P6" image from stdin and writes a filtered "P6"
+     image to stdout, one pixel row at a time through fixed-size row buffers
+     (bounded memory, independent of image height).
+       ppm_filter <filter> < input.ppm > output.ppm
+     filter (argv[1]): 1 grayscale  y = (299r + 587g + 114b + 500) / 1000, r=g=b=y
+                       2 invert     255 - v per byte
+                       3 hflip      horizontal mirror inside each row
+                       4 blur       3x3 box blur, edges replicate, floor(sum / 9)
+     Exit codes: 0 ok, 64 missing/invalid filter, 65 bad P6 header,
+     2 image too large (width > 4096 or height > 8192 or width*height > 16777216),
+     3 truncated pixel stream (rows already emitted stay on stdout).
+     Header: "P6" then width, height and maxval=255 separated by ASCII
+     whitespace; '#' starts a comment through LF wherever a separator is
+     allowed; the header is at most 4096 bytes. After maxval exactly one
+     whitespace byte ends the header, and CRLF counts as that one terminator
+     (the byte after a lone CR is pushed back as pixel data). Width and height
+     must be 1..4096 and 1..8192. Bytes after the last complete row are
+     ignored. See examples/apps/README.md for the contract table. -->
+<program>
+  <import path="@stdlib/text.html"/>
+  <import path="@stdlib/fmt.html"/>
+  <import path="@stdlib/numeric.html"/>
+  <function name="getb" params="h:u64[]" returns="i64">
+    <!-- Next header byte (0..255), -1 at EOF, -2 past the 4096-byte header cap. -->
+    <if test="h[0] &gt;= 4096">
+      <return value="i64(-2)"/>
+    </if>
+    <let name="b" type="bytes" length="1"/>
+    <let name="n" type="u64" value="0"/>
+    <let name="d" type="bool" value="false"/>
+    <let name="one" type="u64" value="1"/>
+    <read into="b" count="n" mode="bytes" want="one" eof="d"/>
+    <if test="d">
+      <return value="i64(-1)"/>
+    </if>
+    <store name="h" index="0" value="h[0] + 1"/>
+    <return value="i64(b[0])"/>
+  </function>
+  <function name="is_ws" params="c:i64" returns="bool">
+    <!-- ASCII whitespace: space, tab, LF, VT, FF, CR. -->
+    <return value="c == 32 or (c &gt;= 9 and c &lt;= 13)"/>
+  </function>
+  <function name="skip_sep" params="c:i64,h:u64[]" returns="i64">
+    <!-- Skip whitespace and # comments; return the next byte or a negative code. -->
+    <let name="x" type="i64" value="c"/>
+    <let name="more" type="bool" value="true"/>
+    <while test="more" max="4100">
+      <if test="x &lt; 0">
+        <set name="more" value="false"/>
+      </if>
+      <elseif test="x == 35">
+        <set name="x" value="getb(h)"/>
+        <while test="x &gt;= 0 and x != 10" max="4100">
+          <set name="x" value="getb(h)"/>
+        </while>
+        <if test="x == 10">
+          <set name="x" value="getb(h)"/>
+        </if>
+      </elseif>
+      <elseif test="is_ws(x)">
+        <set name="x" value="getb(h)"/>
+      </elseif>
+      <else>
+        <set name="more" value="false"/>
+      </else>
+    </while>
+    <return value="x"/>
+  </function>
+  <function name="read_uint" params="c:i64,h:u64[]" returns="i64">
+    <!-- Read one unsigned decimal token (1..20 digits, fits u64) starting at c.
+         Returns the delimiter byte (>=0) or -1 EOF, -2 cap, -3 malformed.
+         The value is stored in h[4]. -->
+    <if test="c &lt; 0">
+      <return value="c"/>
+    </if>
+    <let name="x" type="i64" value="c"/>
+    <let name="acc" type="u64" value="0"/>
+    <let name="d" type="u64" value="0"/>
+    <let name="ok" type="bool" value="true"/>
+    <while test="x &gt;= 48 and x &lt;= 57 and d &lt; 20 and ok" max="21">
+      <let name="dig" type="u64" value="u64(x) - 48"/>
+      <if test="acc &gt; 1844674407370955161 or (acc == 1844674407370955161 and dig &gt; 5)">
+        <set name="ok" value="false"/>
+      </if>
+      <if test="ok">
+        <set name="acc" value="acc * 10 + dig"/>
+        <set name="d" value="d + 1"/>
+        <set name="x" value="getb(h)"/>
+      </if>
+    </while>
+    <if test="not ok or d == 0">
+      <return value="i64(-3)"/>
+    </if>
+    <if test="x &gt;= 48 and x &lt;= 57">
+      <return value="i64(-3)"/>
+    </if>
+    <store name="h" index="4" value="acc"/>
+    <return value="x"/>
+  </function>
+  <function name="parse_header" params="h:u64[]" returns="u64">
+    <!-- Parse the P6 header into h[1]=width, h[2]=height and h[3]=pending
+         pixel byte (0..255) or 256. Returns 0 ok, 1 bad header. -->
+    <let name="c" type="i64" value="getb(h)"/>
+    <if test="c != 80">
+      <return value="1"/>
+    </if>
+    <set name="c" value="getb(h)"/>
+    <if test="c != 54">
+      <return value="1"/>
+    </if>
+    <set name="c" value="getb(h)"/>
+    <if test="c &lt; 0">
+      <return value="1"/>
+    </if>
+    <if test="not is_ws(c) and c != 35">
+      <return value="1"/>
+    </if>
+    <set name="c" value="skip_sep(c, h)"/>
+    <set name="c" value="read_uint(c, h)"/>
+    <if test="c &lt; 0">
+      <return value="1"/>
+    </if>
+    <store name="h" index="1" value="h[4]"/>
+    <set name="c" value="skip_sep(c, h)"/>
+    <set name="c" value="read_uint(c, h)"/>
+    <if test="c &lt; 0">
+      <return value="1"/>
+    </if>
+    <store name="h" index="2" value="h[4]"/>
+    <set name="c" value="skip_sep(c, h)"/>
+    <set name="c" value="read_uint(c, h)"/>
+    <if test="c &lt; 0">
+      <return value="1"/>
+    </if>
+    <if test="h[4] != 255">
+      <return value="1"/>
+    </if>
+    <if test="not is_ws(c)">
+      <return value="1"/>
+    </if>
+    <store name="h" index="3" value="256"/>
+    <if test="c == 13">
+      <set name="c" value="getb(h)"/>
+      <if test="c == 10">
+        <return value="0"/>
+      </if>
+      <if test="c == -2">
+        <return value="1"/>
+      </if>
+      <if test="c &gt;= 0">
+        <store name="h" index="3" value="u64(c)"/>
+      </if>
+    </if>
+    <return value="0"/>
+  </function>
+  <function name="read_row" params="buf:bytes,want:u64" returns="i64">
+    <!-- Fill buf[0..want) from stdin. Returns want, or -1 on EOF/truncation. -->
+    <let name="n" type="u64" value="0"/>
+    <let name="d" type="bool" value="false"/>
+    <read into="buf" count="n" mode="bytes" want="want" eof="d"/>
+    <if test="d">
+      <return value="i64(-1)"/>
+    </if>
+    <if test="n != want">
+      <return value="i64(-1)"/>
+    </if>
+    <return value="i64(n)"/>
+  </function>
+  <function name="read_first" params="buf:bytes,tmp:bytes,want:u64,pending:u64" returns="i64">
+    <!-- First row read: when the header CR lookahead kept one pixel byte
+         (pending <= 255), put it at buf[0] and read the rest through tmp. -->
+    <if test="pending &gt; 255">
+      <return value="read_row(buf, want)"/>
+    </if>
+    <let name="lim" type="u64" value="want - 1"/>
+    <let name="n" type="i64" value="read_row(tmp, lim)"/>
+    <if test="n &lt; 0">
+      <return value="i64(-1)"/>
+    </if>
+    <store name="buf" index="0" value="pending"/>
+    <let name="i" type="u64" value="1"/>
+    <while test="i &lt; want" max="12288">
+      <store name="buf" index="i" value="tmp[i - 1]"/>
+      <set name="i" value="i + 1"/>
+    </while>
+    <return value="i64(want)"/>
+  </function>
+  <function name="gray_row" params="buf:bytes,width:u64" returns="void">
+    <!-- BT.601 luma rounded half up: y = (299r + 587g + 114b + 500) / 1000. -->
+    <let name="x" type="u64" value="0"/>
+    <while test="x &lt; width" max="4096">
+      <let name="i" type="u64" value="x * 3"/>
+      <let name="y" type="u64" value="(299 * buf[i] + 587 * buf[i + 1] + 114 * buf[i + 2] + 500) / 1000"/>
+      <store name="buf" index="i" value="y"/>
+      <store name="buf" index="i + 1" value="y"/>
+      <store name="buf" index="i + 2" value="y"/>
+      <set name="x" value="x + 1"/>
+    </while>
+  </function>
+  <function name="invert_row" params="buf:bytes,len:u64" returns="void">
+    <let name="i" type="u64" value="0"/>
+    <while test="i &lt; len" max="12288">
+      <store name="buf" index="i" value="255 - buf[i]"/>
+      <set name="i" value="i + 1"/>
+    </while>
+  </function>
+  <function name="flip_row" params="src:bytes,dst:bytes,width:u64" returns="void">
+    <let name="x" type="u64" value="0"/>
+    <while test="x &lt; width" max="4096">
+      <let name="sx" type="u64" value="(width - 1 - x) * 3"/>
+      <let name="dx" type="u64" value="x * 3"/>
+      <store name="dst" index="dx" value="src[sx]"/>
+      <store name="dst" index="dx + 1" value="src[sx + 1]"/>
+      <store name="dst" index="dx + 2" value="src[sx + 2]"/>
+      <set name="x" value="x + 1"/>
+    </while>
+  </function>
+  <function name="blur_row" params="prev:bytes,cur:bytes,next:bytes,out:bytes,width:u64" returns="void">
+    <!-- 3x3 box blur with replicated borders: out = floor(sum of 9 / 9). -->
+    <let name="x" type="u64" value="0"/>
+    <while test="x &lt; width" max="4096">
+      <let name="left" type="u64" value="(max_u(x, 1) - 1) * 3"/>
+      <let name="mid" type="u64" value="x * 3"/>
+      <let name="right" type="u64" value="min_u(x + 1, width - 1) * 3"/>
+      <let name="c" type="u64" value="0"/>
+      <while test="c &lt; 3" max="3">
+        <let name="l" type="u64" value="left + c"/>
+        <let name="m" type="u64" value="mid + c"/>
+        <let name="r" type="u64" value="right + c"/>
+        <let name="s" type="u64" value="prev[l] + prev[m] + prev[r]"/>
+        <set name="s" value="s + cur[l] + cur[m] + cur[r]"/>
+        <set name="s" value="s + next[l] + next[m] + next[r]"/>
+        <store name="out" index="m" value="s / 9"/>
+        <set name="c" value="c + 1"/>
+      </while>
+      <set name="x" value="x + 1"/>
+    </while>
+  </function>
+  <main>
+    <let name="has" type="bool" value="false"/>
+    <input name="sel" type="u64" arg="1" ok="has"/>
+    <if test="not has">
+      <print stream="stderr">usage: ppm_filter &lt;filter: 1=grayscale 2=invert 3=hflip 4=blur></print>
+      <halt code="64"/>
+    </if>
+    <if test="sel &lt; 1 or sel &gt; 4">
+      <print stream="stderr">usage: ppm_filter &lt;filter: 1=grayscale 2=invert 3=hflip 4=blur></print>
+      <halt code="64"/>
+    </if>
+    <!-- h[0] header bytes consumed, h[1] width, h[2] height, h[3] pending, h[4] scratch -->
+    <array name="h" type="u64" length="8"/>
+    <store name="h" index="3" value="256"/>
+    <let name="hd" type="u64" value="parse_header(h)"/>
+    <if test="hd != 0">
+      <print stream="stderr">ppm_filter: bad P6 header</print>
+      <halt code="65"/>
+    </if>
+    <let name="w" type="u64" value="h[1]"/>
+    <let name="ht" type="u64" value="h[2]"/>
+    <if test="w == 0 or ht == 0">
+      <print stream="stderr">ppm_filter: bad P6 header</print>
+      <halt code="65"/>
+    </if>
+    <if test="w &gt; 4096 or ht &gt; 8192 or w * ht &gt; 16777216">
+      <print stream="stderr">ppm_filter: image too large</print>
+      <halt code="2"/>
+    </if>
+    <let name="rb" type="u64" value="w * 3"/>
+    <!-- Row buffers: a, b, c rotate through prev/cur/next for blur; o holds output. -->
+    <let name="a" type="bytes" length="12288"/>
+    <let name="b" type="bytes" length="12288"/>
+    <let name="c" type="bytes" length="12288"/>
+    <let name="o" type="bytes" length="12288"/>
+    <let name="hout" type="bytes" length="64"/>
+    <let name="lit_p6" type="bytes" length="3" text="P6\n"/>
+    <let name="lit_sp" type="bytes" length="1" text=" "/>
+    <let name="lit_tail" type="bytes" length="5" text="\n255\n"/>
+    <let name="op" type="u64" value="0"/>
+    <set name="op" value="append_slice(hout, op, lit_p6, 0, 3)"/>
+    <set name="op" value="fmt_u64(hout, op, w)"/>
+    <set name="op" value="append_slice(hout, op, lit_sp, 0, 1)"/>
+    <set name="op" value="fmt_u64(hout, op, ht)"/>
+    <set name="op" value="append_slice(hout, op, lit_tail, 0, 5)"/>
+    <print value="hout" length="op" newline="false"/>
+    <let name="status" type="i64" value="0"/>
+    <if test="sel == 4">
+      <set name="status" value="read_first(a, o, rb, h[3])"/>
+      <if test="status &lt; 0">
+        <print stream="stderr">ppm_filter: truncated pixel data</print>
+        <halt code="3"/>
+      </if>
+      <if test="ht == 1">
+        <call value="blur_row(a, a, a, o, w)"/>
+        <print value="o" length="rb" newline="false"/>
+      </if>
+      <if test="ht &gt; 1">
+        <set name="status" value="read_row(b, rb)"/>
+        <if test="status &lt; 0">
+          <print stream="stderr">ppm_filter: truncated pixel data</print>
+          <halt code="3"/>
+        </if>
+        <call value="blur_row(a, a, b, o, w)"/>
+        <print value="o" length="rb" newline="false"/>
+        <let name="y" type="u64" value="1"/>
+        <let name="phase" type="u64" value="0"/>
+        <while test="y + 1 &lt; ht" max="8191">
+          <if test="phase == 0">
+            <set name="status" value="read_row(c, rb)"/>
+            <if test="status &lt; 0">
+              <print stream="stderr">ppm_filter: truncated pixel data</print>
+              <halt code="3"/>
+            </if>
+            <call value="blur_row(a, b, c, o, w)"/>
+          </if>
+          <if test="phase == 1">
+            <set name="status" value="read_row(a, rb)"/>
+            <if test="status &lt; 0">
+              <print stream="stderr">ppm_filter: truncated pixel data</print>
+              <halt code="3"/>
+            </if>
+            <call value="blur_row(b, c, a, o, w)"/>
+          </if>
+          <if test="phase == 2">
+            <set name="status" value="read_row(b, rb)"/>
+            <if test="status &lt; 0">
+              <print stream="stderr">ppm_filter: truncated pixel data</print>
+              <halt code="3"/>
+            </if>
+            <call value="blur_row(c, a, b, o, w)"/>
+          </if>
+          <print value="o" length="rb" newline="false"/>
+          <set name="y" value="y + 1"/>
+          <set name="phase" value="(phase + 1) % 3"/>
+        </while>
+        <let name="pp" type="u64" value="2"/>
+        <if test="ht &gt; 2">
+          <set name="pp" value="(ht - 3) % 3"/>
+        </if>
+        <if test="pp == 0">
+          <call value="blur_row(b, c, c, o, w)"/>
+        </if>
+        <if test="pp == 1">
+          <call value="blur_row(c, a, a, o, w)"/>
+        </if>
+        <if test="pp == 2">
+          <call value="blur_row(a, b, b, o, w)"/>
+        </if>
+        <print value="o" length="rb" newline="false"/>
+      </if>
+    </if>
+    <if test="sel != 4">
+      <set name="status" value="read_first(a, o, rb, h[3])"/>
+      <if test="status &lt; 0">
+        <print stream="stderr">ppm_filter: truncated pixel data</print>
+        <halt code="3"/>
+      </if>
+      <let name="row" type="u64" value="0"/>
+      <while test="row &lt; ht" max="8192">
+        <if test="sel == 1">
+          <call value="gray_row(a, w)"/>
+          <print value="a" length="rb" newline="false"/>
+        </if>
+        <if test="sel == 2">
+          <call value="invert_row(a, rb)"/>
+          <print value="a" length="rb" newline="false"/>
+        </if>
+        <if test="sel == 3">
+          <call value="flip_row(a, o, w)"/>
+          <print value="o" length="rb" newline="false"/>
+        </if>
+        <set name="row" value="row + 1"/>
+        <if test="row &lt; ht">
+          <set name="status" value="read_row(a, rb)"/>
+          <if test="status &lt; 0">
+            <print stream="stderr">ppm_filter: truncated pixel data</print>
+            <halt code="3"/>
+          </if>
+        </if>
+      </while>
+    </if>
+    <halt/>
+  </main>
+</program>
