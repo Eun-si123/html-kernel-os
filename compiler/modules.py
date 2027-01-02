@@ -69,6 +69,9 @@ MODULE_SUFFIX = ".html"
 #: reads the working directory, an environment variable or the network.
 STDLIB_PREFIX = "@stdlib/"
 STDLIB_ROOT = Path(__file__).resolve().parent.parent / "examples" / "stdlib"
+#: Shipped @stdlib module stems (examples/stdlib/<name>.html); a test pins this
+#: tuple to the directory so the missing-module hint cannot drift.
+STDLIB_MODULES = ("array", "bits", "bits64", "fmt", "math", "numeric", "text")
 _STDLIB_NAME = re.compile(r"[A-Za-z0-9_-]+\.html\Z")
 ROOT_TAGS = ("kernel", "program")
 DECLARATIONS = ("function", "import")
@@ -462,11 +465,11 @@ def _stdlib_file(token: str, name: str) -> str:
             "symbolic link", code=PATH_ERROR,
             hint="Use the real file path; htmlk never follows a link.")
     if not os.path.exists(target):
+        shipped = ", ".join(f"@stdlib/{module}.html" for module in STDLIB_MODULES)
         raise ModuleError(
             f"standard-library module {token!r} does not exist",
             code=PATH_ERROR,
-            hint="Name a shipped module in examples/stdlib as "
-                 "@stdlib/<name>.html.")
+            hint=f"Name a shipped module in examples/stdlib: {shipped}.")
     if not os.path.isfile(target):
         raise ModuleError(
             f"standard-library module {token!r} is not a regular file",
