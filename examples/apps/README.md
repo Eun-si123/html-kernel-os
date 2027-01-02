@@ -9,6 +9,9 @@ and is pinned to an independent Python oracle in the test suite.
 | --- | --- | --- |
 | [csv_stats.html](csv_stats.html) | Streaming CSV column statistics over stdin: a 4096-byte line buffer, `<read mode="line">` with `eof=`/`truncated=`, a `<struct>` returned from a function, `parse_u64_range` from `@stdlib/text.html`, an optional numeric argument through `<input arg="1" ok="has">`, and exit codes 0, 1 and 2 | [tests/test_apps_csv_stats.py](../../tests/test_apps_csv_stats.py) |
 | [logstats.html](logstats.html) | Streaming CSV/log analyzer with a strict 5-field schema, a 64-service table, a 371-bucket latency histogram and exit codes 0/2/3/64 | [tests/test_logstats_app.py](../../tests/test_logstats_app.py) |
+| [ppm_gray.html](ppm_gray.html) | Binary P6 PPM on stdin to grey P5 PGM on stdout: 4096-pixel chunks over static buffers, `#` comments and CRLF header lines, a 255-byte header-line cap, exit codes 0/1/2 | [tests/test_apps_ppm_gray.py](../../tests/test_apps_ppm_gray.py) |
+| [ppm_filter.html](ppm_filter.html) | Streaming P6 PPM filter (grayscale, invert, hflip, 3x3 box blur) one row at a time through fixed row buffers: header cap, CRLF and lone-CR terminators, exit codes 0/2/3/64/65 | [tests/test_ppm_filter_app.py](../../tests/test_ppm_filter_app.py) |
+| [raycast.html](raycast.html) | Fixed-point Q16.16 ray caster: one 160x90 scene (checkerboard plane, three spheres, one directional light, hard shadows) rendered with i64 arithmetic to a 43,214-byte P6 PPM, no arguments | [tests/test_apps_raycast.py](../../tests/test_apps_raycast.py) |
 
 ## csv_stats — column statistics over stdin
 
