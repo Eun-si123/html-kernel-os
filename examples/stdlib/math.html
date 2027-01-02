@@ -7,7 +7,10 @@
      times, so every target accepts the module without a Linux reference
      parameter. mul_mod_u64 requires m != 0 (a zero divisor traps).
      Modular exponentiation is not here: a u64 exponent loop over a u64
-     multiply loop exceeds the non-Linux 20,000-step work estimate.
+     multiply loop exceeds the 20,000-step static work estimate still kept
+     by the kernel target, the browser /live/ workbench, and an explicit
+     --user-untimed-bounded Ring3 build (the default timed Ring3 target and
+     Linux lifted it on 2026-12-31).
      Kept separate from numeric.html, whose smaller helpers share no name.
      Import it from a program in this directory tree:
      <import path="./math.html"/>. -->

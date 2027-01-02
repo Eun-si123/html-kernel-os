@@ -4,8 +4,17 @@
      helpers) because a Ring3 program importing bits.html and numeric.html
      already fills most of its single 4 KiB code page.
      Import it from a program in this directory tree:
-     <import path="./bits64.html"/> or bundle with
-     `htmlk bundle <app> --library examples/stdlib/bits64.html`. -->
+     <import path="./bits64.html"/>. The shipped stdin driver runs as
+       printf '42 5\n' | python3 scripts/htmlk.py run examples/stdlib/bits64-app.html --native
+     and prints pow2: false, popcount: 3, ctz: 1, clz: 58, rotl: 1344,
+     rotr: 5764607523034234881 and next_pow2: 64.
+     A program elsewhere (or the browser workbench, which has no file system)
+     has no directory to resolve ./bits64.html against, so bundle an
+     import-free application with this library:
+       mkdir -p build
+       python3 scripts/htmlk.py bundle <app> --library examples/stdlib/bits64.html \
+         --target user --out build/app.html
+     where <app> is the import-free application file. -->
 <function name="is_pow2_u64" params="x:u64" returns="bool">
   <!-- True when x is a nonzero power of two. The _u64 name keeps it clear of
        numeric.html's is_pow2 when both modules are imported together. -->
