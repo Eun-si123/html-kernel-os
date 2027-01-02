@@ -121,6 +121,74 @@ def _scalar_type_phrase() -> str:
     return ", ".join(sorted(SCALAR_TYPES))
 
 
+def _line_without_comments(source: str, number: int) -> str:
+    """The 1-based source line ``number`` with HTML comments removed.
+
+    Scans from the top of the source with the same comment rules as
+    ``html.parser.HTMLParser``: ``<!--`` outside a tag opens a comment that
+    ends at the next ``-->`` or ``--!>``, newlines included, while ``<!--``
+    inside a quoted attribute value stays attribute text. This is a character
+    walk rather than a tag-filter regex, so a comment opened on an earlier
+    line is still skipped on the target line (and no regex has to match a
+    multi-line comment).
+    """
+    if number < 1:
+        return ""
+    out: list[str] = []
+    index, size = 0, len(source)
+    line = 1
+    in_tag = in_comment = False
+    quote = ""
+    while index < size:
+        char = source[index]
+        if in_comment:
+            if source.startswith("--!>", index):
+                index += 4
+                in_comment = False
+                continue
+            if source.startswith("-->", index):
+                index += 3
+                in_comment = False
+                continue
+            index += 1
+            if char == "\n":
+                line += 1
+                if line > number:
+                    break
+            continue
+        if in_tag:
+            if quote:
+                if char == quote:
+                    quote = ""
+            elif char in "\"'":
+                quote = char
+            elif char == ">":
+                in_tag = False
+            if line == number and char != "\n":
+                out.append(char)
+            index += 1
+            if char == "\n":
+                line += 1
+                if line > number:
+                    break
+            continue
+        if source.startswith("<!--", index):
+            in_comment = True
+            index += 4
+            continue
+        if char == "<" and index + 1 < size and (
+                source[index + 1].isalpha() or source[index + 1] in "/!?"):
+            in_tag = True
+        if line == number and char != "\n":
+            out.append(char)
+        index += 1
+        if char == "\n":
+            line += 1
+            if line > number:
+                break
+    return "".join(out).rstrip("\r")
+
+
 @dataclass(frozen=True)
 class _SourceContext:
     """Where a diagnostic sits in the source, for context-aware hints.
@@ -142,15 +210,12 @@ class _SourceContext:
 
     def line_tag(self) -> str | None:
         # HTMLParser lowercases tag names, so match the raw source the same way.
-        # Drop same-line HTML comments first so `<!-- <set> --> <case ...>`
-        # names <case>, not the tag spelled inside the comment.
-        line = self.line_text()
-        while (start := line.find("<!--")) != -1:
-            end = line.find("-->", start + 4)
-            if end == -1:
-                line = line[:start]
-                break
-            line = line[:start] + line[end + 3:]
+        # Drop HTML comments first so `<!-- <set> --> <case ...>` and the tail
+        # of a comment opened on an earlier line name the real element, not a
+        # tag spelled inside the comment.
+        if not self.source or not self.line or self.line < 1:
+            return None
+        line = _line_without_comments(self.source, self.line)
         match = re.search(r"<([a-z][a-z0-9_-]*)", line, re.IGNORECASE)
         return match.group(1).lower() if match else None
 
