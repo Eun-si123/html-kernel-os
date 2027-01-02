@@ -31,6 +31,7 @@ if str(ROOT) not in sys.path:
 
 from compiler.htmlk import compile_html  # noqa: E402
 from compiler import modules  # noqa: E402
+from compiler.language import CompileError  # noqa: E402
 from htmlk_check import read_source  # noqa: E402
 from build_html_user_image import build as build_user_image  # noqa: E402
 from htmlk_bundle import MAX_LIBRARIES, bundle  # noqa: E402
@@ -309,15 +310,23 @@ def main() -> int:
 
     if args.command == "check" and args.native:
         checked: str | None = None
+        document = None
         try:
             checked = read_source(args.source, args.target)
             document = modules.prepare(checked, path=args.source, fragment_ok=True)
             _, _, facts = native_encode(document.text, target=args.target)
         except (OSError, UnicodeError, ValueError, RuntimeError) as error:
+            if document is not None and isinstance(error, CompileError):
+                error = modules.translate(error, document)
             return result_error(error, target=args.target, json_mode=args.json,
                                 file=args.source, source=checked)
+        # `source_sha256` is the checked application file's own bytes, exactly
+        # as `htmlk check` reports it; `native.source_sha256` stays the hash of
+        # the resolved (import-expanded) source the backend encoded.
         report = {"schema_version": 1, "ok": True, "file": args.source,
-                  "target": args.target, "source_sha256": facts["source_sha256"],
+                  "target": args.target,
+                  "source_sha256": hashlib.sha256(
+                      checked.encode("utf-8")).hexdigest(),
                   "generated_c_sha256": None, "diagnostics": [],
                   "codegen": "native", "backend": facts["backend"],
                   "native": facts}
@@ -455,6 +464,7 @@ def main() -> int:
             "same object and links it. Without `--native`, a kernel source is "
             "only ever built as that ISO."),
             target=target, json_mode=args.json, file=args.source)
+    document = None
     try:
         source = read_source(args.source, target)
         if args.command == "build":
@@ -465,15 +475,19 @@ def main() -> int:
                         str(args.out))),
                     target=target, json_mode=args.json, file=str(args.out))
         document = modules.prepare(source, path=args.source)
-        source = document.text
+        # The compiled text is the resolved document, but every diagnostic and
+        # the reported `source_sha256` stay about the application file the
+        # reader wrote: `modules.translate` maps a composed line back to the
+        # file (and that file's own bytes) it really came from.
+        composed = document.text
         with tempfile.TemporaryDirectory(prefix="htmlk-cli-") as root:
             if args.native:
                 artifact, codegen = native_artifact(
-                    source, target=target, tempdir=Path(root),
+                    composed, target=target, tempdir=Path(root),
                     test_exit=getattr(args, "qemu_test_exit", False))
             else:
                 artifact, codegen = generated_c_artifact(
-                    source, target=target, tempdir=Path(root))
+                    composed, target=target, tempdir=Path(root))
             if args.command == "build":
                 try:
                     atomic_copy(artifact, args.out, overwrite=args.force)
@@ -529,6 +543,8 @@ def main() -> int:
             return done.returncode if done.returncode >= 0 else 1
     except (OSError, UnicodeError, ValueError, RuntimeError,
             subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        if document is not None and isinstance(e, CompileError):
+            e = modules.translate(e, document)
         return result_error(e, target=target, json_mode=args.json,
                             file=args.source, source=source)
 
