@@ -27,7 +27,7 @@ this page is the implementation and evidence ledger for the milestone N2 text:
 [§33 N2.29](#33-n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [§34 N2.30](#34-n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [§35 N2.31](#35-n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [§36 N2.32](#36-n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [§37 N2.33](#37-n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [§38 N2.34](#38-n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [§39 N2.35](#39-n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [§40 N2.36](#40-n236--a-slot-homed-array-element-updates-in-place-2026-12-28) ·
 [§41 N2.37](#41-n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [§42 N2.38](#42-n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [§43 N2.39](#43-n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [§44 N2.40](#44-n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [§45 N2.41](#45-n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [§46 N2.42](#46-n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [§47 N2.43](#47-n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [§48 N2.44](#48-n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) ·
 [§49 N2.45](#49-n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [§50 N2.46](#50-n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [§51 N2.47](#51-n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [§52 N2.48](#52-n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [§53 N2.49](#53-n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [§54 N2.50](#54-n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [§55 N2.51](#55-n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [§56 N2.52](#56-n252--a-read-only-literal-array-stays-in-data-2026-12-30) ·
-[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31) · [§79 N2.73](#79-n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-2026-12-31) · [§80 N2.74](#80-n274--branchless-bit-tested-counteraccumulator-increments-2026-12-31) · [§81 Correctness fix #532](#81-correctness-fix--keep-a-select-conditions-reads-live-in-dead-store-elimination-pr-532-2027-01-01) · [§82 N2.75](#82-n275--absolute-addressed-static-bss-word-indexing-and-shift-base-trim-2027-01-01) · [§83 N2.76](#83-n276--share-loop-counter-registers-with-disjoint-nested-lets-2027-01-02) · [§84 N2.77](#84-n277--prune-range-decided-unsigned-branches-2027-01-02) · [§85 N2.78](#85-n278--destination-form-nested-leaf-chains-and-indexed-frame-word-read-modify-write-2027-01-02) · [§86 N2.79](#86-n279--loop-versioned-array-bounds-guards-for-bounded-leaf-loops-2027-01-02) · [§87 N2.80](#87-n280--read_word-fast-path-scanner-for-linux-word-reads-2027-01-02) · [§88 N2.81](#88-n281--non-zero-for-index-counter-aliasing-and-in-place-magic-mod-zero-compare-2027-01-02) · [§89 N2.82](#89-n282--read_line-fast-path-scanner-for-linux-line-reads-2027-01-02) · [§90 N2.83](#90-n283--home-a-proven-safe-bounded-shift-counter-in-rcx-2027-01-02)
+[§57 N2.53](#57-n253--four-small-codegen-trims-2026-12-30) · [§58 N2.54](#58-n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [§59 N2.55](#59-n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [§60 N2.56](#60-n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [§61 N2.57](#61-n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [§62 N2.58](#62-n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [§63 N2.59](#63-n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [§64 N2.60](#64-n260--baseline-sse2-16-byte-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [§65 N2.61](#65-n261--inline-pure-let-temporary-helpers-and-drop-unreachable-inlined-functions-2026-12-30) · [§66 N2.62](#66-n262--home-loop-body-and-branch-body-scalar-lets-in-leftover-registers-2026-12-30) · [§67 N2.63](#67-n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [§68 N2.64](#68-n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [§69 N2.65](#69-n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [§70 N2.67](#70-n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [§71 N2.68](#71-n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [§72 N2.69](#72-n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [§73 Revert #502](#73-revert--the-enter-frame-prologue-is-three-instructions-again-2026-12-31) · [§74 N2.70](#74-n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-2026-12-31) · [§75 N2.71](#75-n271--register-resident-table-word-scanner-for-read-modeword-2026-12-31) · [§76 N2.72](#76-n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-2026-12-31) · [§77 Correctness fix #518](#77-correctness-fix--slot-homed-in-place-update-excludes-the-destinations-own-slot-pr-518-2026-12-31) · [§78 Correctness fix #521](#78-correctness-fix--nested-array-load-index-keeps-its-own-bounds-check-pr-521-2026-12-31) · [§79 N2.73](#79-n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-2026-12-31) · [§80 N2.74](#80-n274--branchless-bit-tested-counteraccumulator-increments-2026-12-31) · [§81 Correctness fix #532](#81-correctness-fix--keep-a-select-conditions-reads-live-in-dead-store-elimination-pr-532-2027-01-01) · [§82 N2.75](#82-n275--absolute-addressed-static-bss-word-indexing-and-shift-base-trim-2027-01-01) · [§83 N2.76](#83-n276--share-loop-counter-registers-with-disjoint-nested-lets-2027-01-02) · [§84 N2.77](#84-n277--prune-range-decided-unsigned-branches-2027-01-02) · [§85 N2.78](#85-n278--destination-form-nested-leaf-chains-and-indexed-frame-word-read-modify-write-2027-01-02) · [§86 N2.79](#86-n279--loop-versioned-array-bounds-guards-for-bounded-leaf-loops-2027-01-02) · [§87 N2.80](#87-n280--read_word-fast-path-scanner-for-linux-word-reads-2027-01-02) · [§88 N2.81](#88-n281--non-zero-for-index-counter-aliasing-and-in-place-magic-mod-zero-compare-2027-01-02) · [§89 N2.82](#89-n282--read_line-fast-path-scanner-for-linux-line-reads-2027-01-02) · [§90 N2.83](#90-n283--home-a-proven-safe-bounded-shift-counter-in-rcx-2027-01-02) · [§91 Correctness fix #641](#91-correctness-fix--halving-search-max-cap-for-divisors-above-two-pr-641-2027-01-03)
 
 Current status and limits are summarized in [STATUS.md](STATUS.md); measured
 comparisons are in [PERFORMANCE.md](PERFORMANCE.md); the Ring3 and kernel
@@ -5027,10 +5027,13 @@ contents, and a binary-search halving descent. Linux-only as before
   the head range is computed again *without* the counter's own iteration cap
   (`iterations=None`), so a counter can never justify itself; a tight `max=7`
   test pins this.
-- **Binary-search halving** (`_halving_search_cap`, `_is_halving_midpoint`).
+- **Binary-search halving** (`_halving_search_cap`, `_halving_midpoint_divisor`).
   `mid = lo + (hi - lo) / k` with `k >= 2`, `lo = mid + 1`, `hi = mid` and no
-  `continue` halves `hi - lo` each iteration, so `lo < hi` runs at most
-  `floor(log2(hi0 - lo0)) + 1` times.
+  `continue` leaves `d = hi - lo` at most
+  `max(floor(d / k), d - floor(d / k) - 1)` after one iteration: `floor(d / 2)`
+  for `k == 2`, but about `(1 - 1 / k) * d` on the `lo = mid + 1` branch for
+  `k >= 3`. The proof simulates that worst-case decrease until `d` reaches 0
+  (the original text claimed every `k >= 2` halves; corrected in §91).
 
 ### 58.1 Size (fixed kernels and the 14-program corpus)
 
@@ -9142,3 +9145,68 @@ gate so Ring3 and kernel images stay byte-identical (164/164 example hashes).
 - The change cuts 13 B `.text` / 16 B ELF on `sieve` with no cost on the other
   benchmarks; no `docs/` change was inside PR #621 — this section is the docs
   sync.
+
+## 91. Correctness fix — halving-search `max=` cap for divisors above two (PR #641, 2027-01-03)
+
+Linux-only correctness fix with **no size or timing claim**
+(`compiler/native_x86.py`, `+23/-12`; new `tests/test_native_halving_search_cap.py`;
+PR #641). `_halving_search_cap` proves a binary search `<while test="lo < hi"
+max="M">` bounded by its own loop test so `_redundant_loop_counters` can drop
+the hidden `max=` counter when the derived cap is at or below `max=`.
+`_is_halving_midpoint` accepted `lo + (hi - lo) / k` for every `k >= 2`, but the
+cap simulation did `span //= 2` per iteration. With `d = hi - lo`,
+`hi = mid` leaves `floor(d / k)` (at most half for `k >= 2`) while
+`lo = mid + 1` leaves `d - floor(d / k) - 1`, about `(1 - 1/k) * d` for
+`k >= 3` — not `d / 2`. For `k >= 3` the proof under-counted iterations, so a
+`max=` at or above `floor(log2 d0) + 1` counted as proven, the counter was
+stripped, and native ran longer than the `max=` contract and generated C,
+printing a different value with no diagnostic. Pre-existing (present before
+#632); the post-#632 audit found it as the only 13 mismatches in a 2,000-case
+halving fuzz.
+
+Minimal reproducers (k=3 and k=4, always taking the `lo = mid + 1` branch):
+`hi=100, max=7` gave generated C `96\n100\n` vs native `100\n100\n` (k=3);
+`hi=120, max=10` gave C `115\n120\n` vs native `120\n120\n` (k=4).
+
+`_is_halving_midpoint` is now `_halving_midpoint_divisor`, returning the literal
+`k`. `_halving_search_cap` records the divisors of the midpoint bindings used
+by accepted `lo = mid + 1` / `hi = mid` writes and simulates
+`d <- max(d // k, d - d // k - 1)` over them until `d` reaches 0, under the
+same 1,024-step guard. For `k == 2` this equals `d // 2` (unchanged proofs);
+for `k >= 3` it yields the true worst case (k=3, hi=100: 10 iterations, not 7;
+k=16, hi=1000: 73; k=64, hi=100000: 503) and keeps `max=` when it is smaller.
+The change runs only in the Linux `_optimize_operands` path; Ring3 and kernel
+emission does not go through it. Rollback: revert this single commit.
+
+### 91.1 Evidence (PR #641, base `6a7fbb5`)
+
+- New `tests/test_native_halving_search_cap.py` — 6 tests / 25 subtests: both
+audit reproducers; tight-`max` cases for k=2, 3, 4, 16, 64; completion at cap
+and cap+1; the derived-cap boundary (proven at cap, not proven at cap-1); and
+two midpoint lets using the slowest divisor. On unpatched `1cf67fb9`: 18 failed
+/ 3 passed; with the fix: 6 passed, 25 subtests passed.
+- `pytest tests/test_native*.py -q` (4 shards) — 1,208 passed, 1 skipped
+(2,554 subtests passed). `python3 scripts/test_native_linux.py` — ALL NATIVE
+PROOFS PASS.
+- Targeted differential fuzz over k = 2..16 (1,500 cases, seeds 910000..911499):
+1,500/1,500 PASS, 0 mismatch, 0 compile error; all 15 divisors covered (84-124
+cases each). Same generator on the unpatched baseline pilot (300 cases): 248
+PASS / 52 mismatch. The audit's original halving fuzz `gen_halving` (2,000
+cases, seeds 800000..801999): 2,000/2,000 PASS (baseline 1,987/2,000 with the
+13 k=3/4 mismatches).
+- Artifact byte identity over all 85 `examples/**` sources before (`1cf67fb9`)
+and after: Linux 64 ELF images, Ring3 35 HKEX images, kernel 23 objects,
+generated C 64 programs — 0 hash differences (expected-error entries also
+unchanged).
+- `python3 scripts/check_docs.py` — OK; `python3 .agents/check_standards.py .`
+— PASS; `git diff --check` — clean.
+- CI (run [53323018766](https://github.com/Eun-si123/html-kernel-os/actions/runs/53323018766),
+  head `3228734`): 17 checks — 12 passed, 5 skipped, 0 failed, including
+  **Full compiler, kernel, and site validation** (pass, 14m39s).
+
+### 91.2 Not claimed
+
+- No performance or size claim: the fix only keeps a `max=` counter that was
+wrongly removed or leaves existing binaries unchanged.
+- QEMU Ring3/kernel boot gates were not run locally; the CI full-validation
+lane runs them. Browser and physical hardware evidence: NOT RUN.

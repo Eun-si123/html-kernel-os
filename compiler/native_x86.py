@@ -6463,25 +6463,27 @@ def _test_is_pure(expr: ExprIR) -> bool:
     return False
 
 
-def _is_halving_midpoint(expr: ExprIR, low_id: int, high_id: int) -> bool:
-    """True for ``lo + (hi - lo) / k`` (k >= 2) on unsigned vars lo, hi."""
+def _halving_midpoint_divisor(expr: ExprIR, low_id: int, high_id: int) -> int | None:
+    """Return k for ``lo + (hi - lo) / k`` (k >= 2) on unsigned vars lo, hi."""
     if not (isinstance(expr, BinaryIR) and expr.op is BinaryOp.ADD
             and isinstance(expr.type, Type) and expr.type.integer
             and not expr.type.signed):
-        return False
+        return None
     if not (isinstance(expr.left, VarIR) and expr.left.binding.id == low_id):
-        return False
+        return None
     right = expr.right
     if not (isinstance(right, BinaryIR) and right.op is BinaryOp.DIV
             and isinstance(right.right, LiteralIR) and right.right.value >= 2
             and isinstance(right.type, Type) and not right.type.signed):
-        return False
+        return None
     difference = right.left
-    return (isinstance(difference, BinaryIR) and difference.op is BinaryOp.SUB
+    if not (isinstance(difference, BinaryIR) and difference.op is BinaryOp.SUB
             and isinstance(difference.left, VarIR)
             and difference.left.binding.id == high_id
             and isinstance(difference.right, VarIR)
-            and difference.right.binding.id == low_id)
+            and difference.right.binding.id == low_id):
+        return None
+    return right.right.value
 
 
 def _halving_search_cap(node, low_id: int, high_id: int,
@@ -6492,16 +6494,23 @@ def _halving_search_cap(node, low_id: int, high_id: int,
     ``hi`` must be ``mid``, where ``mid`` is a ``<let>`` holding
     ``lo + (hi - lo) / k`` with k >= 2, and the body has no ``continue`` and no
     nested loop writing either binding. With d = hi - lo, one iteration leaves
-    d at most floor(d / 2), so the loop runs at most floor(log2(d0)) + 1 times.
+    d at most max(floor(d / k), d - floor(d / k) - 1) for its midpoint's k:
+    floor(d / 2) when k == 2, while for k >= 3 the ``lo = mid + 1`` branch
+    shrinks d only to about (1 - 1 / k) * d. The iterations are simulated with
+    that worst-case decrease until d reaches 0.
     """
     body = node.body
-    mids = {item.binding.id for item in body
-            if isinstance(item, LetIR)
-            and _is_halving_midpoint(item.value, low_id, high_id)}
+    mids: dict[int, int] = {}
+    for item in body:
+        if isinstance(item, LetIR):
+            divisor = _halving_midpoint_divisor(item.value, low_id, high_id)
+            if divisor is not None:
+                mids[item.binding.id] = divisor
     if not mids:
         return None
     low_writes = 0
     high_writes = 0
+    divisors: set[int] = set()
 
     def writes_pair(nodes) -> bool:
         for item in nodes:
@@ -6571,11 +6580,13 @@ def _halving_search_cap(node, low_id: int, high_id: int,
                         and isinstance(value.left, VarIR) and value.left.binding.id in mids
                         and isinstance(value.right, LiteralIR) and value.right.value == 1):
                     return False
+                divisors.add(mids[value.left.binding.id])
                 low_writes += 1
             elif isinstance(item, SetIR) and item.binding.id == high_id:
                 value = item.value
                 if not (isinstance(value, VarIR) and value.binding.id in mids):
                     return False
+                divisors.add(mids[value.binding.id])
                 high_writes += 1
             elif isinstance(item, (LetIR, SetIR)) and item.binding.id in (low_id, high_id):
                 return False
@@ -6593,7 +6604,7 @@ def _halving_search_cap(node, low_id: int, high_id: int,
     steps = 0
     while span >= 1:
         steps += 1
-        span //= 2
+        span = max(max(span // k, span - span // k - 1) for k in divisors)
         if steps >= _DESCENT_STEP_LIMIT:
             return None
     return steps
