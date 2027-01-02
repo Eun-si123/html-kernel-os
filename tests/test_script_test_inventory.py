@@ -30,7 +30,6 @@ MANUAL = {
     "test_m5_dual_hkex.py": "long real QEMU dual-HKEX boot, kept as a local proof",
     "test_m5_fxstate.py": "long real QEMU x87/SSE/FS/GS context proof, kept local",
     "test_m5_runtime_lifecycle.py": "long real QEMU Ring3 lifecycle proof, kept local",
-    "test_native_frame_order.py": "frame-order differential, run beside the fuzz check locally",
 }
 
 
