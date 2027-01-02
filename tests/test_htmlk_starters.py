@@ -51,6 +51,19 @@ class StarterCatalogTests(unittest.TestCase):
         self.assertIn('<return value="x * 2"/>', source)
         self.assertIn('<print value="double(3)"/>', source)
 
+    def test_stdlib_starter_shows_a_stdlib_module_import(self):
+        starter = starters.find("stdlib")
+        self.assertEqual(starter.targets, ("linux", "user"))
+        self.assertEqual(starter.expected, ("12",))
+        _, source = starters.read(starter)
+        self.assertIn('<import path="@stdlib/math.html"/>', source)
+        self.assertIn('<print value="gcd_u64(84, 36)"/>', source)
+        for target in starter.targets:
+            report = check(source, target=target, file=str(starter.path))
+            self.assertTrue(report["ok"], (target, report["diagnostics"]))
+            self.assertEqual([module["file"] for module in report["modules"]],
+                             ["@stdlib/math.html"])
+
     def test_brief_lists_the_helper_function_pattern(self):
         patterns = brief()["patterns"]
         helper = [p for p in patterns if p["name"] == "function-helper"]
@@ -170,6 +183,23 @@ class StarterCliTests(unittest.TestCase):
             for target in ("linux", "user"):
                 checked = cli("check", out, "--target", target, "--json")
                 self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_new_writes_the_stdlib_starter_and_it_runs_natively(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "stdlib.html"
+            result = cli("new", "stdlib", "--out", out, "--json", cwd=Path(temp))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(result.stdout)
+            shipped = ROOT / "examples/starters/stdlib.html"
+            self.assertEqual(out.read_bytes(), shipped.read_bytes())
+            self.assertEqual(data["sha256"],
+                             hashlib.sha256(shipped.read_bytes()).hexdigest())
+            self.assertEqual(data["template"], "stdlib")
+            self.assertEqual(data["targets"], ["linux", "user"])
+            self.assertEqual(data["expected_values"], ["12"])
+            ran = cli("run", out, "--native", "--json")
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            self.assertEqual(json.loads(ran.stdout)["stdout"], "12\n")
 
     def test_next_commands_work_from_another_working_directory(self):
         with tempfile.TemporaryDirectory() as temp:
