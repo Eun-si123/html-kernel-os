@@ -39,7 +39,12 @@ The CI `full-validation` lane runs the same fuzzer as its own step,
 (`timeout-minutes: 15`), right after the direct-vs-GCC comparison; the
 default 1,200-case run stays a local check before an N2 slice merges.
 
-The same lane runs the frame-order differential (`cases=200 seed=20261217`, same stdout/stderr/exit status including bounds faults, weighted `.text` no larger than size-only order, no C compiler).
+The same lane also runs the frame-order differential as its own step,
+`python scripts/test_native_frame_order.py` (`timeout-minutes: 5`), right
+after the fuzzer. For 200 fixed-seed programs (seed 20261217) it builds the
+weighted frame order and the source order (layout pass off) and requires the
+same stdout, stderr and exit status, including the bounds fault, and a weighted
+`.text` no larger than the size-only order; it needs no C compiler.
 
 The generator's scenes include control flow (`scene_control`): flat
 `<elseif>` chains and `<break>`/`<continue>` inside nested bounded
