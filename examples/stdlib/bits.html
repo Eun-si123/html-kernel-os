@@ -2,8 +2,13 @@
      A module is a function fragment: <function> exports plus its own <import>
      declarations, no root and no entrypoint. Import it from a program in this
      directory tree: <import path="./bits.html"/>. A program elsewhere (or the
-     browser workbench, which has no file system) uses the same functions with
-     `htmlk bundle <app> --library examples/stdlib/bits.html`. -->
+     browser workbench, which has no file system) has no directory to resolve
+     ./bits.html against, so bundle the shipped import-free example:
+       mkdir -p build
+       python3 scripts/htmlk.py bundle examples/stdlib/library-app.html \
+         --library examples/stdlib/bits.html --target user --out build/app.html
+       python3 scripts/htmlk.py run build/app.html --native
+     The bundle prints 64, 1, 2, 100 and "library ok". -->
 <function name="bit_word" params="n:u64" returns="u64">
   <!-- Which u64 word holds flag n of a word-indexed bitset. -->
   <return value="n / 64"/>

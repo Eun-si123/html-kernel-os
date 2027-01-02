@@ -1,6 +1,8 @@
 <!-- Static file modules: one import resolves lib/math.html and, through it,
      lib/consts.html. The composed program is the same program the single-file
-     form would be: `htmlk run examples/modules/app.html --native` prints 25 109. -->
+     form would be:
+       python3 scripts/htmlk.py run examples/modules/app.html --native
+     prints 25 then 109, one per line. -->
 <kernel arch="x86_64">
   <import path="./lib/math.html"/>
   <onboot>

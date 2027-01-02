@@ -1,4 +1,15 @@
 <program>
+  <!-- The bundle-route application for examples/libraries/math.html: it has
+       no <import>, so the library is composed with it into one self-contained
+       document (a browser workbench, or a program that cannot resolve a
+       module path, needs that bundle). Build the bundle first:
+         mkdir -p build
+         python3 scripts/htmlk.py bundle examples/libraries-app.html \
+           --library examples/libraries/math.html --target user \
+           --out build/library-app.html
+       The bundle is about 1.1 KiB, inside the /live/ editor's 4 KiB input,
+       and running it prints 25:
+         python3 scripts/htmlk.py run build/library-app.html --native -->
   <main>
     <let name="a" value="3"/>
     <let name="b" value="4"/>
