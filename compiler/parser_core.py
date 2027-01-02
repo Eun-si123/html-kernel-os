@@ -7,7 +7,8 @@ behaviour: the allowed-tag tables, limits and message constants, the Node /
 StructDef / FunctionDef / Program model, KernelParser, and the parse-time
 struct-use checks it calls from finish(). language.py re-exports every name
 and keeps parse() and expression(); this module imports nothing from
-language.py.
+language.py at module load (expression_byte_limit() reads the shared
+expression byte bound on demand).
 """
 from __future__ import annotations
 
@@ -408,6 +409,22 @@ def fail_at(line: int, column: int, message: str) -> None:
 def source_size_error(limit: int = MAX_SOURCE_BYTES) -> CompileError:
     """The one source-size diagnostic, shared by every caller."""
     return CompileError(f"line 1, column 1: source exceeds {limit} bytes")
+
+
+def expression_byte_limit() -> int:
+    """The attribute-expression byte bound owned by compiler/language.py.
+
+    ``language.py`` imports and re-exports this module, so the constant is
+    read from it on demand (the same pattern as
+    ``diagnostics._native_runtime_module``) rather than at import time: one
+    constant still governs ``parse_expression_ast()``, the IR struct-value
+    check and the ``<switch expr>`` subject check.
+    """
+    if __package__:
+        from .language import MAX_EXPRESSION_BYTES
+    else:
+        from language import MAX_EXPRESSION_BYTES
+    return MAX_EXPRESSION_BYTES
 
 
 def validate_name(node: Node) -> str:
@@ -1013,25 +1030,32 @@ class KernelParser(HTMLParser):
             fail(node, f"a <switch> supports at most {case_limit} <case> "
                        "elements, which also bounds the lowered branch depth")
         subject = expr.strip()
-        if SIMPLE_SWITCH_EXPR.match(subject):
-            if subject[0].isdigit() or subject[0] in "+-":
-                # A numeric subject is compared by value, like a <case> value:
-                # leading zeros stay decimal ("02" is 2, "00" is 0) and an
-                # optional sign is kept by value ("-02" is -2, "+08" is 8),
-                # so the lowered comparison is built from canonical digits.
-                sign = "-" if subject[0] == "-" else ""
-                digits = subject.lstrip("+-").strip().lstrip("0") or "0"
-                if len(digits) > 20 or int(digits) > UINT64_MAX:
-                    fail(node, "integer literal outside u64 range")
-                # A negative subject is compared through an i64 negative
-                # literal, so past INT64_MIN it is refused here, at the
-                # <switch>, with the same message the literal itself gets.
-                if sign and digits != "0" and (len(digits) > 19
-                                                or int(digits) > (1 << 63)):
-                    fail(node, f"negative integer literal -{digits} outside "
-                               "i64 range")
-                subject = "0" if digits == "0" else sign + digits
-        else:
+        simple = SIMPLE_SWITCH_EXPR.match(subject) is not None
+        if simple and (subject[0].isdigit() or subject[0] in "+-"):
+            # A numeric subject is compared by value, like a <case> value:
+            # leading zeros stay decimal ("02" is 2, "00" is 0) and an
+            # optional sign is kept by value ("-02" is -2, "+08" is 8),
+            # so the lowered comparison is built from canonical digits.
+            sign = "-" if subject[0] == "-" else ""
+            digits = subject.lstrip("+-").strip().lstrip("0") or "0"
+            if len(digits) > 20 or int(digits) > UINT64_MAX:
+                fail(node, "integer literal outside u64 range")
+            # A negative subject is compared through an i64 negative
+            # literal, so past INT64_MIN it is refused here, at the
+            # <switch>, with the same message the literal itself gets.
+            if sign and digits != "0" and (len(digits) > 19
+                                            or int(digits) > (1 << 63)):
+                fail(node, f"negative integer literal -{digits} outside "
+                           "i64 range")
+            subject = "0" if digits == "0" else sign + digits
+        # The whole attribute text counts, spaces included, exactly as
+        # parse_expression_ast() measures every other attribute expression: a
+        # simple subject never reaches that parser, so the bound is checked
+        # here. A numeric literal past u64/i64 keeps its range error above.
+        byte_limit = expression_byte_limit()
+        if len(expr.encode("utf-8")) > byte_limit:
+            fail(node, f"expression must contain 1..{byte_limit} UTF-8 bytes")
+        if not simple:
             subject = self._free_switch_name()
             self.stack[-1].children.append(
                 Node("let", {"name": subject, "value": expr}, node.line,
