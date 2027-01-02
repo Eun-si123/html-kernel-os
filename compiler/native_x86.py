@@ -3487,16 +3487,34 @@ def _weighted_block_order(blocks: list, weights: dict[int, int]) -> list:
     return near + far
 
 
+def _for_index_alias_bound(node: RepeatIR) -> int | None:
+    """Exclusive counter bound when an indexed ``<for>`` aliases its counter.
+
+    The index binding can name the loop counter register itself whenever the
+    counter runs from the loop's ``first`` value (biased) rather than from 0;
+    the bound is then ``first + count``. Only a non-negative literal start
+    whose bound still fits the sign-extended imm32 compare is aliased (N2.81).
+    Returns ``None`` when the loop keeps the 0-based counter and the
+    per-iteration index copy.
+    """
+    first = node.first if node.first is not None else 0
+    if first < 0 or first + node.count > 0x7FFFFFFF:
+        return None
+    return first + node.count
+
+
 def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
                             registers: dict[int, int] | None) -> dict[int, int]:
     """Loop index bindings that are exactly their loop counter register.
 
-    A ``<for name="i" from="0" to="N">`` loop already keeps its counter in a
-    register (``counters``); the index binding is a separate stack slot that
-    the body copies the counter into at the top of every iteration. When the
-    loop starts at zero and the body never writes the index binding, the
-    binding's value is the counter register itself for the whole body, so the
-    binding can name that register instead of owning a slot.
+    A ``<for name="i" from="F" to="N">`` loop already keeps its counter in a
+    register (``counters``), biased to start at ``F``; the index binding is a
+    separate stack slot that the body copies the counter into at the top of
+    every iteration. When the start is a non-negative literal whose bound fits
+    an imm32 compare (N2.81 extended this from the zero-based case) and the
+    body never writes the index binding, the binding's value is the counter
+    register itself for the whole body, so the binding can name that register
+    instead of owning a slot.
     """
     if not counters or registers is None:
         return {}
@@ -3508,7 +3526,8 @@ def _loop_index_alias_homes(statements: tuple, counters: dict[int, int] | None,
     def walk(nodes) -> None:
         for node in nodes:
             if isinstance(node, RepeatIR):
-                if (node.index is not None and node.first in (None, 0)
+                if (node.index is not None
+                        and _for_index_alias_bound(node) is not None
                         and id(node) in counters
                         and not writes(node.body, node.index.id)):
                     aliases[node.index.id] = counters[id(node)]
@@ -9562,8 +9581,6 @@ class _CodeGen:
         index_home = frame.registers.get(index_id) if frame.registers else None
         full = plan.count // 16 * 16
         if index_home is not None:
-            if plan.start != 0:  # pragma: no cover - alias homes require first 0
-                raise NativeBackendError("native backend: indexed repeat alias")
             index_register = index_home
         else:
             index_register = RDX
@@ -9646,11 +9663,23 @@ class _CodeGen:
             asm.jcc(CONDITIONS["ne"], head)
             asm.bind(end)
             return
-        if home is None:
+        first = node.first or 0
+        # N2.81: an aliased index naming this counter register needs the counter
+        # biased to ``first`` so its value IS the visible index; the bound moves
+        # from ``count`` to ``first + count`` (still an imm32 compare). Loops
+        # without the alias keep the 0-based counter and the LEA index copy.
+        alias_bound = (_for_index_alias_bound(node)
+                       if (home is not None and node.index is not None
+                           and frame.registers is not None
+                           and frame.registers.get(node.index.id) == home)
+                       else None)
+        bound = node.count if alias_bound is None else alias_bound
+        if alias_bound is not None and first != 0:
+            asm.mov_ri(home, first, bits=32)
+        elif home is None:
             asm.mov_store_imm32(counter, 0)
         else:
             self._emit_zero_register(home)
-        first = node.first or 0
         # N2.56: an indexed repeat has a literal positive count, so the body
         # always runs at least once and the head CMP/JAE is not needed. Test
         # the counter at the bottom where INC and CMP share one back edge.
@@ -9658,9 +9687,9 @@ class _CodeGen:
         asm.bind(head)
         if not rotate:
             if home is None:
-                asm.mem_cmp_imm(counter, node.count)
+                asm.mem_cmp_imm(counter, bound)
             else:
-                asm.cmp_ri32(home, node.count)
+                asm.cmp_ri32(home, bound)
             asm.jcc(CONDITIONS["ae"], end)
         if (node.index is not None
                 and not (frame.registers is not None
@@ -9698,9 +9727,9 @@ class _CodeGen:
             asm.inc_rr(home)
         if rotate:
             if home is None:
-                asm.mem_cmp_imm(counter, node.count)
+                asm.mem_cmp_imm(counter, bound)
             else:
-                asm.cmp_ri32(home, node.count)
+                asm.cmp_ri32(home, bound)
             asm.jcc(CONDITIONS["b"], head)
         else:
             asm.jmp(head)
@@ -11926,8 +11955,13 @@ class _CodeGen:
             asm.shift_imm(RDX, left=False, count=s)
         asm.imul_imm(RDX, RDX, d)             # q * d
         if home_reg is not None:
-            asm.mov_rr(RAX, home_reg)
-        elif reload_slot is not None:
+            # The dividend still lives in its home register (MUL, SHR and IMUL
+            # leave every home untouched), so compare it in place instead of
+            # copying it back through RAX first (N2.81). CMP is symmetric for
+            # the == / != zero test, so ZF is unchanged.
+            asm.alu_rr(_ALU["cmp"], home_reg, RDX)
+            return _UNSIGNED_COMPARE[expr.op]
+        if reload_slot is not None:
             asm.mov_load(RAX, reload_slot)
         elif scratch is not None:
             asm.mov_rr(RAX, scratch)
