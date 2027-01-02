@@ -301,3 +301,317 @@ class OracleTests(unittest.TestCase):
             (0,
              b"rows=3\ngood=3\nbad=0\ncut=0\nsum=200\nmin=30\nmax=120\nmean=66\n",
              b""))
+
+    def test_column_argument_rule_matches_the_input_reader(self):
+        self.assertEqual(oracle_column([]), 2)
+        self.assertEqual(oracle_column(["1"]), 1)
+        self.assertEqual(oracle_column([" 1"]), 1)
+        self.assertEqual(oracle_column(["1 "]), 1)
+        self.assertEqual(oracle_column(["01"]), 1)
+        for token in ("abc", "+1", "-1", "1x", "1 2", "", "0x2",
+                      str(MASK64 + 1)):
+            with self.subTest(token=token):
+                self.assertEqual(oracle_column([token]), 2)
+        self.assertEqual(oracle_column(["0"]), 0)
+        self.assertEqual(oracle_column([str(MASK64)]), MASK64)
+
+
+# --- the program against the oracle -----------------------------------------
+
+class AppCaseMixin:
+    """Run cases on the native build, and on the generated-C build if gcc exists."""
+
+    native: Path
+    generated_c: Path | None
+
+    def check(self, args: list[str], stdin: bytes) -> None:
+        want = expected(stdin, args)
+        self.assertEqual(run_binary(self.native, args, stdin), want)
+        if self.generated_c is not None:
+            self.assertEqual(run_binary(self.generated_c, args, stdin), want)
+
+    def check_against_oracle(self, data: bytes, args: list[str]) -> None:
+        """Assert the oracle agrees with the recorded expectations of one case."""
+        with self.subTest(args=args, stdin=data[:60]):
+            self.check(args, data)
+
+
+class AppBehaviorTests(unittest.TestCase, AppCaseMixin):
+    """stdout, stderr and exit status match the oracle for every case."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory(prefix="htmlk-apps-csv-")
+        work = Path(cls._tmp.name)
+        source = app_source()
+        cls.native = build_native(source, work)
+        cls.generated_c = build_c(source, work) if GCC else None
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    # -- whole-file shapes ---------------------------------------------------
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_basic_three_row_file_uses_column_two_by_default(self):
+        data = b"name,amount\nalice,120\nbob,30\ncarol,50\n"
+        self.assertEqual(expected(data),
+                         (0, b"rows=3\ngood=3\nbad=0\ncut=0\nsum=200\n"
+                             b"min=30\nmax=120\nmean=66\n", b""))
+        self.check([], data)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_header_only_and_empty_input_report_zero_rows(self):
+        zeros = (0, b"rows=0\ngood=0\nbad=0\ncut=0\nsum=0\nmin=0\nmax=0\n", b"")
+        self.assertEqual(expected(b"name,amount\n"), zeros)
+        self.assertEqual(expected(b""), zeros)
+        self.check([], b"name,amount\n")
+        self.check([], b"")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_crlf_final_unterminated_line_and_lone_cr(self):
+        cases = [
+            ([], b"a,b\r\n1,7\r\n2,8\r\n"),          # CRLF: 7 and 8
+            ([], b"a,b\n1,7"),                      # no final newline
+            ([], b"a,b\r\n1,7"),                    # CRLF then no newline
+            ([], b"a,b\n1,7\r"),                    # lone CR stays data: bad
+            ([], b"a,b\n1,7\rx\n"),                 # CR inside the field: bad
+            ([], b"a,b\n1,7\n\r\n2,8\n"),           # blank row from CRLF
+        ]
+        for args, data in cases:
+            self.check_against_oracle(data, args)
+
+    # -- malformed rows ------------------------------------------------------
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_non_numeric_empty_and_short_rows_are_bad(self):
+        cases = [
+            ([], b"a,b\n1,7\n2,abc\n"),             # not a number
+            ([], b"a,b\n1,7\n2,\n"),                # empty field
+            ([], b"a,b\n1\n2,8\n"),                 # one field only: missing
+            ([], b"a,b\n1,7\n\n3,9\n"),             # blank data line is a row
+            ([], b"a,b\n1, 7\n2,8\n"),              # space inside the field
+            ([], b"a,b\n1,7 \n2,8\n"),              # trailing space
+            ([], b"a,b\n1,+7\n2,8\n"),              # sign
+            ([], b"a,b\n1,-7\n2,8\n"),              # negative
+            ([], b"a,b\n1,7a\n2,8\n"),              # digits then junk
+        ]
+        for args, data in cases:
+            self.check_against_oracle(data, args)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_a_column_past_the_last_field_is_bad_not_the_last_field_tail(self):
+        # Two fields only: column 3 must not read the tail of field 2.
+        data = b"a,b\n1,7\n3,4\n"
+        self.assertEqual(expected(data, ["3"]),
+                         (1, b"rows=2\ngood=0\nbad=2\ncut=0\nsum=0\nmin=0\n"
+                             b"max=0\n", b"bad line 2\nbad line 3\n"))
+        self.check(["3"], data)
+        self.check(["3"], b"a,b\n1,7\n")            # every row bad
+        self.check(["9"], b"a,b\n1,7\n3,4\n")       # far past the end
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_a_trailing_comma_makes_that_field_empty(self):
+        cases = [
+            ([], b"a,b,c\n1,7,\n2,8,x\n"),          # column 2 is still 7, 8
+            (["3"], b"a,b,c\n1,7,\n2,8,x\n"),       # column 3: empty, then "x"
+            (["3"], b"a,b,c\n1,7,9,\n"),            # 4th empty field ignored
+        ]
+        for args, data in cases:
+            self.check_against_oracle(data, args)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_u64_max_is_good_and_max_plus_one_is_bad(self):
+        top = str(MASK64).encode()
+        over = str(MASK64 + 1).encode()
+        data = b"a,b\n1," + top + b"\n2," + over + b"\n3,007\n4,0\n"
+        # MAX + 7 + 0 wraps to 6, so mean is 6 // 3 = 2.
+        self.assertEqual(expected(data),
+                         (1, b"rows=4\ngood=3\nbad=1\ncut=0\nsum=6\nmin=0\n"
+                             b"max=" + top + b"\nmean=2\n",
+                          b"bad line 3\n"))
+        self.check([], data)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_the_sum_wraps_modulo_two_to_the_64_like_u64_arithmetic(self):
+        top = str(MASK64).encode()
+        data = b"a,b\n1," + top + b"\n2,1\n"
+        self.assertEqual(expected(data),
+                         (0, b"rows=2\ngood=2\nbad=0\ncut=0\nsum=0\nmin=1\nmax="
+                             + top + b"\nmean=0\n", b""))
+        self.check([], data)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_only_the_first_three_bad_rows_are_named_on_stderr(self):
+        data = b"a,b\n1,x\n2,y\n3,z\n4,w\n5,v\n6,6\n"
+        self.assertEqual(expected(data)[2],
+                         b"bad line 2\nbad line 3\nbad line 4\n")
+        self.check([], data)
+
+    # -- column argument -----------------------------------------------------
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_column_one_two_and_three_select_different_fields(self):
+        data = b"h1,h2,h3\n5,7,9\n10,2,3\n"
+        self.assertEqual(expected(data, ["1"])[1].split(b"\n")[4], b"sum=15")
+        self.assertEqual(expected(data, ["2"])[1].split(b"\n")[4], b"sum=9")
+        self.assertEqual(expected(data, ["3"])[1].split(b"\n")[4], b"sum=12")
+        for args in (["1"], ["2"], ["3"], []):
+            self.check_against_oracle(data, args)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_column_zero_prints_the_usage_line_and_exits_two(self):
+        data = b"h1,h2\n5,7\n"
+        self.assertEqual(expected(data, ["0"]), (2, b"", USAGE))
+        self.check(["0"], data)
+        self.check(["0"], b"")                      # usage wins over empty input
+        self.check(["00"], data)                    # leading zeros are still 0
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_a_missing_or_non_numeric_column_argument_keeps_the_default_two(self):
+        data = b"h1,h2,h3\n5,7,9\n1,2,3\n"
+        for args in (["abc"], ["+2"], ["-1"], ["2x"], ["1 2"], [""],
+                     [str(MASK64 + 1)]):
+            with self.subTest(args=args):
+                self.assertEqual(oracle_column(args), 2)
+                self.assertEqual(expected(data, args), expected(data))
+                self.check(args, data)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_surrounding_spaces_and_leading_zeros_still_select_the_column(self):
+        data = b"h1,h2,h3\n5,7,9\n1,2,3\n"
+        for args in ([" 1"], ["1 "], ["01"], [" 03 "]):
+            with self.subTest(args=args):
+                self.assertEqual(expected(data, args), expected(data, [args[0].strip()]))
+                self.check(args, data)
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_a_column_within_u64_but_past_every_field_makes_every_row_bad(self):
+        data = b"h1,h2,h3\n5,7,9\n"
+        args = [str(MASK64)]
+        self.assertEqual(expected(data, args),
+                         (1, b"rows=1\ngood=0\nbad=1\ncut=0\nsum=0\nmin=0\n"
+                             b"max=0\n", b"bad line 2\n"))
+        self.check(args, data)
+
+    # -- the 4096-byte line buffer -------------------------------------------
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_a_4096_byte_line_is_parsed_and_a_4097_byte_line_is_cut(self):
+        for total in (4095, 4096, 4097, 4098):
+            line = b"x,7," + b"p" * (total - 4)
+            data = b"a,b,c\n" + line + b"\n" + b"y,5,zz\n"
+            with self.subTest(line_bytes=total):
+                self.check_against_oracle(data, [])
+        exact = b"x,7," + b"p" * (4096 - 4)
+        self.assertEqual(expected(b"a,b,c\n" + exact + b"\n")[1],
+                         b"rows=1\ngood=1\nbad=0\ncut=0\nsum=7\nmin=7\nmax=7\n"
+                         b"mean=7\n")
+        cut = b"x,7," + b"p" * (4097 - 4)
+        self.assertEqual(expected(b"a,b,c\n" + cut + b"\n")[1],
+                         b"rows=1\ngood=0\nbad=1\ncut=1\nsum=0\nmin=0\nmax=0\n")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_a_long_line_is_cut_with_or_without_a_terminator_and_keeps_going(self):
+        long_row = b"x,7," + b"p" * 5000
+        cases = [
+            ([], b"a,b,c\n" + long_row + b"\n9,10,11\n"),
+            ([], b"a,b,c\n" + long_row),            # cut at end of input
+            ([], b"a,b,c\r\n" + long_row + b"\r\n9,10,11\r\n"),
+            ([], b"h" * 5000 + b"\n1,7\n"),         # a cut header is still skipped
+        ]
+        for args, data in cases:
+            self.check_against_oracle(data, args)
+
+    # -- larger inputs -------------------------------------------------------
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_twenty_thousand_mixed_rows_match_the_oracle(self):
+        data = mixed_dataset()
+        self.assertEqual(len(input_lines(data)), 20001)
+        for args in ([], ["1"], ["3"]):
+            with self.subTest(args=args):
+                want = expected(data, args)
+                self.assertEqual(run_binary(self.native, args, data), want)
+                if self.generated_c is not None:
+                    self.assertEqual(run_binary(self.generated_c, args, data), want)
+
+    # -- negative control ----------------------------------------------------
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_changing_the_input_changes_the_output(self):
+        first = b"a,b\n1,10\n2,20\n"
+        second = b"a,b\n1,10\n2,21\n"
+        third = b"a,b\n1,10\n2,20\n3,30\n"
+        outputs = [expected(data) for data in (first, second, third)]
+        self.assertEqual(len(set(outputs)), 3)
+        for data in (first, second, third):
+            self.check([], data)
+
+
+# --- the repository CLI on the saved file -----------------------------------
+
+class CliTests(unittest.TestCase):
+    """check, fmt --check and run all work on the saved program path."""
+
+    SAMPLE = b"name,amount\nalice,120\nbob,30\ncarol,50\n"
+
+    def test_check_accepts_the_program_with_only_the_text_module(self):
+        for extra in ((), ("--native",)):
+            with self.subTest(flags=extra):
+                result = cli("check", APP.relative_to(ROOT), *extra, "--json")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertTrue(report["ok"])
+                self.assertEqual([item["file"] for item in report["modules"]],
+                                 list(EXPECTED_IMPORTS))
+                self.assertNotIn(str(ROOT.resolve()),
+                                 result.stdout.decode("utf-8"))
+
+    def test_fmt_check_accepts_the_program(self):
+        result = cli("fmt", "--check", APP.relative_to(ROOT))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"already formatted", result.stdout)
+        self.assertEqual(result.stderr, b"")
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_run_native_matches_the_oracle_with_and_without_a_column(self):
+        for args, stdin in (([], self.SAMPLE), (["1"], self.SAMPLE),
+                            ([], b""), ([], b"a,b\n1,x\n2,3\n")):
+            with self.subTest(args=args, stdin=stdin[:40]):
+                result = cli("run", APP.relative_to(ROOT), "--native", *args,
+                             stdin=stdin)
+                self.assertEqual(result_of(result), expected(stdin, args))
+
+    @unittest.skipUnless(HOST, "the direct x86-64 backend runs on x86-64 Linux only")
+    def test_run_native_reports_the_usage_error_and_the_bad_row_exit(self):
+        usage = cli("run", APP.relative_to(ROOT), "--native", "0",
+                    stdin=self.SAMPLE)
+        self.assertEqual(result_of(usage), (2, b"", USAGE))
+        bad = cli("run", APP.relative_to(ROOT), "--native",
+                  stdin=b"a,b\n1,x\n")
+        self.assertEqual(result_of(bad), expected(b"a,b\n1,x\n"))
+
+    @unittest.skipUnless(HOST and GCC, "generated-C run needs gcc on x86-64 Linux")
+    def test_run_and_run_native_agree_byte_for_byte(self):
+        cases = [
+            ([], self.SAMPLE),
+            (["1"], self.SAMPLE),
+            ([], b"a,b\n1,x\n2,3\n"),
+            ([], b""),
+            (["0"], self.SAMPLE),
+            ([], b"a,b\n1," + str(MASK64).encode() + b"\n2,1\n"),
+            ([], b"a,b,c\nx,7," + b"p" * 5000 + b"\n9,10,11\n"),
+        ]
+        for args, stdin in cases:
+            with self.subTest(args=args, stdin=stdin[:40]):
+                native = cli("run", APP.relative_to(ROOT), "--native", *args,
+                             stdin=stdin)
+                generated = cli("run", APP.relative_to(ROOT), *args, stdin=stdin)
+                self.assertEqual(result_of(generated), result_of(native))
+                self.assertEqual(result_of(native), expected(stdin, args))
+
+
+if __name__ == "__main__":
+    unittest.main()
