@@ -10,7 +10,7 @@ in [STATUS.md](STATUS.md), and the backend rule-by-rule detail is in
 
 **Contract:** [Plain-language goal](#plain-language-goal--한국어-설명) · [Engineering requirements](#engineering-requirements) · [Evaluation when expressive language constructs exist](#evaluation-when-expressive-language-constructs-exist-m2) · [Reproducible benchmarking procedure](#reproducible-benchmarking-procedure) · [Milestone gates](#milestone-gates--next-steps) · [References](#references)
 
-**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29--same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5--whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212--caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213--a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214--shorter-encodings-125--corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215--frame-layout-by-size-class-53--corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216--frame-blocks-by-weighted-access-density-04--corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217--block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218--a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219--leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [N2.20](#n220--a-64-bit-slot-leaf-compares-against-an-immediate-in-place-2026-12-25) · [N2.21](#n221--a-zero-literal-loads-into-rax-with-the-three-byte-xor-idiom-2026-12-25) · [N2.22](#n222--a-self-xorshift-v--v--v--k-is-folded-in-vs-own-home-2026-12-25) · [N2.23](#n223--a-slot-leaf-operand-is-named-by-the-instruction-memory-operand-2026-12-25) · [N2.24](#n224--a-literal-slot-write-is-one-immediate-store-2026-12-26) · [N2.25](#n225--zero-a-register-with-the-32-bit-xor-idiom-2026-12-26) · [N2.26](#n226--zero-registers-and-the-accumulator-with-the-2-byte-32-bit-xor-2026-12-26) · [N2.27](#n227--a-jmp-to-the-very-next-byte-is-not-emitted-2026-12-26) · [N2.28](#n228--a-forwarded-leaf-operand-operates-on-itself-in-rax-2026-12-26) · [N2.29](#n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [N2.30](#n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [N2.31](#n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [N2.32](#n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [N2.33](#n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [N2.34](#n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [N2.35](#n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [N2.36](#n236--a-slot-homed-array-element-updates-in-place-2026-12-28) · [N2.37](#n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [N2.38](#n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [N2.39](#n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [N2.40](#n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [N2.41](#n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [N2.42](#n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [N2.43](#n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [N2.44](#n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) · [N2.45](#n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [N2.46](#n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [N2.47](#n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [N2.48](#n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [N2.49](#n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [N2.50](#n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [N2.51](#n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [N2.52](#n252--a-read-only-literal-array-stays-in-data-2026-12-30) · [N2.53](#n253--four-small-codegen-trims-2026-12-30) · [N2.54](#n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [N2.55](#n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [N2.56](#n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [N2.57](#n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [N2.58](#n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [N2.59](#n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [N2.60](#n260--sse2-16-byte-psadbw-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [N2.61](#n261--pure-let-temporary-helpers-inline-and-unreachable-inlined-functions-are-dropped-2026-12-30) · [N2.62](#n262--loop-body-and-branch-body-scalar-lets-take-leftover-registers-2026-12-30) · [N2.63](#n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [N2.64](#n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [N2.65](#n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [N2.66](#n266--store-rcx-index-fold-skips-literals-that-materialise-into-rcx-2026-12-31) · [N2.67](#n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [N2.68](#n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [N2.69](#n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [Pre-N2.70 baseline — ENTER revert #502](#pre-n270-baseline--enter-frame-prologue-reverted-after-a-timing-check-502-2026-12-31) · [N2.70–N2.75 cumulative](#n270n275--cumulative-measurement-of-the-run-2027-01-01) · [N2.70](#n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-510-2026-12-31) · [N2.72](#n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-516-2026-12-31) · [N2.73](#n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-523-2026-12-31) · [N2.74](#n274--branchless-bit-tested-counteraccumulator-increments-528-2026-12-31) · [N2.75](#n275--absolute-addressed-static-bss-word-indexing-and-shift-base-trim-537-2027-01-01) · [N2.76](#n276--share-loop-counter-registers-with-disjoint-nested-lets-553-2027-01-02) · [N2.77](#n277--prune-range-decided-unsigned-branches-560-2027-01-02) · [N2.78](#n278--destination-form-nested-leaf-chains-and-indexed-frame-word-read-modify-write-572-2027-01-02) · [N2.79](#n279--loop-versioned-array-bounds-guards-for-bounded-leaf-loops-582-2027-01-02) · [N2.80](#n280--read_word-fast-path-scanner-for-linux-word-reads-594-2027-01-02) · [N2.71](#n271--register-resident-read-modeword-table-scanner-513-2026-12-31) · [Sieve workload fixture #503](#whole-process-linux-harness-the-sieve-workload-fixture-503-2026-12-31) · [Tiny-cpu workload fixture](#whole-process-linux-harness-the-tiny-cpu-workload-fixture-2027-01-01) · [Harness peak RSS and compile time](#whole-process-linux-harness-child-peak-rss-and-htmlk-compile-time-544-2027-01-01) · [Compute kernels #443](#compute-kernels-guarded-array-non-inlined-call-and-bytes-streaming-pr-443-2026-12-30) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
+**Measurement ledger:** [N5 exploratory Linux baseline](#n5-exploratory-linux-baseline-2026-12-12) · [N2.9 vs GCC/G++/Rust](#n29--same-host-same-driver-comparison-with-gcc-g-and-rust-2026-12-13) · [N5 whole-program corpus](#n5--whole-program-corpus-and-fixed-kernels-against-c-c-and-rust-2026-12-14) · [N2.12](#n212--caller-saved-homes-and-destination-directed-lea-2026-12-14) · [N2.13](#n213--a-branchless-compound-condition-and-shift-and-xor-into-the-destination-2026-12-14) · [N2.14](#n214--shorter-encodings-125--corpus-text-unchanged-time-2026-12-15) · [N2.15](#n215--frame-layout-by-size-class-53--corpus-text-unchanged-time-2026-12-17) · [N2.16](#n216--frame-blocks-by-weighted-access-density-04--corpus-text-no-program-worse-2026-12-17) · [N2.17](#n217--block-loop-counter-homes-rotated-unbounded-while-and-byte-rmw-pr-325-2026-12-22) · [N2.18](#n218--a-leaf-let-loads-straight-into-its-home-2026-12-24) · [N2.19](#n219--leaf-values-go-straight-to-their-destination-and-dead-copies-fold-2026-12-25) · [N2.20](#n220--a-64-bit-slot-leaf-compares-against-an-immediate-in-place-2026-12-25) · [N2.21](#n221--a-zero-literal-loads-into-rax-with-the-three-byte-xor-idiom-2026-12-25) · [N2.22](#n222--a-self-xorshift-v--v--v--k-is-folded-in-vs-own-home-2026-12-25) · [N2.23](#n223--a-slot-leaf-operand-is-named-by-the-instruction-memory-operand-2026-12-25) · [N2.24](#n224--a-literal-slot-write-is-one-immediate-store-2026-12-26) · [N2.25](#n225--zero-a-register-with-the-32-bit-xor-idiom-2026-12-26) · [N2.26](#n226--zero-registers-and-the-accumulator-with-the-2-byte-32-bit-xor-2026-12-26) · [N2.27](#n227--a-jmp-to-the-very-next-byte-is-not-emitted-2026-12-26) · [N2.28](#n228--a-forwarded-leaf-operand-operates-on-itself-in-rax-2026-12-26) · [N2.29](#n229--addsub-by-one-use-the-one-byte-shorter-incdec-form-2026-12-26) · [N2.30](#n230--a-shift-by-one-uses-the-two-byte-d1-form-2026-12-26) · [N2.31](#n231--a-for-index-stored-before-the-body-is-not-reloaded-2026-12-26) · [N2.32](#n232--a-u32-xor-or-and-or-right-shift-skips-the-trailing-mov-eaxeax-2026-12-28) · [N2.33](#n233--an-inlined-calls-result-is-computed-straight-into-its-destination-home-2026-12-28) · [N2.34](#n234--a-slot-homed-scalar-updates-in-place-through-a-memory-destination-2026-12-28) · [N2.35](#n235--three-more-u32-results-skip-the-trailing-mov-eaxeax-2026-12-28) · [N2.36](#n236--a-slot-homed-array-element-updates-in-place-2026-12-28) · [N2.37](#n237--a-slot-homed-local-stores-a-leaf-register-directly-2026-12-28) · [N2.38](#n238--a-computed-index-array-element-updates-in-place-2026-12-28) · [N2.39](#n239--a-zero-store-reuses-an-rax-that-is-already-zero-2026-12-28) · [N2.40](#n240--a-zero-store-after-the-array-zeroing-reuses-its-zero-rax-2026-12-28) · [N2.41](#n241--a-nested-commutative-operand-spills-the-left-to-a-scratch-register-2026-12-28) · [N2.42](#n242--a-zero-start-for-index-is-its-loop-counter-register-2026-12-28) · [N2.43](#n243--the-linux-runtime-helpers-drop-a-dead-frame-and-redundant-moves-2026-12-28) · [N2.44](#n244--the-linux-helpers-swap-their-arguments-with-xchg-and-keep-the-span-in-rbp-2026-12-28) · [N2.45](#n245--the-range-proof-sees-guard-clauses-loop-invariants-and-shift-counts-2026-12-29) · [N2.46](#n246--the-range-proof-bounds-loop-counters-iterations-and-guarded-cases-2026-12-29) · [N2.47](#n247--array-contents-and-relational-bounds-join-the-range-proof-literal-arrays-skip-the-zero-fill-2026-12-29) · [N2.48](#n248--a-register-homed-addsub-folds-into-lea-and-an-array-store-keeps-its-index-in-rcx-2026-12-29) · [N2.49](#n249--a-literal-array-is-one-data-blob-copy-and-the-linux-helpers-shrink-their-encodings-2026-12-29) · [N2.50](#n250--a-call-free-parameter-stays-in-its-abi-register-and-a-proven-loop-drops-its-max-counter-2026-12-29) · [N2.51](#n251--a-loops-own-test-bounds-its-max-counter-2026-12-29) · [N2.52](#n252--a-read-only-literal-array-stays-in-data-2026-12-30) · [N2.53](#n253--four-small-codegen-trims-2026-12-30) · [N2.54](#n254--the-last-max-loops-are-proven-from-their-own-bounds-2026-12-30) · [N2.55](#n255--a-data-word-reciprocal-one-test-masks-direct-guard-branches-and-slot-index-folds-2026-12-30) · [N2.56](#n256--bottom-tested-write-loop-rotated-indexed-for-and-a-codegen-size-combination-2026-12-30) · [N2.57](#n257--consecutive-literal-equality-chains-as-a-range-test-a-32-bit-buffered-count-and-loop-if-constant-folding-2026-12-30) · [N2.58](#n258--bare-constant-bounds-fold-into-loop-tests-provably-entered-count-up-while-loops-test-at-the-bottom-and-one-lea-buffer-addressing-2026-12-30) · [N2.59](#n259--direct-bytes-addressing-nested-repeat-rotation-in-place-set-and-tiny-loop-unroll-2026-12-30) · [N2.60](#n260--sse2-16-byte-psadbw-byte-sum-reduction-for-counted-bytes-loops-2026-12-30) · [N2.61](#n261--pure-let-temporary-helpers-inline-and-unreachable-inlined-functions-are-dropped-2026-12-30) · [N2.62](#n262--loop-body-and-branch-body-scalar-lets-take-leftover-registers-2026-12-30) · [N2.63](#n263--name-movabs-only-literals-through-data-words-in-entry-and-helpers-2026-12-31) · [N2.64](#n264--compact-small-immediate-moves-and-print-digit-step-2026-12-31) · [N2.65](#n265--byte-width-test-pushpop-slot-stores-digit-xchg-and-shared-input-failure-tails-2026-12-31) · [N2.66](#n266--store-rcx-index-fold-skips-literals-that-materialise-into-rcx-2026-12-31) · [N2.67](#n267--loop-head-test-bounds-in-place-bss-count-add-and-loop-counter-incdec-2026-12-31) · [N2.68](#n268--enter-frame-prologues-32-bit-helper-encodings-an-out_bytes-tail-jump-and-merged-literal-prints-2026-12-31) · [N2.69](#n269--a-zero-based-for-index-shares-the-counter-slot-print-helpers-swap-with-xchg-and-tail-jump-2026-12-31) · [Pre-N2.70 baseline — ENTER revert #502](#pre-n270-baseline--enter-frame-prologue-reverted-after-a-timing-check-502-2026-12-31) · [N2.70–N2.75 cumulative](#n270n275--cumulative-measurement-of-the-run-2027-01-01) · [N2.70](#n270--hot-path-codegen-trims-and-the-500-for-index-alias-fix-510-2026-12-31) · [N2.72](#n272--one-index-memory-operand-read-modify-write-for-static-bss-word-arrays-516-2026-12-31) · [N2.73](#n273--drop-the-redundant-shift-count-mask-on-bounded-u64-shifts-523-2026-12-31) · [N2.74](#n274--branchless-bit-tested-counteraccumulator-increments-528-2026-12-31) · [N2.75](#n275--absolute-addressed-static-bss-word-indexing-and-shift-base-trim-537-2027-01-01) · [N2.76](#n276--share-loop-counter-registers-with-disjoint-nested-lets-553-2027-01-02) · [N2.77](#n277--prune-range-decided-unsigned-branches-560-2027-01-02) · [N2.78](#n278--destination-form-nested-leaf-chains-and-indexed-frame-word-read-modify-write-572-2027-01-02) · [N2.79](#n279--loop-versioned-array-bounds-guards-for-bounded-leaf-loops-582-2027-01-02) · [N2.80](#n280--read_word-fast-path-scanner-for-linux-word-reads-594-2027-01-02) · [N2.81](#n281--non-zero-for-index-counter-aliasing-and-in-place-magic-mod-zero-compare-601-2027-01-02) · [N2.82](#n282--read_line-fast-path-scanner-for-linux-line-reads-609-2027-01-02) · [N2.71](#n271--register-resident-read-modeword-table-scanner-513-2026-12-31) · [Sieve workload fixture #503](#whole-process-linux-harness-the-sieve-workload-fixture-503-2026-12-31) · [Tiny-cpu workload fixture](#whole-process-linux-harness-the-tiny-cpu-workload-fixture-2027-01-01) · [Harness peak RSS and compile time](#whole-process-linux-harness-child-peak-rss-and-htmlk-compile-time-544-2027-01-01) · [Compute kernels #443](#compute-kernels-guarded-array-non-inlined-call-and-bytes-streaming-pr-443-2026-12-30) · [Linux programs at `160eb17`](#linux-program-measurements-at-160eb17-2026-12-20-audit-io-buffering-large-arrays-recursion) · [Linux programs at `a7954ca`](#linux-program-measurements-at-a7954ca-2026-12-21-fresh-benchmark-pr-313316)
 
 ## Plain-language goal / 한국어 설명
 
@@ -1801,6 +1801,225 @@ median of per-pair candidate/base ratios; base = `main` `f243f3fa`.
   full-validation ran them; byte-identical target hashes cover the codegen
   boundary). The trade-off is +45 B `.text` on `wordcount` and +0.06–0.12 ms
   per in-process compile.
+
+## N2.81 — non-zero `<for>` index counter aliasing and in-place magic-mod-zero compare (#601, 2027-01-02)
+
+Status: **a Linux-only speedup on the `fizzbuzz` workload that shrinks
+`benchmarks/linux/fizzbuzz.html` by 27 B of `.text` and leaves every other
+Linux benchmark unchanged.** Ring3 and kernel images are byte-identical
+(164/164 `user`/`kernel` example hashes). Rule and full evidence:
+[N2 backend §88](N2_NATIVE_BACKEND.md#88-n281--non-zero-for-index-counter-aliasing-and-in-place-magic-mod-zero-compare-2027-01-02).
+
+### Timing (same VM, one host; single-VM signal, not a certified benchmark)
+
+Method: the fixed `benchmarks/linux` workloads built with the same build, 5
+warmups + 101 ABBA-interleaved paired trials, child CPU time
+(`ru_utime + ru_stime` via `wait4`), stdout sha256 identical to the oracle
+before timing (`wordcount` → `ea05fa9a3f08…`, `sieve` → `c3fc390500d8…`,
+`tiny-cpu` → `9e7de317e61c…`, `fizzbuzz` → `95195a65da8d…`,
+`bytes-upper-loop` → `72cba03e8ecd…`, `compute` → `3746beb60a15…`, identical
+for both builds, rc=0). Ratio = candidate / base median; paired median =
+median of per-pair candidate/base ratios; base = `main` `996f57e` (the branch
+was rebased onto the docs-only `237d5b5`, which does not touch compiler or
+tests).
+
+| workload | base median (IQR) ms | N2.81 median (IQR) ms | ratio | paired median | candidate faster |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fizzbuzz` — **changed** | 5.516 (5.448–5.623) | **5.438** (5.348–5.528) | **0.9859** | **0.9807** | **84/101** |
+| `wordcount` (byte-identical) | 12.295 (12.033–12.506) | 12.150 (11.886–12.455) | 0.9882 | 0.9931 | 60/101 |
+| `sieve` (byte-identical) | 197.129 (194.584–200.824) | 197.095 (192.579–202.143) | 0.9998 | 1.0009 | 49/101 |
+| `tiny-cpu` (byte-identical) | 36.787 (35.903–37.819) | 36.750 (35.834–37.831) | 0.9990 | 1.0067 | 46/101 |
+| `bytes-upper-loop` (byte-identical) | 3.566 (3.503–3.688) | 3.578 (3.486–3.710) | 1.0034 | 1.0011 | 48/101 |
+| `compute` control (byte-identical) | 18.844 (18.721–19.258) | 18.944 (18.682–19.322) | 1.0053 | 1.0036 | 46/101 |
+
+- **`fizzbuzz` is 1.4 % faster (ratio 0.9859, paired 0.9807; candidate faster
+  in 84/101 pairs).** A second independent 101-pair session reproduced it:
+  5.263 (5.206–5.350) → 5.189 (5.128–5.260) ms, ratio 0.9859, paired 0.9837,
+  candidate faster in 81/101 pairs; the other five (byte-identical) workloads
+  measured 0.9972–1.0150 ratio.
+- A base-vs-base self control (identical binaries, 51 pairs) stayed within
+  paired medians 0.9935–1.0062 (noise floor about ±0.7 %); a NOP-alignment
+  shift check (0..15 byte slide, 41 pairs per shift) had the candidate faster
+  at all 16 shifts (ratio 0.9793–0.9907, 30–37/41), so the gain is not an
+  alignment artifact.
+- The `wordcount`, `sieve`, `tiny-cpu`, `bytes-upper-loop` and `compute` ELF
+  binaries are **byte-identical** to the base build, so those rows are
+  noise-floor controls only.
+- What bought the time: N2.42/N2.69 aliased a `<for>` index to the hidden
+  counter register only for `from=0`; N2.81 lets the counter itself start at
+  a non-negative literal `first` when `first + count <= 0x7FFFFFFF`, so
+  fizzbuzz's `from=1` loop drops its index slot and the per-iteration
+  `LEA home+first -> slot` copy (`PUSH 1; POP RBX` init, bound
+  `CMP RBX, 0xF4241`). The magic-reciprocal `x % d == 0` test now compares a
+  register-homed dividend in place (`CMP home, RDX`) instead of copying it
+  back through `RAX` (3 instructions per iteration). On fizzbuzz's 1,000,000
+  iterations the loop runs **384 → 330 instructions per 15 numbers (−54,
+  −14.06 %)**, average 25.6 → 22.0 per iteration (**−3.6 M loop instructions**
+  over the run). Disassembly and rule details are in
+  [N2 backend §88](N2_NATIVE_BACKEND.md#88-n281--non-zero-for-index-counter-aliasing-and-in-place-magic-mod-zero-compare-2027-01-02).
+- #544 harness (`scripts/benchmark_linux.py --htmlk-only --workloads fizzbuzz
+  --trials 21 --warmups 3`, single reading, not paired): child CPU 5.186 →
+  5.081 ms, wall 5.138 → 5.070 ms, compile 2.427 → 2.442 ms, child peak RSS
+  76 KiB both, `.text` 436 → 409 B, artifact 1,075 → 1,051 B; five
+  alternating sessions of 50 in-process compiles gave base median 1.112 ms
+  and candidate 1.098 ms — compile time unchanged.
+- Single-VM signal, not a certified benchmark; no GCC ratio is claimed.
+
+### Size — 27 B smaller for `fizzbuzz`, everything else unchanged (`.text` bytes; `.data` noted separately)
+
+| Workload / corpus | Base `996f57e` | N2.81 (`ab43965`) | Delta |
+| --- | ---: | ---: | ---: |
+| `fizzbuzz` `.text` / `.data` | 436 B / 251 B | **409 B / 251 B** | −27 B / 0 |
+| `fizzbuzz` ELF | 1,075 B | **1,051 B** | −24 B |
+| `wordcount`, `sieve`, `tiny-cpu`, `bytes-upper-loop`, `compute` | — | identical ELF binaries | 0 |
+| `examples/algorithms/bitset-sieve.html` `.text` / `.data` | 493 B / 208 B | **479 B / 208 B** | −14 B / 0 |
+| `examples/user-programs/html-long-loop.html` `.text` / `.data` | 400 B / 239 B | **388 B / 239 B** | −12 B / 0 |
+| other 62 compiled Linux `examples/**` entries + 17 refusals | — | identical | 0 |
+| 14 `examples/algorithms/` programs | — | 13 identical + `bitset-sieve` | 1 changed |
+| 14 compute kernels | — | identical | 0 |
+| Ring3 + kernel examples (82 × 2 entries, compiled + refused) | 164 hashes | **164 identical** | 0 |
+
+- `benchmarks/linux/fizzbuzz.html` ELF sha256 `18f4c1e657e35f17…` →
+  `f1a1da342e463d11…`, `.text` sha256 `3e725e3f99bf0852…` →
+  `16ffc960d0c6cdc8…`; `bitset-sieve.html` ELF sha256 `f1c0671feffc8293…` →
+  `e42f07d46b600207…` (all 128 native sieve cases match the Python oracle);
+  `html-long-loop.html` ELF sha256 `4cb2681764df36be…` →
+  `f7e2c5d54772edb5…` (`scripts/test_native_linux.py` passes with the expected
+  stdout). The other five Linux benchmarks plus the `compute` fixture are
+  byte-identical ELFs; 14 algorithm programs (13 identical + `bitset-sieve`),
+  the 81-entry Linux `examples/**` corpus (64 compiled + 17 refused: 62
+  identical, 2 changed) and 14 compute kernels are otherwise unchanged; all
+  17 refused Linux entries are unchanged.
+- Cumulative: the #601 timing base `main` `996f57e` already includes N2.80
+  (`c83f31c`); the branch was rebased onto the docs-only `237d5b5`, which does
+  not touch compiler or tests, so the 0.9859 ratio is incremental on top of
+  N2.80; no chained cumulative claim is made here.
+- Verification: new `tests/test_native_for_index_alias_n281.py` (15 tests, 14
+  subtests) + minimal pinned-byte updates in `tests/test_native_perf_n2.py`
+  (4 tests); `pytest tests/test_native*.py -q` 1,134 passed (1 skipped, 2,463
+  subtests passed); `scripts/test_native_linux.py` ALL NATIVE PROOFS PASS;
+  targeted differential fuzz 3,000 programs, 0 mismatches;
+  `test_native_fuzz.py --cases 250 --seed 20270102` 250 compared / 0 refused;
+  Ring3/kernel 164/164 hashes identical; PR #601 CI checks pass (Full
+  validation run `53280263207` success 15m 53s on head `e3c4fcd1`). Numbers
+  checked against commit `ab43965`.
+- Not claimed: no GCC ratio, no cross-host or kernel/Ring3 timing; the timing
+  is one VM and one host. The non-zero alias only applies to a non-negative
+  literal start whose `first + count` fits the sign-extended imm32 compare
+  (`<= 0x7FFFFFFF`); larger bounds, negative/IR-dynamic starts and loops whose
+  body writes the index keep the 0-based counter and index slot. QEMU
+  Ring3/kernel boot gates were not run in the PR #601 sandbox (CI
+  full-validation ran them; byte-identical target hashes cover the codegen
+  boundary).
+
+## N2.82 — `read_line` fast-path scanner for Linux line reads (#609, 2027-01-02)
+
+Status: **a Linux-only ~4.7× speedup on line-reading programs that costs 267 B
+of `.text` (plus a 256 B `.data` classifier table) on the two Linux
+`<read mode="line">` examples and leaves every other program unchanged.**
+Ring3 and kernel images are byte-identical (164/164 `user`/`kernel` example
+hashes). Rule and full evidence:
+[N2 backend §89](N2_NATIVE_BACKEND.md#89-n282--read_line-fast-path-scanner-for-linux-line-reads-2027-01-02).
+
+### Timing (same VM, one host; single-VM signal, not a certified benchmark)
+
+Method: the built-in `benchmarks/linux` workloads are unchanged by this PR and
+serve as byte-identical controls; line reading is measured by a dedicated
+harness outside the repo (two HTMLK programs, `linecount256` with bytes cap
+256 and `linecount4096` with cap 4096, each looping `read mode="line"
+eof=...` over a **16 MiB mixed-line input** — 16,777,301 bytes, 206,158 lines:
+165,075 LF and 41,083 CRLF — and printing line count, total bytes and a
+running checksum). 5 warmups + 101 ABBA-interleaved paired trials, child CPU
+time (`ru_utime + ru_stime` via `wait4`); stdout sha256 identical between base
+and candidate (`linecount256` → `5309bd052fc6…`, `linecount4096` →
+`6ffc9da69898…`, rc=0). Ratio = candidate / base median; paired median =
+median of per-pair candidate/base ratios; base = `main` `ab43965a` (N2.81).
+
+| workload | base median (IQR) ms | N2.82 median (IQR) ms | ratio | paired median | candidate faster |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `linecount256` (16 MiB, cap 256) — **changed** | 40.949 (40.314–41.592) | **8.768** (8.567–9.020) | **0.2141** | **0.2142** | **101/101** |
+| `linecount4096` (16 MiB, cap 4096) — **changed** | 40.657 (40.187–41.395) | **8.694** (8.495–8.895) | **0.2138** | **0.2125** | **101/101** |
+| `fizzbuzz` (byte-identical control) | 5.533 (5.422–5.619) | 5.521 (5.428–5.643) | 0.9978 | 0.9991 | 51/101 |
+| `wordcount` (byte-identical control) | 12.691 (12.387–12.932) | 12.647 (12.450–12.932) | 0.9965 | 1.0040 | 42/101 |
+| `compute` 20M-loop control (byte-identical) | 19.765 (19.530–20.042) | 19.876 (19.510–20.058) | 1.0056 | 1.0042 | 41/101 |
+
+- **Both line readers are about 4.7× faster (ratio 0.214, paired 0.213–0.214;
+  faster in 101/101 pairs).** A second independent 101-pair session
+  reproduced it: `linecount256` 39.468 → 8.277 ms (ratio 0.2097, paired
+  0.2094, 101/101); `linecount4096` 39.674 → 8.470 ms (ratio 0.2135, paired
+  0.2126, 101/101); the three byte-identical controls measured 0.9973–1.0063
+  ratio.
+- A base-vs-base self control (identical binaries, 51 pairs) measured
+  `linecount256` 0.9856 / paired 0.9950 (29/51) and stayed within
+  0.9921–1.0048 for the rest — noise floor about ±1.5 %. A NOP-alignment
+  shift check (0–15 byte `0x90` slide, 31 ABBA pairs per shift) had the
+  candidate faster in 31/31 pairs at every one of the 16 alignments (ratios
+  0.1772–0.2174).
+- What bought the time: the N2.70 `read_line` called `stdin_getc` and a store
+  stub for every byte (~25 instructions and four call/ret). N2.82 keeps the
+  stdin cursor (`RSI`), buffer end (`RDX`), buffer (`RDI`), cap (`RCX`) and a
+  256-entry classifier table (`R11`) in registers, gates on remaining capacity
+  (`A > r` with one-byte CR lookahead, the gate ending in `SUB` + `JBE` so
+  `cap + 2` is never formed) and runs **8 instructions per content byte** with
+  no calls; `avail <= cap` and boundary cases keep the register-cursor slow
+  loop. On the 16 MiB cap-256 input the helper executes roughly **430 M →
+  ~140 M instructions** (order of magnitude, not measured by perf counters).
+  Disassembly and rule details are in
+  [N2 backend §89](N2_NATIVE_BACKEND.md#89-n282--read_line-fast-path-scanner-for-linux-line-reads-2027-01-02).
+- Single-VM signal, not a certified benchmark; no GCC ratio is claimed.
+
+### Size — 267 B larger for the two `read_line` examples, everything else unchanged (`.text` bytes; `.data` noted separately)
+
+| Workload / corpus | Base `ab43965a` | N2.82 (`828edbd`) | Delta |
+| --- | ---: | ---: | ---: |
+| `examples/read-lines-count.html` `.text` / `.data` | 669 B / 63 B | **936 B / 319 B** | +267 B / +256 B |
+| `examples/read-line-words-upper.html` `.text` / `.data` | 854 B / 90 B | **1,121 B / 346 B** | +267 B / +256 B |
+| `linecount256` harness `.text` / `.data` / ELF | 700 B / 63 B / 1,151 B | **967 B / 319 B / 1,671 B** | +267 B / +256 B / +520 B |
+| `linecount4096` harness `.text` / `.data` / ELF | 702 B / 63 B / 1,151 B | **969 B / 319 B / 1,679 B** | +267 B / +256 B / +528 B |
+| `fizzbuzz`, `wordcount`, `sieve`, `tiny-cpu`, `bytes-upper-loop`, `compute` | — | identical ELF binaries | 0 |
+| 64-program Linux `examples/**` corpus | — | 62 identical + the 2 `read_line` examples | 2 changed |
+| 14 algorithm programs, 14 compute kernels | — | identical | 0 |
+| Ring3 + kernel examples (82 × 2 entries, compiled + refused) | 164 hashes | **164 identical** | 0 |
+
+- The +256 `.data` bytes are the `INPUT_LINE_TABLE` blob, emitted only for
+  Linux programs that use `<read mode="line">`. Text sha256 (base → PR):
+  `linecount256` `a5f781da3bed…` → `89298b723a55…`, `linecount4096`
+  `10a3e31e911a…` → `90b1f1ec21d3…`, `read-lines-count.html`
+  `cbda1baf6dd6…` → `c290e0178584…`, `read-line-words-upper.html`
+  `e1390fd0fbc4…` → `21adafe0324e…`. Linux benchmarks (5) + `compute`
+  fixture are byte-identical (`fizzbuzz` `f1a1da342e46…`, `wordcount`
+  `ec7f92efa3df…`, `sieve` `50d7cee519fc…`, `tiny-cpu` `fd85c73d3ac9…`,
+  `bytes-upper-loop` `eb8903168a08…`, `compute` `aa1388cb434f…`); 14
+  `examples/algorithms/` programs and 14 compute kernels are identical; the
+  81-entry Linux `examples/**` corpus (64 compiled + 17 refused) has 62
+  identical compiled entries and exactly the 2 `read_line` examples changed;
+  all 17 refused entries are unchanged.
+- Peak RSS (`/proc/<pid>/status` `VmHWM` probe, 5 probes each): `linecount256`
+  base 84 KiB (84/84/84/84/84), PR 80–84 KiB; `linecount4096` base 88 KiB, PR
+  84–88 KiB — unchanged within probe granularity. In-process compile time
+  (`linecount256` source, 5 alternating sessions × 50 compiles): base median
+  1.893 ms → PR 2.147 ms (+0.25 ms per compile; the helper emits ~390 more
+  bytes of code plus the table).
+- Cumulative: the #609 timing base `main` `ab43965a` is the N2.81 merge
+  (`#601`), so the ~4.7× line-reading gain is incremental on top of N2.81; no
+  chained cumulative claim is made here.
+- Verification: new `tests/test_native_read_line_fast_n282.py` (15 tests, 38
+  subtests) + `pytest tests/test_native*.py -q` 1,143 passed (7 skipped, 2,458
+  subtests passed); `scripts/test_native_linux.py` ALL NATIVE PROOFS PASS;
+  dedicated `read_line` differential fuzz 4,411 + 2,411 + 2,411 cases, 0
+  mismatches; `test_native_fuzz.py --cases 200 --seed 20270102` 200 compared /
+  99 runtime faults agreed; mutation check 2 failures; Ring3/kernel 164/164
+  hashes identical; PR #609 CI checks pass (Full validation run `53284227578`
+  success 16m 8s on head `642c9e7a`). Numbers checked against commit `828edbd`.
+- Not claimed: no GCC ratio, no cross-host or kernel/Ring3 timing; the timing
+  is one VM and one host. The fast path only runs when `avail > cap` at the
+  entry gate; boundary cases and ~6 % of buffer-tail lines keep the slow
+  register loop. QEMU Ring3/kernel boot gates were not run in the PR #609
+  sandbox (CI full-validation ran them; byte-identical target hashes cover the
+  codegen boundary). The trade-off is +267 B `.text` / +256 B `.data` on
+  line-reading programs and +0.25 ms per in-process compile on `linecount256`.
+  The line-reading harness lives outside the repo; `benchmarks/linux/` has no
+  line workload.
 
 ## N2.70–N2.75 — cumulative measurement of the run (2027-01-01)
 
