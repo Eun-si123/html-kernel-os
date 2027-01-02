@@ -1848,6 +1848,14 @@ TWO_DIGIT_TABLE = b"".join(f"{value:02d}".encode("ascii") for value in range(100
 INPUT_WORD_TABLE = bytes(
     0 if byte == 0x20 or 0x09 <= byte <= 0x0D else 1 for byte in range(256))
 
+# N2.82: read_line's byte classifier for the Linux line scanner. Entry b
+# (0..255) is 0 for a content byte, 1 for CR (0x0D, which needs a one-byte
+# lookahead) and 2 for LF (0x0A, the line terminator), so one indexed byte
+# compare per byte both finds the line terminator and tells CR from LF.
+# 256 bytes in .data.
+INPUT_LINE_TABLE = bytes(
+    2 if byte == 0x0A else 1 if byte == 0x0D else 0 for byte in range(256))
+
 
 def _constant_value(expr: ExprIR) -> int | None:
     """The exact canonical value of a compile-time-constant subtree, else None.
@@ -13318,30 +13326,39 @@ class _CodeGen:
     def _emit_read_line(self) -> None:
         """read_line(rdi=buf, rsi=cap, rdx=allow_eof) -> RAX=count, RDX=done.
 
-        The same byte-at-a-time state machine as htmlk_read_line() in the
-        generated C: LF ends a line without being stored, a CR immediately
-        followed by LF is stripped, any other CR is a content byte whose
-        next byte is reprocessed, and EOF ends the line. EOF before any
-        content byte sets done=1/count=0 (allow_eof) or exits 67 with
-        HTMLK_INPUT_ERROR: EOF. A content byte beyond cap exits 67 with
-        HTMLK_INPUT_ERROR: OUT_OF_RANGE.
+        The same state machine as htmlk_read_line() in the generated C: LF
+        ends a line without being stored, a CR immediately followed by LF is
+        stripped, any other CR is a content byte whose next byte is
+        reprocessed, and EOF ends the line. EOF before any content byte sets
+        done=1/count=0 (allow_eof) or exits 67 with HTMLK_INPUT_ERROR: EOF. A
+        content byte beyond cap exits 67 with HTMLK_INPUT_ERROR: OUT_OF_RANGE.
 
         Frame slots: [rbp-8] buf, [rbp-16] cap, [rbp-24] allow_eof.
-        R8 = n, R9 = byte/pending byte, R10 = pending flag; bytes come from
-        the shared buffered stdin_getc.
+
+        N2.82 (Linux gate): the line scanner keeps the stdin cursor (RSI), its
+        end (RDX), the destination buffer (RDI), cap (RCX) and a 256-entry
+        byte classifier table (R11) in registers for the whole call instead of
+        calling stdin_getc and a store stub per byte. stdin_getc still refills
+        the buffer (and reports EOF) once per 64 KiB; the .bss cursor is
+        written only on the way into that call and on return. Once the buffered
+        bytes left after the current byte strictly exceed the capacity left
+        (RDX - RSI > cap - n), no byte or CR lookahead the cap check accepts
+        can reach the buffer end, so the fast loop drops the per-byte buffer
+        check (8 instructions per content byte). Buffer boundaries, refills and
+        tight caps stay on the slow register loop.
         """
+        if self._optimize_operands:
+            self._emit_read_line_scanner()
+            return
         asm = self.asm
         getc = self._helper("stdin_getc")
         loop, have_pending, have_char = asm.label(), asm.label(), asm.label()
         at_cr, at_eof, finish, store = (asm.label(), asm.label(),
                                         asm.label(), asm.label())
         fault_eof, out_of_range = asm.label(), asm.label()
-        if self._optimize_operands:
-            asm.enter_frame(48)
-        else:
-            asm.push(RBP)
-            asm.mov_rr(RBP, RSP)
-            asm.add_ri32(RSP, -48)
+        asm.push(RBP)
+        asm.mov_rr(RBP, RSP)
+        asm.add_ri32(RSP, -48)
         asm.mov_store(-8, RDI)
         asm.mov_store(-16, RSI)
         asm.mov_store(-24, RDX)
@@ -13356,12 +13373,7 @@ class _CodeGen:
         asm.mov_rr(RAX, R9)
         self._zero_reg_gated(R10)
         asm.bind(have_char)
-        if self._optimize_operands:
-            # getc returns -1 (sign-extended, EAX = 0xFFFFFFFF) or a zero-
-            # extended byte 0..255, so the low-word compare is exact (N2.70).
-            asm.cmp_r32_imm(RAX, -1)
-        else:
-            asm.cmp_ri32(RAX, -1)                  # EOF
+        asm.cmp_ri32(RAX, -1)                  # EOF
         asm.jcc(CONDITIONS["e"], at_eof)
         asm.cmp_ri32(RAX, 10)                  # LF ends the line
         asm.jcc(CONDITIONS["e"], finish)
@@ -13382,20 +13394,12 @@ class _CodeGen:
         asm.mov_ri(R10, 1, bits=32)
         asm.jmp(loop)
         asm.bind(store)
-        if self._optimize_operands:
-            # N2.70: compare n against cap in memory and store through
-            # [buf + n] without a LEA (the per-byte hot path of read_line).
-            asm.alu_r64_rmem(_ALU_RM["cmp"], R8, -16)
-        else:
-            asm.mov_load(RDX, -16)
-            asm.alu_rr(_ALU["cmp"], R8, RDX)
+        asm.mov_load(RDX, -16)
+        asm.alu_rr(_ALU["cmp"], R8, RDX)
         asm.jcc(CONDITIONS["ae"], out_of_range)
         asm.mov_load(RDX, -8)
-        if self._optimize_operands:
-            asm.mov_byte_store_base_indexed(RDX, R8, R9)
-        else:
-            asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
-            asm.mov_byte_reg(RDX, R9)
+        asm.lea_scaled_disp(RDX, RDX, R8, 1, 0)
+        asm.mov_byte_reg(RDX, R9)
         asm.inc_rr(R8)
         asm.ret()
         asm.bind(at_eof)
@@ -13409,6 +13413,185 @@ class _CodeGen:
         asm.leave()
         asm.ret()
         asm.bind(finish)
+        asm.mov_rr(RAX, R8)
+        self._zero_reg_gated(RDX)     # done = false
+        asm.leave()
+        asm.ret()
+        asm.bind(fault_eof)
+        asm.call(self._helper("fault_input_eof"))
+        asm.ud2()
+        asm.bind(out_of_range)
+        asm.call(self._helper("fault_input_out_of_range"))
+        asm.ud2()
+
+    def _emit_read_line_scanner(self) -> None:
+        """N2.82: Linux-gate register-cursor read_line with a fast scanner.
+
+        Register roles for the whole call: RSI = stdin cursor, RDX = stdin
+        buffer end, RDI = destination buffer, RCX = cap, R11 = the 256-entry
+        INPUT_LINE_TABLE (0 content, 1 CR, 2 LF), R8 = n. RAX holds the byte
+        being classified and R9/R10 are scratch. stdin_getc clobbers
+        RAX/RCX/RDX/RSI/RDI/R11 and preserves R8-R10, so the refill stubs
+        reload the live state from the frame slots and the .bss words exactly
+        like the N2.71/N2.80 word scanner.
+
+        Fast-path invariant: with RAX the current byte, RSI just past it and
+        A = RDX - RSI buffered bytes after it, the gate requires A > cap - n
+        (the capacity left). Every byte the cap check accepts stores one byte
+        (n += 1, capacity left -= 1) and every byte that does not store ends
+        the line (LF, or CR followed by LF), so A > cap - n keeps the next
+        fetch and a CR lookahead inside the buffer until the line ends or the
+        cap check faults. The gate subtracts and tests CF/ZF (BE), so a huge
+        cap or A <= cap - n never enters the fast path and no cap + 2 is ever
+        formed.
+        """
+        asm = self.asm
+        getc = self._helper("stdin_getc")
+        table = self._data_blob(INPUT_LINE_TABLE)
+        finish, out_of_range, fault_eof = (asm.label(), asm.label(),
+                                           asm.label())
+        fast_classify, fast_loop, fast_not_content, fast_cr = (
+            asm.label(), asm.label(), asm.label(), asm.label())
+        slow_fetch, slow_refill, slow_classify, slow_content = (
+            asm.label(), asm.label(), asm.label(), asm.label())
+        slow_cr, slow_cr_refill, slow_cr_have, slow_cr_eof, slow_eof = (
+            asm.label(), asm.label(), asm.label(), asm.label(), asm.label())
+        asm.enter_frame(48)
+        asm.mov_store(-8, RDI)
+        asm.mov_store(-16, RSI)
+        asm.mov_store(-24, RDX)
+        self._zero_reg_gated(R8)       # n = 0
+        asm.mov_rr(RCX, RSI)           # cap (argument RSI before the cursor load)
+        asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+        asm.lea_rip_data_linux(R11, table)
+        # Entry gate before the first byte is fetched: the fast path needs
+        # A = RDX - RSI >= (cap - n) + 2 bytes (the first byte, then A' > r).
+        # R9 = A - 1 (CF when A == 0) must be strictly above r = RCX - R8.
+        asm.mov_rr(R9, RDX)
+        asm.alu_rr(_ALU["sub"], R9, RSI)
+        asm.alu_imm(5, R9, 1)
+        asm.jcc(CONDITIONS["b"], slow_fetch)
+        asm.mov_rr(R10, RCX)
+        asm.alu_rr(_ALU["sub"], R10, R8)
+        asm.alu_rr(_ALU["sub"], R9, R10)
+        asm.jcc(CONDITIONS["be"], slow_fetch)
+        asm.movzx_load_base(RAX, RSI)
+        asm.inc_rr(RSI)
+        # Fast path: RAX is the current byte and A = RDX - RSI > cap - n.
+        asm.bind(fast_classify)
+        asm.cmp_byte_base_index_imm8(R11, RAX, 0)
+        asm.jcc(CONDITIONS["ne"], fast_not_content)
+        # Fast content loop: the cap check is the only per-byte check (8
+        # instructions per content byte); the terminator byte is classified
+        # once at the bottom.
+        asm.bind(fast_loop)
+        asm.alu_rr(_ALU["cmp"], R8, RCX)
+        asm.jcc(CONDITIONS["ae"], out_of_range)
+        asm.mov_byte_store_base_indexed(RDI, R8, RAX)
+        asm.inc_rr(R8)
+        asm.movzx_load_base(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.cmp_byte_base_index_imm8(R11, RAX, 0)
+        asm.jcc(CONDITIONS["e"], fast_loop)
+        asm.bind(fast_not_content)
+        asm.cmp_byte_base_index_imm8(R11, RAX, 2)
+        asm.jcc(CONDITIONS["e"], finish)      # LF ends the line, not stored
+        # CR (table 1): the lookahead byte is inside the buffer on the fast
+        # path. CRLF ends the line; any other next byte stores the CR first.
+        asm.bind(fast_cr)
+        asm.movzx_load_base(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.cmp_byte_base_index_imm8(R11, RAX, 2)
+        asm.jcc(CONDITIONS["e"], finish)      # CRLF is stripped
+        asm.alu_rr(_ALU["cmp"], R8, RCX)
+        asm.jcc(CONDITIONS["ae"], out_of_range)
+        asm.mov_ri(R9, 13, bits=32)
+        asm.mov_byte_store_base_indexed(RDI, R8, R9)
+        asm.inc_rr(R8)
+        asm.jmp(fast_classify)                # the lookahead is the next byte
+        # Slow path: the N2.71-style register loop that checks the buffer end
+        # after every byte and refills through stdin_getc only at a boundary.
+        asm.bind(slow_fetch)
+        asm.alu_rr(_ALU["cmp"], RSI, RDX)
+        asm.jcc(CONDITIONS["ae"], slow_refill)
+        asm.movzx_load_base(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.jmp(slow_classify)
+        asm.bind(slow_refill)
+        asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.call(getc)
+        asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+        asm.mov_load(RDI, -8)
+        asm.mov_load(RCX, -16)
+        asm.lea_rip_data_linux(R11, table)
+        asm.cmp_r32_imm(RAX, -1)
+        asm.jcc(CONDITIONS["e"], slow_eof)
+        # After a refill the fresh 64 KiB buffer usually covers the rest of
+        # the line capacity, so try the fast gate again with this byte.
+        asm.mov_rr(R9, RDX)
+        asm.alu_rr(_ALU["sub"], R9, RSI)
+        asm.mov_rr(R10, RCX)
+        asm.alu_rr(_ALU["sub"], R10, R8)
+        asm.alu_rr(_ALU["sub"], R9, R10)
+        asm.jcc(CONDITIONS["be"], slow_classify)
+        asm.jmp(fast_classify)
+        asm.bind(slow_classify)              # RAX = current byte (0..255)
+        asm.cmp_byte_base_index_imm8(R11, RAX, 0)
+        asm.jcc(CONDITIONS["e"], slow_content)
+        asm.cmp_byte_base_index_imm8(R11, RAX, 2)
+        asm.jcc(CONDITIONS["e"], finish)
+        asm.bind(slow_cr)                    # CR needs a one-byte lookahead
+        asm.alu_rr(_ALU["cmp"], RSI, RDX)
+        asm.jcc(CONDITIONS["ae"], slow_cr_refill)
+        asm.movzx_load_base(RAX, RSI)
+        asm.inc_rr(RSI)
+        asm.jmp(slow_cr_have)
+        asm.bind(slow_cr_refill)
+        asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.call(getc)
+        asm.mov_load_rip_bss(RSI, BSS_STDIN_PTR)
+        asm.mov_load_rip_bss(RDX, BSS_STDIN_END)
+        asm.mov_load(RDI, -8)
+        asm.mov_load(RCX, -16)
+        asm.lea_rip_data_linux(R11, table)
+        asm.cmp_r32_imm(RAX, -1)
+        asm.jcc(CONDITIONS["e"], slow_cr_eof)
+        asm.bind(slow_cr_have)               # RAX = lookahead byte
+        asm.cmp_byte_base_index_imm8(R11, RAX, 2)
+        asm.jcc(CONDITIONS["e"], finish)      # CRLF is stripped
+        asm.alu_rr(_ALU["cmp"], R8, RCX)
+        asm.jcc(CONDITIONS["ae"], out_of_range)
+        asm.mov_ri(R9, 13, bits=32)           # lone CR is a content byte
+        asm.mov_byte_store_base_indexed(RDI, R8, R9)
+        asm.inc_rr(R8)
+        asm.jmp(slow_classify)                # the lookahead is the next byte
+        asm.bind(slow_content)
+        asm.alu_rr(_ALU["cmp"], R8, RCX)
+        asm.jcc(CONDITIONS["ae"], out_of_range)
+        asm.mov_byte_store_base_indexed(RDI, R8, RAX)
+        asm.inc_rr(R8)
+        asm.jmp(slow_fetch)
+        asm.bind(slow_cr_eof)                # CR at EOF: store it, then end
+        asm.alu_rr(_ALU["cmp"], R8, RCX)
+        asm.jcc(CONDITIONS["ae"], out_of_range)
+        asm.mov_ri(R9, 13, bits=32)
+        asm.mov_byte_store_base_indexed(RDI, R8, R9)
+        asm.inc_rr(R8)
+        asm.jmp(finish)
+        asm.bind(slow_eof)
+        asm.alu_rr(_ALU["test"], R8, R8)
+        asm.jcc(CONDITIONS["ne"], finish)     # content ended at EOF
+        asm.mov_load(RAX, -24)                # allow_eof
+        asm.alu_rr(_ALU["test"], RAX, RAX)
+        asm.jcc(CONDITIONS["e"], fault_eof)
+        self._zero_reg_gated(RAX)     # count = 0
+        asm.mov_ri(RDX, 1, bits=32)           # done = true
+        asm.leave()
+        asm.ret()
+        asm.bind(finish)
+        asm.mov_store_rip_bss(RSI, BSS_STDIN_PTR)
         asm.mov_rr(RAX, R8)
         self._zero_reg_gated(RDX)     # done = false
         asm.leave()
