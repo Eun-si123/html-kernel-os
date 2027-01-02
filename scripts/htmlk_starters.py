@@ -72,6 +72,9 @@ STARTERS: tuple[Starter, ...] = (
     Starter("kernel", "Kernel entrypoint",
             "The <kernel><onboot> form; the same source also runs on Linux and Ring3.",
             ("kernel", "linux", "user"), ("3", "3", "3", "3")),
+    Starter("stdlib", "Module import",
+            "Import the @stdlib math module and call gcd_u64(84, 36).",
+            ("linux", "user"), ("12",)),
 )
 
 
