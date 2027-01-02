@@ -10,6 +10,12 @@ What this proves
 * Comments may contain ``<tag>`` text, quotes and ``>`` without ending early.
 * A ``<!--`` inside a quoted attribute value is attribute text, not the start
   of a comment.
+* Abruptly closed empty comments ``<!-->`` and ``<!--->`` end at once, as
+  ``html.parser.HTMLParser`` and the HTMLK parser read them, so they do not
+  hide the lines after them from the hint scan.
+* A tag opened on an earlier line contributes nothing on the diagnostic line,
+  so tag-like text inside a multi-line attribute value is not mistaken for
+  the element written on that line.
 * Existing single-line behavior is kept: a complete same-line comment is
   dropped, an unclosed ``<!--`` drops the rest of the line, and a literal
   ``-->`` outside a comment is left alone. Normal read and write hints are
@@ -125,6 +131,74 @@ class HintCommentContextTests(unittest.TestCase):
             '<let name="a" value="1"/> ')
         self.assertEqual(_line_without_comments('<print>a --></print>', 1),
                          '<print>a --></print>')
+
+    def test_abrupt_empty_comments_close_before_later_lines(self) -> None:
+        # <!--> (5 chars) and <!---> (6 chars) are empty comments whose -->
+        # overlaps the opening <!--. HTMLParser and the HTMLK parser close
+        # them at once, so they must not hide later lines from the scan.
+        for marker in ("<!-->", "<!--->"):
+            with self.subTest(marker=marker):
+                source = ('<program>\n'
+                          f'{marker}\n'
+                          '<let name="a" value="1"/>\n'
+                          '<set name="nope" value="1"/>\n'
+                          '<print value="a"/>\n'
+                          '</program>')
+                self.assertEqual(_line_without_comments(source, 3),
+                                 '<let name="a" value="1"/>')
+                self.assertEqual(_SourceContext(source=source, line=4).line_tag(),
+                                 "set")
+                diagnostic = diagnose(source)
+                self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+                self.assertIn("undefined variable 'nope'", diagnostic["message"])
+                self.assertIn('Declare it first with <let name="nope" value="..."/>',
+                              diagnostic["hint"])
+
+                same_line = ('<program>\n'
+                             f'{marker} <set name="nope" value="1"/>\n'
+                             '<let name="a" value="1"/>\n'
+                             '<print value="a"/>\n'
+                             '</program>')
+                self.assertEqual(_line_without_comments(same_line, 2),
+                                 ' <set name="nope" value="1"/>')
+                self.assertIn('Declare it first with <let name="nope" value="..."/>',
+                              diagnose(same_line)["hint"])
+
+                # A read element after the marker keeps the read-form hint.
+                read_diagnostic = diagnose(
+                    '<program>\n'
+                    f'{marker}\n'
+                    '<let name="a" value="nope"/>\n'
+                    '<print value="a"/>\n'
+                    '</program>')
+                self.assertIn('Declare it with <let name="nope" value="..."/> before use',
+                              read_diagnostic["hint"])
+                self.assertNotIn("Declare it first with", read_diagnostic["hint"])
+
+    def test_a_tag_from_an_earlier_line_does_not_name_the_diagnostic_line(self) -> None:
+        # The quoted attribute value of the tag opened on line 2 continues on
+        # line 3 and spells <store .../>. The real element on line 3 is a read
+        # <let>, so the read-form hint must be chosen.
+        source = ('<program>\n'
+                  '<let name="bin" type="bytes" length="64" text="hello\n'
+                  "<store name='x'/>\"/><let name=\"a\" value=\"nope\"/>\n"
+                  '<print value="a"/>\n'
+                  '</program>')
+        self.assertEqual(_line_without_comments(source, 3),
+                         '<let name="a" value="nope"/>')
+        self.assertEqual(_SourceContext(source=source, line=3).line_tag(), "let")
+        diagnostic = diagnose(source)
+        self.assertEqual(diagnostic["code"], "HK100_COMPILE")
+        self.assertEqual(diagnostic["line"], 3)
+        self.assertIn("undefined variable 'nope'", diagnostic["message"])
+        self.assertIn('Declare it with <let name="nope" value="..."/> before use',
+                      diagnostic["hint"])
+        self.assertNotIn("Declare it first with", diagnostic["hint"])
+
+        # A continuation line with no element of its own names no tag.
+        wrapped = '<let name="a"\n  value="<store>"/>'
+        self.assertEqual(_line_without_comments(wrapped, 2), "")
+        self.assertIsNone(_SourceContext(source=wrapped, line=2).line_tag())
 
     def test_normal_read_and_write_hints_are_unchanged(self) -> None:
         read_hint = diagnose(
