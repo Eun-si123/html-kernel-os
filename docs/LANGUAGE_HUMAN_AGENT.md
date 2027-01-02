@@ -31,16 +31,21 @@ The same [example](../examples/human-agent-hello.html) is accepted by
 read-only Ring3 HKEX program. Its numeric output is 3, 3, 3, 4294967296.
 
 The targets share one syntax but not one set of limits. The kernel and Ring3
-targets keep small fixed counts (64-element arrays, 64-iteration loops, 32
-functions, 8 struct slots, 16 KiB static output). Since the owner decision of
-2026-12-31 the **Linux** target behaves like an ordinary general-purpose
-language: loops up to 2,147,483,647 iterations or an unbounded `<while>`,
-unlimited static output, up to 1,000,000 AST nodes per program, 65,536
-functions, arrays and structs, 4,096 struct slots, and real memory checks (1 GiB
-of static array storage, a 2 MiB static frame path, a 4 MiB recursion budget)
-instead of small counts. `python3 scripts/htmlk.py describe --brief` prints
-both columns, and [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#limits) has the
-full table.
+targets keep small fixed structural counts (64-element arrays, 16 arrays, 32
+functions, 8 struct slots in up to 16 structs, 64 switch cases, 1,024 AST
+nodes). The 64-iteration loop cap, 20,000-step work budget and 16 KiB static
+output cap still apply on the ring0 kernel, the browser `/live/` guest and
+explicit `build_boot.py --user-untimed-bounded` Ring3 images; since the owner
+decision of 2026-12-31 default timed Ring3 (target `user`, bounded by the
+kernel's mandatory x2APIC CPU-time limit) lifts them, just as **Linux** does.
+Since that decision the **Linux** target behaves like an ordinary
+general-purpose language: loops up to 2,147,483,647 iterations or an unbounded
+`<while>`, unlimited static output, up to 1,000,000 AST nodes per program,
+65,536 functions, arrays and structs, 4,096 struct slots, and real memory
+checks (1 GiB of static array storage, a 2 MiB static frame path, a 4 MiB
+recursion budget) instead of small counts. `python3 scripts/htmlk.py describe
+--brief` prints both columns, and
+[M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#limits) has the full table.
 
 ```html
 <kernel arch="x86_64">
@@ -939,8 +944,9 @@ Every placement mistake is one positioned code, `HK108_CHAIN`, with a fix hint:
 `python3 scripts/htmlk.py explain HK108_CHAIN`. Each branch is one
 `ast_nodes` element and one `open_elements` level (the nested spelling costs
 two), the static work/output estimate still takes the largest branch, and the
-kernel/Ring3 64-iteration, 16 KiB output, array, function and report bounds
-and the Linux ceilings are unchanged. A chain is capped at 4,096 clauses (the
+target bounds are unchanged: the kernel/Ring3 array, function and node counts,
+the 64-iteration, 20,000-step and 16 KiB output caps only on the kernel and
+untimed Ring3, and the Linux ceilings. A chain is capped at 4,096 clauses (the
 Linux `<switch>` case ceiling, `MAX_ELSEIF_CLAUSES`): the 4,097th clause is
 refused while parsing with `HK301_BOUNDS`, before the lowered tree is built
 (see [M2_SYNTAX_BOUNDARY.md](M2_SYNTAX_BOUNDARY.md#nesting-and-scope-rules)).
@@ -1178,11 +1184,15 @@ python3 scripts/htmlk.py describe --brief --json # the same sheet as version-1 J
 ```
 
 - The sheet states the compiler's own constants (64-element arrays, 16 arrays,
-  64-iteration loops, 20 000 estimated steps, 16 384 output bytes on kernel/Ring3,
-  the Linux ceilings beside them, the four integer types plus `bool`), the condition/not-a-number boundary, the three entrypoints and
-  four patterns that `tests/test_agent_diagnostics.py` compiles **and runs**:
-  an array with a bounded `<for>`, a flag from a comparison, a two-word bitset for
-  128 flags, and a `<function>` helper called with an argument.
+  64-iteration loops, 20 000 estimated steps, 16 384 output bytes, the Linux
+  ceilings beside them, the four integer types plus `bool`); the loop, step and
+  output caps are enforced only on the kernel and untimed Ring3 (the browser
+  `/live/` guest and `--user-untimed-bounded` images) and lifted on default
+  timed Ring3 and Linux. It also gives the condition/not-a-number boundary, the
+  three entrypoints and four patterns that `tests/test_agent_diagnostics.py`
+  compiles **and runs**: an array with a bounded `<for>`, a flag from a
+  comparison, a two-word bitset for 128 flags, and a `<function>` helper called
+  with an argument.
 - Near-limit refusals now name the request against the limit
   (`array length must be a decimal integer between 1 and 64 (got '101')`,
   `for … at most 64 iterations (from=2 to=100 spans 99, 35 over the limit)`) and carry
