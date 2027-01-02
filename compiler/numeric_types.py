@@ -146,6 +146,17 @@ PRINT_STREAM_LINUX_ONLY = 'stream="stderr" is only supported on the Linux target
 #: <halt code="0..255"/> is accepted on Linux and the Ring3 user target.
 HALT_CODE_TARGET_ERROR = ('halt code is only valid on the Linux and native Ring3 user '
                           'targets')
+#: A canonical decimal literal 0..255 in <halt code="..."/>. Anything else is a
+#: Linux u64 expression whose evaluated low 8 bits (v mod 256) are the status.
+HALT_CODE_LITERAL_ERROR = (
+    "halt code must be a decimal integer between 0 and 255 (got {value}); "
+    "on Linux pass a u64 expression to exit with its low 8 bits (v mod 256)")
+
+
+def halt_code_literal(value: str) -> bool:
+    """True when ``value`` is the legacy decimal <halt code="N"/> literal."""
+    return bool(value.isascii() and value.isdecimal() and len(value) <= 3
+                and 0 <= int(value) <= 255)
 
 
 def width(name: str) -> int:

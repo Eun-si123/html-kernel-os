@@ -2362,7 +2362,9 @@ def _statement_reads(node, binding_id: int) -> bool:
         return node.value is not None and _expr_reads_binding(node.value, binding_id)
     if isinstance(node, CallStmtIR):
         return _expr_reads_binding(node.value, binding_id)
-    if isinstance(node, (BreakIR, ContinueIR, HaltIR, PrintTextIR, ArrayDeclIR, StructDeclIR)):
+    if isinstance(node, HaltIR):
+        return node.code_expr is not None and _expr_reads_binding(node.code_expr, binding_id)
+    if isinstance(node, (BreakIR, ContinueIR, PrintTextIR, ArrayDeclIR, StructDeclIR)):
         return False
     # Unknown shape: assume it reads (keep the old path).
     return True
@@ -2402,6 +2404,9 @@ def _variable_reads(statements: tuple) -> dict[int, int]:
                 if isinstance(node, WhileIR):
                     note_expr(node.test)
                 note_statements(node.body)
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None:
+                    note_expr(node.code_expr)
 
     note_statements(statements)
     return counts
@@ -2524,8 +2529,11 @@ def _register_locals(statements: tuple, params: tuple = (),
                 if isinstance(node, WhileIR):
                     note_expr(node.test, weight, position)
                 note_statements(node.body, position)
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None:
+                    note_expr(node.code_expr, weight, position)
             elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
-                                       BreakIR, ContinueIR, HaltIR)):
+                                       BreakIR, ContinueIR)):
                 # Future node kinds cannot silently shorten an interval.
                 for key in ends:
                     ends[key] = len(statements)
@@ -2678,8 +2686,11 @@ def _nested_let_homes(statements: tuple, occupied: set[int],
                 note_expr(node.test, weight, position)
             for child in node.body:
                 note_node(child)
+        elif isinstance(node, HaltIR):
+            if node.code_expr is not None:
+                note_expr(node.code_expr, weight, position)
         elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
-                                   BreakIR, ContinueIR, HaltIR)):
+                                   BreakIR, ContinueIR)):
             for key in ends:
                 ends[key] = total
 
@@ -3221,8 +3232,11 @@ def _shift_counter_homes(statements: tuple, registers: dict[int, int], taken: se
                 note_expr(node.test, weight, position)
             for child in node.body:
                 note_node(child)
+        elif isinstance(node, HaltIR):
+            if node.code_expr is not None:
+                note_expr(node.code_expr, weight, position)
         elif not isinstance(node, (ArrayDeclIR, StructDeclIR, PrintTextIR,
-                                   BreakIR, ContinueIR, HaltIR)):
+                                   BreakIR, ContinueIR)):
             for key in ends:
                 ends[key] = total
 
@@ -3366,6 +3380,9 @@ def _array_element_homes(
             elif isinstance(node, ReturnIR):
                 if node.value is not None:
                     note_expr(node.value, weight)
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None:
+                    note_expr(node.code_expr, weight)
 
     note_statements(statements)
     by_id = {binding.id: binding for binding in declared}
@@ -3506,7 +3523,10 @@ def _loop_variable_homes(statements: tuple, taken: set[int],
             elif isinstance(node, CallStmtIR):
                 if expr_reads(node.value, binding_id):
                     return True
-            elif isinstance(node, (BreakIR, ContinueIR, HaltIR)):
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None and expr_reads(node.code_expr, binding_id):
+                    return True
+            elif isinstance(node, (BreakIR, ContinueIR)):
                 continue
             else:
                 return True
@@ -3720,6 +3740,9 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
             elif isinstance(node, ReturnIR):
                 if node.value is not None:
                     note_expr(node.value, weight, in_loop)
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None:
+                    note_expr(node.code_expr, weight, in_loop)
 
     note_statements(statements)
     ranked = sorted(
@@ -4271,8 +4294,11 @@ def _make_frame(statements: tuple, params: tuple = (),
                         if mentions(n.body, binding_id) or (isinstance(n, IfIR)
                                                            and mentions(n.alternative, binding_id)):
                             return True
+                    elif isinstance(n, HaltIR):
+                        if n.code_expr is not None and reads(n.code_expr):
+                            return True
                     elif not isinstance(n, (ArrayDeclIR, StructDeclIR, PrintTextIR,
-                                            BreakIR, ContinueIR, HaltIR)):
+                                            BreakIR, ContinueIR)):
                         return True
                 return False
             for param in params:
@@ -4573,7 +4599,7 @@ def _readonly_literal_arrays(
                     ok.discard(node.array.id)
                 note_expr(node.index)
                 continue
-            for name in ("value", "length", "test", "index", "count"):
+            for name in ("value", "length", "test", "index", "count", "code_expr"):
                 value = getattr(node, name, None)
                 if isinstance(value, ExprIR):
                     note_expr(value)
@@ -4718,7 +4744,7 @@ def _live_language_functions(program, inline_functions: dict) -> frozenset[str]:
 
     def scan_nodes(nodes) -> None:
         for node in nodes:
-            for attr in ("value", "index", "test", "length"):
+            for attr in ("value", "index", "test", "length", "code_expr"):
                 item = getattr(node, attr, None)
                 if isinstance(item, ExprIR):
                     scan_expr(item)
@@ -5557,8 +5583,11 @@ def _prune_constant_branches(statements: tuple) -> tuple:
             elif isinstance(node, ArrayDeclIR):
                 if node.count is not None:
                     used.add(node.count.id)
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None:
+                    used.update(reads(node.code_expr))
             elif not isinstance(node, (StructDeclIR, PrintTextIR,
-                                       BreakIR, ContinueIR, HaltIR)):
+                                       BreakIR, ContinueIR)):
                 used.update(removed_test_reads)
 
     collect(result)
@@ -5654,7 +5683,8 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
 
     def note_reads(nodes) -> None:
         for node in nodes:
-            for attr in ("value", "index", "test", "length", "count", "arg", "buffer"):
+            for attr in ("value", "index", "test", "length", "count", "arg", "buffer",
+                         "code_expr"):
                 item = getattr(node, attr, None)
                 if isinstance(item, ExprIR):
                     read_anywhere.update(reads(item))
@@ -5685,7 +5715,7 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
             elif isinstance(node, ReturnIR):
                 live = reads(node.value) if node.value is not None else set()
             elif isinstance(node, HaltIR):
-                live = set()
+                live = reads(node.code_expr) if node.code_expr is not None else set()
             elif isinstance(node, ArrayDeclIR):
                 # The count write overwrites its target with the literal length.
                 if node.count is not None:
@@ -5834,6 +5864,9 @@ def _trackable_arrays(statements: tuple) -> set[int]:
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index)
                 note_expr(node.value)
+            elif isinstance(node, HaltIR):
+                if node.code_expr is not None:
+                    note_expr(node.code_expr)
             elif isinstance(node, IfIR):
                 note_expr(node.test)
                 walk(node.body)
@@ -6996,6 +7029,40 @@ def _loop_invariant_ranges(body: tuple, entry: dict[int, tuple[int, int]],
     return head_ranges, exit_ranges
 
 
+def _has_dynamic_halt(program: ProgramIR) -> bool:
+    """True when a Linux program exits through a nested or runtime ``<halt>``.
+
+    A top-level final ``<halt/>`` or decimal ``<halt code="N"/>`` keeps the
+    legacy constant exit epilogue byte for byte. Any halt inside a block or a
+    function, or a runtime ``code_expr`` (exit status = v & 0xFF), selects the
+    dynamic R8-status epilogue.
+    """
+    def nested(nodes) -> bool:
+        for node in nodes:
+            if isinstance(node, HaltIR):
+                return True
+            if isinstance(node, IfIR):
+                if nested(node.body) or nested(node.alternative):
+                    return True
+            elif isinstance(node, (RepeatIR, WhileIR)):
+                if nested(node.body):
+                    return True
+        return False
+
+    last = len(program.entry) - 1
+    for position, statement in enumerate(program.entry):
+        if isinstance(statement, HaltIR):
+            if position != last or statement.code_expr is not None:
+                return True
+        elif isinstance(statement, IfIR):
+            if nested(statement.body) or nested(statement.alternative):
+                return True
+        elif isinstance(statement, (RepeatIR, WhileIR)):
+            if nested(statement.body):
+                return True
+    return any(nested(function.body) for function in program.functions)
+
+
 def _always_terminates(statements: tuple) -> bool:
     """True when control cannot fall out of ``statements`` (break/continue/return/halt)."""
     for node in statements:
@@ -7855,6 +7922,13 @@ def _proven_array_bounds(statements: tuple,
                 else:
                     value = rewrite_expr(node.value, current)
                     out.append(node if value is node.value else _replace_ir(node, value=value))
+            elif isinstance(node, HaltIR):
+                if node.code_expr is None:
+                    out.append(node)
+                else:
+                    value = rewrite_expr(node.code_expr, current)
+                    out.append(node if value is node.code_expr
+                               else _replace_ir(node, code_expr=value))
             elif isinstance(node, InputIR):
                 # <input ok="flag"> overwrites the flag with a runtime value, so
                 # no earlier interval fact about it survives.
@@ -8083,6 +8157,11 @@ class _CodeGen:
                                 if self._optimize_operands
                                 else frozenset(fn.name for fn in program.functions))
         self._exit_label = self.asm.label()
+        # A nested/function <halt> or runtime <halt code="expr"/> needs the
+        # dynamic exit epilogue (status in R8); legacy programs keep the exact
+        # constant-code epilogue bytes.
+        self._dynamic_halt = (self._optimize_operands
+                              and _has_dynamic_halt(self.program))
         self._entry_label = self.asm.label()
         self._helper_labels: dict[str, int] = {}
         # <input arg="k"> and <read arg="k"> read argv from the initial process
@@ -8337,6 +8416,11 @@ class _CodeGen:
             index += 1
         # Falling off the checked program is a normal exit; a leading <halt/>
         # jumps here too. stage 1 sets the exit status the C path reports (0).
+        if self._dynamic_halt:
+            # Fallthrough exits with status 0; a <halt> jumps straight to the
+            # bound label with its masked status in R8 (flush_stdout preserves
+            # R8-R10).
+            asm.alu_rr(_ALU["xor"], R8, R8)
         asm.bind(self._exit_label)
         if self.ring3:
             asm.mov_ri(RAX, SYS_EXIT, bits=32)
@@ -8353,6 +8437,21 @@ class _CodeGen:
         # failed stdout write stays exit status 1 exactly like the C return.
         asm.call(self._helper("flush_stdout"))
         asm.mov_ri(RAX, 231, bits=32)      # exit_group
+        if self._dynamic_halt:
+            # R8 holds the already-masked 0..255 status from <halt> (0 on
+            # fallthrough); a failed stdout write still forces exit status 1.
+            if self._optimize_operands:
+                asm.mov_load_rip_bss32(RDI, BSS_STDOUT_ERROR)
+            else:
+                asm.mov_load_rip_bss(RDI, BSS_STDOUT_ERROR)
+            have_status = asm.label()
+            asm.alu_rr(_ALU["test"], RDI, RDI)
+            asm.jcc(CONDITIONS["ne"], have_status)
+            asm.mov_rr(RDI, R8)
+            asm.bind(have_status)
+            asm.syscall()
+            asm.ud2()
+            return
         halt_code = self._entry_halt_code()
         if halt_code == 1:
             asm.mov_ri(RDI, 1, bits=32)
@@ -8964,6 +9063,17 @@ class _CodeGen:
             if node.code is not None and not 0 <= node.code <= 255:
                 raise NativeBackendError(
                     f"native backend: halt code {node.code} is outside 0..255")
+            if not self._dynamic_halt:
+                asm.jmp(self._exit_label)
+                return
+            if node.code_expr is not None:
+                self._emit_expr(node.code_expr, frame)
+                asm.mov_rr(R8, RAX)
+                asm.alu_imm(4, R8, 0xFF)     # AND R8, 255 = v mod 256
+            elif node.code is not None:
+                asm.mov_ri(R8, node.code, bits=32)
+            else:
+                asm.alu_rr(_ALU["xor"], R8, R8)
             asm.jmp(self._exit_label)
         else:  # pragma: no cover - fail closed on an unknown node
             raise NativeBackendError(

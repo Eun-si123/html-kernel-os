@@ -15,9 +15,9 @@ if __package__:
         bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, c_declaration, check_bytes_count_target, check_input_ok,
         check_read_targets, element_code,
-        function_costs, is_bytes_kind, print_newline, print_stream, scatter_name,
-        struct_code, struct_details, struct_member, struct_store, struct_target_type,
-        set_target,
+        function_costs, halt_code_literal, is_bytes_kind, print_newline, print_stream,
+        scatter_name, struct_code, struct_details, struct_member, struct_store,
+        struct_target_type, set_target,
     )
     from .numeric_types import NOT_AN_ARRAY_STORE, c_type
 else:
@@ -28,9 +28,9 @@ else:
         bytes_code, bytes_is_ref, bytes_length, bytes_print_value_error, bytes_set_error,
         bytes_text_literal, c_declaration, check_bytes_count_target, check_input_ok,
         check_read_targets, element_code,
-        function_costs, is_bytes_kind, print_newline, print_stream, scatter_name,
-        struct_code, struct_details, struct_member, struct_store, struct_target_type,
-        set_target,
+        function_costs, halt_code_literal, is_bytes_kind, print_newline, print_stream,
+        scatter_name, struct_code, struct_details, struct_member, struct_store,
+        struct_target_type, set_target,
     )
     from numeric_types import NOT_AN_ARRAY_STORE, c_type
 
@@ -124,6 +124,7 @@ def compile_functions(functions: dict[str, FunctionDef],
                             struct_expected: str | None = None,
                             type_out: list[str] | None = None,
                             byte_store: bool = False,
+                            halt_code: bool = False,
                             statement_call: bool = False,
                             called_out: list[str] | None = None,
                             effect_out: list[bool] | None = None) -> str:
@@ -133,7 +134,8 @@ def compile_functions(functions: dict[str, FunctionDef],
                                        variable_types=resolve_types(),
                                        expected_type=expected_type, type_out=type_out,
                                        structs=structs, struct_expected=struct_expected,
-                                       byte_store=byte_store, sequence=linux,
+                                       byte_store=byte_store, halt_code=halt_code,
+                                       sequence=linux,
                                        statement_call=statement_call, effect_out=effect_out)
                     if called_out is not None:
                         called_out.extend(called)
@@ -599,6 +601,17 @@ def compile_functions(functions: dict[str, FunctionDef],
                     code.append(f"{pad}break;")
                 elif node.tag == "continue":
                     code.append(f"{pad}continue;")
+                elif node.tag == "halt":
+                    if not linux:  # pragma: no cover - parser refuses other targets
+                        fail(node, "<halt> inside <function> is only supported on the Linux target")
+                    text = node.attrs.get("code")
+                    if text is None:
+                        value = "UINT64_C(0)"
+                    elif halt_code_literal(text):
+                        value = f"UINT64_C({int(text)})"
+                    else:
+                        value = checked(text, expected_type="u64", halt_code=True)
+                    code.append(f"{pad}htmlk_halt((uint64_t)({value}));")
                 else:
                     fail(node, f"unsupported statement <{node.tag}> inside function")
         emit(fn.body, 1, 1)
