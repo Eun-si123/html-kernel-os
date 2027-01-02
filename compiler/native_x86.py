@@ -2346,7 +2346,9 @@ def _statement_reads(node, binding_id: int) -> bool:
     if isinstance(node, SetIR):
         return _expr_reads_binding(node.value, binding_id)
     if isinstance(node, PrintBytesIR):
-        return _expr_reads_binding(node.length, binding_id)
+        return (_expr_reads_binding(node.length, binding_id)
+                or (node.offset is not None
+                    and _expr_reads_binding(node.offset, binding_id)))
     if isinstance(node, (StoreIR, ArraySetFieldIR)):
         return _expr_reads_binding(node.index, binding_id) or _expr_reads_binding(node.value, binding_id)
     if isinstance(node, SetFieldIR):
@@ -2396,6 +2398,8 @@ def _variable_reads(statements: tuple) -> dict[int, int]:
                     note_expr(node.value)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length)
+                if node.offset is not None:
+                    note_expr(node.offset)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
                 note_expr(node.index)
                 note_expr(node.value)
@@ -2510,6 +2514,8 @@ def _register_locals(statements: tuple, params: tuple = (),
                     ends[key] = max(ends[key], position)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length, weight, position)
+                if node.offset is not None:
+                    note_expr(node.offset, weight, position)
             elif isinstance(node, InputIR):
                 # The optional ok flag receives the success bit, so its home
                 # stays reserved through this statement.
@@ -2675,6 +2681,8 @@ def _nested_let_homes(statements: tuple, occupied: set[int],
                 ends[node.binding.id] = max(ends[node.binding.id], position)
         elif isinstance(node, PrintBytesIR):
             note_expr(node.length, weight, position)
+            if node.offset is not None:
+                note_expr(node.offset, weight, position)
         elif isinstance(node, InputIR):
             if node.ok is not None and node.ok.id in ends:
                 ends[node.ok.id] = max(ends[node.ok.id], position)
@@ -3225,6 +3233,8 @@ def _shift_counter_homes(statements: tuple, registers: dict[int, int], taken: se
                 ends[node.binding.id] = max(ends[node.binding.id], position)
         elif isinstance(node, PrintBytesIR):
             note_expr(node.length, weight, position)
+            if node.offset is not None:
+                note_expr(node.offset, weight, position)
         elif isinstance(node, InputIR):
             if node.ok is not None and node.ok.id in ends:
                 ends[node.ok.id] = max(ends[node.ok.id], position)
@@ -3384,6 +3394,8 @@ def _array_element_homes(
                 note_expr(node.value, weight)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length, weight)
+                if node.offset is not None:
+                    note_expr(node.offset, weight)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR, CallStmtIR)):
                 note_expr(node.value, weight)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -3498,7 +3510,9 @@ def _loop_variable_homes(statements: tuple, taken: set[int],
                 if expr_reads(node.value, binding_id):
                     return True
             elif isinstance(node, PrintBytesIR):
-                if node.buffer.id == binding_id or expr_reads(node.length, binding_id):
+                if (node.buffer.id == binding_id or expr_reads(node.length, binding_id)
+                        or (node.offset is not None
+                            and expr_reads(node.offset, binding_id))):
                     return True
             elif isinstance(node, LetIR):
                 if node.binding.id == binding_id or expr_reads(node.value, binding_id):
@@ -3750,6 +3764,8 @@ def _constant_pool_homes(statements: tuple, taken: set[int],
                 note_expr(node.value, weight, in_loop)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length, weight, in_loop)
+                if node.offset is not None:
+                    note_expr(node.offset, weight, in_loop)
             elif isinstance(node, (LetIR, SetIR, SetFieldIR, CallStmtIR)):
                 note_expr(node.value, weight, in_loop)
             elif isinstance(node, (StoreIR, ArraySetFieldIR)):
@@ -3953,6 +3969,8 @@ def _struct_call_sites(statements: tuple) -> dict[int, int]:
                 note(node.value)
         elif isinstance(node, PrintBytesIR):
             note(node.length)
+            if node.offset is not None:
+                note(node.offset)
         elif isinstance(node, (StoreIR, ArraySetFieldIR)):
             note(node.index)
             note(node.value)
@@ -4003,6 +4021,8 @@ def _frame_access_weights(statements: tuple) -> dict[int, int]:
             elif isinstance(node, PrintBytesIR):
                 note(node.buffer.id)
                 note_expr(node.length)
+                if node.offset is not None:
+                    note_expr(node.offset)
             elif isinstance(node, LetIR):
                 note(node.binding.id)          # the initialising store
                 note_expr(node.value)
@@ -4314,6 +4334,8 @@ def _make_frame(statements: tuple, params: tuple = (),
                             return True
                     elif isinstance(n, PrintBytesIR):
                         if reads(n.length):
+                            return True
+                        if n.offset is not None and reads(n.offset):
                             return True
                     elif isinstance(n, ArrayDeclIR):
                         if n.count is not None and n.count.id == binding_id:
@@ -4632,7 +4654,7 @@ def _readonly_literal_arrays(
                     ok.discard(node.array.id)
                 note_expr(node.index)
                 continue
-            for name in ("value", "length", "test", "index", "count", "code_expr"):
+            for name in ("value", "length", "offset", "test", "index", "count", "code_expr"):
                 value = getattr(node, name, None)
                 if isinstance(value, ExprIR):
                     note_expr(value)
@@ -4777,7 +4799,7 @@ def _live_language_functions(program, inline_functions: dict) -> frozenset[str]:
 
     def scan_nodes(nodes) -> None:
         for node in nodes:
-            for attr in ("value", "index", "test", "length", "code_expr"):
+            for attr in ("value", "index", "test", "length", "offset", "code_expr"):
                 item = getattr(node, attr, None)
                 if isinstance(item, ExprIR):
                     scan_expr(item)
@@ -5721,8 +5743,8 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
 
     def note_reads(nodes) -> None:
         for node in nodes:
-            for attr in ("value", "index", "test", "length", "count", "arg", "buffer",
-                         "code_expr"):
+            for attr in ("value", "index", "test", "length", "offset", "count", "arg",
+                         "buffer", "code_expr"):
                 item = getattr(node, attr, None)
                 if isinstance(item, ExprIR):
                     read_anywhere.update(reads(item))
@@ -5766,6 +5788,8 @@ def _dead_scalar_stores(statements: tuple) -> set[int]:
                 pass
             elif isinstance(node, PrintBytesIR):
                 live.update(reads(node.length))
+                if node.offset is not None:
+                    live.update(reads(node.offset))
             else:
                 # Includes break/continue, both branches and loop back edges.
                 # Analyze each nested block, but never infer liveness across
@@ -5900,6 +5924,8 @@ def _trackable_arrays(statements: tuple) -> set[int]:
                 note_expr(node.value)
             elif isinstance(node, PrintBytesIR):
                 note_expr(node.length)
+                if node.offset is not None:
+                    note_expr(node.offset)
             elif isinstance(node, ReturnIR):
                 if node.value is not None:
                     note_expr(node.value)
@@ -9569,11 +9595,34 @@ class _CodeGen:
         asm = self.asm
         capacity = node.buffer.type.length
         disp = frame.slot(node.buffer.id)
+        sliced = node.offset is not None
+        if sliced:
+            # offset="k": the slice starts at byte k, so the start is
+            # evaluated first and kept on the stack while the count is
+            # evaluated (RCX holds it afterwards, RAX the count).
+            self._emit_expr(node.offset, frame)
+            asm.push(RAX)
         self._emit_expr(node.length, frame)
+        if sliced:
+            asm.pop(RCX)
         if node.bounds is BoundsRule.RUNTIME_CHECKED:
             if capacity is None:
-                asm.mov_load(RCX, disp + 8)
-                self._guard_register(RAX, RCX, inclusive=True)
+                if sliced:
+                    # offset <= capacity, then count <= capacity - offset.
+                    asm.mov_load(RDX, disp + 8)
+                    self._guard_register(RCX, RDX, inclusive=True)
+                    asm.alu_rr(_ALU["sub"], RDX, RCX)
+                    self._guard_register(RAX, RDX, inclusive=True)
+                else:
+                    asm.mov_load(RCX, disp + 8)
+                    self._guard_register(RAX, RCX, inclusive=True)
+            elif sliced:
+                # The same two guards against the constant capacity: the room
+                # left after the offset is one subtraction.
+                asm.mov_ri(RDX, capacity)
+                self._guard_register(RCX, RDX, inclusive=True)
+                asm.alu_rr(_ALU["sub"], RDX, RCX)
+                self._guard_register(RAX, RDX, inclusive=True)
             else:
                 # count <= capacity is the same unsigned test as count < capacity + 1.
                 self._guard_index(capacity + 1)
@@ -9583,15 +9632,21 @@ class _CodeGen:
             raise NativeBackendError("native backend: unknown bytes length rule")
         if node.stderr:
             # stream="stderr": flush buffered stdout, then write the bytes
-            # straight to fd 2 through write_fd (length kept on the stack
-            # across flush_stdout, which clobbers RAX/RSI/RDI).
+            # straight to fd 2 through write_fd (length and the slice offset
+            # kept on the stack across flush_stdout, which clobbers RAX/RSI/RDI).
+            if sliced:
+                asm.push(RCX)
             asm.push(RAX)
             asm.call(self._helper("flush_stdout"))
             asm.pop(RSI)
+            if sliced:
+                asm.pop(RCX)
             if capacity is None:
                 asm.mov_load(RDI, disp)
             else:
                 asm.lea(RDI, disp)
+            if sliced:
+                asm.alu_rr(_ALU["add"], RDI, RCX)
             asm.mov_ri(RDX, 2, bits=32)
             # N2.56: write_fd tests its count at the bottom and expects it
             # positive, so a zero-length write is skipped here.
@@ -9608,6 +9663,8 @@ class _CodeGen:
             asm.mov_load(RDI, disp)
         else:
             asm.lea(RDI, disp)
+        if sliced:
+            asm.alu_rr(_ALU["add"], RDI, RCX)
         asm.call(self._helper("out_bytes"))
         if node.newline:
             # Every <print> appends a trailing LF unless newline="false".
