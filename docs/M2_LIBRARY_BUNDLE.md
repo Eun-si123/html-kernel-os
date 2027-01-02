@@ -38,6 +38,7 @@ source line (a `--library @stdlib/<name>.html` token stays the token as the
 path), and an application error keeps the application's own line. The
 failure JSON keeps the application file's own SHA-256 as `source_sha256`.
 Namespaces, module visibility and separate compilation remain open for both.
+
 `bundle` and `<import>` are alternatives, not layers: a bundle rewrites the
 application into one self-contained file, while an import is resolved by
 `htmlk check`/`build`/`run`/`fmt` on the saved program. `python3 scripts/htmlk.py run
