@@ -95,6 +95,16 @@ def bytes_length_out_of_bounds(constant: int, length: int) -> str:
             f"(valid lengths are 0..{length})")
 
 
+def bytes_offset_out_of_bounds(constant: int, length: int) -> str:
+    return (f"bytes print offset {constant} out of bounds for length {length} "
+            f"(valid offsets are 0..{length})")
+
+
+def bytes_slice_out_of_bounds(offset: int, count: int, length: int) -> str:
+    return (f"bytes print offset {offset} with length {count} out of bounds "
+            f"for length {length} (offset + length must be at most {length})")
+
+
 def bytes_text_literal(node: Node) -> bytes:
     """Decode the text="..." literal of a bytes <let> into its UTF-8 bytes."""
     lang = _language_module()
