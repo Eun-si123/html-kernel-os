@@ -898,11 +898,14 @@ with `HK211_TARGET`:
   on odd length, a non-hex character or a wrapping slice).
 
 Each module has a runnable stdin driver beside it (`array-app.html`,
-`text-app.html`, `bits64-app.html`, `math-app.html`), and
+`text-app.html`, `fmt-app.html`, `bits64-app.html`, `math-app.html`), and
 `tests/test_stdlib_array.py`, `tests/test_stdlib_text.py`,
 `tests/test_stdlib_bits.py` and `tests/test_stdlib_math.py` compare every export
 and demo with an independent Python oracle and the direct Linux ELF against
-host-gcc generated C. `tests/test_stdlib_import.py` covers `@stdlib/<name>.html`
+host-gcc generated C. `tests/test_stdlib_fmt_app.py` runs the `fmt-app.html`
+routine (key=value ids and hex bytes through `@stdlib/fmt.html` and
+`@stdlib/text.html`) on the same two backends and the CLI `check`, `run` and
+`run --native`. `tests/test_stdlib_import.py` covers `@stdlib/<name>.html`
 resolution, `bundle --library @stdlib/<name>.html`, path-traversal refusals and
 the `text.html`/`fmt.html` helpers from a program outside the repository.
 `tests/test_stdlib_math.py` also runs its exports as
