@@ -7,7 +7,8 @@ What this proves
   and no C compiler/assembler/linker** anywhere in the path.
 * The produced executable is executed here as a real host process. A program
   whose recorded native stdout is known (the same corpus the C backend and the
-  QEMU acceptance scripts use) must print exactly those bytes and exit 0.
+  QEMU acceptance scripts use) must print exactly those bytes and exit with its
+  recorded status (0, or the example's final ``<halt code>``).
 * The semantics the language defines outside C — two's-complement wrap at each
   width, truncating signed division, ``INT_MIN / -1``, ``INT_MIN % -1``,
   ``shift >= width``, zero-divisor and array-bound faults — are reproduced.
@@ -68,10 +69,17 @@ ET_EXEC, EM_X86_64 = 2, 62
 
 
 # ``libraries-app.html`` is only valid after bundling its ``<library>`` fragments,
-# and ``html-u64-report.html`` is a Ring3 program whose ``halt code`` the Linux
-# target rejects; both are excluded from the Linux corpus on purpose, and the
-# latter is asserted to fail closed instead.
-NOT_LINUX_EXAMPLES = {"libraries-app.html", "html-u64-report.html"}
+# so it is the one example excluded from the Linux corpus.
+NOT_LINUX_EXAMPLES = {"libraries-app.html"}
+
+# ``html-u64-report.html`` is a user-program example (Ring3/browser/tiny-proof
+# source) that the Linux target also compiles since Linux accepts a final
+# ``<halt code>``.  Its ``<halt code="7"/>`` sets process status 7 instead of 0,
+# so the corpus tests read the expected status (and recorded stdout) from here
+# rather than assuming a clean exit 0.  The kernel target still refuses code=.
+HALT_CODE_EXAMPLES = {
+    "html-u64-report.html": (7, b"4294967296\n4294967296\n18446744073709551615\n"),
+}
 
 
 def example_paths() -> list[Path]:
@@ -215,14 +223,18 @@ class NativeExecutionTests(unittest.TestCase):
             work = Path(directory)
             checked = 0
             for path in example_paths():
-                expected = NATIVE_VERIFIED_OUTPUT.get(path.name)
-                if expected is None:
-                    continue
+                if path.name in HALT_CODE_EXAMPLES:
+                    status, recorded = HALT_CODE_EXAMPLES[path.name]
+                else:
+                    expected = NATIVE_VERIFIED_OUTPUT.get(path.name)
+                    if expected is None:
+                        continue
+                    status, recorded = 0, expected.encode()
                 with self.subTest(example=path.name):
                     result = run_image(build_example(path), work, path.stem)
                     self.assertEqual(
                         (result.returncode, result.stdout, result.stderr),
-                        (0, expected.encode(), b""))
+                        (status, recorded, b""))
                     checked += 1
             self.assertGreaterEqual(checked, 15)
 
@@ -254,7 +266,8 @@ class NativeExecutionTests(unittest.TestCase):
                     continue
                 with self.subTest(example=path.name):
                     result = run_image(build_example(path), work, path.stem)
-                    self.assertEqual((result.returncode, result.stderr), (0, b""))
+                    status = HALT_CODE_EXAMPLES.get(path.name, (0, b""))[0]
+                    self.assertEqual((result.returncode, result.stderr), (status, b""))
 
     def test_language_limits_stay_encodable(self) -> None:
         """16 arrays of 64 elements, 32 functions and nested loops all encode."""
