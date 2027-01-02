@@ -135,7 +135,8 @@ def _statement_references(stmt) -> list:
     if isinstance(stmt, (LetIR, SetIR, ReturnIR, PrintValueIR, CallStmtIR)):
         expr = stmt.value
     elif isinstance(stmt, PrintBytesIR):
-        return [stmt.buffer] + _expr_bindings(stmt.length)
+        return ([stmt.buffer] + _expr_bindings(stmt.length)
+                + (_expr_bindings(stmt.offset) if stmt.offset is not None else []))
     elif isinstance(stmt, ReadIR):
         return ([stmt.buffer, stmt.count]
                 + ([stmt.eof] if stmt.eof is not None else []))
