@@ -213,9 +213,11 @@ python3 scripts/roadmap.py --check
 python3 scripts/agent_feature_map.py validate
 ```
 
-`check_docs.py` validates local links in its listed documents and fails when
-[README.md](../README.md) or [STATUS.md](STATUS.md) states a public Boot Lab
-demo count that disagrees with the `#kernel-demo` options in `site/play.html`.
+`check_docs.py` validates local links, images and section anchors in every
+Markdown document (excluding `.agents/`, `build/` and `node_modules/`) and
+fails when [README.md](../README.md) or [STATUS.md](STATUS.md) states a public
+Boot Lab demo count that disagrees with the `#kernel-demo` options in
+`site/play.html`.
 Agents can request a read-only roadmap plan with `python3 scripts/roadmap.py
 --json`. See [DOCUMENTATION_GUIDE.md](DOCUMENTATION_GUIDE.md) for the full
 procedure.

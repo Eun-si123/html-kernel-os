@@ -114,9 +114,12 @@ Several documents are read by tests or scripts:
   `docs/STATUS.md` to keep headings starting with `**M2-UX3`, `**M2-UX4`,
   `**M2-UX5`, `**M2-UX6`, `**M5 Web-D` (and `## M2-UX3/4/5/6`, `## M5 Web-D`)
   stating the merged PR and not "pending".
-- `scripts/check_docs.py` validates relative links in 23 listed documents and
-  checks that the Boot Lab demo count in `README.md` and `docs/STATUS.md`
-  matches the `#kernel-demo` options in `site/play.html` (currently 8).
+- `scripts/check_docs.py` validates relative links, images and section anchors
+  in every Markdown document in the repository (excluding `.agents/`, `build/`
+  and `node_modules/`), requires every core document in its `REQUIRED_DOCS`
+  list to exist, and checks that the Boot Lab demo count in `README.md` and
+  `docs/STATUS.md` matches the `#kernel-demo` options in `site/play.html`
+  (currently 8).
 - `tests/test_agent_docs_sync.py` and `tests/test_htmlk_explain.py` pin
   headings/anchors and stdlib module names in `docs/LANGUAGE_HUMAN_AGENT.md`.
 - `tests/test_target_parity.py` parses `docs/TARGET_PARITY.md`.
